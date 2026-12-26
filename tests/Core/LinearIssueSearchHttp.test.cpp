@@ -238,12 +238,41 @@ TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page 
         CHECK(summary.FetchedCount == 3);
         CHECK(batchSizes == std::vector<size_t>{2, 1});
     }
-    SUBCASE("cancelled: the page is counted but not posted") {
-        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), false, ""), "POST");
+    SUBCASE("cancelled after the first page: the second is never requested (#2919)") {
+        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array({IssueNode(1, "first")}), true, "cursor-2"),
+                      "POST");
+        const auto cancelled = [&fx]() { return fx.RequestCount(kGraphQlPath) > 0; };
+        const TrackerIssueFetchSummary summary = client.FetchIssuesStreamed(onBatch, cancelled, &cfg, nullptr);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+        CHECK_FALSE(summary.FullSyncCompleted);
+        CHECK(summary.FetchError.empty());
+        CHECK(batchSizes.empty());
+    }
+    SUBCASE("cancelled before the first page: nothing is requested") {
+        fx.ScriptJson(kGraphQlPath, IssuesPage(nlohmann::json::array(), false, ""), "POST");
         const TrackerIssueFetchSummary summary =
             client.FetchIssuesStreamed(onBatch, []() { return true; }, &cfg, nullptr);
-        CHECK(batchSizes.empty());
-        CHECK(summary.FetchedCount == 1);
+        CHECK(fx.RequestCount(kGraphQlPath) == 0);
+        CHECK_FALSE(summary.FullSyncCompleted);
+    }
+    SUBCASE("an unreachable Linear is a connection error, not invalid JSON (#2959)") {
+        cfg.LinearBaseUrl = "http://127.0.0.1:1/graphql";
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(summary.Error.Kind == TrackerErrorKind::Transport);
+        CHECK(summary.FetchError.find("JSON") == std::string::npos);
+        CHECK_FALSE(summary.FullSyncCompleted);
+    }
+    SUBCASE("a spent allowance is named in errors, not in the status (#2959)") {
+        fx.ScriptJson(kGraphQlPath,
+                      nlohmann::json{{"errors",
+                                      {{{"message", "Rate limit exceeded"},
+                                        {"extensions", {{"code", "RATELIMITED"}, {"type", "ratelimited"}}}}}}},
+                      "POST");
+        const TrackerIssueFetchSummary summary =
+            client.FetchIssuesStreamed(onBatch, []() { return false; }, &cfg, nullptr);
+        CHECK(summary.Error.Kind == TrackerErrorKind::RateLimited);
+        CHECK(summary.FetchError.find("Rate limit exceeded") != std::string::npos);
     }
     SUBCASE("a refused page: text and kind reach the summary") {
         fx.ScriptStatus(kGraphQlPath, 401, "POST");
@@ -253,6 +282,44 @@ TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page 
         CHECK_FALSE(summary.FetchError.empty());
         CHECK(summary.Error.Kind == TrackerErrorKind::Auth);
     }
+}
+
+TEST_CASE("Linear fetch — repeated and either-or conditions are sent beside the team scope") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::HttpRequestCapture capture;
+    fx.ScriptHandler(
+        kGraphQlPath,
+        [&capture](const httplib::Request& req) {
+            capture.Push(req.body);
+            return IssuesPage(nlohmann::json::array(), false, "");
+        },
+        "POST");
+    std::string fetchError;
+    smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "t1", "LIN",
+                                            "labels = bug AND labels = ui AND text ~ crash", nullptr, &fetchError,
+                                            nullptr, [](const std::vector<CachedTicket>&, bool) {});
+    CHECK(fetchError.empty());
+    const std::vector<std::string> bodies = capture.Snapshot();
+    REQUIRE(bodies.size() == 1);
+    const nlohmann::json filter = nlohmann::json::parse(bodies[0])["variables"]["filter"];
+    CHECK(filter["team"]["key"]["eq"] == "LIN");
+    CHECK(filter["labels"]["name"]["eq"] == "bug");
+    CHECK(filter["and"][0]["labels"]["name"]["eq"] == "ui");
+    CHECK(filter["or"].size() == 2);
+}
+
+TEST_CASE("Linear fetch by keys keeps the kind of a failure (#2959)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw(kGraphQlPath, 400,
+                 R"({"errors":[{"message":"Rate limit exceeded","extensions":{"code":"RATELIMITED"}}]})",
+                 "application/json", "POST");
+    const auto limited = smatchet::linear::FetchIssuesForKeysViaGraphQl(LoopbackUrl(fx), "k", {"LIN-1"});
+    REQUIRE_FALSE(limited.has_value());
+    CHECK(limited.error().Kind == TrackerErrorKind::RateLimited);
+    const auto offline = smatchet::linear::FetchIssuesForKeysViaGraphQl("http://127.0.0.1:1/graphql", "k", {"LIN-1"});
+    REQUIRE_FALSE(offline.has_value());
+    CHECK(offline.error().Kind == TrackerErrorKind::Transport);
+    CHECK(offline.error().RequestNotSent);
 }
 
 TEST_CASE("LinearClient: the query for one issue asks for that team and number only") {

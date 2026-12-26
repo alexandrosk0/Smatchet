@@ -23,6 +23,7 @@
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
+#include "Ui/IssueWebAddress.h"
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
@@ -360,8 +361,8 @@ void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const Cach
                 pane.gridState.SetActiveIssue(ticket.id);
             }
             if (ImGui::IsMouseDoubleClicked(0)) {
-                const std::string url = app.BuildIssueBrowseUrl(d.cfg, ticket.id);
-                app.OpenUrl(url);
+                app.OpenUrl(IssueWebAddress(
+                    ticket, [&app, &d](const std::string& key) { return app.BuildIssueBrowseUrl(d.cfg, key); }));
             }
         }
         DrawPendingRowCue(ctx.currentRowPending, cellOriginForSel.x, cellOriginForSel.y, hierarchyIndent, ticket.id,

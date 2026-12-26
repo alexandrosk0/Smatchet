@@ -855,6 +855,7 @@ bool AppController::RefreshFieldCatalog(const GridCatalogFetchLatch& latch, cons
         ok = static_cast<bool>(catalogResult);
         if (ok) {
             catalog = std::move(catalogResult.value());
+            FieldCatalogCache::FillIncompleteOptionsFromSnapshot(fetchCfg, projectKey, catalog);
         } else {
             error = catalogResult.error().Detail;
             // N12 item 13b: classify at the flatten seam from the structured kind.
@@ -1855,8 +1856,13 @@ AppController::FetchPaneUserActivity(const std::string& paneId, const std::strin
     const TrackerConfig cfg = ConfigManager::Load();
     // progress stays a reference param — the worker streams live progress into it during the
     // multi-second fetch; only the entries payload + error fold into the Result.
-    ActivityResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<TrackerActivityEntry>>(
-        backend->Activity()->FetchUserActivity(cfg, accountId, dayFrom, dayTo, projectScope, progress));
+    Result<std::vector<TrackerActivityEntry>, TrackerError> fetched =
+        backend->Activity()->FetchUserActivity(cfg, accountId, dayFrom, dayTo, projectScope, progress);
+    if (!fetched && fetched.error().Kind == TrackerErrorKind::Cancelled) {
+        return ActivityResult::Err(fetched.error().Detail); // the window closed: no failure, and no sign of a tracker
+    }
+    ActivityResult outcome =
+        smatchet::collab::CollaborationResultToResult<std::vector<TrackerActivityEntry>>(std::move(fetched));
     if (!outcome.has_value()) {
         LOG_ERROR("AppController::FetchPaneUserActivity failed pane=%s account=%s err=%s", paneId.c_str(),
                   TruncateForLog(accountId, 40).c_str(), outcome.error().c_str());

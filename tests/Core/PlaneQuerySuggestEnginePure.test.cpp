@@ -152,3 +152,10 @@ TEST_CASE("robustness — null buffer + cursor clamping") {
     BuildPlaneQuerySuggestionsPure(buf.c_str(), static_cast<int>(buf.size()), 999, 999, -4, DefaultFields(), out2);
     CHECK(out2.ReplaceEnd <= static_cast<int>(buf.size()));
 }
+
+TEST_CASE("value context — a field name with accented letters is one word") {
+    std::vector<TrackerField> fields = DefaultFields();
+    fields[0].Name = "Zustand\xC3\xBC";
+    const std::string buf = "Zustand\xC3\xBC:";
+    CHECK(HasInsert(Run(buf, static_cast<int>(buf.size()), fields), "Backlog"));
+}

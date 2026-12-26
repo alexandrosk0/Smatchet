@@ -60,9 +60,11 @@ bool ValidHost(const std::string& host) {
 bool IsJiraRouteSegment(const std::vector<std::string>& seg, std::size_t i) {
     static const char* const kRoutes[] = {"browse",  "secure",      "rest",  "projects",  "issues",
                                           "plugins", "servicedesk", "issue", "login.jsp", "dashboard.jsp"};
-    static const char* const kJiraApps[] = {"software",   "core",     "servicemanagement", "servicedesk", "your-work",
-                                            "dashboards", "projects", "for-you",           "people",      "plans",
-                                            "filters",    "apps",     "settings",          "boards",      "issues"};
+    // Pages of Jira Cloud below /jira. "projects", "issues" and "servicedesk" are not listed: a server under the
+    // context path /jira has them too, so there /jira stays and the page name after it is cut as a route.
+    static const char* const kJiraApps[] = {
+        "software", "core",  "servicemanagement", "your-work", "dashboards", "for-you",
+        "people",   "plans", "filters",           "apps",      "settings",   "boards"};
     const std::string s = ToLowerAsciiCopy(seg[i]);
     for (const char* r : kRoutes) {
         if (s == r) {

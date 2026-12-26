@@ -20,25 +20,25 @@ using JiraActivityFeed::FormatEstimateSeconds;
 
 TEST_CASE("BuildActivityDiscoveryJql: clause assembly") {
     SUBCASE("all clauses present") {
-        const std::string jql = BuildActivityDiscoveryJql("acc-1", "2026-06-01", "2026-06-07", "PROJ");
+        const std::string jql = BuildActivityDiscoveryJql("acc-1", "2026-06-01", "PROJ");
         CHECK(jql == "(assignee WAS \"acc-1\" OR reporter WAS \"acc-1\")"
-                     " AND updated >= \"2026-06-01\" AND updated <= \"2026-06-07\""
+                     " AND updated >= \"2026-05-31\""
                      " AND project = \"PROJ\" ORDER BY updated DESC");
     }
 
     SUBCASE("empty bounds + scope drop their clauses") {
-        const std::string jql = BuildActivityDiscoveryJql("acc-1", "", "", "");
+        const std::string jql = BuildActivityDiscoveryJql("acc-1", "", "");
         CHECK(jql == "(assignee WAS \"acc-1\" OR reporter WAS \"acc-1\") ORDER BY updated DESC");
     }
 
     SUBCASE("only dayFrom") {
-        const std::string jql = BuildActivityDiscoveryJql("acc-1", "2026-06-01", "", "");
+        const std::string jql = BuildActivityDiscoveryJql("acc-1", "2026-06-01", "");
         CHECK(jql == "(assignee WAS \"acc-1\" OR reporter WAS \"acc-1\")"
-                     " AND updated >= \"2026-06-01\" ORDER BY updated DESC");
+                     " AND updated >= \"2026-05-31\" ORDER BY updated DESC");
     }
 
     SUBCASE("quotes and backslashes in inputs are JQL-escaped") {
-        const std::string jql = BuildActivityDiscoveryJql("a\"b\\c", "", "", "P\"Q");
+        const std::string jql = BuildActivityDiscoveryJql("a\"b\\c", "", "P\"Q");
         CHECK(jql.find("\"a\\\"b\\\\c\"") != std::string::npos);
         CHECK(jql.find("project = \"P\\\"Q\"") != std::string::npos);
     }
@@ -153,6 +153,21 @@ TEST_CASE("EntriesFromIssueJson: changelog -> entries") {
         CHECK(entries[1].ActionLabel == "assignee");
         CHECK(entries[1].Details == "(none) -> Alice");
     }
+}
+
+TEST_CASE("EntriesFromIssueJson: the window is compared as moments, whatever time zone Jira writes") {
+    const auto count = [](const char* created) {
+        return EntriesFromIssueJson(MakeIssue("acc-1", created), "acc-1", "2026-06-01", "2026-06-07", "").size();
+    };
+    // 07:30 on the 8th in Tokyo is still the 7th in UTC.
+    CHECK(count("2026-06-08T07:30:00.000+0900") == 1);
+    CHECK(count("2026-06-08T09:30:00.000+0900") == 0);
+    // 20:00 on the 31st in New York is already the 1st in UTC; 17:00 on the 7th in Los Angeles is the 8th.
+    CHECK(count("2026-05-31T20:00:00.000-0400") == 1);
+    CHECK(count("2026-06-07T17:00:00.000-0700") == 0);
+    // Both ends of the window belong to it.
+    CHECK(count("2026-06-01T00:00:00.000+0000") == 1);
+    CHECK(count("2026-06-07T23:59:59.999+0000") == 1);
 }
 
 TEST_CASE("FindFirstChangelistInText: CL scan for the activity 'add to query' affordance") {

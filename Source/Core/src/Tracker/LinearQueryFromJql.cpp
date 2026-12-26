@@ -5,6 +5,7 @@
 
 #include <cctype>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace smatchet {
@@ -82,24 +83,53 @@ void SplitTopLevelAnd(const std::string& s, std::vector<std::string>& out) {
     out.push_back(s.substr(start));
 }
 
-void ParseInList(const std::string& raw, std::vector<std::string>& out) {
+// ANDs one more condition on `key` into the filter. Linear ANDs the keys of an IssueFilter, so a key that is already
+// taken (`labels = bug AND labels = ui`) goes into the filter's `and` list instead of replacing the first condition.
+void AddCondition(JqlToLinearResult& r, const char* key, nlohmann::json condition) {
+    if (!r.Filter.contains(key)) {
+        r.Filter[key] = std::move(condition);
+        return;
+    }
+    nlohmann::json repeated = nlohmann::json::object();
+    repeated[key] = std::move(condition);
+    r.Filter["and"].push_back(std::move(repeated));
+}
+
+// Splits the text after IN into its items. The list ends at its own closing bracket, and `outRest` receives what
+// follows it. Brackets and commas inside a quoted item belong to the item; a quote elsewhere (`won't-fix`) is text.
+// `outClosed` is false when the list or a quoted item in it never ends.
+std::vector<std::string> ParseInList(const std::string& raw, std::string& outRest, bool& outClosed) {
+    std::vector<std::string> items;
     std::string inner = TrimCopyIsspace(raw);
-    if (!inner.empty() && inner.front() == '(') {
+    const bool bracketed = !inner.empty() && inner.front() == '(';
+    if (bracketed) {
         inner.erase(inner.begin());
     }
-    if (!inner.empty() && inner.back() == ')') {
-        inner.pop_back();
-    }
+    outClosed = !bracketed;
+    char quote = 0;
     std::string::size_type start = 0;
     for (std::string::size_type i = 0; i <= inner.size(); ++i) {
-        if (i == inner.size() || inner[i] == ',') {
-            const std::string item = StripQuotes(TrimCopyIsspace(inner.substr(start, i - start)));
+        const char c = i < inner.size() ? inner[i] : ')';
+        if (i < inner.size() && quote != 0) {
+            quote = c == quote ? 0 : quote;
+            continue;
+        }
+        if ((c == '"' || c == '\'') && TrimCopyIsspace(inner.substr(start, i - start)).empty()) {
+            quote = c;
+        } else if (c == ',' || c == ')') {
+            std::string item = StripQuotes(TrimCopyIsspace(inner.substr(start, i - start)));
             if (!item.empty()) {
-                out.push_back(item);
+                items.push_back(std::move(item));
             }
             start = i + 1;
+            if (c == ')') {
+                outClosed = quote == 0 && (outClosed || i < inner.size());
+                outRest = i < inner.size() ? TrimCopyIsspace(inner.substr(start)) : std::string();
+                break;
+            }
         }
     }
+    return items;
 }
 
 bool PriorityNameToInt(const std::string& nameLower, int& out) {
@@ -156,74 +186,114 @@ bool DetectOperator(const std::string& clause, const std::string& lower, ClauseO
     return true;
 }
 
-void HandleAssignee(ClauseOp op, const std::string& value, const std::string& valueLower, const char* relation,
-                    JqlToLinearResult& r) {
-    if (op == kEq && valueLower == "currentuser()") {
-        r.Filter[relation]["isMe"]["eq"] = true;
-    } else if (op == kEq) {
+// One clause, split and lowered once. `Items` is filled for IN and NOT IN only.
+struct Clause {
+    ClauseOp Op = kEq;
+    std::string Field; // lower case
+    std::string Value;
+    std::string ValueLower;
+    std::vector<std::string> Items;
+};
+
+void HandleUser(const Clause& c, const char* relation, JqlToLinearResult& r) {
+    nlohmann::json condition;
+    if (c.Op == kEq && c.ValueLower == "currentuser()") {
+        condition["isMe"]["eq"] = true;
+    } else if (c.Op == kEq) {
         // Rows and lists show the display name; a full name may be typed.
         nlohmann::json either = nlohmann::json::array({nlohmann::json::object(), nlohmann::json::object()});
-        either[0]["name"]["containsIgnoreCase"] = value;
-        either[1]["displayName"]["containsIgnoreCase"] = value;
-        r.Filter[relation]["or"] = std::move(either);
+        either[0]["name"]["containsIgnoreCase"] = c.Value;
+        either[1]["displayName"]["containsIgnoreCase"] = c.Value;
+        condition["or"] = std::move(either);
     } else {
         AddWarning(r, std::string("unsupported ") + relation + " operator");
+        return;
     }
+    AddCondition(r, relation, std::move(condition));
 }
 
-void HandleStatus(ClauseOp op, const std::string& value, const std::string& valueRaw, JqlToLinearResult& r) {
-    if (op == kEq) {
-        r.Filter["state"]["name"]["eq"] = value;
-    } else if (op == kNeq) {
-        r.Filter["state"]["name"]["neq"] = value;
-    } else if (op == kIn) {
-        std::vector<std::string> items;
-        ParseInList(valueRaw, items);
-        r.Filter["state"]["name"]["in"] = items;
+void HandleStatus(const Clause& c, JqlToLinearResult& r) {
+    nlohmann::json condition;
+    if (c.Op == kEq) {
+        condition["name"]["eq"] = c.Value;
+    } else if (c.Op == kNeq) {
+        condition["name"]["neq"] = c.Value;
+    } else if (c.Op == kIn) {
+        condition["name"]["in"] = c.Items;
     } else {
         AddWarning(r, "unsupported status operator");
+        return;
     }
+    AddCondition(r, "state", std::move(condition));
 }
 
-void HandleLabels(ClauseOp op, const std::string& value, const std::string& valueRaw, JqlToLinearResult& r) {
-    if (op == kEq) {
-        r.Filter["labels"]["name"]["eq"] = value;
-    } else if (op == kIn) {
-        std::vector<std::string> items;
-        ParseInList(valueRaw, items);
-        r.Filter["labels"]["name"]["in"] = items;
+void HandleLabels(const Clause& c, JqlToLinearResult& r) {
+    nlohmann::json condition;
+    if (c.Op == kEq) {
+        condition["name"]["eq"] = c.Value;
+    } else if (c.Op == kIn) {
+        condition["name"]["in"] = c.Items;
     } else {
         AddWarning(r, "unsupported labels operator");
+        return;
     }
+    AddCondition(r, "labels", std::move(condition));
 }
 
-void HandlePriority(ClauseOp op, const std::string& value, const std::string& valueLower, const std::string& valueRaw,
-                    JqlToLinearResult& r) {
-    if (op == kEq) {
-        int pr = 0;
-        if (PriorityNameToInt(valueLower, pr)) {
-            r.Filter["priority"]["eq"] = pr;
-        } else {
-            AddWarning(r, "unknown priority '" + value + "'");
-        }
-    } else if (op == kIn) {
-        std::vector<std::string> items;
-        ParseInList(valueRaw, items);
-        std::vector<int> ints;
-        for (std::string::size_type i = 0; i < items.size(); ++i) {
-            int pr = 0;
-            if (PriorityNameToInt(ToLower(items[i]), pr)) {
-                ints.push_back(pr);
-            } else {
-                AddWarning(r, "unknown priority '" + items[i] + "'");
-            }
-        }
-        if (!ints.empty()) {
-            r.Filter["priority"]["in"] = ints;
-        }
-    } else {
+void HandlePriority(const Clause& c, JqlToLinearResult& r) {
+    if (c.Op != kEq && c.Op != kIn) {
         AddWarning(r, "unsupported priority operator");
+        return;
     }
+    const std::vector<std::string> names = c.Op == kIn ? c.Items : std::vector<std::string>(1, c.Value);
+    std::vector<int> levels;
+    for (const std::string& name : names) {
+        int level = 0;
+        if (PriorityNameToInt(ToLower(name), level)) {
+            levels.push_back(level);
+        } else {
+            AddWarning(r, "unknown priority '" + name + "'");
+        }
+    }
+    if (levels.empty()) {
+        return;
+    }
+    nlohmann::json condition;
+    if (c.Op == kEq) {
+        condition["eq"] = levels.front();
+    } else {
+        condition["in"] = levels;
+    }
+    AddCondition(r, "priority", std::move(condition));
+}
+
+// `project = X` and `team = X`: equality on one name or key.
+void HandleNamedRelation(const Clause& c, const char* relation, const char* attribute, JqlToLinearResult& r) {
+    if (c.Op != kEq) {
+        AddWarning(r, std::string("unsupported ") + relation + " operator");
+        return;
+    }
+    nlohmann::json condition;
+    condition[attribute]["eq"] = c.Value;
+    AddCondition(r, relation, std::move(condition));
+}
+
+// `summary ~` / `title ~` search the title, `description ~` the description, `text ~` either of them.
+void HandleText(const Clause& c, JqlToLinearResult& r) {
+    nlohmann::json contains;
+    contains["containsIgnoreCase"] = c.Value;
+    if (c.Field != "text") {
+        AddCondition(r, c.Field == "description" ? "description" : "title", std::move(contains));
+        return;
+    }
+    nlohmann::json inTitle;
+    inTitle["title"] = contains;
+    nlohmann::json inDescription;
+    inDescription["description"] = std::move(contains);
+    nlohmann::json either = nlohmann::json::array();
+    either.push_back(std::move(inTitle));
+    either.push_back(std::move(inDescription));
+    AddCondition(r, "or", std::move(either));
 }
 
 // The team key the filter already asks for; empty when none.
@@ -238,14 +308,14 @@ void WarnTeamIgnored(const std::string& team, JqlToLinearResult& r) {
 
 // key = "ENG-42" → the team and the number, which together name one issue. That team also replaces the configured
 // scope (BuildIssueFilter), so the clause finds an issue of another team.
-void HandleKey(ClauseOp op, const std::string& value, JqlToLinearResult& r) {
+void HandleKey(const Clause& c, JqlToLinearResult& r) {
     ParsedLinearIssueKey parsed;
-    if (op != kEq) {
+    if (c.Op != kEq) {
         AddWarning(r, "unsupported key operator");
-    } else if (!ParseLinearIssueKey(value, parsed)) {
-        AddWarning(r, "key value '" + value + "' is not a Linear issue key");
+    } else if (!ParseLinearIssueKey(c.Value, parsed)) {
+        AddWarning(r, "key value '" + c.Value + "' is not a Linear issue key");
     } else if (r.HasFilter() && r.Filter.contains("number")) {
-        AddWarning(r, "only one key clause is supported ('" + value + "' dropped)");
+        AddWarning(r, "only one key clause is supported ('" + c.Value + "' dropped)");
     } else {
         const std::string team = FilterTeamKey(r);
         if (!team.empty() && !EqualsIgnoreCaseAscii(team, parsed.TeamKey)) {
@@ -256,15 +326,13 @@ void HandleKey(ClauseOp op, const std::string& value, JqlToLinearResult& r) {
     }
 }
 
-void HandleTeam(ClauseOp op, const std::string& value, JqlToLinearResult& r) {
-    if (op != kEq) {
-        AddWarning(r, "unsupported team operator");
-    } else if (r.HasFilter() && r.Filter.contains("number")) { // a key clause came first
-        if (!EqualsIgnoreCaseAscii(value, FilterTeamKey(r))) {
-            WarnTeamIgnored(value, r);
+void HandleTeam(const Clause& c, JqlToLinearResult& r) {
+    if (c.Op == kEq && r.HasFilter() && r.Filter.contains("number")) { // a key clause came first
+        if (!EqualsIgnoreCaseAscii(c.Value, FilterTeamKey(r))) {
+            WarnTeamIgnored(c.Value, r);
         }
     } else {
-        r.Filter["team"]["key"]["eq"] = value;
+        HandleNamedRelation(c, "team", "key", r);
     }
 }
 
@@ -282,51 +350,62 @@ void ProcessClause(const std::string& clauseRaw, JqlToLinearResult& r) {
     }
     const std::string lower = ToLower(clause);
 
-    ClauseOp op = kEq;
+    Clause c;
     std::string field;
     std::string valueRaw;
-    if (!DetectOperator(clause, lower, op, field, valueRaw)) {
+    if (!DetectOperator(clause, lower, c.Op, field, valueRaw)) {
         AddWarning(r, "unsupported clause '" + clause + "'");
         return;
     }
-
-    field = ToLower(TrimCopyIsspace(field));
-    const std::string value = StripQuotes(TrimCopyIsspace(valueRaw));
-    const std::string valueLower = ToLower(value);
+    c.Field = ToLower(TrimCopyIsspace(field));
+    c.Value = StripQuotes(TrimCopyIsspace(valueRaw));
+    c.ValueLower = ToLower(c.Value);
 
     // Reject an OR buried inside a single clause rather than guess its meaning.
     // Quote-aware (scan the full clause, not the stripped value) so an ` or `
     // inside a quoted text value (e.g. `summary ~ "cats or dogs"`) is treated
-    // atomically and the text search survives instead of being dropped.
-    if (op != kIn && op != kNotIn && FindTopLevel(lower, " or ") != std::string::npos) {
+    // atomically and the text search survives instead of being dropped. For a list
+    // only the text after its closing bracket counts.
+    std::string afterList;
+    bool listClosed = true;
+    bool hasOr = false;
+    if (c.Op == kIn || c.Op == kNotIn) {
+        c.Items = ParseInList(valueRaw, afterList, listClosed);
+        hasOr = FindTopLevel(" " + ToLower(afterList) + " ", " or ") != std::string::npos;
+    } else {
+        hasOr = FindTopLevel(lower, " or ") != std::string::npos;
+    }
+    if (hasOr) {
         AddWarning(r, "OR is not supported (clause '" + clause + "' dropped)");
         return;
     }
+    if (!listClosed) {
+        AddWarning(r, "the list in '" + clause + "' has no end");
+    }
+    if (!afterList.empty()) {
+        AddWarning(r, "ignored '" + afterList + "' after the list");
+    }
 
-    if (field == "assignee") {
-        HandleAssignee(op, value, valueLower, "assignee", r);
-    } else if (field == "reporter" || field == "creator") {
-        HandleAssignee(op, value, valueLower, "creator", r);
-    } else if (field == "status" || field == "state") {
-        HandleStatus(op, value, valueRaw, r);
-    } else if (field == "labels" || field == "label") {
-        HandleLabels(op, value, valueRaw, r);
-    } else if (field == "priority") {
-        HandlePriority(op, value, valueLower, valueRaw, r);
-    } else if (field == "project") {
-        if (op == kEq) {
-            r.Filter["project"]["name"]["eq"] = value;
-        } else {
-            AddWarning(r, "unsupported project operator");
-        }
-    } else if (field == "team") {
-        HandleTeam(op, value, r);
-    } else if (field == "key" || field == "issuekey") {
-        HandleKey(op, value, r);
-    } else if (op == kContains && IsTextField(field)) {
-        r.SearchTerm = value;
+    if (c.Field == "assignee") {
+        HandleUser(c, "assignee", r);
+    } else if (c.Field == "reporter" || c.Field == "creator") {
+        HandleUser(c, "creator", r);
+    } else if (c.Field == "status" || c.Field == "state") {
+        HandleStatus(c, r);
+    } else if (c.Field == "labels" || c.Field == "label") {
+        HandleLabels(c, r);
+    } else if (c.Field == "priority") {
+        HandlePriority(c, r);
+    } else if (c.Field == "project") {
+        HandleNamedRelation(c, "project", "name", r);
+    } else if (c.Field == "team") {
+        HandleTeam(c, r);
+    } else if (c.Field == "key" || c.Field == "issuekey") {
+        HandleKey(c, r);
+    } else if (c.Op == kContains && IsTextField(c.Field)) {
+        HandleText(c, r);
     } else {
-        AddWarning(r, "unsupported field '" + field + "'");
+        AddWarning(r, "unsupported field '" + c.Field + "'");
     }
 }
 

@@ -86,6 +86,19 @@ TEST_CASE("BackendAuditTrail: RedactText redacts sensitive keys") {
     CHECK(RedactText("description", "long text") == "[redacted]");
 }
 
+TEST_CASE("BackendAuditTrail: the title of an issue is redacted for every tracker") {
+    // Jira writes the fields it sent. GitHub and Linear write a diff, where a title is the field "title".
+    const nlohmann::json jira = {{"fields", {{"summary", "Private plan"}, {"priority", {{"name", "High"}}}}}};
+    const nlohmann::json diff = {
+        {"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore({{"title", "Private plan"}, {"state", "open"}})}};
+    CHECK(RedactJson(jira).dump().find("Private plan") == std::string::npos);
+    CHECK(RedactJson(diff).dump().find("Private plan") == std::string::npos);
+    CHECK(RedactText("title", "Private plan") == "[redacted]");
+    // The values that are kept on purpose stay readable.
+    CHECK(RedactJson(jira).dump().find("High") != std::string::npos);
+    CHECK(RedactJson(diff).dump().find("open") != std::string::npos);
+}
+
 TEST_CASE("BackendAuditTrail: RedactText passes non-sensitive keys untouched (truncated if very long)") {
     CHECK(RedactText("project", "PROJ") == "PROJ");
     CHECK(RedactText("issuetype", "Story") == "Story");
