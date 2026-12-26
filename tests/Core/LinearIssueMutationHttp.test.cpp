@@ -990,6 +990,35 @@ TEST_CASE("Linear create — the draft's own team gets the issue (#2957)") {
     CHECK(input.value("projectId", std::string()) == project);
 }
 
+TEST_CASE("Linear create — an imported row's Project column may name a project instead of a team") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    LinearClient client(SaveEngTeamConfig(fx));
+    TrackerField projects;
+    projects.Id = "project";
+    for (const char* name : {"Apollo", "OPS"}) {
+        TrackerFieldOption option;
+        option.Value = name;
+        option.Id = std::string("uuid-") + name;
+        projects.AllowedValueOptions.push_back(option);
+    }
+    IssueDraft draft;
+    draft.FieldValues["summary"] = "imported";
+    SUBCASE("a listed project: the client's team, in that project") {
+        draft.ProjectKey = "Apollo";
+        const auto payload = client.BuildCreatePayload(draft, {projects});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() ==
+              nlohmann::json{{"teamId", "team-eng"}, {"title", "imported"}, {"projectId", "uuid-Apollo"}});
+    }
+    SUBCASE("what can be a team key stays one, also when a project has that name") {
+        draft.ProjectKey = "OPS";
+        const auto payload = client.BuildCreatePayload(draft, {projects});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() == nlohmann::json{{"__teamKey", "OPS"}, {"title", "imported"}});
+    }
+}
+
 TEST_CASE("Linear writes — a client never sends to a team configured after it was made (#2922)") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;
