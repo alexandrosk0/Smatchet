@@ -94,6 +94,17 @@ TEST_CASE("ClassifyTrackerResponse — 403 + Retry-After is a throttle, not an a
         const TrackerHttpResult r = ResultFromStatusWithRetryAfter(403, "Wed, 21 Oct 2026 07:28:00 GMT");
         CHECK(r.Error.Kind == TrackerErrorKind::Auth);
     }
+    SUBCASE("403 with the hourly allowance used up → RateLimited; with some left it stays Auth (#2937)") {
+        cpr::Response resp;
+        resp.status_code = 403;
+        resp.header["X-RateLimit-Remaining"] = "0";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::RateLimited);
+        CHECK(ClassifyRejectedTrackerResponse(resp, "API rate limit exceeded").Kind == TrackerErrorKind::RateLimited);
+        resp.header["X-RateLimit-Remaining"] = "4999";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::Auth);
+        resp.header["X-RateLimit-Remaining"] = "";
+        CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::Auth);
+    }
     SUBCASE("plain 403 without the header stays Auth (real scope/credential failures)") {
         CHECK(ResultFromStatus(403).Error.Kind == TrackerErrorKind::Auth);
     }
@@ -160,6 +171,27 @@ TEST_CASE("TrackerHttpRequestWithRetry retries a 403-with-Retry-After like any t
     });
     CHECK(r.IsOk());
     CHECK(calls == 2); // the throttle-shaped 403 retried; a plain 403 would have been single-shot.
+}
+
+TEST_CASE("ClassifyTrackerResponse — a transfer that failed after the status line is Transport (#2929)") {
+    cpr::Response resp;
+    resp.error.code = cpr::ErrorCode::NETWORK_RECEIVE_ERROR;
+    resp.error.message = "transfer closed with 10 bytes remaining";
+    resp.text = "half";
+    resp.status_code = 200;
+    const TrackerError cut = ClassifyTrackerResponse(resp).Error;
+    CHECK(cut.Kind == TrackerErrorKind::Transport);
+    CHECK(cut.HttpStatus == 200);
+    CHECK(cut.Detail == "transfer closed with 10 bytes remaining");
+    CHECK_FALSE(cut.RequestNotSent);
+    CHECK_FALSE(TrackerShouldRetryIdempotentWrite(cut));
+    CHECK(TrackerShouldRetryIdempotentWrite(TrackerErrorTransport("timeout")));
+    CHECK(TrackerShouldRetryIdempotentWrite(TrackerErrorServer("busy", 503)));
+    // A refusal says more than the lost rest of its body.
+    resp.status_code = 404;
+    CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::NotFound);
+    resp.status_code = 503;
+    CHECK(ClassifyTrackerResponse(resp).Error.Kind == TrackerErrorKind::ServerError);
 }
 
 TEST_CASE("ClassifyTrackerResponse builds a detail string and preserves the raw response") {

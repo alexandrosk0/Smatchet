@@ -7,6 +7,7 @@
 // this a bucket-A test — no AppController fixture, just a hand-built field vector.
 
 #include "Tracker/TrackerQuerySuggestCommon.h"
+#include "TunableLimits.h"
 
 #include <doctest/doctest.h>
 
@@ -270,6 +271,27 @@ TEST_CASE("BeginQuerySuggestPass: resets stale pass state and resolves the repla
     CHECK(pass.Prefix == "Do");
 }
 
+TEST_CASE("BeginQuerySuggestPass: the typed word includes accented letters and an e-mail address") {
+    const auto prefixOf = [](const std::string& buf, int cursor) {
+        QuerySuggestBuild out;
+        QuerySuggestPass pass;
+        const int len = static_cast<int>(buf.size());
+        REQUIRE(BeginQuerySuggestPass(buf.c_str(), len, cursor, cursor, cursor, out, nullptr, pass));
+        return pass.Prefix;
+    };
+    const auto atEnd = [&](const std::string& buf) { return prefixOf(buf, static_cast<int>(buf.size())); };
+    CHECK(atEnd("assignee = M\xC3\xBC") == "M\xC3\xBC");
+    CHECK(atEnd("assignee=zo\xC3\xAB@corp.exam") == "zo\xC3\xAB@corp.exam");
+    // The caret inside the word takes the whole word.
+    CHECK(prefixOf("status = Gr\xC3\xB6\xC3\x9F"
+                   "e AND x = 1",
+                   11) == "Gr\xC3\xB6\xC3\x9F"
+                          "e");
+    // Such a value still goes in quoted.
+    CHECK(QueryValueNeedsQuotes("M\xC3\xBCller"));
+    CHECK(QueryValueNeedsQuotes("a@b.c"));
+}
+
 TEST_CASE("BeginQuerySuggestPass: a null buffer resets every output and returns false") {
     QuerySuggestBuild out;
     out.Items.resize(1);
@@ -293,4 +315,28 @@ TEST_CASE("BeginQuerySuggestPass: a null buffer resets every output and returns 
     CHECK(pass.ReplaceStart == 0);
     CHECK(pass.ReplaceEnd == 0);
     CHECK(pass.Prefix.empty());
+}
+
+TEST_CASE("AsciiFindIgnoreCase: the first place, whatever the letter case") {
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("Ada SMITH smith", "smith") == 4);
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("Ada", "adam") == std::string::npos);
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("Ada", "") == 0);
+    CHECK(tracker_query_suggest::AsciiFindIgnoreCase("", "a") == std::string::npos);
+}
+
+TEST_CASE("SortAndCapQuerySuggestions: the kept rows are the first ones in label order") {
+    std::vector<QuerySuggestion> items;
+    for (int i = 499; i >= 0; --i) {
+        const std::string number = std::to_string(1000 + i);
+        items.push_back(QuerySuggestion{(i % 2 == 0 ? "User " : "user ") + number, number});
+    }
+    tracker_query_suggest::SortAndCapQuerySuggestions(items);
+    REQUIRE(items.size() == static_cast<std::size_t>(smatchet::limits::Get().QuerySuggestMax));
+    for (std::size_t i = 0; i < items.size(); ++i) {
+        CHECK(items[i].Insert == std::to_string(1000 + i));
+    }
+    std::vector<QuerySuggestion> few{QuerySuggestion{"b", "b"}, QuerySuggestion{"A", "A"}};
+    tracker_query_suggest::SortAndCapQuerySuggestions(few);
+    REQUIRE(few.size() == 2);
+    CHECK(few[0].Label == "A");
 }

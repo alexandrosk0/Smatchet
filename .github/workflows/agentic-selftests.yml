@@ -45,9 +45,13 @@ on:
   # synthetic merge_group ref with no self-gate needed.
   merge_group:
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: agentic-selftests-${{ github.ref }}
-  cancel-in-progress: true
+  group: agentic-selftests-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Agent-layer indirection: the layer is the agent-layer/ submodule (every checkout
@@ -118,5 +122,8 @@ jobs:
       - name: Provision .claude/ adapter (gitignored — hooks/agents the guard + lint-hook + adapter suites source)
         run: bash "$AGENT_LAYER_ROOT/agents/scripts/core/setup-harness.sh" claude-code
 
-      - name: test-all.sh --ci — agentic self-test aggregator
-        run: bash scripts/dev/test-all.sh --ci
+      # Every suite of `test-all.sh --ci`, one per CPU at a time, each worker in its own copy
+      # of this checkout. One after the other they took 19-25 minutes, against the 25-minute
+      # limit above. A new suite must not rely on another one having run before it.
+      - name: test-all.sh --ci — agentic self-test aggregator (suites in parallel)
+        run: bash scripts/dev/run-selftests-parallel.sh

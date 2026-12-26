@@ -10,6 +10,7 @@
 #include <nlohmann/json.hpp>
 #include <cpr/cpr.h>
 
+#include <functional>
 #include <string>
 
 namespace smatchet {
@@ -40,7 +41,8 @@ std::string JsonFieldToString(const nlohmann::json& obj, const char* key);
 /// (HTTP status / parse / not-found), so callers keep retryability instead of collapsing to Unknown.
 bool ResolvePlaneProject(const std::string& planeApi, const TrackerConfig& cfg, const std::string& projectKey,
                          const cpr::Header& headers, std::string& outId, std::string& outIdentifier,
-                         std::string* outError, TrackerError* outClassified = nullptr);
+                         std::string* outError, TrackerError* outClassified = nullptr,
+                         const std::function<bool()>& cancelled = nullptr);
 
 } // namespace plane_detail
 } // namespace smatchet

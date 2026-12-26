@@ -46,9 +46,13 @@ on:
       - ".github/actions/develop-cache/**"
       - ".github/actions/android-gradle-cache/**"
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: mobile-emulator-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  group: mobile-emulator-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -110,8 +114,8 @@ jobs:
         # Gradle plugin portal for what changed. The android-gradle-cache-warm workflow
         # seeds the develop entry PRs restore; key, restore-keys and paths live in the
         # shared action. The prefix is per lane: this one only runs assembleDebug, so it
-        # must not share an entry with the APK lane in build-and-test.yml (which also runs
-        # testDebugUnitTest).
+        # saves under its own key, not the APK lane's (build-and-test.yml), which also
+        # runs testDebugUnitTest. When its entry is gone it restores the APK lane's.
         uses: ./.github/actions/android-gradle-cache
         with:
           prefix: emulator

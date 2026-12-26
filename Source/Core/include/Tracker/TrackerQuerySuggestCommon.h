@@ -3,6 +3,7 @@
 #include "QuerySuggestTypes.h"
 #include "Tracker/TrackerFieldSchema.h"
 
+#include <cstddef>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -18,6 +19,10 @@ namespace tracker_query_suggest {
 /// True for characters that are part of an unquoted identifier / value token
 /// (alphanumeric, '_', '.', '-').
 bool IsQueryIdChar(unsigned char ch);
+
+/// True for characters of a word being typed: an id char, '@' (an e-mail address) or any byte of a non-ASCII
+/// character. Wider than IsQueryIdChar, which still decides when an inserted value needs quotes.
+bool IsQueryWordChar(unsigned char ch);
 
 /// True when the value must be wrapped in quotes to be a valid token (empty,
 /// or containing a non-id char, a quote, or a backslash).
@@ -43,6 +48,9 @@ bool AsciiStartsWithIgnoreCase(const std::string& value, const std::string& pref
 /// Case-insensitive substring test; `needleLower` is already lower-cased ASCII.
 /// An empty needle matches everything (same convention as AsciiStartsWithIgnoreCase).
 bool AsciiContainsIgnoreCase(const std::string& value, const std::string& needleLower);
+
+/// Where `needleLower` (already lower-cased ASCII) first occurs in `value`, ignoring case; npos when it does not.
+std::size_t AsciiFindIgnoreCase(const std::string& value, const std::string& needleLower);
 
 /// Resolve a field by id (then by name) against the available-field catalog,
 /// case-insensitively. Returns nullptr when no match. Takes the field vector

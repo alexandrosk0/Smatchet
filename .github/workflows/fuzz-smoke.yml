@@ -43,9 +43,13 @@ permissions:
   contents: read
   issues: write
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: fuzz-smoke-${{ github.ref }}
-  cancel-in-progress: true
+  group: fuzz-smoke-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -95,10 +99,12 @@ jobs:
         # necessarily caused by the PR) so they never red the check — otherwise
         # promoting "Fuzz smoke" onto the merge-gate allow-list would jam the
         # poller the same way the Mesa bucket lanes did (removed 2026-06-15).
-        # The nightly cron keeps it HARD-fail (so the tracking Issue still opens)
+        # Every other run is HARD-fail: the nightly cron (so the tracking Issue
+        # still opens) and a dispatch (the release gate dispatches this lane
+        # against a tag and must be told about a crash, not shown a green check),
         # and the configure/build/ctest steps above carry NO continue-on-error,
         # so a real broken build still reds the check (the #1301 case we DO gate).
-        continue-on-error: ${{ github.event_name != 'schedule' }}
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         working-directory: build/ninja-fuzzer-linux
         run: |
           set -uo pipefail
@@ -114,7 +120,8 @@ jobs:
           # Short on PRs (keep the advisory lane fast); longer on the nightly cron. The PR
           # TOTAL is sized to keep every driver at the 10s floor without engaging it:
           # 18 drivers x (10s + 35s backstop overhead) = 810s.
-          if [ "${{ github.event_name }}" = "schedule" ]; then TOTAL=1800; else TOTAL=810; fi
+          # A dispatch gets the nightly budget: it stands in for the nightly on that ref.
+          if [ "${{ github.event_name }}" = "pull_request" ]; then TOTAL=810; else TOTAL=1800; fi
           mkdir -p crashes
           # Auto-discover every fuzz_* driver — new drivers scale in with no edit.
           mapfile -t targets < <(find tests/fuzz -maxdepth 1 -type f -name 'fuzz_*' -perm -u+x | sort)

@@ -194,10 +194,9 @@ std::vector<KeyTarget> KeyMenuTargets(const std::string& issueKey, const CachedT
 }
 
 // The browse URL of one key. The row's own cached url (only Linear writes fieldValues["url"]; its BuildBrowseUrl
-// returns
-// "" by design) wins first: it is bound to that row. BuildIssueBrowseUrl uses the focused pane's backend and the
-// session config, which describe a different tracker when this row is in another pane of a split view, so it is used
-// only for the focused pane's rows: a link to the wrong tracker is worse than none.
+// needs the workspace address from the settings) wins first: it is bound to that row. BuildIssueBrowseUrl uses the
+// focused pane's backend and the session config, which describe a different tracker when this row is in another pane of
+// a split view, so it is used only for the focused pane's rows: a link to the wrong tracker is worse than none.
 std::string KeyTargetUrl(AppController* app, UiDrawSession* ui, const KeyTarget& target) {
     std::string url = target.Row ? target.Row->GetFieldValue("url") : std::string();
     if (url.empty() && app && ui && ui->pane().focused && !target.Id.empty()) {

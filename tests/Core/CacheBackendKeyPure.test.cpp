@@ -378,9 +378,14 @@ TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds t
     CHECK(QueuedAccountMark(cfg, key) != mark);
     CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
     CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
-    CHECK(QueuedCreateAccountMark(cfg, key) == QueuedAccountMark(cfg, key));
+    CHECK(QueuedCreateAccountMark(cfg, key, "ENG") == QueuedAccountMark(cfg, key));
+    CHECK(QueuedCreateAccountMark(cfg, key, "Mobile-App") == QueuedAccountMark(cfg, key)); // a project, no team id
     cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; // another workspace has no such team
-    CHECK(QueuedCreateAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty());
+    const std::string idKey = TrackerCacheBackendKey(cfg);
+    CHECK(QueuedCreateAccountMark(cfg, idKey, "").empty());
+    CHECK(QueuedCreateAccountMark(cfg, idKey, "eng").empty());
+    CHECK(QueuedCreateAccountMark(cfg, idKey, cfg.LinearTeamId).empty());
+    CHECK(QueuedCreateAccountMark(cfg, idKey, "OPS") == QueuedAccountMark(cfg, idKey)); // looked up by its key
     CHECK_FALSE(QueuedAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty()); // but it can have the same issue key
     cfg.LinearTeamId.clear();
     cfg.LinearApiKey.clear();
@@ -405,6 +410,16 @@ TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was 
     const std::string idKey = TrackerCacheBackendKey(cfg);
     CHECK(QueuedWriteHoldReason(cfg, idKey, "").empty());
     CHECK(QueuedWriteHoldReason(cfg, idKey, mark).empty());
+    using smatchet::cache_keys::QueuedCreateHoldReason;
+    CHECK(QueuedCreateHoldReason(cfg, idKey, "", "ENG").empty());
+    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "", "OPS").empty());
+    CHECK(QueuedCreateHoldReason(cfg, idKey, mark, "OPS").empty());
+    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "0123456789ab", "OPS").empty());
+    CHECK(QueuedCreateHoldReason(cfg, "Plane", "", "OPS").empty());
+    TrackerConfig noTeam;
+    noTeam.LinearApiKey = "lin_api_one";
+    CHECK(QueuedCreateHoldReason(noTeam, "Linear", "", cfg.LinearTeamId).empty()); // sent by the team id it names
+    CHECK_FALSE(QueuedCreateHoldReason(noTeam, "Linear", "", "OPS").empty());
     CHECK_FALSE(QueuedWriteHoldReason(cfg, idKey, "0123456789ab").empty());
     CHECK_FALSE(QueuedWriteHoldReason(cfg, "Linear", "0123456789ab").empty());
     cfg.LinearTeamId.clear();

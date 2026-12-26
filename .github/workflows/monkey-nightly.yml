@@ -31,7 +31,7 @@ permissions:
   issues: write
 
 concurrency:
-  group: monkey-nightly
+  group: monkey-nightly-${{ github.ref_name }}
   cancel-in-progress: false
 
 jobs:
@@ -41,11 +41,14 @@ jobs:
     runs-on: ubuntu-26.04
     timeout-minutes: 45
     steps:
-      - name: Checkout develop
+      - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
-          ref: develop
+          # The commit the run was started for: develop on the nightly schedule
+          # (the default branch), the chosen branch or tag on a dispatch. A fixed
+          # `ref: develop` made a dispatch against a release tag test develop's tip
+          # and report it as the tag's verdict (scripts/publish/release-gate.py).
           persist-credentials: false
 
       # Same toolchain the mobile-posix-core-check lane uses: host clang/lld, plus
@@ -140,7 +143,8 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update bug issue on failure
-        if: failure()
+        # develop only: a dispatch against a branch or a release tag reports in its own run.
+        if: failure() && github.ref == 'refs/heads/develop'
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

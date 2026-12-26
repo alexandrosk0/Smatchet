@@ -15,6 +15,7 @@
 #include <chrono>
 #include <cstdint>
 #include <fstream>
+#include <iterator>
 #include <mutex>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -31,6 +32,10 @@ std::mutex& FieldCatalogCacheFileMutex() {
 }
 
 constexpr int kFieldCatalogCacheSchemaVersion = 3;
+// Root key of the user lists: { "<UserListKey>": [ id, name, id, name, ... ] }. A user field's options are the site's
+// whole roster, so each list is stored once and the fields refer to it (kFromUserList) instead of holding a copy.
+constexpr const char* kUserListsKey = "user_lists";
+constexpr const char* kFromUserList = "options_from_user_list";
 // A restore moves its snapshot up the LRU order on disk at most this often: each move rewrites the whole
 // cache file, and a restore can run on the UI thread. Between those writes the touch stays in memory.
 constexpr std::int64_t kLruTouchIntervalSeconds = 24 * 60 * 60;
@@ -89,7 +94,68 @@ std::string FieldCatalogCachePath() {
     return base + "smatchet_field_catalog_cache.json";
 }
 
-nlohmann::json FieldToJson(const TrackerField& f) {
+// Where the user list of a snapshot is stored. A Jira roster belongs to the site, so its projects share one list; the
+// members of another tracker's project are that project's own.
+std::string UserListKey(const std::string& cacheKey) {
+    return cacheKey.rfind("Jira|", 0) == 0 ? cacheKey.substr(0, cacheKey.rfind('|')) : cacheKey;
+}
+
+// True for options that are only ids and names, which is all a stored user list keeps.
+bool IsPlainUserOptions(const TrackerField& f) {
+    if (!f.IsUserType || f.AllowedValueOptions.empty() || f.AllowedValues.size() != f.AllowedValueOptions.size()) {
+        return false;
+    }
+    for (std::size_t i = 0; i < f.AllowedValueOptions.size(); ++i) {
+        const TrackerFieldOption& o = f.AllowedValueOptions[i];
+        if (o.Value != f.AllowedValues[i] || !o.SecondaryValue.empty() || !o.PayloadJson.empty() ||
+            !o.Children.empty() || !o.MergedIds.empty() || o.Disabled) {
+            return false;
+        }
+    }
+    return true;
+}
+
+nlohmann::json UserListToJson(const std::vector<TrackerFieldOption>& users) {
+    nlohmann::json list = nlohmann::json::array();
+    for (const TrackerFieldOption& user : users) {
+        list.push_back(user.Id);
+        list.push_back(user.Value);
+    }
+    return list;
+}
+
+std::vector<TrackerFieldOption> UserListFromJson(const nlohmann::json& root, const std::string& cacheKey) {
+    std::vector<TrackerFieldOption> users;
+    const auto lists = root.find(kUserListsKey);
+    if (lists == root.end() || !lists->is_object()) {
+        return users;
+    }
+    const auto list = lists->find(UserListKey(cacheKey));
+    if (list == lists->end() || !list->is_array()) {
+        return users;
+    }
+    users.reserve(list->size() / 2);
+    for (std::size_t i = 0; i + 1 < list->size(); i += 2) {
+        const nlohmann::json& id = (*list)[i];
+        const nlohmann::json& name = (*list)[i + 1];
+        if (id.is_string() && name.is_string()) {
+            TrackerFieldOption user;
+            user.Id = id.get<std::string>();
+            user.Value = name.get<std::string>();
+            users.push_back(std::move(user));
+        }
+    }
+    return users;
+}
+
+bool SameUsers(const std::vector<TrackerFieldOption>& a, const std::vector<TrackerFieldOption>& b) {
+    const auto same = [](const TrackerFieldOption& x, const TrackerFieldOption& y) {
+        return x.Id == y.Id && x.Value == y.Value;
+    };
+    return std::equal(a.begin(), a.end(), b.begin(), b.end(), same);
+}
+
+nlohmann::json FieldToJson(const TrackerField& f, bool optionsFromUserList) {
     nlohmann::json j = nlohmann::json::object();
     j["id"] = f.Id;
     j["name"] = f.Name;
@@ -102,6 +168,11 @@ nlohmann::json FieldToJson(const TrackerField& f) {
     j["is_user_type"] = f.IsUserType;
     j["is_custom"] = f.IsCustom;
     j["family"] = static_cast<int>(f.Family);
+    if (optionsFromUserList) {
+        j[kFromUserList] = true;
+        j["raw_field_definition_json"] = f.RawFieldDefinitionJson;
+        return j;
+    }
     j["allowed_values"] = f.AllowedValues;
     nlohmann::json opts = nlohmann::json::array();
     std::transform(f.AllowedValueOptions.begin(), f.AllowedValueOptions.end(), std::back_inserter(opts),
@@ -183,10 +254,13 @@ bool IssueTypeMetaFromJson(const nlohmann::json& j, TrackerIssueTypeCreateMeta& 
 }
 
 nlohmann::json BuildEntryJson(const std::vector<TrackerField>& fields, const std::vector<TrackerComponent>& components,
-                              const std::vector<TrackerIssueTypeCreateMeta>& issueTypeMeta) {
+                              const std::vector<TrackerIssueTypeCreateMeta>& issueTypeMeta,
+                              const std::vector<TrackerFieldOption>& userList) {
     nlohmann::json entry = nlohmann::json::object();
     nlohmann::json jf = nlohmann::json::array();
-    std::transform(fields.begin(), fields.end(), std::back_inserter(jf), [](const auto& f) { return FieldToJson(f); });
+    std::transform(fields.begin(), fields.end(), std::back_inserter(jf), [&userList](const auto& f) {
+        return FieldToJson(f, IsPlainUserOptions(f) && SameUsers(f.AllowedValueOptions, userList));
+    });
     entry["fields"] = std::move(jf);
     nlohmann::json jc = nlohmann::json::array();
     std::transform(components.begin(), components.end(), std::back_inserter(jc),
@@ -199,9 +273,17 @@ nlohmann::json BuildEntryJson(const std::vector<TrackerField>& fields, const std
     return entry;
 }
 
+// Typed reads that fall back instead of throwing: a hand-edited or corrupt field must not make every
+// later load, save, listing or Forget fail.
+bool JsonBoolOr(const nlohmann::json& object, const char* key) {
+    const auto it = object.find(key);
+    return it != object.end() && it->is_boolean() && it->get<bool>();
+}
+
 bool ParseCatalogEntryObject(const nlohmann::json& entryRoot, std::vector<TrackerField>& outFields,
                              std::vector<TrackerComponent>& outComponents,
-                             std::vector<TrackerIssueTypeCreateMeta>& outIssueTypeMeta, std::string& outError) {
+                             std::vector<TrackerIssueTypeCreateMeta>& outIssueTypeMeta, std::string& outError,
+                             const std::vector<TrackerFieldOption>& userList) {
     outError.clear();
     outFields.clear();
     outComponents.clear();
@@ -214,6 +296,12 @@ bool ParseCatalogEntryObject(const nlohmann::json& entryRoot, std::vector<Tracke
     for (const auto& el : *jf) {
         TrackerField f;
         if (FieldFromJson(el, f)) {
+            if (JsonBoolOr(el, kFromUserList)) {
+                f.AllowedValueOptions = userList;
+                f.AllowedValues.reserve(userList.size());
+                std::transform(userList.begin(), userList.end(), std::back_inserter(f.AllowedValues),
+                               [](const TrackerFieldOption& user) { return user.Value; });
+            }
             outFields.push_back(std::move(f));
         }
     }
@@ -300,13 +388,8 @@ void ApplyPendingTouches(nlohmann::json& root, bool consume) {
 // and populated on the next Save for that cacheKey.
 // The root keys that are not snapshot blobs. An index entry naming one would let eviction or Forget erase
 // the index or the schema version itself.
-bool IsReservedRootKey(const std::string& key) { return key == "schema_version" || key == "entries"; }
-
-// Typed reads that fall back instead of throwing: a hand-edited or corrupt field must not make every
-// later load, save, listing or Forget fail.
-bool JsonBoolOr(const nlohmann::json& object, const char* key) {
-    const auto it = object.find(key);
-    return it != object.end() && it->is_boolean() && it->get<bool>();
+bool IsReservedRootKey(const std::string& key) {
+    return key == "schema_version" || key == "entries" || key == kUserListsKey;
 }
 
 // One v3 index entry. A time ahead of the clock (a clock moved back, a hand edit) would pin the entry first
@@ -353,6 +436,9 @@ std::unordered_set<std::string> CarryV3Index(const nlohmann::json& rootOnDisk, n
 nlohmann::json MigrateOnDiskRootToV3(const nlohmann::json& rootOnDisk) {
     nlohmann::json out = nlohmann::json::object();
     out["schema_version"] = kFieldCatalogCacheSchemaVersion;
+    if (rootOnDisk.is_object() && rootOnDisk.contains(kUserListsKey) && rootOnDisk[kUserListsKey].is_object()) {
+        out[kUserListsKey] = rootOnDisk[kUserListsKey];
+    }
     nlohmann::json indexArr = nlohmann::json::array();
 
     const std::int64_t oldVer = rootOnDisk.is_object() ? ParseJsonInt64FieldLoose(rootOnDisk, "schema_version", 0) : 0;
@@ -459,6 +545,21 @@ nlohmann::json::iterator FindIndexEntry(nlohmann::json& indexArr, const std::str
     return indexArr.end();
 }
 
+// Drops the user lists no indexed snapshot can refer to any more.
+void DropUnusedUserLists(nlohmann::json& root) {
+    const auto lists = root.find(kUserListsKey);
+    if (lists == root.end() || !lists->is_object()) {
+        return;
+    }
+    std::unordered_set<std::string> used;
+    for (const nlohmann::json& e : root["entries"]) {
+        used.insert(UserListKey(StrOr(e, "cacheKey")));
+    }
+    for (auto it = lists->begin(); it != lists->end();) {
+        it = used.count(it.key()) != 0 ? std::next(it) : lists->erase(it);
+    }
+}
+
 // Sort the index array by lastUsedUnix descending and drop everything past `cap`, also freeing the
 // per-cacheKey blobs at root. cap is clamped to a minimum of 1. `keepKey` (the entry just saved) sorts
 // first: entries saved within the same second tie on lastUsedUnix, and it must never be the victim.
@@ -488,6 +589,27 @@ void EvictLeastRecentlyUsedIfOverCap(nlohmann::json& root, int cap, const std::s
                  static_cast<long long>(victimLast));
         indexArr.erase(indexArr.end() - 1);
     }
+    DropUnusedUserLists(root);
+}
+
+// True when a later load would take this text: LoadAndMigrateRootLocked discards the whole file otherwise.
+bool LoaderAccepts(const std::string& text) {
+    std::string refusal;
+    (void)smatchet::json_safe::ParseBounded(text, refusal);
+    return refusal.empty();
+}
+
+// Evicts the least recently used snapshots until a later load would take the file. False when `keepKey`'s own is too
+// large by itself.
+bool FitToLoaderLimits(nlohmann::json& root, const std::string& keepKey) {
+    while (!LoaderAccepts(root.dump())) {
+        const int count = static_cast<int>(root["entries"].size());
+        if (count <= 1) {
+            return false;
+        }
+        EvictLeastRecentlyUsedIfOverCap(root, count - 1, keepKey);
+    }
+    return true;
 }
 
 bool PersistRootLocked(const nlohmann::json& root, std::string& outError) {
@@ -507,6 +629,43 @@ bool PersistRootLocked(const nlohmann::json& root, std::string& outError) {
         outError = "Unknown error while persisting field catalog cache.";
         return false;
     }
+}
+
+// True when `fields` lacks options that could not be loaded now but are in the saved copy: saving would lose them.
+bool WouldLoseSavedOptions(const nlohmann::json& root, const std::string& cacheKey,
+                           const std::vector<TrackerField>& fields) {
+    const auto blob = root.find(cacheKey);
+    std::vector<TrackerField> saved;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> issueTypeMeta;
+    std::string error;
+    if (blob == root.end() || !blob->is_object() ||
+        !ParseCatalogEntryObject(*blob, saved, components, issueTypeMeta, error, UserListFromJson(root, cacheKey))) {
+        return false;
+    }
+    std::unordered_set<std::string> savedWithOptions;
+    for (const TrackerField& field : saved) {
+        if (!field.AllowedValueOptions.empty()) {
+            savedWithOptions.insert(field.Id);
+        }
+    }
+    return std::any_of(fields.begin(), fields.end(), [&savedWithOptions](const TrackerField& field) {
+        return field.OptionsIncomplete && field.AllowedValueOptions.empty() && savedWithOptions.count(field.Id) != 0;
+    });
+}
+
+// True when a field of this snapshot refers to a user list the file no longer has: an older build drops that key. Its
+// user pickers would be empty, so the snapshot must not pass for a fresh one.
+bool LacksItsUserList(const nlohmann::json& root, const std::string& cacheKey) {
+    const auto blob = root.find(cacheKey);
+    if (blob == root.end() || !blob->is_object()) {
+        return false;
+    }
+    const auto fields = blob->find("fields");
+    return fields != blob->end() && fields->is_array() &&
+           std::any_of(fields->begin(), fields->end(),
+                       [](const nlohmann::json& f) { return f.is_object() && JsonBoolOr(f, kFromUserList); }) &&
+           UserListFromJson(root, cacheKey).empty();
 }
 
 std::string EffectiveGitHubBaseUrl(const TrackerConfig& cfg) {
@@ -565,7 +724,21 @@ bool SaveFieldCatalogSnapshot(const std::string& cacheKey, const std::string& ba
     try {
         std::lock_guard<std::mutex> lk(FieldCatalogCacheFileMutex());
         nlohmann::json root = LoadAndMigrateRootLocked();
-        root[cacheKey] = BuildEntryJson(fields, components, issueTypeMeta);
+        const bool incomplete =
+            std::any_of(fields.begin(), fields.end(), [](const TrackerField& f) { return f.OptionsIncomplete; });
+        if (incomplete && WouldLoseSavedOptions(root, cacheKey, fields)) {
+            LOG_INFO("FieldCatalogCache: the catalog for project '%s' is incomplete; its saved copy is kept.",
+                     projectKey.c_str());
+            return true;
+        }
+        const bool replacedLacksUsers = LacksItsUserList(root, cacheKey);
+        const auto userField = std::find_if(fields.begin(), fields.end(), IsPlainUserOptions);
+        const std::vector<TrackerFieldOption> userList =
+            userField != fields.end() ? userField->AllowedValueOptions : std::vector<TrackerFieldOption>();
+        root[cacheKey] = BuildEntryJson(fields, components, issueTypeMeta, userList);
+        if (!userList.empty()) {
+            root[kUserListsKey][UserListKey(cacheKey)] = UserListToJson(userList);
+        }
         // The blob carries the flag too, so a damaged index cannot make this build's own snapshot read as
         // an older build's.
         root[cacheKey]["kindKeyed"] = true;
@@ -578,6 +751,11 @@ bool SaveFieldCatalogSnapshot(const std::string& cacheKey, const std::string& ba
         nlohmann::json& indexArr = root["entries"];
         const std::int64_t now = TimeNowPure::NowUnixSeconds();
         auto it = FindIndexEntry(indexArr, cacheKey);
+        // When the catalog was fetched; lastUsedUnix also moves on a read. An incomplete one keeps the time of the last
+        // complete one (0: none), so it never passes for a fresh copy that saves the next live fetch.
+        const std::int64_t savedUnix =
+            !incomplete ? now
+                        : (it == indexArr.end() || replacedLacksUsers ? std::int64_t{0} : IntOr(*it, "savedUnix", 0));
         if (it == indexArr.end()) {
             nlohmann::json e = nlohmann::json::object();
             e["cacheKey"] = cacheKey;
@@ -586,7 +764,7 @@ bool SaveFieldCatalogSnapshot(const std::string& cacheKey, const std::string& ba
             e["endpoint"] = endpoint;
             e["lastUsedUnix"] = now;
             e["kindKeyed"] = true;
-            e["savedUnix"] = now; // when the catalog was fetched; lastUsedUnix also moves on a read
+            e["savedUnix"] = savedUnix;
             indexArr.push_back(std::move(e));
         } else {
             (*it)["projectKey"] = projectKey;
@@ -594,13 +772,17 @@ bool SaveFieldCatalogSnapshot(const std::string& cacheKey, const std::string& ba
             (*it)["endpoint"] = endpoint;
             (*it)["lastUsedUnix"] = now;
             (*it)["kindKeyed"] = true;
-            (*it)["savedUnix"] = now;
+            (*it)["savedUnix"] = savedUnix;
         }
 
         ApplyPendingTouches(root, /*consume=*/false); // the write is happening anyway: loads' touches ride along
         // The fallback default lives in one place: TrackerConfig.
         const int cap = maxProjects > 0 ? maxProjects : TrackerConfig().FieldCatalogCacheMaxProjects;
         EvictLeastRecentlyUsedIfOverCap(root, cap, cacheKey);
+        if (!FitToLoaderLimits(root, cacheKey)) {
+            outError = "The field catalog is too large to save.";
+            return false;
+        }
 
         const bool persisted = PersistRootLocked(root, outError);
         if (persisted) {
@@ -653,7 +835,7 @@ bool SnapshotBlobLoads(const nlohmann::json& root, const std::string& cacheKey) 
     std::vector<TrackerComponent> components;
     std::vector<TrackerIssueTypeCreateMeta> issueTypeMeta;
     std::string error;
-    return ParseCatalogEntryObject(*blob, fields, components, issueTypeMeta, error);
+    return ParseCatalogEntryObject(*blob, fields, components, issueTypeMeta, error, std::vector<TrackerFieldOption>());
 }
 
 } // namespace
@@ -685,7 +867,8 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
         outError = "The cached field catalog for this tracker context predates per-tracker keys.";
         return false;
     }
-    const bool ok = ParseCatalogEntryObject(root[resolvedKey], outFields, outComponents, outIssueTypeMeta, outError);
+    const bool ok = ParseCatalogEntryObject(root[resolvedKey], outFields, outComponents, outIssueTypeMeta, outError,
+                                            UserListFromJson(root, resolvedKey));
     if (!ok) {
         return false;
     }
@@ -714,7 +897,8 @@ bool LoadSnapshotFromRootLocked(nlohmann::json& root, const std::string& cacheKe
     if (indexIt != indexArr.end()) {
         const std::int64_t now = TimeNowPure::NowUnixSeconds();
         if (outSavedUnix != nullptr) {
-            *outSavedUnix = IntOr(*indexIt, "savedUnix", 0); // 0 for an entry saved before the stamp existed
+            // 0 for an entry saved before the stamp existed
+            *outSavedUnix = LacksItsUserList(root, resolvedKey) ? 0 : IntOr(*indexIt, "savedUnix", 0);
         }
         if (IntOr(*indexIt, "lastUsedUnix", 0) <= now - kLruTouchIntervalSeconds) {
             (*indexIt)["lastUsedUnix"] = now;
@@ -806,6 +990,96 @@ bool TryLoadFirstFieldCatalogSnapshot(const std::vector<std::string>& cacheKeys,
     }
 }
 
+namespace {
+
+// Adds the saved options whose id `field` does not have yet.
+void AddMissingOptions(const TrackerField& saved, TrackerField& field) {
+    std::unordered_set<std::string> ids;
+    for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+        ids.insert(option.Id);
+    }
+    for (const TrackerFieldOption& option : saved.AllowedValueOptions) {
+        if (!ids.insert(option.Id).second) {
+            continue;
+        }
+        field.AllowedValueOptions.push_back(option);
+        if (std::find(field.AllowedValues.begin(), field.AllowedValues.end(), option.Value) ==
+            field.AllowedValues.end()) {
+            field.AllowedValues.push_back(option.Value);
+        }
+    }
+}
+
+// Gives every field whose options could not be loaded the ones `saved` holds for it; with none there it keeps its own.
+// Sprints and components load in several requests, so what did load is newer than the saved list and stays.
+void FillIncompleteOptions(std::vector<TrackerField>& saved, std::vector<TrackerField>& fields) {
+    std::unordered_map<std::string, TrackerField*> savedById;
+    for (TrackerField& field : saved) {
+        if (!field.AllowedValueOptions.empty()) {
+            savedById[field.Id] = &field;
+        }
+    }
+    for (TrackerField& field : fields) {
+        const auto previous = savedById.find(field.Id);
+        if (!field.OptionsIncomplete || previous == savedById.end()) {
+            continue;
+        }
+        const bool loadsInParts = field.Family == TrackerFieldFamily::Sprint || field.Id == "components";
+        if (loadsInParts && !field.AllowedValueOptions.empty()) {
+            AddMissingOptions(*previous->second, field);
+        } else {
+            field.AllowedValues = std::move(previous->second->AllowedValues);
+            field.AllowedValueOptions = std::move(previous->second->AllowedValueOptions);
+        }
+        field.Family = previous->second->Family;
+    }
+}
+
+} // namespace
+
+void FillIncompleteOptionsFromSnapshot(const TrackerConfig& cfg, const std::string& projectKey,
+                                       TrackerFieldCatalogResult& catalog) {
+    if (std::none_of(catalog.Fields.begin(), catalog.Fields.end(),
+                     [](const TrackerField& f) { return f.OptionsIncomplete; })) {
+        return;
+    }
+    std::vector<std::string> cacheKeys;
+    if (!projectKey.empty()) {
+        cacheKeys.push_back(BuildFieldCatalogCacheKey(cfg, projectKey));
+    }
+    cacheKeys.push_back(BuildFieldCatalogCacheKey(cfg, std::string()));
+    std::vector<TrackerField> fields;
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> issueTypeMeta;
+    std::string error;
+    std::size_t loadedIndex = 0;
+    if (TryLoadFirstFieldCatalogSnapshot(cacheKeys, fields, components, issueTypeMeta, error, loadedIndex)) {
+        FillIncompleteOptions(fields, catalog.Fields);
+        const bool componentsIncomplete =
+            std::any_of(catalog.Fields.begin(), catalog.Fields.end(),
+                        [](const TrackerField& f) { return f.OptionsIncomplete && f.Id == "components"; });
+        if (componentsIncomplete) {
+            std::unordered_set<std::string> ids;
+            for (const TrackerComponent& component : catalog.Components) {
+                ids.insert(component.Id);
+            }
+            std::copy_if(components.begin(), components.end(), std::back_inserter(catalog.Components),
+                         [&ids](const TrackerComponent& component) { return ids.insert(component.Id).second; });
+        }
+        if (catalog.IssueTypeMeta.empty()) {
+            std::copy_if(issueTypeMeta.begin(), issueTypeMeta.end(), std::back_inserter(catalog.IssueTypeMeta),
+                         [&projectKey](const TrackerIssueTypeCreateMeta& meta) {
+                             return EqualsIgnoreCaseAscii(meta.ProjectKey, projectKey);
+                         });
+        }
+    }
+    LOG_WARN("FieldCatalogCache: some field options could not be loaded; %s.",
+             error.empty() ? "the saved ones stand in for them" : "there is no saved copy to fill them from");
+    if (catalog.Warning.empty()) {
+        catalog.Warning = "Some field options could not be loaded. Refresh the fields to try again.";
+    }
+}
+
 std::int64_t FieldCatalogSnapshotSavedUnix(const std::string& cacheKey) {
     try {
         std::lock_guard<std::mutex> lk(FieldCatalogCacheFileMutex());
@@ -815,7 +1089,8 @@ std::int64_t FieldCatalogSnapshotSavedUnix(const std::string& cacheKey) {
         }
         for (const auto& e : root["entries"]) {
             if (e.is_object() && StrOr(e, "cacheKey") == cacheKey) {
-                return IntOr(e, "savedUnix", 0); // 0 for an entry saved before the stamp existed
+                // 0 for an entry saved before the stamp existed
+                return LacksItsUserList(root, cacheKey) ? 0 : IntOr(e, "savedUnix", 0);
             }
         }
     } catch (const std::exception& ex) {
@@ -885,6 +1160,7 @@ bool ForgetProject(const std::string& projectKey, const std::string& backend, co
         if (!removed) {
             return true; // Not-found is success — caller doesn't need to distinguish.
         }
+        DropUnusedUserLists(root);
         ApplyPendingTouches(root, /*consume=*/false);
         std::string writeErr;
         const bool ok = PersistRootLocked(root, writeErr);

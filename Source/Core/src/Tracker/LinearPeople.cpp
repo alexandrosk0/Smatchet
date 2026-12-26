@@ -2,7 +2,7 @@
 
 #include "ConfigManager.h" // TrackerConfig
 #include "LinearClient.h"
-#include "LinearIssueSearch.h" // PostLinearGraphQl
+#include "LinearGraphQl.h"
 #include "LinearMentionPure.h"
 #include "LinearMutationPure.h" // StringOrEmpty
 #include "Logger.h"
@@ -31,23 +31,16 @@ PeopleResult FetchPeople(const smatchet::linear::LinearRequestAuth& auth, nlohma
     nlohmann::json variables = nlohmann::json::object();
     variables["filter"] = std::move(filter);
     variables["first"] = first;
-    PeopleResult answer = smatchet::linear::PostLinearGraphQl(auth.ApiUrl, auth.ApiKey, kPeopleQuery, variables);
+    PeopleResult answer = smatchet::linear::PostLinearObjectQuery(auth, kPeopleQuery, variables, "users");
     if (!answer) {
         LOG_ERROR("LinearClient: reading people failed — %s", answer.error().Detail.c_str());
         return answer;
     }
-    nlohmann::json* node = &answer.value();
-    for (const char* const key : {"data", "users", "nodes"}) {
-        const auto next = node->find(key); // end() too when *node is no object
-        if (next == node->end()) {
-            return PeopleResult::Err(TrackerErrorParse("Linear's answer holds no list of people."));
-        }
-        node = &*next;
-    }
-    if (!node->is_array()) {
+    const auto list = answer.value().find("nodes");
+    if (list == answer.value().end() || !list->is_array()) {
         return PeopleResult::Err(TrackerErrorParse("Linear's answer holds no list of people."));
     }
-    nlohmann::json nodes = std::move(*node);
+    nlohmann::json nodes = std::move(*list);
     if (nodes.size() > first) {
         nodes.erase(nodes.begin() + static_cast<nlohmann::json::difference_type>(first), nodes.end()); // not asked for
     }
@@ -84,10 +77,11 @@ nlohmann::json Condition(const char* field, const char* comparison, const std::s
 Result<std::vector<TrackerUser>, TrackerError> LinearClient::SearchUsersByQuery(const TrackerConfig& cfg,
                                                                                 const std::string& query) {
     using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
-    const smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
-    if (auth.ApiKey.empty()) {
-        return UsersResult::Err(TrackerErrorAuth(smatchet::linear::kApiKeyMissingError));
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg);
+    if (!site) {
+        return UsersResult::Err(site.error());
     }
+    const smatchet::linear::LinearRequestAuth& auth = site.value();
     const std::string wanted = TrimCopy(query);
     if (wanted.empty()) {
         return UsersResult::Ok(std::vector<TrackerUser>());
