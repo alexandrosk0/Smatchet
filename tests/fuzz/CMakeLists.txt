@@ -197,12 +197,17 @@ smatchet_add_fuzz_target(fuzz_plane_map
     CORPUS plane_map)
 
 # smatchet::linear::MapLinearIssueNode(s)ToCachedTicket over untrusted Linear
-# GraphQL issue nodes. Closure: LinearIssueMappingPure.cpp + TrackerLabelsPure.cpp
-# + ProjectResolver.cpp, as above (no logger). Robustness check on its documented never-throw Pillar-3 contract.
+# GraphQL issue nodes. Closure: LinearIssueMappingPure.cpp + LinearClientHelpers.cpp
+# for the issue-key parser (+ TrackerHttpPure.cpp and AiErrorRedact.cpp, which it needs)
+# + TrackerLabelsPure.cpp + ProjectResolver.cpp, as above (no logger). Robustness
+# check on its documented never-throw Pillar-3 contract.
 smatchet_add_fuzz_target(fuzz_linear_map
     SOURCES
         fuzz_linear_map.cpp
+        "${_fuzz_core}/src/AiErrorRedact.cpp"
+        "${_fuzz_core}/src/Tracker/LinearClientHelpers.cpp"
         "${_fuzz_core}/src/Tracker/LinearIssueMappingPure.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerHttpPure.cpp"
         "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
         "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
     INCLUDES
