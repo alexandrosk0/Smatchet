@@ -137,12 +137,15 @@ jobs:
           set -euo pipefail
           enough_calls() {  # reading the limit does not count against it
             local left
-            left="$(timeout 15 gh api rate_limit --jq .resources.core.remaining)" || return 1
+            if ! left="$(timeout 15 gh api rate_limit --jq .resources.core.remaining)"; then
+              echo "::warning::the number of API calls left cannot be read"
+              return 1
+            fi
             echo "API calls left this hour: $left"
             [[ "$left" =~ ^[0-9]+$ ]] && [ "$left" -ge "$MIN_CALLS_LEFT" ]
           }
           if ! enough_calls; then
-            echo "::notice::too few API calls left, or their number cannot be read; nothing evaluated"
+            echo "::notice::not enough API calls left; nothing evaluated"
             exit 0
           fi
           gate="$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh"

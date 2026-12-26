@@ -282,6 +282,7 @@ sweep() { run bash -e "$T/sweep.sh"; echo "$output"; }
     echo rate_limit > "$W/fail"
     sweep
     [ "$status" -eq 0 ]
+    [[ "$output" == *"::warning::"* ]]
     [ "$(verdict "$A")" = none ]
 }
 
