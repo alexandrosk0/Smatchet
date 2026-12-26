@@ -205,7 +205,11 @@ def obtain_asset(args, work):
     if args.zip:
         # Hashed and extracted from a copy in the scratch directory, so the digest recorded is of the bytes extracted
         # whatever happens to the caller's file meanwhile.
-        zip_path = os.path.join(work, os.path.basename(args.zip))
+        # In a directory of its own: the caller chooses the file name, and the scratch directory holds the capture's
+        # own files.
+        asset_dir = os.path.join(work, "asset")
+        os.makedirs(asset_dir)
+        zip_path = os.path.join(asset_dir, os.path.basename(args.zip))
         shutil.copyfile(args.zip, zip_path)
         source = "local-zip"
     else:
@@ -230,6 +234,13 @@ def obtain_asset(args, work):
         "sha256": sha256_file(zip_path),
         "size": os.path.getsize(zip_path),
     }
+
+
+def log_text(text):
+    """A message as it may be printed: on a hosted runner, whose log is public, with the full check; on a person's
+    machine with credentials withheld only, because a message names local paths on purpose."""
+    hosted = os.environ.get("GITHUB_ACTIONS", "") == "true"
+    return withheld_if_private(text, credentials_only=not hosted)
 
 
 def extract_zip(zip_path, destination):
@@ -727,7 +738,11 @@ def capture(args):
             shutil.move(os.path.join(staging, name), os.path.join(set_dir, name))
     except BaseException:
         # The directory is this run's own claim; a half-filled one would read as a published set and block a retry.
-        shutil.rmtree(set_dir, ignore_errors=True)
+        try:
+            shutil.rmtree(set_dir)
+        except OSError as cleanup_error:
+            print("capture: the half-published set could not be removed and must be deleted by hand: %s (%s)"
+                  % (log_text(set_dir), type(cleanup_error).__name__), file=sys.stderr)
         raise
     os.rmdir(staging)
     print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
@@ -894,8 +909,7 @@ def main(argv):
         # A message names local paths on purpose, so on a person's machine only credentials are withheld. A hosted
         # run's log is public: there the whole message passes the full check, as a backstop for the values the
         # raise sites already filter.
-        hosted = os.environ.get("GITHUB_ACTIONS", "") == "true"
-        print("%s: %s" % (args.mode, withheld_if_private(str(error), credentials_only=not hosted)), file=sys.stderr)
+        print("%s: %s" % (args.mode, log_text(str(error))), file=sys.stderr)
         return 1
 
 

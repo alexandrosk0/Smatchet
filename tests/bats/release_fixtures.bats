@@ -371,6 +371,43 @@ print("rc=%d moved=%d" % (code, len(moved)))
     [ ! -e "$WORK/out/v9.9.9" ]
 }
 
+@test "capture: a local zip is copied beside, not over, the capture's own files" {
+    CODE='
+import argparse, os, zipfile
+work = args[0] + "/work-zipname"
+os.makedirs(work)
+open(work + "/linear-backend.json", "w").write("the input copy")
+given = args[0] + "/given"
+os.makedirs(given)
+with zipfile.ZipFile(given + "/linear-backend.json", "w") as archive:
+    archive.writestr("Smatchet.exe", "not a build")
+path, asset = cap.obtain_asset(argparse.Namespace(exe=None, zip=given + "/linear-backend.json"), work)
+print(os.path.relpath(path, work), asset["name"], open(work + "/linear-backend.json").read())
+' run with_capture_module "$WORK"
+    [ "$status" -eq 0 ]
+    [ "$output" = "asset/linear-backend.json linear-backend.json the input copy" ]
+}
+
+@test "capture: a half-published set that cannot be removed is named, and the first error is still the result" {
+    needs_posix_stub
+    CODE='
+import os
+def failing_move(source, target):
+    raise OSError("disk full")
+def failing_rmtree(path, *rest, **more):
+    raise PermissionError("locked")
+cap.shutil.move = failing_move
+cap.shutil.rmtree = failing_rmtree
+os.environ["STUB_VERSION"] = "9.9.9"
+code = cap.main(["capture", "--version", "v9.9.9", "--out", args[0] + "/out", "--work", args[0] + "/work-stuck",
+                 "--input", args[1], "--exe", args[2]])
+print("rc=%d" % code)
+' run with_capture_module "$WORK" "$INPUT" "$STUB"
+    [[ "$output" == *"must be deleted by hand: $WORK/out/v9.9.9 (PermissionError)"* ]]
+    [[ "$output" == *"capture: disk full"* ]]
+    [[ "$output" == *"rc=1"* ]]
+}
+
 @test "capture: the privacy scan refuses a path under the capturing account's home" {
     needs_posix_stub
     STUB_CONFIG_EXTRA=', "db_path": "/home/fixtureperson/Smatchet_LocalCache.sqlite"' STUB_VERSION=9.9.9 \
