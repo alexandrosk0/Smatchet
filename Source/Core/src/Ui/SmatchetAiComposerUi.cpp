@@ -253,13 +253,13 @@ void HandleArrow(const UiDrawSession& d, ImGuiInputTextCallbackData* data) {
 
 struct InputCallbackContext {
     const UiDrawSession* Session;
-    ImGuiInputTextCallback OnResize;
+    ImGuiInputTextCallback OnCharFilter;
 };
 
 int ComposerInputCallback(ImGuiInputTextCallbackData* data) {
     const InputCallbackContext& context = *static_cast<const InputCallbackContext*>(data->UserData);
-    if (data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        return context.OnResize(data);
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter) {
+        return context.OnCharFilter(data);
     }
     if (data->EventFlag == ImGuiInputTextFlags_CallbackCompletion) {
         s_box.SlashTab = true;
@@ -354,7 +354,7 @@ void AiComposerDrawRows(UiDrawSession& d) {
     }
 }
 
-bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onResize) {
+bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onCharFilter) {
     s_box.Arrow = 0;
     if (BoxIsActive() && ImGui::GetIO().KeyMods == ImGuiMod_None) {
         const bool up = ImGui::IsKeyPressed(ImGuiKey_UpArrow);
@@ -366,7 +366,7 @@ bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, 
     if (!s_box.Slash.Rows.empty()) {
         flags |= ImGuiInputTextFlags_CallbackCompletion; // Tab picks from the list instead of leaving the box
     }
-    InputCallbackContext context{&d, onResize};
+    InputCallbackContext context{&d, onCharFilter};
     const char* hint = SmatchetLocalization::T("ai.composer.hint", "Ask about your tickets. Type / for commands.");
     const bool entered =
         ImGui::InputTextMultilineWithHint("##AiAssistantInput", hint, s_box.Buf, s_box.Cap, ImVec2(-1.0f, height),
