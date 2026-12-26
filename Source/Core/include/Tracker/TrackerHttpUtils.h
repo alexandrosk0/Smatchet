@@ -46,9 +46,10 @@ cpr::Redirect MakeTrackerRedirectPolicy();
  * same trust anchor as the rest of the tracker traffic.
  */
 cpr::SslOptions MakeTrackerSslOptions();
-// `cancelled` (optional): polled by the retry wrapper before each attempt and after each backoff,
-// so a sync worker aborting mid-fetch is observed during the retry/backoff window (not only between
-// page GETs). When null, behaves exactly as before (no cancellation polling inside the retry loop).
+// `cancelled` (optional): polled by the retry wrapper before each attempt and during each backoff, and by the
+// transfer itself (about once a second while the server is silent), so a worker that is told to stop does not wait
+// for the request's timeout. It runs on the calling thread and must be cheap. A cancelled request returns no
+// 200: status 0, or the last refusal when the cancel came during a backoff.
 cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerGetLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
@@ -69,13 +70,19 @@ Result<nlohmann::json, TrackerError> TrackerGetJson(const char* clientName, cons
 Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* clientName, const std::string& url,
                                                               const cpr::Header& headers, const std::string& what,
                                                               const std::string& logContext,
-                                                              const cpr::Parameters& params = cpr::Parameters());
+                                                              const cpr::Parameters& params = cpr::Parameters(),
+                                                              const std::function<bool()>& cancelled = nullptr);
 // PUT/PATCH/POST mutation helpers: `cancelled` (optional) is forwarded to the retry wrapper exactly
 // like the GET overloads above, so an in-flight tracker mutation aborts promptly when an automation
 // worker is asked to shut down (#1529 cancel plumbing extended to the mutation path). When null,
 // behaves exactly as before (no cancellation polling inside the retry loop).
 cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                 const std::string& body, const std::function<bool()>& cancelled = nullptr);
+/// A POST that only reads (a GraphQL query): a reply cut off inside its body comes back as a lost connection (status 0,
+/// no text), never as a 200 with half a document. With `cancelled` it is retried like a GET; without, like any POST,
+/// only when it never left this machine, so that closing the app does not wait for more attempts. Never for a mutation.
+cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                     const std::string& body, const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerPutLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                const std::string& body, const std::function<bool()>& cancelled = nullptr);
 cpr::Response TrackerPatchLogged(const char* clientName, const std::string& url, const cpr::Header& headers,

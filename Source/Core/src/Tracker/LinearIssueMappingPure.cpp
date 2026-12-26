@@ -143,8 +143,7 @@ CachedTicket MapLinearIssueNodeToCachedTicket(const nlohmann::json& node) {
 
     ticket.fieldValues["cycle"] = CycleLabel(node);
 
-    // Persist the issue URL for browse links (empty when the API didn't return one,
-    // so BuildBrowseUrl returns empty rather than guessing a broken workspace URL).
+    // Persist the issue URL for browse links (empty when the API didn't return one).
     ticket.fieldValues["url"] = JStr(node, "url");
 
     return ticket;

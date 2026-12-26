@@ -88,6 +88,9 @@ nlohmann::json BuildLabelIdsFromCsv(const std::string& labelsCsv, const TrackerF
 /// instead and leaves `outIssue` null).
 bool ParseMutationSucceeded(const nlohmann::json& parsed, const char* mutationName, nlohmann::json& outIssue);
 
+/// True when the payload says `success: false`: Linear did not make the write. A reply that says neither is no refusal.
+bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName);
+
 /// Parse a resolve-issue response (`{ data: { issue: { id } } }`) into the UUID.
 /// Returns empty + sets `outError` (referencing `identifier`) when the issue is
 /// missing or the id is blank. Pure — the HTTP/errors[] handling stays in the

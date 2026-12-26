@@ -1,6 +1,8 @@
 #include "TrackerHttpClient.h"
 
 #include "Logger.h"
+#include "CappedHttpRequest.h"
+#include "StringUtil.h"
 #include "TrackerHttpPure.h"
 
 #include <algorithm>
@@ -23,14 +25,24 @@ long RetryAfterSecondsFrom(const cpr::Response& response) {
 // `Retry-After`; it names the count that is left.
 bool HasNoRequestsLeft(const cpr::Response& response) {
     const cpr::Header::const_iterator it = response.header.find("X-RateLimit-Remaining");
-    return it != response.header.end() && it->second == "0";
+    return it != response.header.end() && TrimCopyAsciiWhitespace(it->second) == "0";
 }
 
 // A 403 carrying `Retry-After` is a throttle wearing an auth status code — GitHub's secondary rate
-// limits and abuse detection respond exactly this way. It is rate-limited (retryable, and refused
-// without acting), not a hard auth failure. A plain 403 without either header stays an auth failure.
+// limits and abuse detection respond exactly this way — and so is one that says the hourly allowance is
+// used up (`x-ratelimit-remaining: 0`). It is rate-limited (retryable, and refused without acting), not a
+// hard auth failure. Any other 403 stays an auth failure.
 bool IsThrottled403(const cpr::Response& response) {
     return response.status_code == 403 && (RetryAfterSecondsFrom(response) >= 0 || HasNoRequestsLeft(response));
+}
+
+// True when the tracker answered with a success or redirect status, but the transfer then failed (the connection
+// dropped or the time limit passed inside the body): what arrived is not the whole answer. A refusal (4xx / 5xx) keeps
+// its status, which says more than the lost rest of its body. An answer over the size limit is complete on the
+// tracker's side and would be as large the next time, so it is not one either.
+bool IsCutOffResponse(const cpr::Response& response) {
+    return response.error.code != cpr::ErrorCode::OK && response.status_code > 0 && response.status_code < 400 &&
+           !AnswerExceededLimit(response);
 }
 
 // True only when the request provably never left this machine: no response, and cpr failed while
@@ -48,7 +60,21 @@ TrackerHttpResult ClassifyTrackerResponse(const cpr::Response& response) {
     TrackerHttpResult out;
     out.Response = response;
 
-    const int status = static_cast<int>(response.status_code);
+    // A transfer that failed after an interim answer (100 Continue, while a large body was going out) got no final
+    // answer at all.
+    if (response.error.code != cpr::ErrorCode::OK && response.status_code < 200) {
+        out.Response.status_code = 0;
+    }
+    const int status = static_cast<int>(out.Response.status_code);
+
+    // libcurl reports the status line it read together with the error that ended the transfer. The kept status is how
+    // a write tells that the tracker did answer (TrackerShouldRetryIdempotentWrite).
+    if (IsCutOffResponse(out.Response)) {
+        out.Error = TrackerErrorTransport(response.error.message.empty() ? "The connection was lost during the reply."
+                                                                         : response.error.message,
+                                          status);
+        return out;
+    }
 
     // Build the detail string preferring the upstream body, then cpr's error message, then a
     // generic "HTTP <code>" so callers always have something to log / show.
@@ -111,9 +137,14 @@ TrackerReachabilityProbeResult ClassifyReachabilityProbe(const cpr::Response& re
         out.Diagnostic = "HTTP " + std::to_string(classified.Status());
         break;
     case TrackerErrorKind::Transport:
-    default:
         out.Kind = TrackerReachabilityProbeKind::TransportDown;
         out.Diagnostic = response.error.message.empty() ? classified.Error.Detail : response.error.message;
+        break;
+    default:
+        // Any other answer, such as a redirect to a new address or a sign-in page (never followed), comes from a
+        // reachable host: the configured address is what needs attention.
+        out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
+        out.Diagnostic = "HTTP " + std::to_string(classified.Status()) + " (Unexpected answer; check the address)";
         break;
     }
     return out;

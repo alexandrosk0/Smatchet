@@ -69,6 +69,10 @@ struct TrackerField {
     std::vector<std::string> AllowedValues;
     std::vector<TrackerFieldOption> AllowedValueOptions;
     std::string RawFieldDefinitionJson;
+    /// The request for this field's options failed in a way that may pass (no connection, rate limit, server error), so
+    /// they are missing or incomplete. The saved copy's options stand in for them, and a catalog with such a field
+    /// never counts as fresh. Never persisted.
+    bool OptionsIncomplete = false;
 };
 
 struct TrackerComponent {

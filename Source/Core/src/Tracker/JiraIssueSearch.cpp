@@ -219,11 +219,14 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
 // Phase: when a 200-OK sync yields zero issues with no error, confirm which account the API sees.
 // Distinguishes authenticated-vs-anonymous 200 responses. Logs a WARN; no state mutation.
 void JiraDiagnoseZeroIssueResult(const TrackerConfig& cfg, const std::string& base, const cpr::Header& headers,
-                                 int fetchedPages) {
+                                 int fetchedPages, const std::function<bool()>& cancelled) {
     std::string who = cfg.Email;
     bool verifiedIdentity = false;
     std::string myselfUrl = base + "/rest/api/3/myself";
-    auto myselfResp = TrackerGetLogged("JiraClient", myselfUrl, headers);
+    auto myselfResp = TrackerGetLogged("JiraClient", myselfUrl, headers, cancelled);
+    if (cancelled && cancelled()) {
+        return; // the sync was told to stop: whatever came back says nothing about the account
+    }
     if (myselfResp.status_code == 200) {
         try {
             std::string parseErr;
@@ -318,7 +321,11 @@ std::string LogAndBuildPageFetchError(int page, const cpr::Response& response) {
         LOG_WARN("JiraClient: login failed. Check Email and API Token under Preferences → Tracker → Backend & "
                  "credentials.");
     }
-    LOG_DEBUG("JiraClient: response error message: %s", response.error.message.c_str());
+    // Jira explains a refused query in the body; an HTTP error leaves the transport message empty.
+    const std::string reason = response.error.message.empty()
+                                   ? smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text)
+                                   : response.error.message;
+    LOG_WARN("JiraClient: page %d failed: %s", page, RedactHttpBodyForLog(reason).c_str());
     std::string msg = "HTTP " + std::to_string(response.status_code);
     // Promote the auth hint into the user-facing summary — it was log-only, leaving the
     // banner a bare status code with no next step on the most common failure.
@@ -402,6 +409,10 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
         // backoff/retry window is honoured immediately, not only at the next page boundary.
         auto response = TrackerGetLogged("JiraClient", pageUrl, headers, shouldCancel);
         const std::string lastResponseBody = response.text;
+        if (response.status_code != 200 && shouldCancel && shouldCancel()) {
+            result.endedCleanly = false; // the sync was told to stop: no failure to report
+            break;
+        }
         if (response.status_code != 200) {
             summary.FetchError = LogAndBuildPageFetchError(page, response);
             // 2xx-other would map to Ok() in FromHttpStatus (FIX-1 precedent) — wrap Unknown.
@@ -524,8 +535,9 @@ TrackerIssueFetchSummary JiraClient::FetchIssuesStreamed(const BatchCallback& on
 
     summary.FullSyncCompleted = loop.endedCleanly && loop.fetchedPages > 0 && (!shouldCancel || !shouldCancel());
 
-    if (summary.FetchedCount == 0 && summary.FetchError.empty()) {
-        JiraDiagnoseZeroIssueResult(cfg, base, headers, loop.fetchedPages);
+    // A cancelled sync also ends with no issues and no error, but there is nothing to diagnose.
+    if (summary.FetchedCount == 0 && summary.FetchError.empty() && (!shouldCancel || !shouldCancel())) {
+        JiraDiagnoseZeroIssueResult(cfg, base, headers, loop.fetchedPages, shouldCancel);
     }
 
     return summary;
@@ -747,6 +759,8 @@ JiraClient::FetchChildrenOfKeysReportingTruncation(const TrackerConfig& cfg, con
                             issue.is_object() ? JsonGetStringIfString(issue, "key") : std::string();
                         LOG_WARN("JiraClient::FetchChildrenOfKeys: failed to parse issue %s",
                                  issueKey.empty() ? "(unknown)" : issueKey.c_str());
+                        // The child exists: an incomplete result keeps its cached row.
+                        truncated = true;
                     }
                 }
                 const bool isLast = json.value("isLast", true);

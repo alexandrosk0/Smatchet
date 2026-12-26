@@ -1,6 +1,7 @@
 #include "JiraClient.h"
 
 #include "JiraEditMetaPure.h"
+#include "JiraUserRoster.h"
 #include "TrackerFieldValueParser.h"
 #include "TrackerHttpUtils.h"
 #include "JsonParseUtil.h"
@@ -27,9 +28,14 @@ void ParseTrackerUserObject(const nlohmann::json& user, TrackerUser& out) {
 
 } // namespace
 
-bool JiraClient::FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError) {
+namespace smatchet {
+namespace jira {
+
+bool FetchUserRoster(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError,
+                     TrackerError& outFailure) {
     outUsers.clear();
     outError.clear();
+    outFailure = TrackerError::Ok();
 
     if (!EnsureTrackerAuthConfig(cfg, outError)) {
         return false;
@@ -61,6 +67,7 @@ bool JiraClient::FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& 
         auto usersResponse = TrackerGetLogged("JiraClient", usersUrl, headers);
         if (usersResponse.status_code != 200) {
             outError = "Failed to fetch users: HTTP " + std::to_string(usersResponse.status_code);
+            outFailure = ClassifyRejectedTrackerResponse(usersResponse, outError);
             LOG_ERROR("JiraClient: %s", outError.c_str());
             outUsers.clear(); // never hand back a partial roster as if it were complete
             return false;
@@ -132,6 +139,14 @@ bool JiraClient::FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& 
 
     SortTrackerUsersForDisplay(outUsers);
     return true;
+}
+
+} // namespace jira
+} // namespace smatchet
+
+bool JiraClient::FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError) {
+    TrackerError failure;
+    return smatchet::jira::FetchUserRoster(cfg, outUsers, outError, failure);
 }
 
 Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchIssueWatchers(const TrackerConfig& cfg,

@@ -34,7 +34,8 @@ std::unique_ptr<ITrackerBackend> DefaultTrackerBackendFactory::Create(const std:
     const std::string lower = ToLowerAsciiCopy(trackerType);
     if (lower == "plane") {
         WarnIfCleartextBase("Plane", cfg.PlaneUrl);
-        return std::make_unique<PlaneClient>();
+        // Bound to the caller's workspace: a queued write never follows a change of it (#2922).
+        return std::make_unique<PlaneClient>(cfg);
     }
     if (lower == "github") {
         // docs/plans/shipped/github-tracker-backend.md — GitHub as third tracker.
@@ -49,7 +50,8 @@ std::unique_ptr<ITrackerBackend> DefaultTrackerBackendFactory::Create(const std:
         // Same #979 live-cfg contract as GitHub: build from the caller's in-memory config,
         // never a disk re-read that races the debounced prefs save.
         WarnIfCleartextBase("Linear", cfg.LinearBaseUrl);
-        return std::make_unique<LinearClient>(cfg.LinearBaseUrl, cfg.LinearApiKey);
+        // Bound to the caller's team: a queued create never follows a change of it (#2922).
+        return std::make_unique<LinearClient>(cfg);
     }
     // Bound to the caller's live site, so a write still in flight when the active site changes stays on it (#2734).
     return std::make_unique<JiraClient>(cfg);
