@@ -1315,12 +1315,15 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
     // A new issue's row keeps the description as typed until the next sync, while the tracker can keep another form of
     // it (GitHub: "@login" for a mention token). That is no change by anybody.
-    if (row.FieldId == "description" && !OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(
-                                            true, reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue),
-                                            fresh.GetFieldValue(row.FieldId))) {
-        return FieldEditConflictOutcome::Proceed;
+    std::string shownBase = row.OriginalValue;
+    if (row.FieldId == "description") {
+        shownBase = reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue);
+        if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(true, shownBase,
+                                                                     fresh.GetFieldValue(row.FieldId))) {
+            return FieldEditConflictOutcome::Proceed;
+        }
     }
-    return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
+    return ResolveFieldEditScalarConflict(row, shownBase, fieldsPayload, fresh, cache, tally);
 }
 
 OfflineQueueService::FieldEditConflictOutcome
@@ -1362,7 +1365,7 @@ bool OfflineQueueService::ServerHoldsQueuedValue(const PendingFieldEditRecord& r
 }
 
 OfflineQueueService::FieldEditConflictOutcome
-OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
+OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row, const std::string& shownBase,
                                                     const nlohmann::json& fieldsPayload, const CachedTicket& fresh,
                                                     ISyncCache* cache, FieldEditReplayTally& tally) {
     const std::string& fid = row.FieldId;
@@ -1386,7 +1389,7 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
              row.IssueKey.c_str(), fid.c_str());
     nlohmann::json ctx;
     ctx["kind"] = "scalar";
-    ctx["base"] = row.OriginalValue;
+    ctx["base"] = shownBase;
     ctx["mineKnown"] = mineKnown;
     if (mineKnown) {
         ctx["mine"] = mine;

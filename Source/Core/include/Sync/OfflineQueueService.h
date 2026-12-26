@@ -287,8 +287,9 @@ class OfflineQueueService {
     /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
     /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
     /// context's `mine` is the queued value in readable form; when it has none, `mineKnown` is false and there is no
-    /// `mine`.
+    /// `mine`. Its `base` is `shownBase`: the captured base in the form the tracker shows it.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
+                                                            const std::string& shownBase,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,
                                                             FieldEditReplayTally& tally);

@@ -59,6 +59,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib> // getenv — fixture / local-cache env gates
 #include <cstring>
@@ -789,6 +790,22 @@ const char* MarkConflictAndFindRow(ImGuiTestContext* ctx, const KeyboardCase& c)
     return rowFound ? rowRef : nullptr;
 }
 
+// True while the published queue, which the panel draws from, lists the case's edit.
+bool QueueListsEdit(const KeyboardCase& c) {
+    const std::shared_ptr<const OfflineQueueSnapshot> snap = c.App->GetOfflineQueueSnapshot();
+    return std::any_of(snap->PendingEdits.begin(), snap->PendingEdits.end(),
+                       [&](const PendingFieldEditRecord& row) { return row.Id == c.EditId; });
+}
+
+// After an Undo: the queue lists the edit again and its row is drawn. The panel was gone meanwhile, so a low pane is
+// back at its top with the row below the visible part, where nothing is drawn. The wildcard search scrolls to it, as a
+// user would; a lookup by ID alone does not.
+bool RowIsBack(ImGuiTestContext* ctx, const KeyboardCase& c, const char* rowRef, ImGuiID rowId) {
+    const bool listed = YieldUntil(ctx, [&] { return QueueListsEdit(c); }, 60);
+    ctx->SetRef(kHostTitle);
+    return listed && ctx->ItemExists(rowRef) && ctx->ItemExists(rowId);
+}
+
 // Enter on the row opens the resolver with the caret in the value field; closing it
 // with Esc puts the keyboard cursor back on the row.
 void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
@@ -1040,7 +1057,7 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(hidden);
     IM_CHECK_NO_RET(toasts.UndoNewest());
     IM_CHECK_NO_RET(toasts.LiveUndoableCount() == 0);
-    const bool back = YieldUntil(ctx, [&] { return ctx->ItemExists(rowId); }, 60);
+    const bool back = RowIsBack(ctx, c, rowRef, rowId);
     IM_CHECK_NO_RET(back);
     IM_CHECK_NO_RET(!DiscardIsHeld(c));
     IM_CHECK_NO_RET(!QueuedPayload(c).empty());
@@ -1059,12 +1076,13 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     const bool forgotten = YieldUntil(
         ctx,
         [&] {
-            flashed = flashed || ctx->ItemExists(rowId);
+            flashed = flashed || QueueListsEdit(c) || ctx->ItemExists(rowId); // a low pane does not draw the row
             return !DiscardIsHeld(c);
         },
         60);
     IM_CHECK_NO_RET(forgotten);
     IM_CHECK_NO_RET(!flashed);
+    IM_CHECK_NO_RET(!QueueListsEdit(c));
     IM_CHECK_NO_RET(!ctx->ItemExists(rowId));
     IM_CHECK_NO_RET(QueuedPayload(c).empty());
 }
@@ -1166,7 +1184,7 @@ void CasePanelDiscardSelected(ImGuiTestContext* ctx, const KeyboardCase& c) {
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !ctx->ItemExists(rowId); }, 60));
         if (undo) {
             IM_CHECK_NO_RET(toasts.UndoNewest());
-            IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists(rowId); }, 60));
+            IM_CHECK(RowIsBack(ctx, c, rowRef, rowId));
             IM_CHECK_NO_RET(!QueuedPayload(c).empty());
         }
     }
