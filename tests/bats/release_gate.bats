@@ -515,10 +515,28 @@ _assets_case() {
     [[ "$output" != *"is proven"* ]]
 }
 
-@test "run: an unclassified event in a cut run listing still refuses" {
-    jq --arg sha "$SHA" '.runs = [{id: 5, path: ".github/workflows/build-and-test.yml", event: "deployment",
-        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}] + .runs' "$W/green.json" > "$W/case.json"
+@test "run: an unclassified event beyond the cut of the run listing still refuses" {
+    # Appended, so it is past the 15 runs the fake serves: only the counts can show it.
+    jq --arg sha "$SHA" '.runs += [{id: 5, path: ".github/workflows/build-and-test.yml", event: "deployment",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]' "$W/green.json" > "$W/case.json"
     FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"only"*"are from events the manifest classifies"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"is proven"* ]]
+}
+
+@test "run: ignored-event runs beyond the cut are counted, not mistaken for unclassified ones" {
+    jq --arg sha "$SHA" '.runs += [range(0; 30) | {id: (700 + .), path: ".github/workflows/cr-finding-gate.yml", event: "pull_request_review",
+        status: "completed", conclusion: "failure", run_attempt: 1, head_sha: $sha, html_url: "u"}]' "$W/green.json" > "$W/case.json"
+    FAKE_GH_PHASES="$W/case.json" FAKE_GH_RUNS_CAP=15 RELEASE_GATE_LISTING_CAP=15 _gate_run
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"is proven"* ]]
+}
+
+@test "run: a run of the fuzz lane from an unclassified event refuses, it is not dropped as non-proof" {
+    _edit --arg sha "$SHA" '.runs += [{id: 990002, path: ".github/workflows/fuzz-smoke.yml", event: "deployment",
+        status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha, html_url: "u"}]'
+    FAKE_GH_PHASES="$W/case.json" _gate_run
     [ "$status" -ne 0 ]
     [[ "$output" == *"deployment"* ]] || { echo "$output"; false; }
 }

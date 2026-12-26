@@ -69,11 +69,12 @@ def main(argv):
         listed = snapshot["runs"]
         if "event" in query:
             listed = [r for r in listed if r.get("event") == query["event"][0]]
-        else:
-            # GitHub serves only the newest FAKE_GH_RUNS_CAP runs of the unfiltered listing.
+        total = len(listed) + int(os.environ.get("FAKE_GH_TOTAL_COUNT_EXTRA", "0"))
+        if "event" not in query:
+            # GitHub serves only the first FAKE_GH_RUNS_CAP runs of the unfiltered listing,
+            # and still reports how many there are.
             listed = listed[:int(os.environ.get("FAKE_GH_RUNS_CAP", str(len(listed) + 1)))]
-        extra = int(os.environ.get("FAKE_GH_TOTAL_COUNT_EXTRA", "0"))
-        body = {"workflow_runs": paged(listed), "total_count": len(listed) + extra}
+        body = {"workflow_runs": paged(listed), "total_count": total}
     elif route.endswith("/jobs"):
         run_id = route.split("/")[-2]
         body = {"jobs": paged(snapshot["jobs"].get(run_id, []))}

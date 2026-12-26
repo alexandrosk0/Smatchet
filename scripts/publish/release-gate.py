@@ -429,26 +429,42 @@ def gh_pages(path, list_key, cap=None):
     raise GateError("`gh api %s` did not end within %d pages" % (path, MAX_PAGES))
 
 
+def _run_count(path):
+    body = gh_json(path + "&per_page=1")
+    total = body.get("total_count") if isinstance(body, dict) else None
+    if not isinstance(total, int) or isinstance(total, bool) or total < 0:
+        raise GateError("`gh api %s` gave no total_count" % path)
+    return total
+
+
 def _list_runs(manifest, repo, sha):
     """Every run on the commit that the decision can depend on.
 
     One listing of every event is the normal case. A commit with more runs than GitHub
     serves (dozens of ignored-event runs attach to each default-branch commit) is read per
-    counted event instead; each of those listings must be complete. The runs of unclassified
-    events found in the cut listing are kept, so they still refuse."""
+    counted event instead, each listing held to completeness. Nothing may hide in the part
+    that was cut: the counts of all classified events must add up to the count of all runs,
+    or a run from an unclassified event exists somewhere and the gate refuses."""
     base = "repos/%s/actions/runs?head_sha=%s" % (repo, sha)
     try:
         return gh_pages(base, "workflow_runs", cap=LISTING_CAP)
-    except ListingCut as cut:
-        known = set(manifest["counted_events"]) | set(manifest["ignored_events"])
+    except ListingCut:
+        # Read first: a run that starts while the rest is read can only raise the sum.
+        total = _run_count(base)
         by_id = {}
-        strays = [run for run in cut.items if not isinstance(run, dict) or run.get("event") not in known]
         for event in manifest["counted_events"]:
             for run in gh_pages("%s&event=%s" % (base, event), "workflow_runs", cap=LISTING_CAP):
                 if not isinstance(run, dict) or run.get("event") != event:
                     raise GateError("the runs list for event %s holds something else" % event)
                 by_id[run.get("id")] = run
-        return strays + list(by_id.values())
+        classified = len(by_id) + sum(_run_count("%s&event=%s" % (base, event))
+                                      for event in manifest["ignored_events"])
+        if classified < total:
+            raise GateError("the commit has %d runs and only %d are from events the manifest classifies; "
+                            "the listing is cut short, so the others cannot be named. Find their event "
+                            "(gh api '%s') and classify it in scripts/publish/release-gate.json"
+                            % (total, classified, base))
+        return list(by_id.values())
 
 
 def collect(manifest, repo, sha):
@@ -463,14 +479,18 @@ def collect(manifest, repo, sha):
             continue
         # Dropped here as in evaluate(), so the job lists fetched below and the
         # "has a new run shown up" test are about runs that can be proof.
-        if not _is_proof_event(manifest, _workflow_file(run.get("path")), run.get("event")):
+        # Only for a counted event: a run from an unclassified one has to reach evaluate().
+        if (run.get("event") in manifest["counted_events"]
+                and not _is_proof_event(manifest, _workflow_file(run.get("path")), run.get("event"))):
             continue
         runs.append({key: run.get(key) for key in
                      ("id", "path", "event", "status", "conclusion", "run_attempt", "head_sha", "html_url")})
     jobs = {}
     by_workflow = {}
     for run in runs:
-        by_workflow.setdefault(_workflow_file(run.get("path")), []).append(run)
+        # As evaluate() does: a run from an unclassified event refuses there and decides nothing.
+        if run.get("event") in manifest["counted_events"]:
+            by_workflow.setdefault(_workflow_file(run.get("path")), []).append(run)
     for workflow in manifest["workflows"]["required"]:
         candidates = [run for run in by_workflow.get(workflow, []) if isinstance(run.get("id"), int)]
         decider = _deciding_run(candidates)
