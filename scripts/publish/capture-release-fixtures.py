@@ -431,7 +431,9 @@ def run_steps(instance, expected_version, wanted_ids):
     # Last, and right before the exit: a create queued offline is the data a user would lose first. The fixture
     # backend cannot create an issue, so a build left running retries the row and archives it as dead after a few
     # attempts; the capture keeps whichever of the two tables the build left it in, and requires one of them.
-    # ticket.create is a destructive command: the endpoint refuses it without the explicit confirmation.
+    # Both are destructive commands: the endpoint refuses them without the explicit confirmation. A first run is
+    # read-only by default and the queue refuses a create in that mode, so it is turned off the way a user would.
+    instance.call("app.set_readonly", {"on": False, "__confirm": True}, required=True)
     instance.call("ticket.create",
                   {"projectKey": "FIX", "summary": "Release fixture queued create", "offline": True,
                    "__confirm": True}, required=True)

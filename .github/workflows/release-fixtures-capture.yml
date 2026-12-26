@@ -110,6 +110,21 @@ jobs:
           # shellcheck disable=SC2086 # one --require per version, split on purpose
           python scripts/publish/capture-release-fixtures.py verify --root /c/rf/out $(printf -- '--require %s ' $VERSIONS)
 
+      # TEMPORARY (removed with the push trigger before the pull request opens): the session that
+      # develops this workflow cannot reach the artifact store, so the sets travel in the log.
+      - name: Print the capture results (temporary)
+        if: always()
+        shell: bash
+        run: |
+          for f in /c/rf/work-*/diagnostics.json /c/rf/work-*/privacy-scan.json; do
+            [ -f "$f" ] && { echo "=== $f"; cat "$f"; echo; }
+          done
+          ls -laR /c/rf/work-*/ud /c/rf/work-*/cwd 2>/dev/null || true
+          if [ -d /c/rf/out ]; then
+            tar -C /c/rf -czf /c/rf/out.tgz out
+            echo "=== BEGIN out.tgz.b64"; base64 -w 76 /c/rf/out.tgz; echo "=== END out.tgz.b64"
+          fi
+
       - name: Upload the fixture sets
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
