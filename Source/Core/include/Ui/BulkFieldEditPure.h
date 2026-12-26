@@ -99,6 +99,10 @@ BulkSummary Summarize(const BulkFieldEditJob& job);
 std::string BulkSummaryText(const BulkSummary& s);
 ToastType BulkSummaryToastType(const BulkSummary& s);
 
+/// Which issues the job saved, queued and failed on: one "Saved: A-1, A-2" line per outcome that has rows, keys in
+/// row order, at most `maxKeys` per line and then "+ N more". Empty when no row ended in any of those states.
+std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys);
+
 /// Which rows were skipped and why: a "Skipped:" heading, then one "<issue>: <reason>" line per skipped row in row
 /// order, at most `maxLines` of them and then "+ N more". Empty when no row was skipped.
 std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines);

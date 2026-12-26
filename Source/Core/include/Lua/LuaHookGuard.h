@@ -9,7 +9,7 @@
 // (DR29). The detail header still re-exports the name for the two binding TUs.
 //
 // The contract under test: lua_sethook(LUA_MASKCOUNT, count) + a hook body that
-// calls luaL_error, which — in the Lua-as-C++ build (CMakeLists.txt, LUAI_THROW
+// raises an error, which — in the Lua-as-C++ build (CMakeLists.txt, LUAI_THROW
 // = throw) — unwinds into sol2's pcall and surfaces as an invalid
 // protected_function_result rather than a panic/abort. The uniform budget is
 // 100000 instructions per docs/plans/active/applied/lua-recorded-cmd-list.md
@@ -30,20 +30,71 @@ namespace lua {
 // Default instruction budget for one script/callback invocation.
 constexpr int kLuaHookInstructionBudget = 100000;
 
-struct LuaHookGuard {
-    lua_State* L;
+/// Stops the running script with `message`. Call only from an instruction-count hook. The hook then fires
+/// at every instruction, so a script that catches the error with pcall is stopped again at its next step.
+inline void RaiseLuaLimitError(lua_State* L, const char* message) {
+    lua_sethook(L, lua_gethook(L), LUA_MASKCOUNT, 1);
+    luaL_error(L, "%s", message);
+}
 
-    explicit LuaHookGuard(sol::state& lua, int count = kLuaHookInstructionBudget) : L(lua.lua_state()) {
-        lua_sethook(
-            L, [](lua_State* s, lua_Debug*) { luaL_error(s, "Script execution timeout exceeded."); }, LUA_MASKCOUNT,
-            count);
+/// True once RaiseLuaLimitError has stopped a script under the hook that is still installed: anything else
+/// run on this state fails at once.
+inline bool LuaLimitReached(lua_State* L) { return lua_gethook(L) != nullptr && lua_gethookcount(L) == 1; }
+
+/// Limits everything run on the state for as long as the guard lives. Under a hook that is already
+/// installed the guard does nothing: a script started from another one spends that script's budget, and
+/// the outer limit is still there when the inner run ends.
+struct LuaHookGuard {
+    lua_State* L; // null when an outer hook was left in place
+
+    explicit LuaHookGuard(sol::state& lua, int count = kLuaHookInstructionBudget)
+        : L(lua_gethook(lua.lua_state()) == nullptr ? lua.lua_state() : nullptr) {
+        if (L != nullptr) {
+            lua_sethook(
+                L, [](lua_State* s, lua_Debug*) { RaiseLuaLimitError(s, "Script execution timeout exceeded."); },
+                LUA_MASKCOUNT, count);
+        }
     }
 
-    ~LuaHookGuard() { lua_sethook(L, nullptr, 0, 0); }
+    ~LuaHookGuard() {
+        if (L != nullptr) {
+            lua_sethook(L, nullptr, 0, 0);
+        }
+    }
 
     LuaHookGuard(const LuaHookGuard&) = delete;
     LuaHookGuard& operator=(const LuaHookGuard&) = delete;
 };
+
+/// `xpcall` that calls its message handler after the failed call has unwound. Lua's own calls it where the
+/// error is raised, which for a limit error is inside the hook, where hooks are off and nothing limits the
+/// handler. Scripts have no `debug` library, so they cannot see the difference.
+inline int XpcallUnwindFirst(lua_State* L) {
+    luaL_checktype(L, 2, LUA_TFUNCTION);
+    const int args = lua_gettop(L) - 2;
+    // (function, handler, args...) -> (function, handler, true, function, args...). `true` goes in before the
+    // call: the results may leave no free slot on the stack.
+    lua_pushboolean(L, 1);
+    lua_pushvalue(L, 1);
+    lua_rotate(L, 3, 2);
+    if (lua_pcall(L, args, LUA_MULTRET, 0) == LUA_OK) {
+        return lua_gettop(L) - 2;
+    }
+    lua_pushboolean(L, 0);
+    lua_pushvalue(L, 2);
+    lua_pushvalue(L, 4); // the error
+    if (lua_pcall(L, 1, 1, 0) != LUA_OK) {
+        lua_pop(L, 1);
+        lua_pushliteral(L, "error in error handling"); // as Lua's own xpcall for a handler that keeps failing
+    }
+    return 2;
+}
+
+/// Replaces the global `xpcall`. Call once per state, after the base library is opened.
+inline void InstallLimitedXpcall(sol::state& lua) {
+    lua_pushcfunction(lua.lua_state(), &XpcallUnwindFirst);
+    lua_setglobal(lua.lua_state(), "xpcall");
+}
 
 } // namespace lua
 } // namespace smatchet

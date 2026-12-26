@@ -29,6 +29,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
+#include "FakeNetworkSwitch.h" // the offline two-site case
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -464,6 +465,33 @@ ImGuiWindow* OpenPickerPopup(ImGuiTestContext* ctx) {
     return popup;
 }
 
+// Clicks the picker's row for a Jira site and returns on the first frame the new pane exists. False, after a logged
+// failure, when it does not open. With saved Jira views the row is a submenu: `viewName` is the view to pick there.
+bool OpenPaneOnSite(ImGuiTestContext* ctx, const std::string& host, const std::string& viewName) {
+    ImGuiWindow* popup = OpenPickerPopup(ctx);
+    if (popup == nullptr) {
+        return false;
+    }
+    const std::size_t before = g_ui.gridPanes.size();
+    ctx->SetRef(popup->ID);
+    ctx->ItemClick(JiraSiteRowLabel(host).c_str());
+    ctx->Yield();
+    ImGuiWindow* submenu = TopPopupWindow();
+    if (g_ui.gridPanes.size() == before && submenu != nullptr && submenu != popup) {
+        ctx->SetRef(submenu->ID);
+        ctx->ItemClick(viewName.c_str());
+    }
+    return YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == before + 1; });
+}
+
+// Closes the second pane and lets the sync it started settle.
+bool ClosePaneTwo(ImGuiTestContext* ctx, AppController* app) {
+    if (g_ui.gridPanes.size() == 2) {
+        g_ui.gridPanes[1].open = false;
+    }
+    return YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1 && !app->IsSyncPendingOrActive(); }, 600);
+}
+
 } // namespace
 
 static void RegisterTwoJiraSitesShowPickerCaret(ImGuiTestEngine* engine) {
@@ -512,34 +540,14 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
         const std::string sourceViewName = g_ui.gridPanes.front().title;
         TwoJiraSitesGuard guard;
         IM_CHECK_NO_RET(guard.seeded);
-        ImGuiWindow* popup = OpenPickerPopup(ctx);
-        IM_CHECK_NO_RET(popup != nullptr);
-        if (popup == nullptr) {
-            return;
-        }
         guard.resyncApp = app; // from the click on, the switch may have saved the config
-        ctx->SetRef(popup->ID);
-        ctx->ItemClick(JiraSiteRowLabel(kSecondHost).c_str());
-        // With saved Jira views the row is a submenu: pick the view the source pane shows.
-        ctx->Yield();
-        ImGuiWindow* submenu = TopPopupWindow();
-        if (g_ui.gridPanes.size() == 1 && submenu != nullptr && submenu != popup) {
-            ctx->SetRef(submenu->ID);
-            ctx->ItemClick(sourceViewName.c_str());
-        }
-        // Read the new pane's rows on the FIRST frame it exists, before its own sync can publish.
-        std::shared_ptr<const std::vector<CachedTicket>> rowsAtCreation;
-        const bool paneAdded = YieldUntil(ctx, [&] {
-            if (g_ui.gridPanes.size() != 2) {
-                return false;
-            }
-            rowsAtCreation = g_ui.gridPanes[1].ticketsSnapshot;
-            return true;
-        });
+        const bool paneAdded = OpenPaneOnSite(ctx, kSecondHost, sourceViewName);
         IM_CHECK_NO_RET(paneAdded);
         if (!paneAdded) {
             return;
         }
+        // The new pane's rows on the first frame it exists, before its own sync can publish.
+        const std::shared_ptr<const std::vector<CachedTicket>> rowsAtCreation = g_ui.gridPanes[1].ticketsSnapshot;
         const std::string paneTwoId = g_ui.gridPanes[1].id;
         IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.ActiveJiraDomain, kSecondHost));
         IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.Domain, kSecondHost));
@@ -554,6 +562,46 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+    };
+}
+
+// With the tracker unreachable, a pane opened on the other Jira site shows the rows saved for that site, and the app
+// says it is offline: never an empty or loading-only grid (Quality Pillar 6).
+static void RegisterTwoJiraSitesRowOpensPaneOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "TwoJiraSitesRowOpensPaneOffline");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::string viewName = g_ui.gridPanes.front().title;
+        TwoJiraSitesGuard guard;
+        IM_CHECK_NO_RET(guard.seeded);
+        guard.resyncApp = app;
+        struct NetworkUpOnExit {
+            ~NetworkUpOnExit() { smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up); }
+        } networkUp; // after `guard`: the network is back before the guard syncs again
+        const auto paneTwoHasRows = [] {
+            return g_ui.gridPanes.size() == 2 && g_ui.gridPanes[1].ticketsSnapshot != nullptr &&
+                   !g_ui.gridPanes[1].ticketsSnapshot->empty();
+        };
+
+        // Online: a visit to the second site saves its rows, then back to the first site.
+        IM_CHECK(OpenPaneOnSite(ctx, kSecondHost, viewName));
+        IM_CHECK(YieldUntil(ctx, [&] { return paneTwoHasRows() && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK(ClosePaneTwo(ctx, app));
+        IM_CHECK(OpenPaneOnSite(ctx, guard.FirstHost(), viewName));
+        IM_CHECK(ClosePaneTwo(ctx, app));
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK(OpenPaneOnSite(ctx, kSecondHost, viewName));
+        IM_CHECK(smatchet::jira_backends::HostsMatch(g_ui.cfg.ActiveJiraDomain, kSecondHost));
+        IM_CHECK(YieldUntil(ctx, [&] { return app->IsTrackerOffline() && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK(YieldUntil(ctx, paneTwoHasRows)); // the saved rows, kept after the failed sync
+        ctx->Yield(10);
+        IM_CHECK(paneTwoHasRows());
+
+        IM_CHECK_NO_RET(ClosePaneTwo(ctx, app));
     };
 }
 
@@ -1122,6 +1170,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterNonFocusedVisiblePaneSyncs(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
+    RegisterTwoJiraSitesRowOpensPaneOffline(engine);
     RegisterTabKeys(engine);
     RegisterPaneFocusById(engine);
     RegisterCtrlTabHeld(engine);

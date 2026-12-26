@@ -346,6 +346,27 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
     }
 }
 
+// Data-cell item "Revert last bulk edit (N rows)": takes back this pane's newest bulk job even under newer single
+// edits, through the same history entry Ctrl+Z and the toast's Undo use. Disabled while the job is still saving.
+void DrawRevertBulkMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) {
+    if (!app || !ui || readOnlyMode) {
+        return;
+    }
+    const smatchet::grid::undo::Entry* bulk = ui->gridUndo.PeekNewestBulk(ui->pane().id);
+    if (bulk == nullptr) {
+        return;
+    }
+    const std::uint64_t entryId = bulk->Id;
+    const int rows = static_cast<int>(ui->gridUndo.StepIssueCount(entryId));
+    const std::string label =
+        rows == 1
+            ? std::string(SmatchetLocalization::T("grid.undo.menu_last_bulk_one", "Revert last bulk edit (1 row)"))
+            : SmatchetLocalization::Format("grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)", rows);
+    if (ImGui::MenuItem(label.c_str(), nullptr, false, !ui->gridUndo.StepPending(entryId))) {
+        UndoGridEntryById(*app, *ui, entryId);
+    }
+}
+
 // Data-cell items "Paste (Ctrl+V)" and "Fill down (Ctrl+D)" (input UX Wave 3, S4). Each leaves the request its key
 // leaves, and the pane's key handler runs it on its next draw. Paste names the clicked cell, so it lands there when
 // that cell is outside the cell range.
@@ -454,6 +475,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
             DrawPasteMenuItems(ui, issueKey, fieldId, readOnlyMode, keyMenu);
             DrawBulkEditMenuItem(ui, issueKey, readOnlyMode, keyMenu);
             DrawUndoMenuItem(app, ui, readOnlyMode);
+            DrawRevertBulkMenuItem(app, ui, readOnlyMode);
         }
         DrawAnnotateFromCallstackMenuIfAny(app, ui, rowForAnnotateMenu, issueKey);
         DrawUserInfoMenuItemIfUserField(app, ui, fieldId, rawValue);

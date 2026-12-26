@@ -16,6 +16,7 @@
 // declared next to their only production consumers; this harness is the test-side consumer.
 #include "../../Source/Core/src/Commands/Builtin/BuiltinCommands_Internal.h"
 
+#include "Commands/BulkJobLog.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/IAppThreading.h"
@@ -56,6 +57,7 @@
 #include <memory>
 #include <mutex>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <thread>
 #include <vector>
@@ -303,6 +305,8 @@ struct FakeMutations : IAppTicketMutations {
     std::vector<std::string> SentIds;              ///< SubmitFieldEditOrQueue calls, in order
     std::vector<std::string> QueuedWithoutSending; ///< QueueFieldEditWithoutSending calls, in order
     std::string QueueOnlyRefusal;                  ///< non-empty: QueueFieldEditWithoutSending refuses with it
+    std::vector<std::string> RevertBases;          ///< SubmitFieldEditWithBase conflict bases, in order
+    std::string PaneBackendKey;                    ///< the focused pane's tracker
     bool IsShuttingDown() const override {
         return ShutdownAfterSends >= 0 && static_cast<int>(SentIds.size()) >= ShutdownAfterSends;
     }
@@ -320,7 +324,11 @@ struct FakeMutations : IAppTicketMutations {
         r.Error = kind == PendingActionSubmitResult::Kind::Failed ? rejection : "";
         return r;
     }
-    PendingActionTarget LatchPendingActionTarget() const override { return PendingActionTarget(); }
+    PendingActionTarget LatchPendingActionTarget() const override {
+        PendingActionTarget target;
+        target.BackendKey = PaneBackendKey;
+        return target;
+    }
     PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override {
         PendingActionTarget target;
         target.PaneId = paneId;
@@ -332,7 +340,18 @@ struct FakeMutations : IAppTicketMutations {
         LastEditIssue = issueId;
         LastEditValues = values;
         SentIds.push_back(issueId);
-        return Outcome(EditOutcome, "edit rejected");
+        PendingActionSubmitResult r = Outcome(EditOutcome, "edit rejected");
+        for (const std::string& value : values) {
+            r.AppliedDisplay += (r.AppliedDisplay.empty() ? "" : ", ") + value;
+        }
+        r.HasAppliedDisplay = r.K != PendingActionSubmitResult::Kind::Failed;
+        return r;
+    }
+    PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target, const std::string& issueId,
+                                                      const TrackerField& field, const std::vector<std::string>& values,
+                                                      const std::string& base, bool queueOnly) override {
+        RevertBases.push_back(base);
+        return IAppTicketMutations::SubmitFieldEditWithBase(target, issueId, field, values, base, queueOnly);
     }
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget&, const std::string& issueId,
                                                            const TrackerField&,
@@ -1633,6 +1652,269 @@ TEST_CASE("ticket.set_field_bulk — a background job a quit destroys unrun hand
         threading.Held = nullptr;
         CHECK(mut.SentIds == std::vector<std::string>{"PROJ-404", "PROJ-405"});
         CHECK(mut.UnrunJobs.empty());
+    }
+}
+
+namespace {
+
+// ticket.set_field_bulk then ticket.revert_bulk against one registry: a free-text "status" field, PROJ-1 cached
+// as "Open", PROJ-404 not cached.
+struct RevertRig {
+    FakeMutations Mut;
+    CommandRegistry Reg;
+    OffUiThreading Threading;
+    CommandContext Ctx = AutomationCtx(/*confirmed*/ true);
+    RevertRig() {
+        Mut.StatusField.Family = TrackerFieldFamily::Text;
+        smatchet::cmd::RegisterTicketMutationCommands(Reg, Mut);
+        Ctx.Threading = &Threading;
+    }
+    CommandResult Set(const char* value) {
+        const nlohmann::json args = {
+            {"ids", nlohmann::json::array({"PROJ-1", "PROJ-404"})}, {"field", "status"}, {"value", value}};
+        return Reg.Dispatch("ticket.set_field_bulk", args, Ctx);
+    }
+    CommandResult Revert(int jobId) { return Reg.Dispatch("ticket.revert_bulk", {{"jobId", jobId}}, Ctx); }
+    void ShowStatus(const char* status) {
+        auto tickets = std::make_shared<std::vector<CachedTicket>>(*Mut.Snapshot);
+        tickets->front().fieldValues["status"] = status;
+        Mut.Snapshot = tickets;
+    }
+};
+
+struct RefusingThreading : HeldTaskThreading {
+    void LaunchBackgroundTask(std::function<void()>) override { throw std::runtime_error("no thread"); }
+};
+
+} // namespace
+
+TEST_CASE("ticket.revert_bulk — writes each previous value back against the value the job wrote") {
+    RevertRig rig;
+    const CommandResult set = rig.Set("Done");
+    REQUIRE(set.Ok);
+    CHECK((*set.Data)["jobId"] == 1);
+
+    const CommandResult r = rig.Revert(1);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["jobId"] == 2);
+    CHECK(rig.Mut.LastEditIssue == "PROJ-1");
+    CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Open"});
+    CHECK(rig.Mut.RevertBases == std::vector<std::string>{"Done"});
+    CHECK((*r.Data)["saved"] == 1);
+    CHECK((*r.Data)["skipped"] == 1); // PROJ-404 was not cached, so its previous value is unknown
+    CHECK((*r.Data)["rows"][1]["message"].get<std::string>().find("previous value") != std::string::npos);
+
+    SUBCASE("a job reverts once") {
+        const CommandResult again = rig.Revert(1);
+        REQUIRE_FALSE(again.Ok);
+        CHECK(again.Error.Code == ErrorCode::NotFound);
+    }
+    SUBCASE("a revert is itself a job that can be reverted") {
+        const CommandResult back = rig.Revert(2);
+        REQUIRE(back.Ok);
+        CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Done"});
+        CHECK(rig.Mut.RevertBases == std::vector<std::string>{"Done", "Open"});
+    }
+}
+
+TEST_CASE("ticket.revert_bulk — dry run, a changed row, another tracker and a quit") {
+    RevertRig rig;
+    rig.Mut.PaneBackendKey = "jira-a";
+    REQUIRE(rig.Set("Done").Ok);
+    rig.Mut.SentIds.clear();
+
+    SUBCASE("a dry run reports the rows and keeps the job") {
+        rig.Ctx.DryRun = true;
+        const CommandResult dry = rig.Revert(1);
+        REQUIRE(dry.Ok);
+        const nlohmann::json& rows = (*dry.Data)["wouldDo"]["rows"];
+        CHECK(rows[0]["from"] == "Done");
+        CHECK(rows[0]["to"] == nlohmann::json::array({"Open"}));
+        CHECK(rig.Mut.SentIds.empty());
+        rig.Ctx.DryRun = false;
+        CHECK(rig.Revert(1).Ok);
+    }
+    SUBCASE("a row that shows something else now is left alone") {
+        rig.ShowStatus("Blocked");
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.SentIds.empty());
+        CHECK((*r.Data)["rows"][0]["state"] == "skipped");
+        CHECK((*r.Data)["rows"][0]["message"].get<std::string>().find("changed since") != std::string::npos);
+    }
+    SUBCASE("a pane on another tracker is refused and the job is kept") {
+        rig.Mut.PaneBackendKey = "jira-b";
+        const CommandResult r = rig.Revert(1);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+        CHECK(rig.Mut.SentIds.empty());
+        rig.Mut.PaneBackendKey = "jira-a";
+        CHECK(rig.Revert(1).Ok);
+    }
+    SUBCASE("once the app is closing the rows are queued without a request") {
+        rig.Mut.ShutdownAfterSends = 0;
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.SentIds.empty());
+        CHECK(rig.Mut.QueuedWithoutSending == std::vector<std::string>{"PROJ-1"});
+        CHECK(rig.Mut.RevertBases == std::vector<std::string>{"Done"});
+    }
+    SUBCASE("an unknown job id is not found") {
+        const CommandResult r = rig.Revert(99);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::NotFound);
+    }
+}
+
+TEST_CASE("ticket.revert_bulk — rows it cannot write stay under the job, rich text is never written back") {
+    RevertRig rig;
+
+    SUBCASE("a refused row reverts on the next try") {
+        REQUIRE(rig.Set("Done").Ok);
+        rig.Mut.EditOutcome = PendingActionSubmitResult::Kind::Failed;
+        const CommandResult refused = rig.Revert(1);
+        REQUIRE(refused.Ok);
+        CHECK((*refused.Data)["failed"] == 1);
+        rig.Mut.EditOutcome = PendingActionSubmitResult::Kind::Sent;
+        const CommandResult again = rig.Revert(1);
+        REQUIRE(again.Ok);
+        CHECK((*again.Data)["saved"] == 1);
+        CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Open"});
+    }
+    SUBCASE("a row no longer loaded is not overwritten unseen") {
+        REQUIRE(rig.Set("Done").Ok);
+        rig.ShowStatus("Done");
+        const std::shared_ptr<const std::vector<CachedTicket>> loaded = rig.Mut.Snapshot;
+        rig.Mut.Snapshot = std::make_shared<const std::vector<CachedTicket>>();
+        rig.Mut.SentIds.clear();
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.SentIds.empty());
+        CHECK((*r.Data)["rows"][0]["message"].get<std::string>().find("not loaded") != std::string::npos);
+        rig.Mut.Snapshot = loaded;
+        CHECK(rig.Revert(1).Ok);
+        CHECK(rig.Mut.SentIds == std::vector<std::string>{"PROJ-1"});
+    }
+    SUBCASE("a field the view never fetched is not reverted to blank") {
+        auto tickets = std::make_shared<std::vector<CachedTicket>>(*rig.Mut.Snapshot);
+        tickets->front().fieldValues.erase("status");
+        rig.Mut.Snapshot = tickets;
+        REQUIRE(rig.Set("Done").Ok);
+        rig.Mut.SentIds.clear();
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.SentIds.empty());
+        CHECK((*r.Data)["skipped"] == 2);
+    }
+    SUBCASE("a rich-text field is skipped") {
+        rig.Mut.StatusField.Type = "doc";
+        REQUIRE(rig.Set("Done").Ok);
+        rig.Mut.SentIds.clear();
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.SentIds.empty());
+        CHECK((*r.Data)["skipped"] == 2);
+    }
+}
+
+TEST_CASE("ticket.revert_bulk — a multi value in another order is not a change") {
+    RevertRig rig;
+    rig.Mut.StatusField.Family = TrackerFieldFamily::SelectMulti;
+    for (const char* name : {"Alpha", "Beta", "Gamma"}) {
+        TrackerFieldOption option;
+        option.Id = std::string(1, name[0]);
+        option.Value = name;
+        rig.Mut.StatusField.AllowedValueOptions.push_back(option);
+    }
+    rig.ShowStatus("Alpha");
+    const nlohmann::json args = {
+        {"ids", nlohmann::json::array({"PROJ-1"})}, {"field", "status"}, {"values", nlohmann::json::array({"B", "G"})}};
+    REQUIRE(rig.Reg.Dispatch("ticket.set_field_bulk", args, rig.Ctx).Ok);
+    rig.ShowStatus("Gamma, Beta"); // the tracker's own order, by name
+    const CommandResult r = rig.Revert(1);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["saved"] == 1);
+    CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"A"});
+}
+
+TEST_CASE("ticket.revert_bulk — a date-time shown in another zone is not a change") {
+    RevertRig rig;
+    rig.Mut.StatusField.Type = "datetime";
+    REQUIRE(rig.Set("2026-01-05T10:00:00.000+0100").Ok);
+    rig.ShowStatus("2026-01-05T09:00:00.000Z");
+    const CommandResult r = rig.Revert(1);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["saved"] == 1);
+    CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Open"});
+}
+
+TEST_CASE("ticket.set_field_bulk — a job that wrote nothing returns no jobId") {
+    RevertRig rig;
+    rig.Mut.EditOutcome = PendingActionSubmitResult::Kind::Failed;
+    const CommandResult r = rig.Set("Done");
+    REQUIRE(r.Ok);
+    CHECK_FALSE(r.Data->contains("jobId"));
+}
+
+TEST_CASE("BulkJobLog — the oldest finished job goes past the job limit, a running one stays") {
+    smatchet::cmd::BulkJobLog log;
+    const auto rows = [](std::size_t bytes) {
+        smatchet::cmd::BulkJobRow row;
+        row.Id = "PROJ-1";
+        row.Wrote.assign(bytes, 'x');
+        return std::vector<smatchet::cmd::BulkJobRow>{row};
+    };
+    const std::uint64_t running = log.Open("jira", "summary");
+    const std::uint64_t oldest = log.Open("jira", "summary");
+    log.Finish(oldest, rows(1));
+    std::uint64_t newest = 0;
+    for (std::size_t i = 1; i < smatchet::cmd::kMaxBulkJobs; ++i) {
+        newest = log.Open("jira", "summary");
+        log.Finish(newest, rows(1));
+    }
+    smatchet::cmd::BulkJobRecord out;
+    CHECK(log.Read(oldest, out) == smatchet::cmd::BulkJobLog::Lookup::Unknown);
+    CHECK(log.Read(running, out) == smatchet::cmd::BulkJobLog::Lookup::Running);
+
+    const std::uint64_t huge = log.Open("jira", "summary");
+    log.Finish(huge, rows(smatchet::cmd::kMaxBulkJobBytes));
+    CHECK(log.Read(huge, out) == smatchet::cmd::BulkJobLog::Lookup::Unknown);
+    CHECK(log.Read(newest, out) == smatchet::cmd::BulkJobLog::Lookup::Found);
+
+    // An older job that finishes last and takes the log over its bytes is the one dropped: Finish says so.
+    const std::uint64_t slow = log.Open("jira", "summary");
+    const std::uint64_t quick = log.Open("jira", "summary");
+    CHECK(log.Finish(quick, rows(smatchet::cmd::kMaxBulkJobBytes / 3 * 2)));
+    CHECK_FALSE(log.Finish(slow, rows(smatchet::cmd::kMaxBulkJobBytes / 3 * 2)));
+    CHECK(log.Read(quick, out) == smatchet::cmd::BulkJobLog::Lookup::Found);
+}
+
+TEST_CASE("ticket.revert_bulk — a background job reverts only once it has finished") {
+    RevertRig rig;
+    HeldTaskThreading held;
+    rig.Ctx.Threading = &held;
+    const CommandResult set = rig.Set("Done");
+    REQUIRE(set.Ok);
+    CHECK((*set.Data)["started"] == true);
+    CHECK((*set.Data)["jobId"] == 1);
+    rig.Ctx.Threading = &rig.Threading;
+
+    const CommandResult early = rig.Revert(1);
+    REQUIRE_FALSE(early.Ok);
+    CHECK(early.Error.Message.find("still running") != std::string::npos);
+
+    held.Held();
+    SUBCASE("finished: it reverts") {
+        const CommandResult r = rig.Revert(1);
+        REQUIRE(r.Ok);
+        CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Open"});
+    }
+    SUBCASE("a revert that cannot start leaves the job to try again") {
+        RefusingThreading refusing;
+        rig.Ctx.Threading = &refusing;
+        CHECK_FALSE(rig.Revert(1).Ok);
+        rig.Ctx.Threading = &rig.Threading;
+        CHECK(rig.Revert(1).Ok);
     }
 }
 

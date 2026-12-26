@@ -38,6 +38,7 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
+#include "DictationInsertionRouter.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "DraftStore.h"
 #include "FakeNetworkSwitch.h" // hold the fixture tracker down so a resolved edit is not replayed mid-case
@@ -1063,6 +1064,84 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldCountForTest() == 0);
 }
 
+// Every marker line blocks Save, the separator alone included; Keep both takes the markers out and keeps what was
+// typed.
+void CaseTextKeepBothClearsMarkers(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    ctx->KeyCharsReplace("hand merged\n=======\nb");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    ctx->Yield(5);
+    IM_CHECK_NO_RET(g_ui.conflictResolveError.empty()); // no save was tried
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+
+    ctx->ItemClick("Keep both");
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "hand merged\nb");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30)); // the save ran
+}
+
+std::string LongTextJson(std::size_t bytesPerSide) {
+    const std::string side(bytesPerSide, 'm');
+    return "{\"kind\":\"text\",\"mine\":\"" + side + "\",\"theirs\":\"" + side + "\"}";
+}
+
+// A conflict longer than the old 64 KB field opens whole, closing marker included. The field still takes text, in the
+// buffer it opened with: the dictation hook holds that pointer.
+void CaseTextLongConflictIsNotCut(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const std::size_t kSide = 50 * 1024;
+    if (!OpenWithCaretIn(ctx, LongTextJson(kSide).c_str(), c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    char* const buffer = g_ui.conflictResolveBuf.data();
+    const std::string opened = ResolvedText();
+    IM_CHECK_NO_RET(opened.size() > 2 * kSide);
+    IM_CHECK_NO_RET(opened.compare(opened.size() - 14, 14, ">>>>>>> theirs") == 0);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+    ctx->KeyChars("tail");
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(ResolvedText() == opened + "tail");
+    IM_CHECK_NO_RET(g_ui.conflictResolveBuf.data() == buffer);
+
+    // Closed from outside while the caret is still in the field, the resolver leaves no pointer to its buffer with
+    // the dictation router: taking it out changes nothing. A click on Cancel would take the caret, and the pointer,
+    // first.
+    ctx->WindowFocus("//Smatchet - Active Project", ImGuiTestOpFlags_NoError);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30));
+    const std::size_t registered = g_dictationRouter.RegisteredCountForTest();
+    g_dictationRouter.UnregisterInputText(buffer);
+    IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered);
+}
+
+// A text over the draft bound: the first Cancel keeps the resolver open and says so, the second closes it. An edit in
+// between takes the warning back, so the text typed since then is not dropped on one press.
+void CaseTextCancelWarnsWhenTooLongToKeep(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    if (!OpenWithCaretIn(ctx, LongTextJson(300 * 1024).c_str(), c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
+    ctx->KeyChars("typed ");
+    ctx->Yield(2);
+    const std::string typed = ResolvedText();
+    ctx->ItemClick("Cancel");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!g_ui.conflictResolveError.empty());
+    IM_CHECK_NO_RET(ResolvedText() == typed);
+    ctx->ItemClick(kTextField);
+    ctx->KeyChars("more ");
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
+    ctx->ItemClick("Cancel");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!g_ui.conflictResolveError.empty());
+    ctx->ItemClick("Cancel");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30));
+}
+
 void RegisterKeyboardCase(ImGuiTestEngine* engine, const char* name, KeyboardCaseBody body) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineConflictModalPanes", name);
     t->UserData = reinterpret_cast<void*>(body);
@@ -1089,6 +1168,9 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
     RegisterKeyboardCase(engine, "Text_CtrlEnterBlockedByMarkers", CaseTextCtrlEnterBlockedByMarkers);
     RegisterKeyboardCase(engine, "Text_CtrlEnterSavesWhenClean", CaseTextCtrlEnterSavesWhenClean);
     RegisterKeyboardCase(engine, "Text_AltMKeepsQueuedPayload", CaseTextUseMineKeepsQueuedPayload);
+    RegisterKeyboardCase(engine, "Text_KeepBothClearsMarkers", CaseTextKeepBothClearsMarkers);
+    RegisterKeyboardCase(engine, "Text_LongConflictIsNotCut", CaseTextLongConflictIsNotCut);
+    RegisterKeyboardCase(engine, "Text_CancelWarnsWhenTooLongToKeep", CaseTextCancelWarnsWhenTooLongToKeep);
     RegisterKeyboardCase(engine, "Text_EscKeepsTypedText", CaseTextEscKeepsTypedText);
     RegisterKeyboardCase(engine, "Text_EscHintAgreesWithCancelMessage", CaseTextEscHintAgreesWithCancelMessage);
     RegisterKeyboardCase(engine, "Text_EscAfterClickIntoReadOnlyPane", CaseTextEscAfterClickIntoReadOnlyPane);

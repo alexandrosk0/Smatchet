@@ -47,7 +47,8 @@ class SmatchetToastManager {
     // Returns the undo id, for CommitUndo.
     // `opensCenter`: a click on the toast (not its Undo button) opens the Notification Center.
     std::uint64_t PushUndoable(const std::string& title, const std::string& message, int durationMs,
-                               std::function<void()> undo, std::function<void()> commit, bool opensCenter = false);
+                               std::function<void()> undo, std::function<void()> commit, bool opensCenter = false,
+                               ToastType type = ToastType::Success, ToastRowAction rowAction = ToastRowAction());
     // Settles one pending undo now as a commit and takes the Undo button off its toast (the toast stays
     // until it expires). For an action that must be final before something else happens: a chat clear
     // before the next message is stored. False when `undoId` already settled.
