@@ -19,6 +19,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +38,8 @@ constexpr const char* kScriptOtherCase = "SMATCHET_UI_TEST_APPROVE_CLICK.lua"; /
 constexpr const char* kVersionA = "ui.register_ticket_action('approve_click_A', 'none')\n";
 constexpr const char* kVersionB = "ui.register_ticket_action('approve_click_B', 'none')\n";
 constexpr const char* kVersionC = "ui.register_ticket_action('approve_click_C', 'none')\n";
+// Not UTF-8: the editor shows the last byte as an escape.
+constexpr const char* kVersionNotText = "ui.register_ticket_action('approve_click_A', 'none') -- caf\xE9";
 constexpr const char* kActionA = "approve_click_A";
 constexpr const char* kActionB = "approve_click_B";
 constexpr const char* kActionC = "approve_click_C";
@@ -123,6 +126,11 @@ class ApproveClickRig {
         std::ofstream out(path_, std::ios::binary | std::ios::trunc);
         out << bytes;
         return out.good();
+    }
+    std::string Read() const {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - test harness (TestFunc coroutine), not the product UI thread
+        std::ifstream in(path_, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     }
     void Delete() const { std::remove(path_.c_str()); }
 
@@ -225,9 +233,11 @@ class ApproveClickRig {
     bool EditorShows(const char* text) const {
         return YieldUntil(ctx_, [&] { return EditorText().find(text) != std::string::npos; });
     }
-    /// Replaces the text; the editor must be focused with all of it selected, as EditorShows leaves it.
+    /// Replaces the text; the editor must be focused, as EditorShows leaves it. Selects the text again: when a load
+    /// landed between the two keys of EditorText, nothing is selected and Copy took the caret's line.
     void Paste(const char* text) const {
         ImGui::SetClipboardText(text);
+        ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
         ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
     }
 
@@ -292,6 +302,9 @@ void NotOpen(ImGuiTestContext* ctx) {
     IM_CHECK(rig.Ready());
     rig.Pick("Automation.lua");
     IM_CHECK(rig.HoldBack(kVersionA));
+    // An earlier case in this process may have loaded another version, which would block this click.
+    SmatchetActiveUiTestAppController()->NoteLuaScriptVersionInEditor(
+        kScript, smatchet::lua_consent::FingerprintLuaScript(kVersionA));
     ctx->Yield(2);
 
     rig.ClickApprove();
@@ -541,6 +554,112 @@ void SameVersionHeldBackAgainMeanwhile(ImGuiTestContext* ctx) {
     IM_CHECK(YieldUntil(ctx, [&] { return rig.IsPending(); }));
 }
 
+// Text that is not the file's own bytes can be reviewed and approved, but not edited, saved or run from the editor.
+void EscapedText(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionNotText));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows("-- caf\\xE9"));
+
+    g_ui.gridEditError.clear();
+    ctx->ItemClick("**/Save");
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("cannot be saved") != std::string::npos);
+    IM_CHECK(rig.EditorShows("-- caf\\xE9"));
+    rig.Paste(kVersionB);
+    IM_CHECK(rig.EditorShows("-- caf\\xE9")); // read-only
+
+    ctx->ItemUncheck("**/Background");
+    ctx->KeyPress(ImGuiKey_F5);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("Tick Background") != std::string::npos);
+    IM_CHECK(rig.Read() == kVersionNotText);
+    IM_CHECK(!rig.Ran(kActionA) && !rig.Ran(kActionB));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA));
+
+    // The same file as plain text can be edited and saved again.
+    IM_CHECK(rig.Write(kVersionC));
+    ctx->ItemClick("**/Reload from disk");
+    IM_CHECK(rig.EditorShows(kActionC));
+    rig.Paste(kVersionB);
+    ctx->ItemClick("**/Save");
+    ctx->Yield(2);
+    IM_CHECK(rig.Read().find(kActionB) != std::string::npos);
+}
+
+// Once the editor has loaded B, the version held back before it is no longer one click away.
+void OtherVersionReviewed(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    IM_CHECK(rig.Write(kVersionB));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionB));
+    rig.Pick("Automation.lua");
+    ctx->Yield(5);
+    IM_CHECK(rig.Write(kVersionA));
+    for (int click = 0; click < 2; ++click) {
+        IM_CHECK(rig.ClickIsRefusedByWorker());
+        IM_CHECK(!rig.IsApproved());
+        ctx->Yield(2); // the row is back on screen
+    }
+}
+
+// A row that goes away while a button is held must not turn the press into a click on another script's button.
+void RowsMoveUnderHeldButton(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    AppController& app = *SmatchetActiveUiTestAppController();
+    // No such files: an approve that is sent fails, and its row comes back at the end of the list.
+    const std::vector<std::string> rows = {"smatchet_ui_test_row_1.lua", "smatchet_ui_test_row_2.lua",
+                                           "smatchet_ui_test_row_3.lua", "smatchet_ui_test_row_4.lua"};
+    for (const std::string& name : rows) {
+        app.NotePendingLuaScriptApproval(name);
+    }
+    ctx->Yield(2);
+    ctx->MouseMove("**/smatchet_ui_test_row_2.lua/Approve and run");
+    ctx->MouseDown();
+    app.ClearPendingLuaScriptApproval(rows[0]); // the third row's button is now under the mouse
+    ctx->Yield(2);
+    ctx->MouseUp();
+    ctx->SleepNoSkip(0.5f, 0.05f);
+    IM_CHECK_NO_RET(app.PendingLuaScriptApprovals() == std::vector<std::string>({rows[1], rows[2], rows[3]}));
+
+    ctx->ItemClick("**/smatchet_ui_test_row_3.lua/Approve and run"); // an ordinary click does reach its own script
+    IM_CHECK_NO_RET(YieldUntil(
+        ctx, [&] { return app.PendingLuaScriptApprovals() == std::vector<std::string>({rows[1], rows[3], rows[2]}); }));
+    for (const std::string& name : rows) {
+        app.ClearPendingLuaScriptApproval(name);
+    }
+}
+
+// No second row for the version just approved, also when the editor loaded another one before the user's Save.
+void ApprovedVersionHeldBackAgainMeanwhile(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    AppController& app = *SmatchetActiveUiTestAppController();
+    IM_CHECK(rig.HoldBack(kVersionB));
+    app.NoteLuaScriptVersionInEditor(kScript, smatchet::lua_consent::FingerprintLuaScript(kVersionA));
+    smatchet::lua_consent::EditorScriptVersion saved;
+    saved.Source = smatchet::lua_consent::EditorScriptVersion::Kind::SavedText;
+    saved.ScriptName = kScript;
+    saved.SavedBytes = kVersionB;
+    app.ApproveAndRunLuaSetupScriptAsync(kScript, saved);
+    app.NotePendingLuaScriptApproval(kScript); // what a reload that holds it back does; hidden until the run
+    IM_CHECK(rig.WaitRan(kActionB));
+    ctx->Yield(2);
+    IM_CHECK(!rig.IsPending());
+}
+
 void RegisterCase(ImGuiTestEngine* engine, const char* name, ImGuiTestTestFunc func) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", name);
     t->TestFunc = func;
@@ -563,7 +682,11 @@ extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
     RegisterCase(engine, "ApproveClick_AfterSave", AfterSave);
     RegisterCase(engine, "ApproveClick_NewerVersionHeldBackMeanwhile", NewerVersionHeldBackMeanwhile);
     RegisterCase(engine, "ApproveClick_SameVersionHeldBackAgainMeanwhile", SameVersionHeldBackAgainMeanwhile);
+    RegisterCase(engine, "ApproveClick_ApprovedVersionHeldBackAgainMeanwhile", ApprovedVersionHeldBackAgainMeanwhile);
+    RegisterCase(engine, "ApproveClick_OtherVersionReviewed", OtherVersionReviewed);
+    RegisterCase(engine, "ApproveClick_RowsMoveUnderHeldButton", RowsMoveUnderHeldButton);
     RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
+    RegisterCase(engine, "EditorText_Escaped", EscapedText);
     RegisterCase(engine, "ApproveAndRun_OnlyTheVersionTheEditorShows", OnlyTheVersionTheEditorShows);
 }
 

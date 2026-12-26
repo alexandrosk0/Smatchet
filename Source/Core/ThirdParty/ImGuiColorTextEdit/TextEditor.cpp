@@ -132,10 +132,11 @@ static inline int ImTextCharToUtf8(char* buf, int buf_size, unsigned int c) {
         buf[1] = (char)(0x80 + (c & 0x3f));
         return 2;
     }
-    if (c >= 0xdc00 && c < 0xe000) {
+    if (c >= 0xd800 && c < 0xe000) {
         return 0;
     }
-    if (c >= 0xd800 && c < 0xdc00) {
+    // Smatchet: IMGUI_USE_WCHAR32 passes a whole code point, so four bytes are for c >= 0x10000, not for a surrogate.
+    if (c >= 0x10000) {
         if (buf_size < 4)
             return 0;
         buf[0] = (char)(0xf0 + (c >> 18));
@@ -293,7 +294,8 @@ TextEditor::Coordinates TextEditor::ScreenPosToCoordinates(const ImVec2& aPositi
                 char buf[7];
                 auto d = UTF8CharLength(line[columnIndex].mChar);
                 int i = 0;
-                while (i < 6 && d-- > 0)
+                // Smatchet: a line can end inside a UTF-8 sequence, so stop at its last byte.
+                while (i < 6 && d-- > 0 && (size_t)columnIndex < line.size())
                     buf[i++] = line[columnIndex++].mChar;
                 buf[i] = '\0';
                 columnWidth = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, buf).x;
@@ -425,7 +427,8 @@ int TextEditor::GetCharacterIndex(const Coordinates& aCoordinates) const {
             ++c;
         i += UTF8CharLength(line[i].mChar);
     }
-    return i;
+    // Smatchet: a line can end inside a UTF-8 sequence. Callers use the index as an insert / erase position.
+    return std::min(i, (int)line.size());
 }
 
 int TextEditor::GetCharacterColumn(int aLine, int aIndex) const {
@@ -965,7 +968,8 @@ void TextEditor::Render() {
                     i++;
                 } else {
                     auto l = UTF8CharLength(glyph.mChar);
-                    while (l-- > 0)
+                    // Smatchet: a line can end inside a UTF-8 sequence, so stop at its last byte.
+                    while (l-- > 0 && i < (int)line.size())
                         mLineBuffer.push_back(line[i++].mChar);
                 }
                 ++columnNo;
@@ -1047,6 +1051,15 @@ void TextEditor::Render(const char* aTitle, const ImVec2& aSize, bool aBorder) {
     mWithinRender = false;
 }
 
+// Smatchet: the caret and the selection outlive the text they were set on, and may point past a shorter one.
+void TextEditor::ClampStateToText() {
+    mState.mCursorPosition = SanitizeCoordinates(mState.mCursorPosition);
+    mState.mSelectionStart = SanitizeCoordinates(mState.mSelectionStart);
+    mState.mSelectionEnd = SanitizeCoordinates(mState.mSelectionEnd);
+    mInteractiveStart = SanitizeCoordinates(mInteractiveStart);
+    mInteractiveEnd = SanitizeCoordinates(mInteractiveEnd);
+}
+
 void TextEditor::SetText(const std::string& aText) {
     mLines.clear();
     mLines.emplace_back(Line());
@@ -1065,6 +1078,7 @@ void TextEditor::SetText(const std::string& aText) {
 
     mUndoBuffer.clear();
     mUndoIndex = 0;
+    ClampStateToText();
 
     Colorize();
 }
@@ -1091,6 +1105,7 @@ void TextEditor::SetTextLines(const std::vector<std::string>& aLines) {
 
     mUndoBuffer.clear();
     mUndoIndex = 0;
+    ClampStateToText();
 
     Colorize();
 }
@@ -2005,6 +2020,15 @@ void TextEditor::ColorizeRange(int aFromLine, int aToLine) {
             if (mLanguageDefinition.mTokenize != nullptr) {
                 if (mLanguageDefinition.mTokenize(first, last, token_begin, token_end, token_color))
                     hasTokenizeResult = true;
+            } else if (*first == '"' && mLanguageDefinition.mName == "Lua") {
+                // Smatchet: std::regex recurses per character in the quoted-string pattern and throws on a long string.
+                const char* close = first + 1;
+                while (close < last && *close != '"')
+                    close += (*close == '\\' && last - close > 1) ? 2 : 1;
+                hasTokenizeResult = true;
+                token_begin = first;
+                token_end = close < last ? close + 1 : last; // no closing quote: do not scan the line again
+                token_color = close < last ? PaletteIndex::String : PaletteIndex::Default;
             }
 
             if (hasTokenizeResult == false) {
@@ -2187,7 +2211,9 @@ void TextEditor::ColorizeInternal() {
                         // Smatchet — end
                     }
                 }
-                line[currentIndex].mPreprocessor = withinPreproc;
+                // Smatchet: a backslash that ends the line inside a string has moved the index past the last character.
+                if (currentIndex < (int)line.size())
+                    line[currentIndex].mPreprocessor = withinPreproc;
                 currentIndex += UTF8CharLength(c);
                 if (currentIndex >= (int)line.size()) {
                     currentIndex = 0;
@@ -3695,7 +3721,7 @@ const TextEditor::LanguageDefinition& TextEditor::LanguageDefinition::Lua() {
         }
 
         langDef.mTokenRegexStrings.push_back(
-            std::make_pair<std::string, PaletteIndex>("L?\\\"(\\\\.|[^\\\"])*\\\"", PaletteIndex::String));
+            std::make_pair<std::string, PaletteIndex>("\\\"(\\\\.|[^\\\"])*\\\"", PaletteIndex::String));
         langDef.mTokenRegexStrings.push_back(
             std::make_pair<std::string, PaletteIndex>("\\\'[^\\\']*\\\'", PaletteIndex::String));
         langDef.mTokenRegexStrings.push_back(

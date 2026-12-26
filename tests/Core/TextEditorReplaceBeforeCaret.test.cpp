@@ -2,9 +2,11 @@
 // autocomplete, audit #105): the replacement must be ONE undo step, so Ctrl+Z after accepting a completion
 // restores the typed prefix instead of undoing an earlier keystroke over the completed word.
 // Anchors: Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp (ReplaceTextBeforeCaret).
-// No ImGui context is needed: nothing here calls Render().
+// Only the render case at the end needs an ImGui context.
 
 #include "TextEditor.h"
+
+#include "imgui.h"
 
 #include <doctest/doctest.h>
 
@@ -133,4 +135,105 @@ TEST_CASE("ReplaceBytes: undo restores a line whose replaced text holds a tab") 
         ed.Redo();
         CHECK(ed.GetSelectedText() == plain);
     }
+}
+
+TEST_CASE("A selection made on a longer text stays inside a shorter one that replaces it") {
+    for (const bool byLines : {false, true}) {
+        CAPTURE(byLines);
+        TextEditor ed;
+        ed.SetText("one\ntwo\nthree\nfour");
+        ed.SelectAll();
+        if (byLines) {
+            ed.SetTextLines({"ab"});
+        } else {
+            ed.SetText("ab");
+        }
+        CHECK(ed.GetCursorPosition().mLine == 0);
+        CHECK(ed.GetSelectedText() == "ab");
+        ed.Delete();
+        CHECK(ed.GetText() == "\n");
+    }
+}
+
+TEST_CASE("A line that ends inside a UTF-8 sequence is edited within its own bytes") {
+    TextEditor ed;
+    ed.SetText("ab\xF0");
+    ed.SetCursorPosition(TextEditor::Coordinates(0, 3)); // after the incomplete character
+    CHECK(ed.GetTextBeforeCaretInLine() == "ab\xF0");
+    ed.InsertText("c");
+    CHECK(FirstLine(ed) == "ab\xF0"
+                           "c");
+
+    ed.SetText("ab\xE2\x82\nnext");
+    ed.SetSelection(TextEditor::Coordinates(0, 1), TextEditor::Coordinates(0, 3));
+    CHECK(ed.GetSelectedText() == "b\xE2\x82");
+    ed.Delete();
+    CHECK(ed.GetText() == "a\nnext\n");
+}
+
+namespace {
+// Draws `text` for a few frames. Most useful under a sanitizer; without one it pins that drawing works.
+void DrawFrames(TextEditor& ed, unsigned int typed = 0) {
+    ImGuiContext* const previous = ImGui::GetCurrentContext();
+    ImGuiContext* const context = ImGui::CreateContext();
+    ImGui::SetCurrentContext(context);
+    ImGuiIO& io = ImGui::GetIO();
+    io.IniFilename = nullptr;
+    io.DisplaySize = ImVec2(800.0f, 600.0f);
+    io.BackendFlags |= ImGuiBackendFlags_RendererHasTextures;
+    io.MousePos = ImVec2(120.0f, 60.0f); // over the text: the tooltip lookup walks the line too
+
+    for (int frame = 0; frame < 3; ++frame) {
+        ImGui::NewFrame();
+        ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
+        ImGui::SetNextWindowSize(ImVec2(700.0f, 500.0f));
+        ImGui::Begin("editor host");
+        if (typed != 0) {
+            ImGui::SetNextWindowFocus();
+            if (frame == 1) {
+                io.AddInputCharacter(typed);
+            }
+        }
+        ed.Render("editor", ImVec2(600.0f, 400.0f), false);
+        ImGui::End();
+        ImGui::Render();
+    }
+    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+
+    ImGui::DestroyContext(context);
+    ImGui::SetCurrentContext(previous);
+}
+
+void CheckDraws(const std::string& text) {
+    TextEditor ed;
+    ed.SetReadOnly(true);
+    ed.SetLanguageDefinition(TextEditor::LanguageDefinition::Lua());
+    ed.SetText(text);
+    DrawFrames(ed);
+    CHECK(ed.GetText() == text + "\n");
+}
+} // namespace
+
+TEST_CASE("A line that ends inside a UTF-8 sequence is drawn within its own bytes") {
+    CheckDraws("ab\xF0\nab\xE2\x82\n\xC3");
+}
+
+TEST_CASE("A string that ends its line in a backslash is drawn within its own bytes") {
+    CheckDraws("s = \"abc\\\ndef\"\nt = \"\\");
+}
+
+TEST_CASE("A long quoted string in a Lua script is drawn") {
+    std::string escapes;
+    for (int i = 0; i < 5000; ++i) {
+        escapes += "\\xE9";
+    }
+    CheckDraws("s = \"" + escapes + "\"\nt = \"" + std::string(5000, 'a')); // closed, then never closed
+    CheckDraws("L\"" + escapes + "\"");                                     // a call without parentheses
+}
+
+TEST_CASE("A typed character past U+FFFF is stored as valid UTF-8") {
+    TextEditor ed;
+    ed.SetText("");
+    DrawFrames(ed, 0x1F600);
+    CHECK(ed.GetText() == "\xF0\x9F\x98\x80\n");
 }

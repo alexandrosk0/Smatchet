@@ -3,6 +3,7 @@
 #include "IPlugin.h"
 #include "LuaAutocompletePure.h"
 #include "LuaConsole.h"
+#include "ShownTextTracker.h"
 #include "TextEditor.h"
 #include <future>
 #include <string>
@@ -68,6 +69,9 @@ class LuaConsolePlugin : public IPlugin {
     /// which the approve worker hashes, so Save never hashes on the UI thread. See DecideApproveClick.
     std::string editorLoadedSha_;
     bool editorSavedSinceLoad_ = false;
+    /// The editor shows some bytes of the file as escapes (EditorTextForScript): read-only, never written back or run.
+    bool editorHasEscapes_ = false;
+    lua_console_detail::ShownTextTracker shownText_;
 
     /// Payload of one off-thread script read (Pillar 2, Issue #1925). `name` is echoed back so
     /// the poll can drop a result whose selection moved while the read was in flight.
@@ -75,6 +79,7 @@ class LuaConsolePlugin : public IPlugin {
         std::string name;
         std::string content; ///< editor text (EditorTextForScript), not the raw bytes
         std::string sha256;  ///< of the raw file bytes; set only on Ok
+        bool hasEscapes = false;
         /// Defaults to the SAFE status, not the stub one: a result that never came back from the
         /// worker must never look like "no file here, seed the placeholder". See
         /// LuaScriptReadStatus for why only NotFound may stub.
@@ -145,7 +150,7 @@ class LuaConsolePlugin : public IPlugin {
     /// Per-frame non-blocking poll of `scriptLoadFuture_`; applies the text once ready. Called at
     /// the top of OnDraw, before the window-hidden early-out, so a read kicked from OnEarlyInit
     /// (or while the window was closed) still lands.
-    void PollScriptLoad(const AppController& app);
+    void PollScriptLoad(AppController& app);
     /// Second chance for the OnEarlyInit resolve when the scripts root was not configured yet
     /// (#2144). Runs from the top of OnDraw for a bounded number of frames after a failed early
     /// init, and does its work on the first frame the root becomes available: re-scan the script
@@ -153,6 +158,8 @@ class LuaConsolePlugin : public IPlugin {
     /// fired, expired, or the editor already holds a script.
     void RetryEarlyScriptLoadIfNeeded(AppController& app);
     bool SaveCurrentScript(const AppController& app, std::string& outErr);
+    /// Every Run saves first. A read-only view (editorHasEscapes_) has no edits to save: the file runs as it is.
+    bool SaveBeforeRun(const AppController& app, std::string& outErr);
     void ApplyErrorMarkersFromMessage(const std::string& errMsg);
     void ClearErrorMarkers();
     /// Draws the suggestion list under the caret (rows_ ranked by acRows_) and applies a clicked row.

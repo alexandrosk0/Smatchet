@@ -332,6 +332,7 @@ class TextEditor {
     std::string GetText(const Coordinates& aStart, const Coordinates& aEnd) const;
     Coordinates GetActualCursorCoordinates() const;
     Coordinates SanitizeCoordinates(const Coordinates& aValue) const;
+    void ClampStateToText(); // Smatchet
     void Advance(Coordinates& aCoordinates) const;
     void DeleteRange(const Coordinates& aStart, const Coordinates& aEnd);
     int InsertTextAt(Coordinates& aWhere, const char* aValue);

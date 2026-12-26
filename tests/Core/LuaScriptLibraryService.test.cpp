@@ -442,6 +442,43 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
         WriteFile(f.scripts.File("a.lua"), "print('v1')\r\n");
         CHECK(click(EditorScriptVersion{}).has_value());
     }
+    SUBCASE("another version opened in the editor: the version held back before it is not approved") {
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        f.service.NoteVersionInEditor("A.LUA", FingerprintLuaScript("print('v2')")); // another spelling of the name
+        CHECK(f.service.HeldBackVersion("a.lua").empty());
+        WriteFile(f.scripts.File("a.lua"), "print('v1')\r\n"); // the version held back at the start
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE_FALSE(click(EditorScriptVersion{}).has_value()); // the user switched to another script
+        }
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+
+        WriteFile(f.scripts.File("a.lua"), "print('v2')"); // the version that was open
+        REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v2')", reason));
+        REQUIRE(click(EditorScriptVersion{}).has_value());
+        CHECK(bytes == "print('v2')");
+    }
+    SUBCASE("a reload holds back a newer version after the user opened an older one and moved on") {
+        f.service.NoteVersionInEditor("a.lua", FingerprintLuaScript("print('v1')\r\n"));
+        WriteFile(f.scripts.File("a.lua"), "print('v2')");
+        REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, "print('v2')", reason));
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE_FALSE(click(EditorScriptVersion{}).has_value());
+        }
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+    }
+    SUBCASE("the held-back version opened in the editor, or another script, keeps it") {
+        f.service.NoteVersionInEditor("a.lua", FingerprintLuaScript("print('v1')\r\n"));
+        f.service.NoteVersionInEditor("b.lua", FingerprintLuaScript("print('b')"));
+        REQUIRE(click(EditorScriptVersion{}).has_value());
+        CHECK(bytes == "print('v1')\r\n");
+    }
+    SUBCASE("the editor found no file: no held-back version is approved") {
+        f.service.NoteVersionInEditor("a.lua", std::string());
+        CHECK(f.service.HeldBackVersion("a.lua").empty());
+        CHECK(f.service.IsHeldBack("a.lua", FingerprintLuaScript("print('v1')\r\n"))); // still the one held back
+        CHECK_FALSE(f.service.IsHeldBack("a.lua", FingerprintLuaScript("print('v2')")));
+        CHECK_FALSE(f.service.IsHeldBack("b.lua", std::string()));
+    }
     SUBCASE("saved in the editor: approved without a second click, unless the file changed since") {
         EditorScriptVersion saved;
         saved.Source = EditorScriptVersion::Kind::SavedText;
@@ -506,6 +543,30 @@ TEST_CASE("The editor's version counts only for the file the editor shows") {
         }
         CHECK(f.service.ListApprovedLuaScriptPaths().empty());
     }
+}
+
+TEST_CASE("No approve accepts a script with a NUL byte") {
+    Fixture f;
+    const std::string raw("print('a\0b')", 12);
+    const std::string path = f.Script("a.lua", raw);
+    std::string reason;
+    std::string resolved;
+    std::string bytes;
+    REQUIRE_FALSE(f.service.CheckSetupScriptConsent(path, raw, reason));
+
+    EditorScriptVersion loaded;
+    loaded.Source = EditorScriptVersion::Kind::LoadedFile;
+    loaded.ScriptName = "a.lua";
+    loaded.Sha256 = FingerprintLuaScript(raw);
+    for (const EditorScriptVersion& editor : {loaded, EditorScriptVersion{}}) {
+        const VoidResult refused = f.service.ApproveLuaScriptReturningBytes(
+            "a.lua", editor, f.service.HeldBackVersion("a.lua"), f.service.RevokeSnapshot(), resolved, bytes);
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().find("NUL byte") != std::string::npos);
+    }
+    CHECK_FALSE(f.service.ApproveLuaScript("a.lua").has_value());
+    CHECK(bytes.empty());
+    CHECK(f.service.ListApprovedLuaScriptPaths().empty());
 }
 
 TEST_CASE("LuaScriptLibraryService reports an approve or a revoke that could not be saved") {
