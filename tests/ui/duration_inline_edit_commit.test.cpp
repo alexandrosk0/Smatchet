@@ -43,6 +43,7 @@
 
 #include "AppController.h"                         // IAppThreading for the dialog's worker; IssueCreateResult
 #include "CachedTicketTypes.h"                     // CachedTicket
+#include "DictationInsertionRouter.h"              // speaks into the text cell
 #include "DraftStore.h"                            // the entry the worklog dialog keeps
 #include "Commands/Scenarios/UiTestScenario.h"     // SmatchetActiveUiTestAppController
 #include "GridPane.h"                              // the pane the harness draws the dialog in
@@ -238,6 +239,36 @@ void RegisterChangeThenCommit(ImGuiTestEngine* engine) {
     };
 }
 
+// A refresh that replaces the value under the open editor: the edit records the value it opened on, which the offline
+// replay compares with the server (ADR-0016), and apart from it the value it replaces.
+void RegisterRefreshUnderEditorKeepsBase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "RefreshUnderTheEditor_KeepsTheOpeningBase");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        for (const bool refreshed : {false, true}) {
+            ResetFixture(/*seedValue=*/"");
+            StartEditing(/*currentValue=*/"");
+            ctx->SetRef("SmatchetTest::DurationInlineEdit");
+            ctx->Yield(2);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+            if (refreshed) {
+                g_state.ticket.fieldValues[kFieldId] = "5h";
+            }
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK(!IsEditing());
+            IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 1);
+            const PendingFieldEdit& e = g_state.pendingEdits.front();
+            IM_CHECK_NO_RET(e.HasOriginalValue);
+            IM_CHECK_STR_EQ_NO_RET(e.OriginalValue.c_str(), "");
+            IM_CHECK_EQ_NO_RET(e.HasReplacedValue, refreshed);
+            IM_CHECK_STR_EQ_NO_RET(e.ReplacedValue.c_str(), refreshed ? "5h" : "");
+        }
+    };
+}
+
 // ============================================================================
 // C. Escape after focusing an existing value → NO commit, session ends.
 // ============================================================================
@@ -272,8 +303,8 @@ void RegisterEscapeCancelsNoCommit(ImGuiTestEngine* engine) {
 // so there is NO raw-vs-formatted split. The two invariants under test are the real remaining bugs:
 //   - bug "stuck editor" (focus-loss must END an UNCHANGED duration edit): the duration widget's
 //     deactivation now flows through IsItemDeactivated() (not ...AfterEdit, which fires only after a
-//     real edit). An existing value opens with NO auto-popup, so a single click-away deactivates the
-//     input and ends the session. NO Escape fallback here — the IM_CHECK(!IsEditing()) below has
+//     real edit). A click away, which may first close the suggestions popup, ends the
+//     session. NO Escape fallback here — the IM_CHECK(!IsEditing()) below has
 //     teeth: against the pre-fix ...AfterEdit it stays open and FAILS.
 //   - bug "no-op PUT" (unchanged value must NEVER commit): the dirty check (valueChanged) keeps the
 //     session-end from queuing an edit.
@@ -294,6 +325,40 @@ void RegisterUnchangedExistingValueNoCommit(ImGuiTestEngine* engine) {
 
         // bug 1 (the load-bearing assertion): an unchanged existing value must NEVER PUT.
         IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+    };
+}
+
+// ============================================================================
+// D8. A stored duration longer than the editor's fixed buffer: its cut copy is never committed.
+// ============================================================================
+void RegisterTooLongStoredValueNeverCommits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TooLongStoredValue_NeverCommits");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        std::string stored = "1h";
+        while (stored.size() < 600) {
+            stored += " 1h";
+        }
+        ctx->SetRef("SmatchetTest::DurationInlineEdit");
+        for (const bool enter : {true, false}) {
+            ResetFixture(stored);
+            StartEditing(stored);
+            ctx->Yield(2);
+            IM_CHECK(IsEditing());
+            // A sync shortens the stored value meanwhile: what counts is the value the editor was opened on.
+            g_state.ticket.fieldValues[kFieldId] = "2h";
+            ctx->Yield(2);
+            if (enter) {
+                IM_CHECK(ImGui::GetActiveID() != 0);
+                ctx->KeyPress(ImGuiKey_Enter);
+                ctx->Yield(2);
+            } else {
+                IM_CHECK(ClickAwayUntilEnded(ctx));
+            }
+            IM_CHECK(!IsEditing());
+            IM_CHECK_EQ(static_cast<int>(g_state.pendingEdits.size()), 0);
+        }
     };
 }
 
@@ -1647,6 +1712,42 @@ static void RegisterTextCellPastCapUndo(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
+// Dictated text goes in at the caret of the cell, and in a full one the part past the cap is left out, not the text
+// that was there.
+static void RegisterTextCellDictation(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_DictationGoesInAtTheCaret");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawTextCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string full = std::string(smatchet::textinput::kMaxFieldChars - 3, 'v') + "e";
+        for (const std::string& value : {std::string("Old"), full}) {
+            StartTextCell(ctx, value);
+            ctx->Yield(3);
+            ctx->KeyPress(ImGuiKey_Home);
+            ctx->Yield();
+            g_dictationRouter.InsertIntoFocusedInputText("Said ", ImGui::GetActiveID());
+            ctx->Yield(3);
+            IM_CHECK(g_state.state.IsEditingField(kIssueId, kTextFieldId));
+            IM_CHECK_NO_RET(g_state.state.EditText == (value == full ? "Sa" : "Said ") + value);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        // Tab ends the edit with the field still active: the router must not keep it.
+        const std::size_t registered = g_dictationRouter.RegisteredCountForTest();
+        StartTextCell(ctx, "Old");
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered + 1);
+        ctx->KeyPress(ImGuiKey_Tab);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!g_state.state.IsEditingField(kIssueId, kTextFieldId));
+        IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered);
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+    };
+}
+#endif // SMATCHET_WITH_WHISPER
+
 // An Esc still held from closing something else does not cancel an edit that opens under it (audit #91).
 static void RegisterTextCellHeldEsc(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "TextCell_HeldEscDoesNotCancel");
@@ -2056,8 +2157,12 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterTextCellCap(engine);
     RegisterTextCellPastCapUndo(engine);
     RegisterTextCellHeldEsc(engine);
-    RegisterExitEmptyUnchangedNoCommit(engine);                // A: empty unchanged exit → no PUT, ends
-    RegisterChangeThenCommit(engine);                          // B: type → Enter → exactly one commit
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterTextCellDictation(engine);
+#endif
+    RegisterExitEmptyUnchangedNoCommit(engine); // A: empty unchanged exit → no PUT, ends
+    RegisterChangeThenCommit(engine);           // B: type → Enter → exactly one commit
+    RegisterRefreshUnderEditorKeepsBase(engine);
     RegisterEscapeCancelsNoCommit(engine);                     // C: Escape → no PUT, ends
     RegisterUnchangedExistingValueNoCommit(engine);            // D: existing unchanged → no PUT, ends
     RegisterPickSuggestionThenCommit(engine);                  // D2: a picked suggestion fills the field
@@ -2066,6 +2171,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterSuggestionsButton(engine);                         // D5: the button, the scrollbar
     RegisterPressWhileCaretReturns(engine);                    // D6: a press elsewhere still ends the edit
     RegisterSuggestionsTypedOpen(engine);                      // D7: a typed character narrows the list
+    RegisterTooLongStoredValueNeverCommits(engine);            // D8: too long for the buffer → no PUT, ends
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once

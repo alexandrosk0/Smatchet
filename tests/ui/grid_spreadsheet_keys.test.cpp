@@ -763,6 +763,40 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
     };
 }
 
+// GridSpreadsheet/Edit_UndoRestoresTheReplacedValue
+// A refresh can replace the value under an open editor. An undo of that edit puts back the value the edit replaced, not
+// the older one it opened on. The opening value is set apart from the live one here, as such a refresh leaves them.
+static void RegisterEditUndoRestoresReplaced(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_UndoRestoresTheReplacedValue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 5));
+        const std::string id = IdAtRow(5);
+        const std::string live = SummaryOf(*app, id);
+        ctx->KeyPress(ImGuiKey_F2);
+        ctx->Yield(4);
+        SPREADSHEET_REQUIRE(State().EditingId == id);
+        State().EditInitialValue = "Opened on this";
+        ctx->KeyChars("!");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == live + "!"; }));
+        const smatchet::grid::undo::Entry* entry = g_ui.gridUndo.PeekNewest(Pane().id);
+        SPREADSHEET_REQUIRE(entry != nullptr && entry->Changes.size() == 1);
+        IM_CHECK_STR_EQ_NO_RET(entry->Changes.front().BeforeDisplay.c_str(), live.c_str());
+
+        ctx->Yield(4);
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        IM_CHECK_NO_RET(StepUntil(ctx, 900, [&] { return SummaryOf(*app, id) == live; }));
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
 // GridSpreadsheet/Edit_KeysOpenADropdownCell
 static void RegisterEditOpensDropdown(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_KeysOpenADropdownCell");
@@ -2499,6 +2533,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterCacheReadOrder(engine);
     RegisterSingleClickPreference(engine);
     RegisterEditOpens(engine);
+    RegisterEditUndoRestoresReplaced(engine);
     RegisterEditOpensDropdown(engine);
     RegisterEditOnClippedColumn(engine);
     RegisterEditF2ThenTypedOnClippedColumn(engine);

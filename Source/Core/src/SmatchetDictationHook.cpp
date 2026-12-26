@@ -1,5 +1,7 @@
 #include "SmatchetLocalizedImGui.h"
 
+#include "Ui/SmatchetInputPure.h"
+
 #include "imgui_internal.h" // ImGuiInputTextState: the caret, and the reload
 
 // Out-of-line definition of the dictation focus-hook, moved off the hot,
@@ -53,11 +55,19 @@ bool TakeDictatedText(ImGuiID itemId, std::string& value) {
     if (text.empty()) {
         return false;
     }
-    value += text;
-    // An active field keeps its own copy of the text and would write that back over the new value.
-    if (ImGuiInputTextState* state = ::ImGui::GetInputTextState(itemId)) {
-        state->ReloadUserBufAndMoveToEnd();
+    ImGuiInputTextState* state = ::ImGui::GetInputTextState(itemId);
+    if (state == nullptr) {
+        value += text;
+        return true;
     }
+    // Before the field's draw, its state still holds the caret the user saw on the last one.
+    const bool selected = state->HasSelection();
+    const int from = selected ? state->GetSelectionStart() : state->GetCursorPos();
+    const int to = selected ? state->GetSelectionEnd() : from;
+    const std::size_t caret = smatchet::textinput::InsertOverSelection(value, from, to, text);
+    // An active field keeps its own copy of the text and would write that back over the new value.
+    state->ReloadUserBufAndKeepSelection();
+    state->ReloadSelectionStart = state->ReloadSelectionEnd = static_cast<int>(caret);
     return true;
 }
 

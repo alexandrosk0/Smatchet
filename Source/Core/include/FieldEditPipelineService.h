@@ -49,6 +49,10 @@ struct FieldEditCommitRequest {
     std::string OriginalRichValue;
     std::string OriginalValue;
     bool HasOriginalValue = false;
+    /// The value the edit replaced, when that is not OriginalValue (PendingFieldEdit::ReplacedValue). For the audit
+    /// log only: the conflict check keeps comparing with OriginalValue.
+    std::string ReplacedValue;
+    bool HasReplacedValue = false;
     std::string OriginalEstimateSnapshot;
     std::string RemainingEstimateSnapshot;
     std::string IssueTypeKeySnapshot;

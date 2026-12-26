@@ -5,6 +5,7 @@
 #include "TicketFieldEditor_detail.h"
 
 #include "CachedTicketTypes.h"
+#include "DictationInsertionRouter.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
 #include "SpreadsheetState.h"
@@ -139,7 +140,7 @@ struct InlineEditEnd {
 // Commits, cancels or ends the edit. Ctrl+Enter writes nothing here: it leaves the value as a bulk command, which the
 // grid runs for the selected rows (the edited one included), so an unchanged value is applied to them too.
 void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, SpreadsheetState& state,
-                        std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue,
+                        std::vector<PendingFieldEdit>& pendingEdits, const std::string& liveValue,
                         const InlineEditEnd& end) {
     if (end.Escape) {
         state.ClearEditing(); // cancel — never PUT
@@ -151,7 +152,13 @@ void ConcludeInlineEdit(const std::string& issueId, const TrackerField& field, S
         state.ClearEditing();
     } else if (!end.LoadedTruncated && ShouldCommitInlineFieldEdit(end.ExplicitSubmit, end.Deactivated,
                                                                    SmatchetTouchEdit::TouchBuild(), end.ValueChanged)) {
-        QueueEdit(issueId, field, {state.EditText}, pendingEdits, originalValue);
+        // The base is what the edit opened on, so an offline replay asks about a value that arrived under the open
+        // editor (also when it is the user's own earlier save). An undo puts that newer value back.
+        QueueEdit(issueId, field, {state.EditText}, pendingEdits, state.EditInitialValue);
+        if (liveValue != state.EditInitialValue) {
+            pendingEdits.back().ReplacedValue = liveValue;
+            pendingEdits.back().HasReplacedValue = true;
+        }
         state.ClearEditing();
         state.PendingEditExit = end.ExitAfter;
     } else if (ShouldEndInlineEdit(end.Escape, end.ExplicitSubmit, end.Deactivated)) {
@@ -254,6 +261,10 @@ CellInput DrawTextInput(SpreadsheetState& state, bool editJustStarted) {
     in.Deactivated = !editJustStarted && ImGui::IsItemDeactivated();
     in.TabPressed = InlineEditTabPressed(editJustStarted);
     in.Submitted = in.Submitted || in.TabPressed;
+    if (in.TabPressed) {
+        // The edit ends while the field is still the active item, so no later draw would take it off the router.
+        g_dictationRouter.UnregisterStringTarget(ImGui::GetItemID());
+    }
     return in;
 }
 
@@ -321,11 +332,10 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     SeedFromRejectedValue(ticket, field, state, editJustStarted);
     HideHeldEscape();
     const CellInput in = isDuration ? DrawDurationInput(state, editJustStarted) : DrawTextInput(state, editJustStarted);
-    const std::string originalValue = ticket.GetFieldValue(field.Id);
-    // Text edits whole. A duration still edits in EditBuffer: a stored value cut to fit it is never committed, since
-    // that would overwrite the field and lose its end.
+    // Text edits whole. A duration still edits in EditBuffer: a value cut to fit it when the edit opened is never
+    // committed, since that would overwrite the field and lose its end.
     const bool loadedTruncated =
-        isDuration && InlineEditLoadedTruncated(originalValue.size(), sizeof(state.EditBuffer));
+        isDuration && InlineEditLoadedTruncated(state.EditInitialValue.size(), sizeof(state.EditBuffer));
     if (loadedTruncated && ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", SmatchetLocalization::T("field_editor.inline_too_long",
                                                         "Value too long to edit inline — the change will not be "
@@ -349,7 +359,7 @@ void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field,
     end.ApplyToSelection = in.Submitted && !in.TabPressed && ImGuiEffectiveKeyCtrl();
     end.JustStarted = editJustStarted;
     end.ExitAfter = in.Submitted ? EditExitForKey(in.TabPressed) : GridEditExit::None;
-    ConcludeInlineEdit(ticket.id, field, state, pendingEdits, originalValue, end);
+    ConcludeInlineEdit(ticket.id, field, state, pendingEdits, ticket.GetFieldValue(field.Id), end);
 }
 
 #if defined(SMATCHET_BUILD_UI_TESTS)

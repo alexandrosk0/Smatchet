@@ -4,7 +4,9 @@
 #include "StringUtil.h"
 #include "TrackerFieldPayloadPure.h"
 
+#include <algorithm>
 #include <cctype>
+#include <cstddef>
 
 namespace smatchet {
 namespace github {
@@ -55,18 +57,6 @@ std::string ToLowerAscii(std::string s) {
         c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
     }
     return s;
-}
-
-bool IsAllDigits(const std::string& s) {
-    if (s.empty()) {
-        return false;
-    }
-    for (char c : s) {
-        if (std::isdigit(static_cast<unsigned char>(c)) == 0) {
-            return false;
-        }
-    }
-    return true;
 }
 
 using PlanResult = Result<GitHubIssueUpdatePlan, std::string>;
@@ -140,12 +130,8 @@ Result<GitHubIssueUpdatePlan, std::string> BuildGitHubIssueUpdatePlan(const nloh
             milestone = TrimCopy(milestone);
             if (milestone.empty()) {
                 plan.PatchBody["milestone"] = nullptr; // clear
-            } else if (IsAllDigits(milestone) && milestone.size() <= 9) {
-                // Already the milestone number (digit-cap keeps stoll in range; a longer
-                // digit run is treated as a title and fails resolve with a clean error).
-                plan.PatchBody["milestone"] = std::stoll(milestone);
             } else {
-                plan.NeedsMilestoneResolve = true; // display title — caller resolves the number
+                plan.NeedsMilestoneResolve = true; // the caller looks the number up
                 plan.MilestoneTitle = milestone;
             }
         } else if (id.compare(0, 4, "pv2.") == 0) {
@@ -167,6 +153,13 @@ Result<GitHubIssueUpdatePlan, std::string> BuildGitHubIssueUpdatePlan(const nloh
         }
     }
     return PlanResult::Ok(std::move(plan));
+}
+
+std::int64_t GitHubMilestoneNumberFromText(const std::string& text) {
+    constexpr std::size_t kMaxDigits = 9; // keeps stoll in range
+    const bool digits = !text.empty() && text.size() <= kMaxDigits &&
+                        std::all_of(text.begin(), text.end(), [](unsigned char c) { return std::isdigit(c) != 0; });
+    return digits ? std::stoll(text) : 0;
 }
 
 std::int64_t FindGitHubMilestoneNumberByTitle(const nlohmann::json& milestonesArray, const std::string& title) {

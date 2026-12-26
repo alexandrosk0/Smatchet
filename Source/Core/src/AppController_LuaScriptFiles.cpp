@@ -104,7 +104,8 @@ struct LuaApprovalTaskGuard {
 };
 } // namespace
 
-void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName) {
+void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName,
+                                                     const smatchet::lua_consent::EditorScriptVersion& editor) {
     // Snapshot at the click, on the calling thread (one atomic load, no I/O), so a revoke that
     // lands before the worker gets going still refuses this approve; a click after the revoke
     // snapshots past it and is stored as usual.
@@ -128,24 +129,39 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
     // or thread creation throwing) still releases the claim and brings the row back.
     auto guard = std::make_shared<LuaApprovalTaskGuard>(this, scriptName);
     try {
-        LaunchBackgroundTask([this, guard, scriptName, heldBackVersion, revokeSnapshot]() {
+        LaunchBackgroundTask([this, guard, scriptName, editor, heldBackVersion, revokeSnapshot]() {
             std::string resolved;
             std::string bytes;
             const VoidResult approved = luaScriptLibrary().ApproveLuaScriptReturningBytes(
-                scriptName, heldBackVersion, revokeSnapshot, resolved, bytes);
+                scriptName, editor, heldBackVersion, revokeSnapshot, resolved, bytes);
             if (!approved) {
                 const std::string msg = "[LUA setup] approving " + scriptName + " failed: " + approved.error();
                 LOG_WARN("%s", msg.c_str());
                 errorSinks_.InvokeAll(msg); // the Scripting window's error panel; sinks are worker-safe
                 return;                     // the guard puts the row back
             }
+            const std::string approvedVersion = smatchet::lua_consent::FingerprintLuaScript(bytes);
             // A completion post: droppable traffic never evicts it, but completion overflow or
             // shutdown still can; the guard then puts the row back (the stored approval stays).
-            mainThreadDispatcher.PostCompletionToMainThread(
-                [this, guard, scriptName, resolved, bytes, revokeSnapshot]() {
-                    guard->ran = true;
-                    RunApprovedLuaSetupScript(scriptName, resolved, bytes, revokeSnapshot);
-                });
+            mainThreadDispatcher.PostCompletionToMainThread([this, guard, scriptName, resolved, bytes, revokeSnapshot,
+                                                             approvedVersion]() {
+                // The click took the row away, so a row there now is from a reload that held a version back since.
+                // Unless that is the version approved, it still waits for the user: put the row back after the
+                // run, which removes it by name.
+                bool heldBackSince = false;
+                {
+                    std::lock_guard<std::mutex> lock(pendingLuaApprovalsMutex_);
+                    heldBackSince = std::find(pendingLuaApprovals_.begin(), pendingLuaApprovals_.end(), scriptName) !=
+                                    pendingLuaApprovals_.end();
+                }
+                const bool newerWaits =
+                    heldBackSince && luaScriptLibrary().HeldBackVersion(scriptName) != approvedVersion;
+                guard->ran = true;
+                RunApprovedLuaSetupScript(scriptName, resolved, bytes, revokeSnapshot);
+                if (newerWaits) {
+                    NotePendingLuaScriptApproval(scriptName);
+                }
+            });
         });
     } catch (const std::exception& e) {
         const std::string msg = "[LUA setup] could not start approving " + scriptName + ": " + e.what();

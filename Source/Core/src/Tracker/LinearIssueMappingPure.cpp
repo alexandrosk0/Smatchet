@@ -1,6 +1,11 @@
 #include "LinearIssueMappingPure.h"
 
+#include "StringUtil.h"
+#include "TrackerLabelsPure.h"
+
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace linear {
@@ -54,18 +59,12 @@ std::string JoinLabelNames(const nlohmann::json& node) {
     if (nodesIt == labels->end() || !nodesIt->is_array()) {
         return std::string();
     }
-    std::string out;
+    std::vector<std::string> names;
     for (nlohmann::json::const_iterator l = nodesIt->begin(); l != nodesIt->end(); ++l) {
-        const std::string name = JStr(*l, "name");
-        if (name.empty()) {
-            continue;
-        }
-        if (!out.empty()) {
-            out += ", ";
-        }
-        out += name;
+        names.push_back(JStr(*l, "name"));
     }
-    return out;
+    // In the order the label editor writes them: a queued edit is compared with the row as text.
+    return JoinStrings(TrackerLabelsPure::SortAndUniqueLabels(std::move(names)), ", ");
 }
 
 // Priority display: prefer `priorityLabel`, else map the 0-4 integer scale.
@@ -77,18 +76,18 @@ std::string PriorityLabel(const nlohmann::json& node) {
     nlohmann::json::const_iterator it = node.find("priority");
     if (it != node.end() && it->is_number_integer()) {
         switch (it->get<int>()) {
-            case 0:
-                return "No priority";
-            case 1:
-                return "Urgent";
-            case 2:
-                return "High";
-            case 3:
-                return "Medium";
-            case 4:
-                return "Low";
-            default:
-                break;
+        case 0:
+            return "No priority";
+        case 1:
+            return "Urgent";
+        case 2:
+            return "High";
+        case 3:
+            return "Medium";
+        case 4:
+            return "Low";
+        default:
+            break;
         }
     }
     return std::string();

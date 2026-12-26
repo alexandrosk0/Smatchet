@@ -65,6 +65,11 @@ TEST_CASE("ComputeValuesForRow compares ignoring case only when asked (labels)")
           std::vector<std::string>{"Bug", "ui"});
 }
 
+TEST_CASE("ComputeValuesForRow keeps labels in the order the label editor and the rows use") {
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, true) == std::vector<std::string>{"bug", "Zed"});
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, false) == std::vector<std::string>{"Zed", "bug"});
+}
+
 TEST_CASE("Summarize counts each state and reports Done only when nothing is pending or saving") {
     BulkFieldEditJob job;
     job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Saved));

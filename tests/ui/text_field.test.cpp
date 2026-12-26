@@ -436,8 +436,8 @@ void DrawDialogFieldProbe() {
 } // namespace
 
 #if defined(SMATCHET_WITH_WHISPER) // the router is a no-op stub without Whisper
-// Dictated text lands at the end of the std::string field that has the caret, while it is being edited, and typing
-// goes on after it. The other fields stay as they are.
+// Dictated text lands at the caret of the std::string field that has it, or over its selection, while it is being
+// edited, and typing goes on after it. The other fields stay as they are.
 static void RegisterTextFieldTakesDictation(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "TextField", "StringFieldsTakeDictation");
     t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { DrawTextFieldProbe(); };
@@ -478,6 +478,23 @@ static void RegisterTextFieldTakesDictation(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
         IM_CHECK_STR_EQ(g_textProbe.composer.c_str(), ("line" + spoken + "?late").c_str());
+
+        // In the middle of the text, over a selection, then typing on from there.
+        ctx->ItemClick("##AddField");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("ab yz");
+        ctx->KeyPress(ImGuiKey_Home);
+        ctx->KeyPress(ImGuiKey_RightArrow, 2);
+        ctx->Yield();
+        dictate(" cd");
+        IM_CHECK_STR_EQ(g_textProbe.add.c_str(), "ab cd yz");
+        ctx->KeyChars("e");
+        ctx->Yield();
+        IM_CHECK_STR_EQ(g_textProbe.add.c_str(), "ab cde yz");
+        ctx->KeyPress(ImGuiMod_Shift | ImGuiKey_Home);
+        ctx->Yield();
+        dictate("new");
+        IM_CHECK_STR_EQ(g_textProbe.add.c_str(), "new yz");
 
         // No field has the caret: the text goes to none of them, now or later. It opens the Assistant instead, which
         // is emptied and closed again here: docked, it narrows the grid pane for the tests that follow.
