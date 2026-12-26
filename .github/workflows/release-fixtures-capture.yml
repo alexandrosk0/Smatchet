@@ -99,7 +99,10 @@ jobs:
           VERSIONS: ${{ github.event.inputs.versions || 'v0.6.9 v0.7.0' }}
         run: |
           set -euo pipefail
-          sets="$(cd /c/smatchet-fixture/out && ls -d v*/ 2>/dev/null | tr -d '/' | sort | sed 's/.*/"&"/' | paste -sd, -)"
+          # The index names the versions asked for, not what is on disk: a version whose capture
+          # failed is then a listed set with no directory, which verify reports by name.
+          # shellcheck disable=SC2086 # one word per version, split on purpose
+          sets="$(printf '"%s"\n' $VERSIONS | sort | paste -sd, -)"
           printf '{"schema": 1, "sets": [%s]}\n' "$sets" > /c/smatchet-fixture/out/index.json
           cat /c/smatchet-fixture/out/index.json
           # shellcheck disable=SC2086 # one --require per version, split on purpose

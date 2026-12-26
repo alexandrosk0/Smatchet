@@ -442,7 +442,7 @@ def wait_for_tickets(instance, wanted, seconds):
             asked = True
         time.sleep(1)
     raise CaptureError("the build listed %s, not the capture input's %s, within %d s"
-                       % (sorted(str(item.get("id")) for item in listed), wanted, seconds))
+                       % (withheld_if_private(sorted(str(item.get("id")) for item in listed)), wanted, seconds))
 
 
 def run_steps(instance, expected_version, wanted_ids):
@@ -453,7 +453,8 @@ def run_steps(instance, expected_version, wanted_ids):
     data = instance.call("app.version", required=True)
     reported["app_version"] = (data or {}).get("version")
     if str(reported["app_version"]).lstrip("v") != expected_version.lstrip("v"):
-        raise CaptureError("the executable reports version %r, not %r" % (reported["app_version"], expected_version))
+        raise CaptureError("the executable reports version %s, not %r"
+                           % (withheld_if_private(reported["app_version"]), expected_version))
     reported["config_path"] = instance.call("config.path")
 
     # The fixture backend serves the issues in the capture input; the sync writes them to the cache database.
@@ -634,9 +635,10 @@ def capture(args):
     database = describe_database(copy_database_for_reading(found, os.path.join(work, "db-read")))
     stored_ids = sorted(row["id"] for row in database["tickets"])
     if stored_ids != wanted_ids:
-        raise CaptureError("the captured database holds tickets %s, not the capture input's %s" % (stored_ids, wanted_ids))
+        raise CaptureError("the captured database holds tickets %s, not the capture input's %s"
+                           % (withheld_if_private(stored_ids), wanted_ids))
     if len(database["backend_keys"]) != 1:
-        raise CaptureError("the tickets are stored under %s, not one backend key" % database["backend_keys"])
+        raise CaptureError("the tickets are stored under %s, not one backend key" % withheld_if_private(database["backend_keys"]))
     if not database["pending_creates"] and not database["pending_creates_dead"]:
         raise CaptureError("the captured database holds no queued create, live or dead")
 

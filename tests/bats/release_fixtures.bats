@@ -262,6 +262,11 @@ PY
     STUB_VERSION_SUFFIX=" ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9
     [ "$status" -eq 1 ]
     [[ "$output" != *"ghp_0123456789"* ]]
+    # The same for a value the script quotes in its own error, newline and all.
+    STUB_VERSION_SUFFIX=$' Bearer\nBBBBBBBBBBBBBBBBBBBBBBBB' run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"reports version <withheld: matched bearer>"* ]]
+    [[ "$output" != *"BBBBBBBBBBBBBBBBBBBBBBBB"* ]]
     run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json
     [ "$status" -eq 1 ]
 }
