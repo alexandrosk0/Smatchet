@@ -228,6 +228,24 @@ TEST_CASE("an MCP server of a spawned instance tries its port once") {
     server.OnStop();
 }
 
+TEST_CASE("an MCP server that replaces a spawned one stops after its quick tries") {
+    smatchet_tests::TestEnvGuard env;
+    AppController app;
+    const int port = FreePort();
+    McpPlugin server(port);
+    server.StartWith(ServerConfig(port));
+    server.InheritSpawnToken({"spawn-token-for-this-test", kToken});
+    server.SetBindRetryForTest(3, std::chrono::milliseconds(5));
+    httplib::Server other;
+    REQUIRE(other.bind_to_port("127.0.0.1", port));
+    server.OnStart(app);
+    CHECK(WaitFor([&]() { return server.GetStatus().ListenEnded; }));
+    other.stop();
+    std::this_thread::sleep_for(std::chrono::milliseconds(5500)); // longer than the 5 s between the slow tries
+    CHECK_FALSE(server.GetStatus().ServerRunning);
+    server.OnStop();
+}
+
 TEST_CASE("a second Smatchet on its own port leaves the record of the one still serving alone (#3055)") {
     smatchet_tests::TestEnvGuard env;
     AppController app;

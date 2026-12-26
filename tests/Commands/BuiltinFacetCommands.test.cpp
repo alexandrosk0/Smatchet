@@ -2155,7 +2155,6 @@ TEST_CASE("ticket.revert_bulk — rows it cannot write stay under the job, rich 
         REQUIRE(rig.Set("Done").Ok);
         rig.ShowStatus("Done");
         const std::shared_ptr<const std::vector<CachedTicket>> loaded = rig.Mut.Snapshot;
-        const auto shown = rig.Mut.Snapshot;
         rig.Mut.Snapshot = std::make_shared<std::vector<CachedTicket>>();
         rig.Mut.SentIds.clear();
         const CommandResult r = rig.Revert(1);

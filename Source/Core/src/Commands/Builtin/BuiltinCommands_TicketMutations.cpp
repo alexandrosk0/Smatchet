@@ -832,6 +832,12 @@ CommandResult StartBulk(IAppTicketMutations& app, const CommandContext& ctx, con
             std::vector<BulkCommandRow> now;
             now.reserve(run->Rows.size());
             std::transform(run->Rows.begin(), run->Rows.end(), std::back_inserter(now), run->Refresh);
+            const auto skipped =
+                std::count_if(now.begin(), now.end(), [](const BulkCommandRow& row) { return !row.Skip.empty(); });
+            if (skipped > 0) { // no toast or result can say it any more
+                LOG_WARN("%s: %lld row(s) skipped at quit, not queued", run->Name.c_str(),
+                         static_cast<long long>(skipped));
+            }
             return UnrunBulkJob(run->Target, run->Field, now).Rows;
         };
         appPtr->StashUnrunFieldEdits(std::move(job));
