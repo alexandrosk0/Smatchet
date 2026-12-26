@@ -346,11 +346,12 @@ class App:
     def run(self, name, args):
         """Returns the command's data, or raises ValueError(code) for a refusal."""
         if name == "app.version":
+            if FAULT == "old-dies-idle-offline" and self.started_offline and self.version in ("0.6.9", "0.7.0") \
+                    and os.path.exists(os.path.join(USER_DATA, DB)):
+                # The last thing the matrix reads. The build then dies by itself, with the code of the known
+                # exit defect, before anyone asks it to quit.
+                threading.Timer(0.02, lambda: os._exit(0xC0000409 & 0xFF)).start()
             return {"version": self.version}
-        if name == "config.get" and FAULT == "old-dies-idle-offline" and self.started_offline \
-                and self.version in ("0.6.9", "0.7.0") and os.path.exists(os.path.join(USER_DATA, DB)):
-            # Dies by itself, with the code of the known exit defect, before anyone asks it to quit.
-            threading.Timer(0.2, lambda: os._exit(0xC0000409 & 0xFF)).start()
         if name == "config.get":
             return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
                     "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
