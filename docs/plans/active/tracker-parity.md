@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 merged (#3342), S6 in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354) and S7 (#3357) merged, S8a in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -244,7 +244,7 @@ S1 and S4 share `LinearClient.cpp` and `LinearIssueMutation.cpp`, so S4 follows 
 - **Build gate**: `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target).
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: `bash scripts/dev/test-docs.sh` green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: see § Stress-test record.
-- **Manual residue**: live checks of Plane (S2, S11), Linear (S8b, S10) and GitHub mentions (S8a) need accounts. Automation is tracked by `docs/self-improvement/categories/tooling/2026-12-23-tracker-parity-live-write-checks.md`.
+- **Manual residue**: live checks of Plane (S2, S11), Linear (S8b, S10) and GitHub mentions (S8a) need accounts. The program for them is `tests/live/tracker_live_writes.cpp` (`docs/guides/tracker-live-writes.md`); it has not met a real account yet, which `docs/self-improvement/categories/tooling/2026-12-23-tracker-parity-live-write-checks.md` tracks.
 
 ### Stress-test record
 
@@ -282,12 +282,12 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 - **GitHub issue types, close reasons, dependencies; Linear relations** — follow-up when asked for.
 - **Several repositories, workspaces or teams at once** — separate from Issue #2445.
 - **Versioned roster for the other trackers** — stays with `docs/plans/delta-sync.md`.
-- **Focused-pane lookups** — already tracked: `debt/2026-10-04-pane-display-value-resolution-uses-focused-backend`, `debt/2026-11-13-dropdown-recents-scope-uses-focused-backend`, and PRs #2820 and #2835.
+- **Focused-pane lookups** — done outside this plan: a cell names its values by its own pane's tracker and catalog since #3338 (merged with #3347).
 - **S8 of the attachment plan** — stays with `docs/plans/input-ux-w3-attachments-drop-paste.md`; S10 and S11 here implement its two upload follow-ups.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -301,7 +301,9 @@ Commits:
 - **S2** (#2883): Plane shows and writes every assignee, sends the names its API has, and finds an issue by key.
 - **S3** (#2884): GitHub shows every assignee and offers the repository's people to pick from.
 - **S4** (#2885): Linear titles and descriptions can be edited, long option lists are read page by page, and comments can be read and wait offline.
+- **S7** (#3299): tests on unchanged code, then GitHub offers the repository's states, labels and milestones, and GitHub and Linear can update an issue by its key.
 - **S6** (#2887): tests on unchanged code, then "Open in browser" asks the tracker for its own search page, and the User Info action writes a query the pane's tracker understands.
+- **S8a** (#3358): tests on unchanged code, then the GitHub people search, mentions sent as `@login`, and an Annotate assign that keeps the current assignees.
 
 ## Deviations from plan
 
@@ -342,6 +344,18 @@ Commits:
 - **S2**: `PlaneCustomPropertyPure` has no caller now that custom fields are read-only. It stays, with its tests, for the slice that writes them.
 - **S2**: taking an issue out of its cycle is refused, as before; it needs Plane's removal route.
 - **Known limit, for S7**: a milestone title of 1 to 9 digits ("2024") is read as a milestone number, on create as on edit.
+- **S7**: a milestone is now looked up by title first, and read as a number only when no milestone has that title ("2024"), on create as on edit. A number therefore costs a lookup too.
+- **S7**: the families that let an offline GitHub edit be queued (#3299) landed first, with #3350; S7 keeps them and makes the milestone a pick list when the repository has any.
+- **S7**: an update by key refuses what the tracker cannot change (an unknown field, a parent) instead of dropping it. The issue type is left out, and so is the table column `project`, which the import reads as the place for a new issue; on Linear it could also mean the issue's project.
+- **S7**: closed milestones are offered too, after the open ones, because an issue can be in one. More than about 400 milestones leave a text box; of more than 200 labels the field list holds the first 200, which the query suggestions offer; the label editors read the longer list (#3372). A label whose name has a comma is left out, since labels are edited as one comma-joined text.
+- **S7**: the three lists are read one after the other, and when GitHub cannot be reached the rest are not asked for.
+- **S7**: files beyond the list: `IssueCreatePipelineHelpers` holds the shared update builder. The label editors (`TrackerLabelsEditor.cpp`, `SmatchetBulkFieldEditPopup.cpp`) offer the labels the field lists, Linear's too; the code for it is `TrackerLabelsEditor::LabelSuggestions` from #3372, so those two files are not changed here.
+- **S7**: GitHub and Linear rows keep labels in the order the label editor and the bulk edit write them. A queued edit is compared with the row as text, so the tracker's own order would have shown a conflict with the same labels on both sides.
+- **S7**: a state other than open or closed, and a blank title, are refused when the edit is made, not when a queued one is sent. An edit of a commit row is refused too, by its key.
+- **S7**: GitHub's state counts as the status for change notices, which it did not before (the field is named "State").
+- **S7**, limits: a field list saved by an older version is used for up to 12 hours after an update, and until then GitHub's states, labels and milestones are not offered from it; refreshing the fields ends that. A pull request title typed without its "[PR] ", or a milestone typed as a number, that is edited again before the first edit is sent asks about a conflict. Once after the update, a row whose labels were saved in the old order can announce a label change that is none, and a Linear label edit queued before it can ask about one. A label whose name has a comma can still do so.
+- **S7**: UI tests check that the cell's label list and the bulk edit window offer a label no row uses (`FilterDropdown/Cell_LabelsTicksLeaveAsOneEdit`, `BulkFieldEdit/Labels_OffersTheFieldsOwnLabels`).
+- **S7**, not done: a check against live GitHub and Linear.
 - **S6**: `BuildIssueKeyQuery` takes no configuration. Plane's project comes from the key itself, so an issue of another project than the view's is found too; the project lookup accepts the short identifier.
 - **S6**: a tracker that cannot write the query (a commit row, a bare id) now gets a message, and the view keeps its query. An empty query would have listed every issue.
 - **S6**: the search page of a GitHub view that names one issue is that issue's page, because GitHub's search has no key qualifier. A commits-only view has none, so the button is off.
@@ -352,6 +366,13 @@ Commits:
 - **S6**: the UI tests check the button on the fixture's tracker and the User Info action on a GitHub pane; the label for each tracker is a unit test. Not done: pasted Plane links are still read as plain text in the search box.
 - **S6**, not checked against live trackers: the GitHub search address and Linear's `number` filter in a view query (the read by key already sends the same filter).
 - **Grouping**: PR A and PR B replace the planned one PR per slice, to use fewer CI runs.
+- **S8a**: the search asks GitHub's GraphQL `assignableUsers(query)` instead of reading the member list and filtering it, so a large repository is searched whole and a person is also found by name. The list shows logins, because a picked name is written into the query and rows hold logins.
+- **S8a**: a mention whose id cannot be a GitHub login (too long, or shaped like a Jira, Linear or Plane id) is sent as the name without `@`, so nobody else is notified. An id from another tracker that has the shape of a login cannot be told apart. Not changed: a Jira draft reopened in a GitHub pane becomes plain `@Name` text (`ComposerMentionPure.h`), which GitHub may read as a login.
+- **S8a**: a description queued offline on an issue created here is not held as a conflict when only the form of a mention differs.
+- **S8a**, measured by the reviewer (g++ -O2): resolving 50 visible descriptions of 8 KB each takes about 85 us a frame, about 1% of the frame budget. A text made to be slow (64 KB of backtick runs) took 12 ms each; the scan looks a run's length up instead of reading on for it now, and a description over 4 KB is drawn as stored.
+- **S8a**: only Annotate's assign, profile and look-up texts lose the word Jira; its field-mapping preferences keep it.
+- **S8a**: a comment with a mention that may already have been posted is now recognised when the queue checks for it (`CommentAlreadyPosted`, `Source/Core/src/PendingActionPolicyPure.cpp:149`). The token never matched the text the tracker gives back, on Jira either, so the comment would have been posted twice.
+- **S8a**: GitHub's query suggestions now find people; Linear's follow with S8b, which gives it a search.
 
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*

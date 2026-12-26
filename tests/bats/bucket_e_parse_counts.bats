@@ -20,6 +20,9 @@
 # Requires: bash, python3 (or python), bats.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips.
+SANDBOX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SUT="$REPO_ROOT/scripts/ci/bucket-e-parse-counts.py"
@@ -37,7 +40,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${SANDBOX:-}" ] && rm -rf "$SANDBOX"
+    [ -z "${SANDBOX:-}" ] || rm -rf "$SANDBOX"
 }
 
 # write_childlog <Tests Result verdict line> — a child log in the real shape: per-test

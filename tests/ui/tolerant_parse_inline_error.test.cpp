@@ -292,7 +292,7 @@ TrackerParseExplain::CivilDate LocalToday() {
     return today;
 }
 
-// The caret goes into the date field from the keyboard: a click on it also opens the calendar popup.
+// The caret goes into the date field from the keyboard.
 bool FocusDateField(ImGuiTestContext* ctx) {
     ctx->SetRef(kDateWindow);
     const ImGuiID id = ctx->GetID(kDateFieldRef);
@@ -514,7 +514,7 @@ void RegisterPerforcePathFieldCommits(ImGuiTestEngine* engine) {
         const std::string original = ConfigManager::LoadAnnotateAnalysis().P4Executable;
         const PreferencesCategory categoryBefore = g_ui.preferencesCategory;
         const bool shownBefore = g_ui.showPreferences;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_armPerforcePrefs = true;
         const bool open = prefs_test::OpenPreferences(ctx);
         IM_CHECK_NO_RET(open);

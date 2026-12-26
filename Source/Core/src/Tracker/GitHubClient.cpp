@@ -13,6 +13,7 @@
 #include "GitHubNativeFieldFamilyPure.h"
 #include "GitHubProjectsV2.h"
 #include "GitHubQueryFromJql.h"
+#include "IssueCreatePipelineHelpers.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "JsonParseUtil.h"
@@ -474,6 +475,8 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     // Lightweight change probe: append a native `updated:>=<ISO>` qualifier to the translated
     // GraphQL search so GitHub filters server-side — an idle poll returns a near-empty page instead
     // of the whole view. The `since` lower bound is now minus the caller's window (anchor + margin).
+    // Commit rows are left out: a commit does not change, and the window cannot narrow the commit list.
+    // A view of commits only therefore has nothing to probe and is refused below as an incomplete fetch.
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return FetchResult::Err(TrackerErrorAuth(kPatMissingError));
@@ -534,6 +537,7 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     // Native fields are static (GitHub issues have no configurable schema); the
     // Projects v2 block below appends the configured board's custom fields.
     TrackerFieldCatalogResult outCatalog;
+    // An editable field needs its family, or an edit made offline is refused instead of queued.
     auto addField = [&outCatalog](const char* id, const char* label, const char* type) {
         TrackerField f;
         f.Id = id;
@@ -551,18 +555,23 @@ Result<TrackerFieldCatalogResult, TrackerError> GitHubClient::FetchFieldCatalog(
     addField("summary", kTitleLabel, "string");
     addField("description", kBodyLabel, "string");
     addField("status", kStateLabel, "string");
-    addField("assignee", kAssigneesLabel, "string");
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
-    auto peopleWarning = AddAssigneeOptions(cfg, auth, projectKey, outCatalog.Fields.back());
-    if (!peopleWarning) {
-        return Result<TrackerFieldCatalogResult, TrackerError>::Err(peopleWarning.error());
+    for (const char* state : {"open", "closed"}) { // all an edit can set; "merged" is a pull request's own
+        TrackerFieldOption option;
+        option.Id = option.Value = state;
+        outCatalog.Fields.back().AllowedValueOptions.push_back(std::move(option));
     }
-    outCatalog.Warning = std::move(peopleWarning.value());
+    addField("assignee", kAssigneesLabel, "string");
     addField("labels", kLabelsLabel, "array");
     addField("author", "Author", "string");
     addField("created", "Created", "datetime");
     addField("updated", "Updated", "datetime");
     addField("milestone", kMilestoneLabel, "string");
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    auto optionsWarning = AddRepositoryOptions(cfg, auth, projectKey, outCatalog.Fields);
+    if (!optionsWarning) {
+        return Result<TrackerFieldCatalogResult, TrackerError>::Err(optionsWarning.error());
+    }
+    outCatalog.Warning = std::move(optionsWarning.value());
     // issue-comments PR-A — read-only comment count. Unprefixed `comments`
     // (plural) by design — GitHub's catalog uses unprefixed ids for common
     // fields and there's no collision with Jira's singular `comment` blob.
@@ -623,7 +632,7 @@ GitHubClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& is
     // error, which AppController treats as a transient failure and retries forever).
     // github-commit-tracker-rows — commit rows are immutable git history. Return
     // success with every field non-editable so the grid never offers an edit
-    // affordance and offline replay never enqueues against a commit key.
+    // affordance (FieldEditPipelineService keeps an edit out of the offline queue).
     std::unordered_map<std::string, bool> outFieldIdCanEdit;
     {
         smatchet::github::ParsedCommitKey ck;
@@ -758,7 +767,7 @@ TrackerError GitHubClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
                             smatchet::github::BuildIssuePatchUrlSuffix(parsed.Owner, parsed.Repo, parsed.Number) +
                             "/comments";
     nlohmann::json body = nlohmann::json::object();
-    body["body"] = plainText;
+    body["body"] = smatchet::github::MentionTokensToLogins(plainText);
     const cpr::Response resp = TrackerPostLogged("GitHubClient", url, BuildGitHubHeaders(auth.Pat), body.dump());
     if (resp.status_code != 201 && resp.status_code != 200) {
         const std::string msg =
@@ -777,8 +786,8 @@ namespace {
 
 // Resolve a milestone display title to its number via GET /repos/{o}/{r}/milestones
 // (state=all so a closed milestone can still be assigned — the grid shows titles,
-// PATCH wants the number). Paginated, exact-title match. False → outError is already
-// classified for the caller's retry/offline-queue semantics.
+// PATCH wants the number). Paginated, exact-title match; a text that is no title but a number is taken as the number.
+// False → outError is already classified for the caller's retry/offline-queue semantics.
 bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header& headers,
                                   const smatchet::github::ParsedIssueKey& key, const std::string& title,
                                   std::int64_t& outNumber, TrackerError& outError) {
@@ -814,6 +823,10 @@ bool ResolveGitHubMilestoneNumber(const std::string& baseUrl, const cpr::Header&
         if (parsed.size() < static_cast<std::size_t>(kPerPage)) {
             break; // short page — no more milestones to scan
         }
+    }
+    outNumber = smatchet::github::GitHubMilestoneNumberFromText(title);
+    if (outNumber > 0) {
+        return true;
     }
     outError = TrackerErrorInvalidRequest("Milestone '" + title + "' not found in " + key.Owner + "/" + key.Repo +
                                           " (create it on GitHub first, or clear the field)");
@@ -1096,7 +1109,12 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildFieldPayload(const Track
     }
     if (field.Id == "summary" || field.Id == "description" || field.Id == "status" || field.Id == "milestone") {
         nlohmann::json outPayload = nlohmann::json::object();
-        outPayload[field.Id] = values.empty() ? std::string() : values.front();
+        outPayload[field.Id] = values.empty() ? std::string() : ResolveDisplayValue(field.Id, &field, values.front());
+        // Refused now, not when it is sent: an edit made offline would be queued and shown until then.
+        const auto plan = smatchet::github::BuildGitHubIssueUpdatePlan(outPayload);
+        if (!plan) {
+            return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(plan.error()));
+        }
         return Result<nlohmann::json, TrackerError>::Ok(std::move(outPayload));
     }
     return Result<nlohmann::json, TrackerError>::Err(
@@ -1146,6 +1164,11 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
     return Result<nlohmann::json, TrackerError>::Ok(std::move(payload));
 }
 
+Result<nlohmann::json, TrackerError> GitHubClient::BuildUpdatePayload(const IssueDraft& draft,
+                                                                      const std::vector<TrackerField>& catalog) {
+    return IssueCreatePipelineHelpers::BuildUpdatePayloadFromFields(*this, draft, catalog);
+}
+
 std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                               const std::string& value) const {
     if (fieldId == "assignee") {
@@ -1153,6 +1176,9 @@ std::string GitHubClient::ResolveDisplayValue(const std::string& fieldId, const 
         std::transform(logins.begin(), logins.end(), logins.begin(),
                        [field](const std::string& login) { return ListedLogin(field, login); });
         return JoinStrings(logins, ", ");
+    }
+    if (fieldId == "description") {
+        return smatchet::github::MentionTokensToLogins(value); // as it is sent and will be read back
     }
     // GitHub's enum-like fields (state, milestone) carry display-ready strings server-side.
     return value;

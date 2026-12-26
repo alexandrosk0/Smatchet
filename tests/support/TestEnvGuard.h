@@ -125,6 +125,7 @@ class TestEnvGuard {
         // result and a destructor never throws.
         if (!dir_.empty()) {
             std::error_code ec;
+            errno = 0; // ghc 1.5.14 repeats a successful opendir while errno still says EINTR from an earlier call
             ghc::filesystem::remove_all(dir_, ec);
         }
     }
