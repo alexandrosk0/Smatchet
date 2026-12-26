@@ -16,6 +16,10 @@
 #   Phase 3 — unapproved startup script (consent initialized, nothing approved): a quiet
 #     "waiting for your approval" notice, no "[ERROR] [LUA" line.
 #
+# FIRST_RUN_PACKAGE_DIR=<dir> tests an unpacked release package as it is (the release check sets
+# it): the folder is copied whole, so the Lua scripts under test are the ones that ship, not the
+# repository's. Without it the package is staged from the build tree and the repository.
+#
 # Exit codes:
 #   0 — both phases passed
 #   1 — a phase failed
@@ -50,13 +54,29 @@ trap cleanup EXIT
 
 # --- Packaged layout (mirrors release-github.sh copy_standalone_runtime_payload) ----------------
 PKG="$WORK/pkg"
-mkdir -p "$PKG/Scripts" "$WORK/cwd"
-cp -f "$EXE" "$PKG/Smatchet.exe"
-for f in "$EXE_DIR"/*.dll "$EXE_DIR"/*.ttf; do
-    [ -f "$f" ] && cp -f "$f" "$PKG/"
-done
-cp -f "$REPO_ROOT"/scripts/*.lua "$PKG/Scripts/"
-[ -d "$REPO_ROOT/scripts/art" ] && cp -R "$REPO_ROOT/scripts/art" "$PKG/Scripts/art"
+mkdir -p "$WORK/cwd"
+if [ -n "${FIRST_RUN_PACKAGE_DIR:-}" ]; then
+    if [ ! -f "$FIRST_RUN_PACKAGE_DIR/Smatchet.exe" ]; then
+        echo "FAIL: FIRST_RUN_PACKAGE_DIR=$FIRST_RUN_PACKAGE_DIR holds no Smatchet.exe." >&2
+        echo "Passed: 0  Failed: 0"
+        exit 2
+    fi
+    cp -R "$FIRST_RUN_PACKAGE_DIR" "$PKG"
+    # Phases 2 and 3 are about the startup script: a package without it would pass them unseen.
+    if [ ! -f "$PKG/Scripts/SmatchetHooks.lua" ]; then
+        echo "FAIL: the package has no Scripts/SmatchetHooks.lua (the scripts were left out of it)." >&2
+        echo "Passed: 0  Failed: 1"
+        exit 1
+    fi
+else
+    mkdir -p "$PKG/Scripts"
+    cp -f "$EXE" "$PKG/Smatchet.exe"
+    for f in "$EXE_DIR"/*.dll "$EXE_DIR"/*.ttf; do
+        [ -f "$f" ] && cp -f "$f" "$PKG/"
+    done
+    cp -f "$REPO_ROOT"/scripts/*.lua "$PKG/Scripts/"
+    [ -d "$REPO_ROOT/scripts/art" ] && cp -R "$REPO_ROOT/scripts/art" "$PKG/Scripts/art"
+fi
 
 unset SMATCHET_LUA_CONSENT
 

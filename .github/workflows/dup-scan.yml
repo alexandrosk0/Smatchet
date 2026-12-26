@@ -18,9 +18,13 @@ on:
 permissions:
   contents: read
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: dup-scan-${{ github.ref }}
-  cancel-in-progress: true
+  group: dup-scan-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   # Agent-layer indirection: the layer is the agent-layer/ submodule (every checkout

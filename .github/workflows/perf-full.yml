@@ -363,7 +363,7 @@ jobs:
       # visible-cue red must not swallow a perf-regression issue / baseline bump
       # (the implicit success() would skip them once any earlier step fails).
       - name: Open regression issue
-        if: ${{ !cancelled() && steps.perf.outputs.regression_count > 0 }}
+        if: ${{ !cancelled() && steps.perf.outputs.regression_count > 0 && github.ref == 'refs/heads/develop' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -393,7 +393,7 @@ jobs:
           fi
 
       - name: Open scenario-run-failure issue
-        if: ${{ !cancelled() && steps.perf.outputs.run_failure_count > 0 }}
+        if: ${{ !cancelled() && steps.perf.outputs.run_failure_count > 0 && github.ref == 'refs/heads/develop' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -417,7 +417,7 @@ jobs:
           fi
 
       - name: Push baseline-bump branch for improvements
-        if: ${{ !cancelled() && steps.perf.outputs.improvement_count > 0 }}
+        if: ${{ !cancelled() && steps.perf.outputs.improvement_count > 0 && github.ref == 'refs/heads/develop' }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         shell: bash
@@ -509,3 +509,20 @@ jobs:
           # (GraphQL: not permitted, createPullRequest). Push the branch; the
           # orchestrator opens the golden-approval PR from it.
           echo "::notice title=recapture branch pushed::$branch — open the golden PR from this branch (gh Actions cannot create PRs on this repo)."
+
+      # Last, so every report, issue and upload above is already written. A
+      # regression or a scenario that did not run used to leave a green check
+      # with an issue beside it; the release gate dispatches this lane against
+      # the tag and reads the check, so the check has to tell the truth. Empty
+      # counts (the perf step never reported) fail too.
+      - name: Fail the run on a regression or a scenario that did not run
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          REGRESSIONS: ${{ steps.perf.outputs.regression_count }}
+          RUN_FAILURES: ${{ steps.perf.outputs.run_failure_count }}
+        run: |
+          if [ "$REGRESSIONS" != "0" ] || [ "$RUN_FAILURES" != "0" ]; then
+            echo "::error::perf-full: regressions=${REGRESSIONS:-not reported} run failures=${RUN_FAILURES:-not reported}. See the job summary for the per-scenario table."
+            exit 1
+          fi
