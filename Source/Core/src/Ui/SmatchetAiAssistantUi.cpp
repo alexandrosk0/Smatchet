@@ -938,7 +938,8 @@ void SettleChatClearUndo() {
 }
 
 // Deletes every stored row. The worker no-ops if chat_persist isn't running. Not when the store may hold messages this
-// session never showed: after a failed read, or while the cache file opens (the worker keeps the delete until it has).
+// session never showed: after a failed read, or while the cache file opens (the delete could reach the file once it is
+// open).
 void EnqueueClearStoredChat(const AppController& app, const UiDrawSession& d) {
     if (d.assistantHistoryLoadFailed || app.IsLocalCacheOpening()) {
         LOG_WARN("AiAssistantUi: the stored conversation was kept, it was not read before the clear");

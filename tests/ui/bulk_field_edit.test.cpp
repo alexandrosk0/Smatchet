@@ -2305,6 +2305,15 @@ std::string RevertBulkItemRef(int rows) {
            SmatchetLocalization::Format("grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)", rows);
 }
 
+// Waits until the panel above the grid lists `count` queued edits. A worker publishes them, and the panel pushes the
+// rows down when it appears, so a cell position read before that is stale by the time of the click.
+bool WaitForQueuePanel(ImGuiTestContext* ctx, const AppController& app, std::size_t count) {
+    const bool listed =
+        StepUntil(ctx, 600, [&] { return app.GetOfflineQueueSnapshot()->PendingEdits.size() >= count; });
+    ctx->Yield(3); // the panel's first frames
+    return listed;
+}
+
 // Right-clicks (`columnKey`, `row`) and takes the revert item. Returns the id the revert's job got, 0 when the menu
 // does not offer the item.
 std::uint64_t RevertLastBulkFromMenu(ImGuiTestContext* ctx, const std::string& columnKey, int row, int rows) {
@@ -2539,6 +2548,7 @@ static void RegisterRevertOffline(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         BULK_REQUIRE(FindJob(jobId) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        BULK_REQUIRE(WaitForQueuePanel(ctx, *env.App, 3));
 
         SelectRows({});
         const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, 0, 3);
@@ -2613,7 +2623,7 @@ static void RegisterRevertBehindQueued(ImGuiTestEngine* engine) {
         BULK_REQUIRE(summary != nullptr);
         const std::string queuedId = *ids.begin();
         env.App->QueueFieldEditWithoutSending(target, queuedId, *summary, {"Queued rename"});
-        ctx->Yield(3);
+        BULK_REQUIRE(WaitForQueuePanel(ctx, *env.App, 1));
 
         const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
         const std::uint64_t revertJob = RevertLastBulkFromMenu(ctx, kSummaryKey, 0, 3);
