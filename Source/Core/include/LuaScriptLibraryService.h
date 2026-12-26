@@ -61,9 +61,8 @@ class LuaScriptLibraryService {
     /// them without reading the file again.
     /// Script open in the Scripting editor (`editor`): only the version the editor loaded or saved. Any
     /// other bytes on disk are refused on every click until the editor reloads them, and the refusal
-    /// drops the held-back version. When the editor shows it under another name, the file system decides
-    /// whether that is the same file; if it is not, the script is not open there; if that cannot be told,
-    /// the click is refused.
+    /// drops the held-back version. When the editor shows it under another spelling, the click is
+    /// refused unless the file system says both are one file.
     /// Script not open there: only `heldBackVersion`, the version held back at the click (HeldBackVersion).
     /// A script that changed since, or one with nothing held back in this process, is refused once and its
     /// current bytes become the version to approve.

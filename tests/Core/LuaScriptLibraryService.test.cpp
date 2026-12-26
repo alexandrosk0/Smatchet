@@ -477,16 +477,19 @@ TEST_CASE("The editor's version counts only for the file the editor shows") {
                                                         f.service.RevokeSnapshot(), resolved, bytes);
     };
 
-    SUBCASE("another file with the same bytes: the held-back version decides") {
+    SUBCASE("another file: refused, whatever its bytes") {
+        // Also what one file looks like when it is written while the two names are compared.
         f.Script("b.lua", "print('v2')");
+        REQUIRE_FALSE(click().has_value()); // the held-back version is not approvable without the editor either
+        CHECK(f.service.HeldBackVersion("a.lua").empty());
         WriteFile(f.scripts.File("a.lua"), "print('v2')");
-        REQUIRE_FALSE(click().has_value()); // v1 was held back
+        const VoidResult refused = click();
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().find("Pick a.lua") != std::string::npos);
         CHECK(f.service.ListApprovedLuaScriptPaths().empty());
-    }
-    SUBCASE("another file: it does not block the held-back version either") {
-        f.Script("b.lua", "print('v2')");
-        REQUIRE(click().has_value());
-        CHECK(bytes == "print('v1')");
+
+        editor.ScriptName = "a.lua"; // picked, so the editor shows it
+        CHECK(click().has_value());
     }
     SUBCASE("a second name of the same file: the editor's version decides") {
         std::error_code ec;

@@ -335,46 +335,28 @@ VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptNa
                                 bytes);
 }
 
-namespace {
-enum class SameFile { Yes, No, Unknown };
-
-// Whether two script names, resolved to `pathA` and `pathB`, are one file. Only the volume knows whether case matters.
-// `listed` is the scripts folder's listing.
-SameFile CompareScriptFiles(const std::string& a, const std::string& pathA, const std::string& b,
-                            const std::string& pathB, const std::vector<std::string>& listed) {
-    if (pathA.empty() || pathB.empty()) {
-        return SameFile::Unknown;
-    }
-    std::error_code ec;
-    if (ghc::filesystem::equivalent(ghc::filesystem::u8path(pathA), ghc::filesystem::u8path(pathB), ec)) {
-        return SameFile::Yes;
-    }
-    // Not proof of two files: equivalent() also compares size and time, so a write between its two lookups makes one
-    // file look like two. A folder that lists both spellings holds two; one that ignores case lists only one.
-    const bool bothListed = std::find(listed.begin(), listed.end(), a) != listed.end() &&
-                            std::find(listed.begin(), listed.end(), b) != listed.end();
-    return bothListed ? SameFile::No : SameFile::Unknown;
-}
-} // namespace
-
 VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(
     const std::string& scriptName, const smatchet::lua_consent::EditorScriptVersion& editor,
     const std::string& heldBackVersion, std::uint64_t revokeSnapshot, std::string& outResolvedPath,
     std::string& outBytes) {
-    std::string onlyVersion = smatchet::lua_consent::VersionToApprove(editor, heldBackVersion);
-    bool fromEditor = editor.Source != smatchet::lua_consent::EditorScriptVersion::Kind::NotOpen;
+    const std::string onlyVersion = smatchet::lua_consent::VersionToApprove(editor, heldBackVersion);
+    const bool fromEditor = editor.Source != smatchet::lua_consent::EditorScriptVersion::Kind::NotOpen;
     if (fromEditor && editor.ScriptName != scriptName) {
-        switch (CompareScriptFiles(editor.ScriptName, ResolveLuaScriptPath(editor.ScriptName), scriptName,
-                                   ResolveLuaScriptPath(scriptName), ListLuaScriptFiles())) {
-        case SameFile::Yes:
-            break;
-        case SameFile::No: // the editor shows another file, so this one is not open
-            fromEditor = false;
-            onlyVersion = heldBackVersion;
-            break;
-        case SameFile::Unknown:
-            onlyVersion.clear(); // matches no file: refused below
-            break;
+        // Two spellings: one file or two, depending on the volume. Only a yes counts. equivalent() also compares size
+        // and time, so a file written meanwhile can look like two: a no never means "not open in the editor".
+        namespace fs = ghc::filesystem;
+        const std::string shown = ResolveLuaScriptPath(editor.ScriptName);
+        const std::string clicked = ResolveLuaScriptPath(scriptName);
+        std::error_code ec;
+        if (shown.empty() || clicked.empty() || !fs::equivalent(fs::u8path(shown), fs::u8path(clicked), ec)) {
+            {
+                std::lock_guard<std::mutex> lock(heldBackMutex_);
+                heldBack_.erase(clicked); // like every refusal of the editor's version (see ApproveLuaScriptImpl)
+            }
+            LOG_INFO("Lua consent: the editor shows %s, not %s; not approved", shown.c_str(), clicked.c_str());
+            return VoidResult::Err("the Scripting editor shows " + editor.ScriptName +
+                                   ", which may be another file. Pick " + scriptName +
+                                   " there to review it, then approve again");
         }
     }
     return ApproveLuaScriptImpl(scriptName, &onlyVersion, fromEditor, revokeSnapshot, outResolvedPath, outBytes);
