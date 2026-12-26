@@ -4,19 +4,17 @@
 // scripted issue. The view is the default one: it has no due date, no estimate and no custom field.
 
 #include "../support/FakeOfflineQueueDeps.h"
-#include "../support/FakeTrackerClient.h"
+#include "../support/JiraFieldListTracker.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "ConfigManager.h"
 #include "MarkdownConvert.h"
 #include "OfflineQueueService.h"
-#include "Tracker/JiraIssueMappingPure.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <chrono>
 #include <memory>
 #include <string>
@@ -25,35 +23,10 @@
 namespace {
 
 using smatchet_tests::FakeOfflineQueueDeps;
+using smatchet_tests::JiraFieldListTracker;
 using smatchet_tests::OfflineQueueTestEnvGuard;
 
 const char* const kKey = "PROJ-1";
-
-// Answers a keyed read as JiraClient does: only the fields the views ask for are in the answer.
-class JiraFieldListTracker : public smatchet_tests::FakeTrackerClient {
-  public:
-    nlohmann::json ServerFields = nlohmann::json::object();
-
-    Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& /*cfg*/,
-                                                                       const std::vector<std::string>& issueKeys,
-                                                                       const ViewsStore& views) override {
-        using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
-        std::vector<std::string> requested;
-        std::vector<std::string> selected;
-        smatchet::jira::BuildFetchFieldListsFromView(views, requested, selected);
-        nlohmann::json issue = {{"key", kKey}, {"fields", nlohmann::json::object()}};
-        for (const std::string& field : requested) {
-            if (ServerFields.contains(field)) {
-                issue["fields"][field] = ServerFields[field];
-            }
-        }
-        std::vector<CachedTicket> out;
-        REQUIRE(issueKeys == std::vector<std::string>{kKey});
-        REQUIRE(smatchet::jira::AppendCachedTicketFromJiraSearchIssue(
-            issue, selected, [](const std::string&, nlohmann::json&) { return false; }, out));
-        return FetchResult::Ok(std::move(out));
-    }
-};
 
 struct Replay {
     FakeOfflineQueueDeps Deps;
