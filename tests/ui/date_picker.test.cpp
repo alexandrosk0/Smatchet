@@ -92,6 +92,23 @@ bool PopupClosed(ImGuiTestContext* ctx) {
     return WaitFor(ctx, [] { return TopPopup() == nullptr; });
 }
 
+// Replaces the text of the full picker's time box, leaving the caret in it.
+void TypeTime(ImGuiTestContext* ctx, const char* text) {
+    ctx->ItemClick("##typedTime");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+    ctx->KeyChars(text);
+    ctx->Yield(2);
+}
+
+// What the time box shows, read from the caret's own copy.
+std::string ShownTime(ImGuiTestContext* ctx) {
+    ctx->ItemClick("##typedTime");
+    const ImGuiInputTextState* state = ImGui::GetInputTextState(ctx->GetID("##typedTime"));
+    return state != nullptr ? std::string(state->TextA.Data) : std::string("<no caret>");
+}
+
+bool ApplyDisabled(ImGuiTestContext* ctx) { return (ctx->ItemInfo("Apply").ItemFlags & ImGuiItemFlags_Disabled) != 0; }
+
 // -----------------------------------------------------------------------------------------------------------
 // The grid cell editor
 // -----------------------------------------------------------------------------------------------------------
@@ -232,9 +249,7 @@ void RegisterGridTests(ImGuiTestEngine* engine) {
         ResetGrid("datetime");
 
         IM_CHECK(OpenGrid(ctx, kSeedDateTime));
-        ctx->ItemInputValue("##h", 14);
-        ctx->ItemInputValue("##m", 45);
-        ctx->ItemInputValue("##s", 5);
+        TypeTime(ctx, "14:45:05");
         ctx->ItemClick("Apply");
         IM_CHECK(GridClosed(ctx));
         IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-16T14:45:05.000+0000");
@@ -266,6 +281,112 @@ void RegisterGridTests(ImGuiTestEngine* engine) {
         ctx->ItemClick("Cancel");
         IM_CHECK(GridClosed(ctx));
         IM_CHECK_EQ(static_cast<int>(g_grid.Queued.size()), 0);
+    };
+}
+
+void RegisterGridTimeBoxTests(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_TimeBoxShowsSecondsOnlyWhenStored");
+    t->GuiFunc = DrawGridHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetGrid("datetime");
+        IM_CHECK(OpenGrid(ctx, kSeedDateTime));
+        IM_CHECK_STR_EQ(ShownTime(ctx).c_str(), "09:30");
+        ctx->ItemClick("Cancel");
+        IM_CHECK(GridClosed(ctx));
+
+        // Stored seconds show, and stay when only the day changes.
+        IM_CHECK(OpenGrid(ctx, "2026-11-16T09:30:45.000+0000"));
+        IM_CHECK_STR_EQ(ShownTime(ctx).c_str(), "09:30:45");
+        ctx->ItemClick(NovemberDay(20).c_str());
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-20T09:30:45.000+0000");
+
+        // Enter in the box applies.
+        IM_CHECK(OpenGrid(ctx, kSeedDateTime));
+        TypeTime(ctx, "1715");
+        ctx->KeyPress(ImGuiKey_Enter);
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-16T17:15:00.000+0000");
+    };
+
+    t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_UnreadableTimeBlocksEveryApply");
+    t->GuiFunc = DrawGridHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetGrid("datetime");
+        IM_CHECK(OpenGrid(ctx, kSeedDateTime));
+        TypeTime(ctx, "9:3");
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorKindForTests().c_str(), "error");
+        IM_CHECK(smatchet::ui::InlineErrorTextForTests().find("9:3") != std::string::npos);
+        IM_CHECK(ApplyDisabled(ctx));
+
+        // Enter keeps the caret in the box; the picker stays open and nothing is saved.
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_EQ(GImGui->ActiveId, ctx->GetID("##typedTime"));
+        IM_CHECK_EQ(static_cast<int>(g_grid.Queued.size()), 0);
+
+        // Nor does Ctrl+Enter from the calendar, or Enter in the date box.
+        ctx->ItemClick(NovemberDay(20).c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(g_grid.State.IsEditingField(g_grid.Ticket.id, g_grid.Field.Id));
+        ctx->ItemClick("##typedDate");
+        ctx->KeyChars("2026-11-25");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(g_grid.State.IsEditingField(g_grid.Ticket.id, g_grid.Field.Id));
+        IM_CHECK_EQ(static_cast<int>(g_grid.Queued.size()), 0);
+
+        // A blank box is asked for too; a time that reads frees Apply.
+        TypeTime(ctx, " ");
+        IM_CHECK(ApplyDisabled(ctx));
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorKindForTests().c_str(), "error");
+        TypeTime(ctx, "9:30 pm");
+        IM_CHECK(!ApplyDisabled(ctx));
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_STR_EQ(QueuedValue().c_str(), "2026-11-25T21:30:00.000+0000");
+    };
+
+    t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_UnreadableDateBlocksEnterInTheTimeBox");
+    t->GuiFunc = DrawGridHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetGrid("datetime");
+        IM_CHECK(OpenGrid(ctx, kSeedDateTime));
+        ctx->ItemClick("##typedDate");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyChars("32/13");
+        ctx->Yield(2);
+        IM_CHECK(ApplyDisabled(ctx));
+        // A click puts the whole time up for replacement: no Ctrl+A here.
+        ctx->ItemClick("##typedTime");
+        ctx->KeyChars("14:45");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(ShownTime(ctx).c_str(), "14:45");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(g_grid.State.IsEditingField(g_grid.Ticket.id, g_grid.Field.Id));
+        ctx->ItemClick(NovemberDay(20).c_str());
+        IM_CHECK(ApplyDisabled(ctx)); // the day click leaves the unreadable text in the date box
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK(g_grid.State.IsEditingField(g_grid.Ticket.id, g_grid.Field.Id));
+        IM_CHECK_EQ(static_cast<int>(g_grid.Queued.size()), 0);
+        ctx->ItemClick("Cancel");
+        IM_CHECK(GridClosed(ctx));
+    };
+
+    t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_EmptyFieldStartsOnTheMinute");
+    t->GuiFunc = DrawGridHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetGrid("datetime");
+        IM_CHECK(OpenGrid(ctx, ""));
+        const std::string shown = ShownTime(ctx);
+        IM_CHECK_EQ(static_cast<int>(shown.size()), 5); // HH:MM: the seconds of "now" mean nothing to the user
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK(QueuedValue().find("T" + shown + ":00.000") != std::string::npos);
     };
 }
 
@@ -484,8 +605,7 @@ void RegisterFullPickerTests(ImGuiTestEngine* engine) {
     t->GuiFunc = DrawFullHarness;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         OpenFull(ctx, kSeedDateTime, true);
-        ctx->ItemInputValue("##h", 14);
-        ctx->ItemInputValue("##m", 45);
+        TypeTime(ctx, "2:45 pm");
         ctx->ItemClick("Apply");
         IM_CHECK(g_full.Last == FullPickerOutcome::Apply);
         IM_CHECK_STR_EQ(g_full.Value.c_str(), "2026-11-16T14:45:00.000+0000");
@@ -510,6 +630,7 @@ void RegisterFullPickerTests(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterDatePickerTests(ImGuiTestEngine* engine) {
     RegisterGridTests(engine);
+    RegisterGridTimeBoxTests(engine);
     RegisterCompactTests(engine);
     RegisterFullPickerTests(engine);
 }

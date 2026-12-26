@@ -23,6 +23,7 @@
 #include "Tracker/TrackerFieldOptionLookup.h"
 #include "Ui/DialogKeysPure.h"
 #include "Ui/GestureKeys.h"
+#include "Ui/MarkdownFormatPure.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetDialogScope.h"
 
@@ -426,6 +427,24 @@ void HandleLongTextPreviewModeHotkey(bool ctrlDown) {
     }
 }
 
+// Ctrl+B and Ctrl+I mark the editor's selection, as in the composer boxes (Ui/MarkdownFormatPure.h). True when
+// the text changed.
+bool ToggleFormatOnKeys(TextEditor& editor) {
+    const bool bold = ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_B);
+    if (!editor.WasFocusedAtLastRender() || (!bold && !ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_I))) {
+        return false;
+    }
+    std::size_t start = 0;
+    std::size_t end = 0;
+    editor.GetSelectionBytes(start, end);
+    const smatchet::ui::FormatEdit edit = smatchet::ui::ToggleInlineFormat(
+        editor.GetText(), start, end, bold ? smatchet::ui::InlineFormat::Bold : smatchet::ui::InlineFormat::Italic);
+    if (edit.Changed) {
+        editor.ReplaceBytes(edit.Begin, edit.End, edit.Text, edit.SelStart, edit.SelEnd);
+    }
+    return edit.Changed && !editor.IsReadOnly();
+}
+
 // Draws the Markdown text-editor pane (ImGuiColorTextEdit), syncing both ways against the modal
 // buffer per frame (dictation/async-seed reseed in, user typing copied out) and swapping the
 // language definition for callstack fields. Extracted from RenderLongTextModal; byte-identical.
@@ -484,8 +503,11 @@ void DrawLongTextEditorPane(const LongTextModalCtx& ctx) {
         // child is not a focusable item, so the focus request has to name the window itself.
         ImGui::SetNextWindowFocus();
     }
+    // Render() forgets a change made before it, so this one is remembered here.
+    const bool formatted = !s_ActiveLongTextState.RawMode && !s_LongTextEditorIsCallstackLd &&
+                           !ctx.DiscardConfirmOpen && ToggleFormatOnKeys(s_LongTextEditor);
     s_LongTextEditor.Render("##LongTextEditorBuf", ImVec2(ctx.EditorW, ctx.InputH), false);
-    if (s_LongTextEditor.IsTextChanged()) {
+    if (formatted || s_LongTextEditor.IsTextChanged()) {
         std::string newText = s_LongTextEditor.GetText();
         if (!newText.empty() && newText.back() == '\n') {
             newText.pop_back();

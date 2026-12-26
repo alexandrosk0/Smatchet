@@ -4,6 +4,7 @@
 #include "TrackerFieldCatalogPure.h"
 #include "TrackerFieldValueParser.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerLabelListPure.h"
 
 #include "JsonParseUtil.h"
 #include "Json/BoundedJsonParse.h"
@@ -607,4 +608,28 @@ JiraClient::FetchIssueTransitions(const TrackerConfig& callerCfg, const std::str
 
     const auto options = smatchet::jira::ParseAvailableTransitionTargets(json["transitions"]);
     return Result<std::vector<TrackerFieldOption>, TrackerError>::Ok(options);
+}
+
+smatchet::labels::LabelListResult JiraClient::FetchLabels(const TrackerConfig& callerCfg,
+                                                          const std::string& /*projectKey*/) {
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return smatchet::labels::LabelListResult::Err(siteError);
+    }
+    constexpr int kPageSize = 1000; // the endpoint's own maximum
+    const std::string listUrl =
+        NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/label?maxResults=" + std::to_string(kPageSize) + "&startAt=";
+    const cpr::Header headers = BuildTrackerHeaders(cfg);
+    std::size_t startAt = 0; // counts the rows received: a site may send fewer than asked
+    const auto getPage = [&](int /*page*/) {
+        return TrackerGetJson("JiraClient", listUrl + std::to_string(startAt), headers, "Fetching the Jira label list");
+    };
+    const auto readPage = [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
+        const TrackerError error = smatchet::labels::ReadJiraLabelPage(body, names, last);
+        startAt += error.IsOk() ? body["values"].size() : 0;
+        return error;
+    };
+    return smatchet::labels::CollectLabelPages(smatchet::limits::Get().FieldCatalogMaxPages, getPage, readPage);
 }

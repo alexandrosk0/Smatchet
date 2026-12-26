@@ -296,8 +296,6 @@ struct TrackerConfig {
     std::string DefaultIssueTypeId;
     // Display name fallback matching DefaultIssueTypeId (optional, shown in UI before first catalog fetch).
     std::string DefaultIssueTypeName;
-    // Quick Create stays open for the next issue, on the same project and type, once one is created.
-    bool QuickCreateAnother = false;
     // Max concurrent in-flight POST /issue requests during bulk import.
     int ImportMaxConcurrent = 4;
     // Last directory picked in the bulk-import file dialog. Empty = use cwd.
@@ -409,6 +407,9 @@ struct TrackerConfig {
     // (RepairSeededChordCollisions, KeybindingsConfig.h). Only flags already true on disk make a
     // command eligible.
     bool RepairedMigratedChordCollisionsV1 = false;
+
+    // "Create another" in the new-issue row and Quick Create: after a create the form stays open for the next issue.
+    bool CreateAnotherIssue = false;
 
     // --- Quick-create issue popup: engine-context prefill toggles ---
     // Which host-engine snapshot fields (pushed by the Unreal plugin) are folded into the

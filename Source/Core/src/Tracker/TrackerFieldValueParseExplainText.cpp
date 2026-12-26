@@ -54,6 +54,14 @@ std::string DescribeParseMessage(const ParseMessage& msg) {
     case ParseMessageId::DateYearRange:
         return Format("parse.date.year_range", "%s is outside the years 1900 to 3000. Check the year.", arg);
 
+    case ParseMessageId::TimeMissing:
+        return T("parse.time.missing", "Type a time, like 14:30 or 2:30 pm.");
+    case ParseMessageId::TimeUnrecognised:
+        return Format("parse.time.unrecognised", "Cannot read \"%s\" as a time. Try 14:30, 2:30 pm or 9.", arg);
+    case ParseMessageId::TimeOutOfRange:
+        return Format("parse.time.out_of_range",
+                      "%s is not a time on the clock. Use 0 to 23 hours, or 1 to 12 with am or pm.", arg);
+
     case ParseMessageId::IssueRefNoKeyInUrl:
         return T("parse.issue.no_key_in_url",
                  "That link has no issue key in it. Paste the issue's own link, or its key.");

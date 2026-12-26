@@ -137,6 +137,7 @@ closes a popup or the command palette, or leaves a text field, does not count to
 | Text fields | `Ctrl+Shift+V` | Paste as plain text |
 | Text fields | `Ctrl+Z` / `Ctrl+Y` / `Ctrl+Shift+Z` | Undo, redo |
 | Text fields | `Ctrl+Left` / `Ctrl+Right` / `Ctrl+Backspace` / `Ctrl+Delete` | Move or delete by word |
+| Text fields | `Ctrl+B` / `Ctrl+I` | Description and comment boxes: bold, italic |
 | Ticket grid | `Up` / `Down` / `Left` / `Right` | Move the active cell (Shift grows the range) |
 | Ticket grid | `Home` / `End` | First or last cell of the row |
 | Ticket grid | `Ctrl+Home` / `Ctrl+End` / `Ctrl+Shift+Home` / `Ctrl+Shift+End` | First or last cell of the grid |
@@ -260,7 +261,7 @@ focus:
 | Merge-conflict resolver | `Alt+M` / `Alt+T` | **Use Mine** / **Use Theirs** |
 | New issue row | `Enter` in **Summary**, or `Ctrl+Enter` in any field | Create the issue (needs a project; without one the row says so) |
 | New issue row | `Esc` in a field | With nothing typed or attached, close the row; otherwise leave the field and ask before discarding. A field marked missing loses its mark as soon as it holds a value |
-| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover). With **Create another** ticked the popup stays open, empty, on the same project and type |
+| Quick Create | `Enter` in **Summary**, or `Ctrl+Enter` | Create the issue. With no summary or no project, the popup says which is missing (so does the disabled **Create** button on hover). With **Create another** ticked, here and in the new issue row, the form stays open for the next issue, with the caret in **Summary** |
 | Quick Create | `Esc` | Close at once when nothing is typed; otherwise ask before discarding |
 | Report a bug | `Ctrl+Enter` | Submit |
 | Views dashboard | `Up` / `Down`, then `Enter` in the views search box | `Up` / `Down` pick a view; `Enter` opens it, or with none picked the first view listed (the best match); with nothing typed and none picked, nothing happens. The tooltip over the box and the grid header's view selector name the `view.next` / `view.previous` keys |
@@ -297,6 +298,12 @@ unavailable while a reply is coming in.
 
 Dragging a side bar or the bottom panel into the edge of the window shows "release to hide";
 `Esc` while dragging cancels the hide.
+
+A duration field lists its suggestions under it and narrows them as you type; the caret stays in
+the field. `Down` / `Up` move in the list, `Enter` takes the highlighted row, and `Esc` closes the
+list first (in a grid cell you have just opened and not typed in, it cancels the edit). Log work
+also shows the durations and descriptions you used last as buttons; a description goes under what
+you have typed.
 
 Log work opens with the caret in **Time spent**, Comments opened from a cell with the
 caret in the comment box, and the long-text editor with the caret in the text (when it
@@ -534,9 +541,9 @@ While a text cell is being edited:
 | `Ctrl+Enter` | Save the typed value to this column of every selected row (the rows of the cell range, or the rows selected by their ID cell), and stay on the cell. With no selection, or one that does not hold this row, it saves this cell only. |
 | `Esc` | Drop the change; the cell is not written and stays the active cell. |
 
-Moving after a save skips cells you cannot edit (read-only columns and issues), and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
+A cell you cannot edit shows the not-allowed cursor under the mouse and says why in its tooltip, and a column the tracker or the grid never lets you edit has a lock on its header. Moving after a save skips such cells and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
 
-Every saved grid edit also shows a **Saved** toast with an **Undo** button (about 6 seconds); `Ctrl+Z` on the grid undoes this pane's newest edit (the toast's Undo button does the same for its own edit), and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+Every saved grid edit also shows a toast with an **Undo** button (about 6 seconds). Edits you save while it is still up update that one toast: it counts them and names the edit its Undo takes back, which is always the last one. `Ctrl+Z` on the grid undoes this pane's newest edit and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
 
 ### Columns and sort rules
 

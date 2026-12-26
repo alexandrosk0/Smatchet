@@ -34,6 +34,11 @@ enum class ParseMessageId : unsigned char {
     DateNoSuchDay,    ///< Arg: the date as typed, e.g. "2/30/2026"
     DateYearRange,    ///< Arg: the year
 
+    // Times of day
+    TimeMissing,      ///< nothing typed where a time is needed
+    TimeUnrecognised, ///< Arg: the text
+    TimeOutOfRange,   ///< Arg: the text; reads as a time, but not one on the clock ("25:00", "13:00 pm")
+
     // Issue references
     IssueRefNoKeyInUrl, ///< a URL with no issue key in it
     IssueRefNotAKey,    ///< Arg: the text
@@ -152,6 +157,28 @@ DateParse ParseDateInput(const std::string& input, const CivilDate& today, DateO
 
 /// "2026-11-20". `d` must be a valid date.
 std::string FormatIsoDate(const CivilDate& d);
+
+// Times of day
+
+struct TimeParse {
+    bool Ok = false;
+    bool Empty = false;
+    int Hour = 0; ///< 0-23
+    int Minute = 0;
+    int Second = 0; ///< 0 when none was typed
+    ParseMessage Message;
+};
+
+/// Parse a typed time of day. Accepts, case-insensitively:
+/// - 24-hour "14:30", "9:05", "14:30:15", and with a dot or an h: "14.30", "14h30", "14h"
+/// - 12-hour "2:30 pm", "2:30:15PM", "9a", "9 p.m."
+/// - digits alone: "9" and "14" are hours, "930" is 9:30, "1430" is 14:30, "143015" is 14:30:15
+/// - "noon" and "midnight"
+/// Minutes and seconds need two digits, so a half-typed "9:3" does not read. Never throws.
+TimeParse ParseTimeInput(const std::string& input);
+
+/// "14:30", or "14:30:15" when `second` is not zero.
+std::string FormatTimeOfDay(int hour, int minute, int second);
 
 // Issue references
 
