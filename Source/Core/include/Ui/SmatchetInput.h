@@ -20,7 +20,7 @@
 // inside: safe to include above or below a TU's `#define ImGui SmatchetLocalizedImGui` line.
 //
 // Dictation: every field takes dictated text while it has the caret, at the caret or over the
-// selection. TextBuf lets the router splice into its buffer. Text and Multiline put the text in
+// selection. TextBuf lets the router splice into its buffer. The std::string fields put the text in
 // themselves on their next draw, because a std::string moves its storage as it grows and the router must not point into
 // it.
 //
@@ -59,8 +59,8 @@ struct TextOptions {
     bool refocusAfterEnter = false;
     /// Extra ImGui flags (CharsNoBlank, ...). The field's own flags are added on top.
     ImGuiInputTextFlags flags = 0;
-    /// ImGui input-text callback and its user data. Set the matching Callback* bits in `flags`, except
-    /// CallbackResize: Text grows its string itself and never passes that event on.
+    /// ImGui input-text callback and its user data, for TextBuf only (Text grows its string through a
+    /// callback of its own). Set the matching Callback* bits in `flags`.
     ImGuiInputTextCallback callback = nullptr;
     void* callbackUserData = nullptr;
 };
@@ -71,9 +71,6 @@ struct TextResult {
     bool active = false;         ///< the field has the keyboard (a half-typed value is in it)
     bool committed = false;      ///< the edit ended this frame by anything but an Esc the field itself took
     bool enterCommitted = false; ///< ... on a bare Enter (no modifier): run the field's action
-    /// Text with ImGuiInputTextFlags_EnterReturnsTrue only: ImGui took an Enter this frame, whatever the
-    /// modifiers, for a caller that gives Shift+Enter or Ctrl+Enter a meaning of its own.
-    bool enterPressed = false;
     /// The edit ended on Esc and the field itself took that Esc: the text is back to its value at
     /// activation. When a dialog's DialogReadKeys took the Esc first and left the field, the text is kept
     /// and the end reports as `committed` instead (so trim runs and a caller that saves on `committed` saves).
@@ -114,6 +111,17 @@ struct MultilineResult {
 /// Multiline composer over a std::string.
 MultilineResult Multiline(const char* label, std::string& value, const ImVec2& size,
                           const MultilineOptions& opts = MultilineOptions());
+
+/// A growing single-line field for an editor that reads the keys itself (the grid's cell editor). The text is never cut
+/// without a word: it grows up to textinput::kMaxFieldChars characters (Ui/TextCapPure.h), a longer existing value
+/// stays whole and editable, and typing or pasting past the limit leaves the rest out and says so in a warning toast.
+/// `alwaysCallback` runs on every frame the field is active (ImGui's CallbackAlways). Returns what ImGui::InputText
+/// returns; the label is translated.
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags = 0,
+                 ImGuiInputTextCallback alwaysCallback = nullptr, void* callbackUserData = nullptr);
+
+/// The multiline form, with the same limit.
+bool GrowingMultiline(const char* label, std::string& value, const ImVec2& size, ImGuiInputTextFlags flags = 0);
 
 /// Esc in a search box clears the query and leaves the box. Call before drawing the box, with the item id
 /// it had last frame (0 before its first draw). ImGui's keyboard-nav cancel runs in NewFrame and has usually

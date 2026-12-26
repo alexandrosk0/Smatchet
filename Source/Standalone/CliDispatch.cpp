@@ -28,6 +28,8 @@
 #endif
 
 #include <httplib.h>
+
+#include "CliMcpCallFailure.h"
 #endif // SMATCHET_WITH_MCP
 
 #include <ghc/filesystem.hpp>
@@ -197,16 +199,33 @@ int SpawnAndRunSetup(const std::string& commandName, std::string& outHost, int& 
     return kExitOk;
 }
 
+/// Read timeout of the calls after the command itself: status polls and app.quit.
+constexpr int kSpawnFollowUpReadTimeoutSec = 30;
+
 /// Phase 2 of SpawnAndRun: POST the command and extract the response envelope.
 /// Returns kExitOk with envelope filled on success; otherwise emits an error to stderr,
-/// sends a best-effort app.quit, and returns the appropriate exit code.
+/// sends a best-effort app.quit, and returns the appropriate exit code. `timeoutMs` is the
+/// `--timeout` budget (0 = none); only this call waits that long, the client's later ones do not.
 int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, const nlohmann::json& argsToSend,
-                        nlohmann::json& outEnvelope) {
+                        int timeoutMs, nlohmann::json& outEnvelope) {
     nlohmann::json body;
     body["name"] = commandName;
     body["arguments"] = argsToSend;
 
-    auto res = cli.Post("/mcp/tools/call", body.dump(), "application/json");
+    const int readTimeoutSec = McpCallReadTimeoutSec(timeoutMs);
+    cli.set_read_timeout(readTimeoutSec, 0);
+    std::chrono::milliseconds elapsed{0};
+    const auto res =
+        TimedMcpCall([&]() { return cli.Post("/mcp/tools/call", body.dump(), "application/json"); }, elapsed);
+    cli.set_read_timeout(kSpawnFollowUpReadTimeoutSec, 0);
+    if (!res && ClassifyMcpCallFailure(res.error(), elapsed, std::chrono::seconds(readTimeoutSec)) ==
+                    McpCallFailure::TimedOut) {
+        EmitErrorToStderr(MakeErrorEnvelope(commandName, "timeout",
+                                            "--spawn: no answer within " + std::to_string(readTimeoutSec) + " s.",
+                                            "Raise --timeout if the command needs longer."));
+        PostAppQuitBestEffort(cli);
+        return kExitTimeout;
+    }
     if (!res || res->status < 200 || res->status >= 300) {
         nlohmann::json env;
         env["ok"] = false;
@@ -574,12 +593,12 @@ int SpawnAndRun(const ParsedArgs& pa, const std::string& commandName, const nloh
         // Phase 2: dispatch the command and extract the response envelope.
         httplib::Client cli(host, port);
         cli.set_connection_timeout(2, 0);
-        cli.set_read_timeout(30, 0);
+        cli.set_read_timeout(kSpawnFollowUpReadTimeoutSec, 0);
         // The default header rides every cli.Post below — dispatch, the async/sync
         // result handlers, and the app.quit teardown — so each carries the token.
         cli.set_default_headers({{"X-Smatchet-Token", requestToken}});
         nlohmann::json envelope;
-        const int dispatchResult = SpawnAndRunDispatch(cli, commandName, argsToSend, envelope);
+        const int dispatchResult = SpawnAndRunDispatch(cli, commandName, argsToSend, pa.timeoutMs, envelope);
         if (dispatchResult != kExitOk)
             return dispatchResult;
 

@@ -533,3 +533,7 @@ std::string PlaneClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::str
     const std::string sep = (!slug.empty() && slug[0] == '/') ? "" : "/";
     return webBase + sep + slug + "/browse/" + issueKey + "/";
 }
+
+std::string PlaneClient::BuildIssueKeyQuery(const std::string& issueKey) const {
+    return smatchet::plane::BuildPlaneIssueKeyQuery(issueKey);
+}

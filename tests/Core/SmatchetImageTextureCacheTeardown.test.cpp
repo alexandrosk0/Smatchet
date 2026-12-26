@@ -217,6 +217,33 @@ TEST_CASE("DecodeIconBytesAnyThread: refuses empty, garbage and oversized-dimens
     CHECK_FALSE(SmatchetImageTextureCache::DecodeIconBytesAnyThread(kPng600x2, sizeof(kPng600x2)).has_value());
 }
 
+TEST_CASE("DecodeIconBytesAnyThread: decodes only the formats trackers serve") {
+    const auto decodes = [](const std::string& bytes) {
+        return SmatchetImageTextureCache::DecodeIconBytesAnyThread(reinterpret_cast<const unsigned char*>(bytes.data()),
+                                                                   bytes.size())
+            .has_value();
+    };
+    // Valid 1x1 images, so a decoder that is compiled in accepts them.
+    const std::string bmp("BM\x3a\0\0\0\0\0\0\0\x36\0\0\0\x28\0\0\0\x01\0\0\0\x01\0\0\0\x01\0\x18\0\0\0\0\0\x04\0\0\0"
+                          "\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x10\x20\x30\0",
+                          58);
+    const std::string gif("GIF89a\x01\0\x01\0\x80\0\0\0\0\0\xff\xff\xff,\0\0\0\0\x01\0\x01\0\0\x02\x02"
+                          "D\x01\0;",
+                          35);
+    CHECK(decodes(bmp));
+    CHECK(decodes(gif));
+    const std::string pnm("P6\n1 1\n255\nabc");
+    const std::string tga("\0\0\x02\0\0\0\0\0\0\0\0\0\x01\0\x01\0\x18\0\x10\x20\x30", 21);
+    const std::string hdr("#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y 1 +X 1\n\x80\x80\x80\x80");
+    const std::string psd("8BPS\0\x01\0\0\0\0\0\0\0\x03\0\0\0\x01\0\0\0\x01\0\x08\0\x03\0\0\0\0\0\0\0\0\0\0\0\0"
+                          "\0\0\x10\x20\x30",
+                          43);
+    CHECK_FALSE(decodes(pnm));
+    CHECK_FALSE(decodes(tga));
+    CHECK_FALSE(decodes(hdr));
+    CHECK_FALSE(decodes(psd));
+}
+
 TEST_CASE("DecodeIconBytesAnyThread: concurrent decodes agree and the result uploads on the UI thread") {
     std::vector<std::thread> threads;
     std::vector<int> widths(4, 0);

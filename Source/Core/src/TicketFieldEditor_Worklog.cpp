@@ -5,6 +5,7 @@
 // the logged/remaining bar, the duration and date inputs, and Save on a worker. Reaches the controller
 // only through the IAppThreading + IAppTicketMutations facets.
 
+#include "TicketFieldEditor_WorklogRecents.h"
 #include "TicketFieldEditor_detail.h"
 #include "CachedTicketTypes.h"
 #include "Commands/IAppThreading.h"
@@ -28,6 +29,7 @@
 #include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetUiSession.h" // g_ui.activePaneForDraw: the pane that draws the dialog
 #include "Ui/SmatchetWorklogSubmitPure.h"
+#include "Ui/WorklogRecentsPure.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -37,6 +39,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <exception>
@@ -108,7 +111,7 @@ struct ActiveWorklogDialogState {
     std::string DateStarted;
     /// DateStarted as the dialog opened with it, to tell a date the user changed from the default.
     std::string InitialDateStarted;
-    char WorkDescription[1024] = "";
+    std::string WorkDescription;
     std::string OriginalEstimate;
     std::string TotalTimeSpent;
     std::string TotalTimeRemaining;
@@ -233,8 +236,7 @@ void RestoreWorklogDraft() {
         st.DraftRestored = true;
     }
     if (smatchet::drafts::Get(kWorklogDescriptionDraftSurface, st.DraftScope, description)) {
-        std::strncpy(st.WorkDescription, description.Text.c_str(), sizeof(st.WorkDescription) - 1);
-        st.WorkDescription[sizeof(st.WorkDescription) - 1] = '\0';
+        st.WorkDescription = description.Text;
         st.DraftRestored = true;
     }
     smatchet::drafts::DraftEntry remaining;
@@ -324,7 +326,7 @@ void DrawWorklogDraftNotice() {
     ImGui::SameLine();
     if (ImGui::SmallButton(SmatchetLocalization::T("worklog.draft_clear", "Clear"))) {
         st.TimeSpent[0] = '\0';
-        st.WorkDescription[0] = '\0';
+        st.WorkDescription.clear();
         std::strncpy(st.TimeRemaining, st.TotalTimeRemaining.c_str(), sizeof(st.TimeRemaining) - 1);
         st.TimeRemaining[sizeof(st.TimeRemaining) - 1] = '\0';
         st.TimeRemainingManuallyEdited = false;
@@ -472,6 +474,7 @@ void HandleWorklogSave(IAppThreading& threading, IAppTicketMutations& mutations)
     // The entry that is done when this lands is the one this dialog was keeping.
     const std::string draftScope = s_ActiveWorklogState.DraftScope;
     const std::string submitKey = s_ActiveWorklogState.SubmitKey;
+    const std::string backendKey = target.BackendKey;
     // What goes out is the canonical form ("1h 30m"), whatever natural spelling was typed.
     const std::string timeSpent = smatchet::worklog::CanonicalDurationText(s_ActiveWorklogState.TimeSpent);
     const std::string timeRemaining = smatchet::worklog::CanonicalDurationText(s_ActiveWorklogState.TimeRemaining);
@@ -491,7 +494,11 @@ void HandleWorklogSave(IAppThreading& threading, IAppTicketMutations& mutations)
                 return mutationsPtr->SubmitOrQueueWorklog(target, issueId, timeSpent, timeRemaining, adjEst,
                                                           description, startedDate);
             },
-            [gen, issueId, submitKey, draftScope](const PendingActionSubmitResult& result) {
+            [gen, issueId, submitKey, draftScope, backendKey, timeSpent,
+             description](const PendingActionSubmitResult& result) {
+                if (result.K != PendingActionSubmitResult::Kind::Failed) {
+                    TicketFieldEditorWorklog::RememberWorklogValues(backendKey, timeSpent, description);
+                }
                 ApplyWorklogSaveResult(gen, issueId, submitKey, draftScope, result);
             });
     } catch (const std::exception& ex) {
@@ -545,15 +552,9 @@ void DrawWorklogProgressBar() {
 // Puts the caret in Time spent while a focus request is pending. Call right before the Time spent
 // field, with nothing drawn in between (the request targets the next item).
 //
-// The duration field opens its suggestions list the first time it gains the caret while empty, and
-// that list takes the keyboard away again. A caret this dialog placed must stay put, so the field is
-// told it "already had" the caret. That lives in the per-field slots DrawDurationFieldWithSuggestions
-// keeps in the window's state storage under PushID(label): the last-active id is written on every
-// pending frame, and on the first one the three popup flags a previous open may have left set are
-// cleared. The slot names must match that function. If the last-active slot drifts, the UI test
-// WorklogDialog_OpensWithCaretInTimeSpent (group DurationInlineEdit) fails, but nothing guards the
-// three popup-flag names. A click that puts the caret in the empty field, the down arrow and the
-// list button open the suggestions as before.
+// The duration field opens its suggestions list the first time it gains the caret while empty. The dialog placing the
+// caret is not the user asking for suggestions, so the field is told to stay quiet until the caret has landed. A click
+// in the empty field, the down arrow and the list button open the list as before.
 void PrimeTimeSpentFocus(ImGuiID spentInputId) {
     ActiveWorklogDialogState& st = s_ActiveWorklogState;
     if (st.TimeSpentFocusFramesLeft <= 0) {
@@ -566,15 +567,7 @@ void PrimeTimeSpentFocus(ImGuiID spentInputId) {
         st.TimeSpentFocusFramesLeft = 0; // the user is already in another field: leave them there
         return;
     }
-    ImGuiStorage* storage = ImGui::GetStateStorage();
-    ImGui::PushID(kTimeSpentFieldLabel);
-    if (st.TimeSpentFocusFramesLeft == kTimeSpentFocusFrames) {
-        storage->SetInt(ImGui::GetID("##popupWasOpen"), 0);
-        storage->SetInt(ImGui::GetID("##valueSelectedFromPopup"), 0);
-        storage->SetInt(ImGui::GetID("##needRepositionAndFocus"), 0);
-    }
-    storage->SetInt(ImGui::GetID("##lastActiveId"), static_cast<int>(spentInputId));
-    ImGui::PopID();
+    PrimeDurationFieldQuietFocus(kTimeSpentFieldLabel);
     if (st.TimeSpentFocusFramesLeft % 2 == 0) {
         ImGui::SetKeyboardFocusHere(); // lands on the next frame; asked again once if it did not
     }
@@ -619,6 +612,27 @@ void DrawTypedDurationFeedback(const char* typedText, bool required) {
     }
 }
 
+// After Time spent took a value: its canonical spelling, and Time remaining lowered by it unless the user set that.
+void ApplyCommittedTimeSpent() {
+    // The field takes the canonical spelling once it is committed: "90 m" becomes "1h 30m".
+    RewriteDurationBufferToCanonical(s_ActiveWorklogState.TimeSpent, sizeof(s_ActiveWorklogState.TimeSpent));
+    if (!s_ActiveWorklogState.TimeRemainingManuallyEdited) {
+        long long spentVal = smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeSpent);
+        long long remVal = ParseWorkDurationToSeconds(s_ActiveWorklogState.TotalTimeRemaining);
+        if (spentVal > 0) {
+            long long newRem = (std::max)(0LL, remVal - spentVal);
+            std::string formattedRem = FormatWorkDurationFromSeconds(newRem);
+            std::strncpy(s_ActiveWorklogState.TimeRemaining, formattedRem.c_str(),
+                         sizeof(s_ActiveWorklogState.TimeRemaining) - 1);
+            s_ActiveWorklogState.TimeRemaining[sizeof(s_ActiveWorklogState.TimeRemaining) - 1] = '\0';
+        } else {
+            std::strncpy(s_ActiveWorklogState.TimeRemaining, s_ActiveWorklogState.TotalTimeRemaining.c_str(),
+                         sizeof(s_ActiveWorklogState.TimeRemaining) - 1);
+            s_ActiveWorklogState.TimeRemaining[sizeof(s_ActiveWorklogState.TimeRemaining) - 1] = '\0';
+        }
+    }
+}
+
 // Time-spent + time-remaining duration inputs, including the auto-decrement of remaining. Returns
 // true when Enter was pressed in Time spent (the dialog's quick submit).
 bool DrawWorklogTimeInputs() {
@@ -641,25 +655,14 @@ bool DrawWorklogTimeInputs() {
     s_WorklogTimeSpentActiveForTests = spentActive;
 #endif
     if (spentCommitted) {
-        // The field takes the canonical spelling once it is committed: "90 m" becomes "1h 30m".
-        RewriteDurationBufferToCanonical(s_ActiveWorklogState.TimeSpent, sizeof(s_ActiveWorklogState.TimeSpent));
-        if (!s_ActiveWorklogState.TimeRemainingManuallyEdited) {
-            long long spentVal = smatchet::worklog::TypedDurationSeconds(s_ActiveWorklogState.TimeSpent);
-            long long remVal = ParseWorkDurationToSeconds(s_ActiveWorklogState.TotalTimeRemaining);
-            if (spentVal > 0) {
-                long long newRem = (std::max)(0LL, remVal - spentVal);
-                std::string formattedRem = FormatWorkDurationFromSeconds(newRem);
-                std::strncpy(s_ActiveWorklogState.TimeRemaining, formattedRem.c_str(),
-                             sizeof(s_ActiveWorklogState.TimeRemaining) - 1);
-                s_ActiveWorklogState.TimeRemaining[sizeof(s_ActiveWorklogState.TimeRemaining) - 1] = '\0';
-            } else {
-                std::strncpy(s_ActiveWorklogState.TimeRemaining, s_ActiveWorklogState.TotalTimeRemaining.c_str(),
-                             sizeof(s_ActiveWorklogState.TimeRemaining) - 1);
-                s_ActiveWorklogState.TimeRemaining[sizeof(s_ActiveWorklogState.TimeRemaining) - 1] = '\0';
-            }
-        }
+        ApplyCommittedTimeSpent();
     }
     DrawTypedDurationFeedback(s_ActiveWorklogState.TimeSpent, /*required=*/true);
+    std::string recent;
+    if (TicketFieldEditorWorklog::DrawRecentTimes(s_ActiveWorklogState.Target.BackendKey, recent)) {
+        std::snprintf(s_ActiveWorklogState.TimeSpent, sizeof(s_ActiveWorklogState.TimeSpent), "%s", recent.c_str());
+        ApplyCommittedTimeSpent();
+    }
 
     ImGui::Spacing();
     ImGui::Text("Time remaining");
@@ -712,7 +715,7 @@ WorklogKeys ReadWorklogKeys() {
     // Nothing typed: Time spent and the description are empty, Time remaining and the start date
     // still show what the dialog opened with (Time remaining only moves by itself when Time spent
     // has a value), and the field holding the caret has not been typed in.
-    const bool nothingTyped = st.TimeSpent[0] == '\0' && st.WorkDescription[0] == '\0' &&
+    const bool nothingTyped = st.TimeSpent[0] == '\0' && st.WorkDescription.empty() &&
                               st.TotalTimeRemaining == st.TimeRemaining && st.DateStarted == st.InitialDateStarted &&
                               !(fieldActive && ActiveFieldTextChanged(g));
     const smatchet::ui::DialogKeys dialogKeys = smatchet::ui::DialogReadKeys(st.Dialog, nothingTyped);
@@ -790,9 +793,7 @@ void DrawWorklogDescription() {
         } else {
             for (const auto& item : templates) {
                 if (ImGui::Selectable(item.c_str())) {
-                    std::strncpy(s_ActiveWorklogState.WorkDescription, item.c_str(),
-                                 sizeof(s_ActiveWorklogState.WorkDescription) - 1);
-                    s_ActiveWorklogState.WorkDescription[sizeof(s_ActiveWorklogState.WorkDescription) - 1] = '\0';
+                    s_ActiveWorklogState.WorkDescription = item;
                 }
             }
         }
@@ -801,9 +802,13 @@ void DrawWorklogDescription() {
     // Ctrl+Enter here is read by ReadWorklogKeys for the whole dialog; the helper adds the placeholder
     // and keeps Tab moving on.
     smatchet::ui::SubmitMultilineInput(
-        "##WorklogDesc", s_ActiveWorklogState.WorkDescription, sizeof(s_ActiveWorklogState.WorkDescription),
-        ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4),
+        "##WorklogDesc", s_ActiveWorklogState.WorkDescription, ImVec2(-FLT_MIN, ImGui::GetTextLineHeight() * 4),
         SmatchetLocalization::T("worklog.desc_placeholder", "What did you work on? (optional)"));
+    std::string recent;
+    if (TicketFieldEditorWorklog::DrawRecentDescriptions(s_ActiveWorklogState.Target.BackendKey, recent)) {
+        s_ActiveWorklogState.WorkDescription =
+            smatchet::worklog::DescriptionWithRecent(s_ActiveWorklogState.WorkDescription, recent);
+    }
 }
 
 } // namespace
@@ -829,7 +834,7 @@ void OpenWorklogDialog(const CachedTicket& ticket, const std::string& ownerField
     s_ActiveWorklogState.DateStarted = GetCurrentJiraDateTimeString();
     s_ActiveWorklogState.InitialDateStarted = s_ActiveWorklogState.DateStarted;
 
-    s_ActiveWorklogState.WorkDescription[0] = '\0';
+    s_ActiveWorklogState.WorkDescription.clear();
     s_ActiveWorklogState.ErrorMsg.clear();
     s_ActiveWorklogState.Initialized = true;
     s_ActiveWorklogState.JustOpened = true;

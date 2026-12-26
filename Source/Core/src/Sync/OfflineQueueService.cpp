@@ -15,6 +15,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/PendingActionQueueService.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
@@ -946,7 +947,7 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                                      row.FieldId, newPayload, schema.Field.get(), resolvedValue, specialPayload);
                 if (special == TrackerFieldPayloadPure::SpecialPayloadRebuild::Unresolvable) {
                     LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the chosen value is "
-                             "not a known sprint or a non-empty estimate; the edit stays suspended",
+                             "not one known sprint or a non-empty estimate; the edit stays suspended",
                              static_cast<long long>(id), row.FieldId.c_str());
                     return false;
                 }
@@ -1266,6 +1267,18 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
     if (!hasScalarBase) {
         return FieldEditConflictOutcome::Proceed;
+    }
+    if (smatchet::sync::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
+        // The issue was read, its project board was not: "no value" would be a guess (#2935).
+        // This cannot tell a short outage from an issue the board read never reaches, so it tries again before it asks.
+        if (!OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
+            LOG_INFO("TickOfflineFieldEdits: board value not read issue=%s field=%s — retry next tick",
+                     row.IssueKey.c_str(), row.FieldId.c_str());
+            return FieldEditConflictOutcome::RetryTransient;
+        }
+        LOG_WARN("TickOfflineFieldEdits: board value not read issue=%s field=%s — recording unverified conflict",
+                 row.IssueKey.c_str(), row.FieldId.c_str());
+        return RecordUnverifiedFieldEditConflict(row, fieldsPayload, cache, tally);
     }
     return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
 }

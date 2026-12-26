@@ -28,7 +28,7 @@ focus (#3) and the suggestion popup (#10): no open PR touches their files.
 (`docs/plans/shipped/input-ux-w2-surface-leftovers.md`); their bullets are gone. `SmatchetUiSession.h` is held by
 the `bulk-status-allowed-transitions` plan-lock and `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and
 `tests/ui/ui_tests_registry.cpp` by `input-ux-w3-grid-s2`, so the test moves and the session buffers still wait;
-the grid inline edit (#36) stayed here: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
+the grid inline edit (#36) stayed here then: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
 free, also move the view-rename start latch (`s_titleWasEditing`, a static in `drawViewsEditorHeader`) onto
 `UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
 lock-deferrals PR #2463).
@@ -46,9 +46,8 @@ registering it with its id fixes that.
 
 2026-12-25 review: the test moves are done (`tests/Core/SmatchetInputPure.test.cpp`, `tests/ui/text_field.test.cpp`,
 `tests/ui/icon_picker.test.cpp`; the Preferences Email row stays in `tests/ui/tracker_first_run_setup.test.cpp`, whose
-setup helpers it needs), so the notes above about them are history. The grid inline
-edit (#36) is done too: a plain text cell holds its value in a `std::string`, and only the duration and date cells keep
-a fixed buffer. No open PR edits the files of the other surfaces.
+setup helpers it needs), so the notes above about them are history. The grid inline edit (#36) is done too: it edits a
+`std::string` of any length, and its bullet is gone. No open PR edits the file of the suggestion popup (#10).
 
 Status: open
 Last-reviewed: 2026-12-25

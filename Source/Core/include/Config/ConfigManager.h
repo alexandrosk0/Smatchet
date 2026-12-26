@@ -296,8 +296,6 @@ struct TrackerConfig {
     std::string DefaultIssueTypeId;
     // Display name fallback matching DefaultIssueTypeId (optional, shown in UI before first catalog fetch).
     std::string DefaultIssueTypeName;
-    // Quick Create stays open for the next issue, on the same project and type, once one is created.
-    bool QuickCreateAnother = false;
     // Max concurrent in-flight POST /issue requests during bulk import.
     int ImportMaxConcurrent = 4;
     // Last directory picked in the bulk-import file dialog. Empty = use cwd.
@@ -409,6 +407,9 @@ struct TrackerConfig {
     // (RepairSeededChordCollisions, KeybindingsConfig.h). Only flags already true on disk make a
     // command eligible.
     bool RepairedMigratedChordCollisionsV1 = false;
+
+    // "Create another" in the new-issue row and Quick Create: after a create the form stays open for the next issue.
+    bool CreateAnotherIssue = false;
 
     // --- Quick-create issue popup: engine-context prefill toggles ---
     // Which host-engine snapshot fields (pushed by the Unreal plugin) are folded into the
@@ -562,6 +563,10 @@ struct TrackerConfig {
     // grandfathered to true on Load so an upgrade never silently breaks a proxy.
     bool AiAllowCustomEndpointOpenAi = false;
     bool AiAllowCustomEndpointAnthropic = false;
+    // The same consent for DeepSeek (api.deepseek.com) and for the local providers,
+    // Ollama native and OpenAI-compatible, whose own host is this machine.
+    bool AiAllowCustomEndpointDeepSeek = false;
+    bool AiAllowCustomEndpointOllama = false;
 
 #if defined(SMATCHET_WITH_WHISPER)
     // --- Whisper dictation (push-to-talk) — Phase A schema (additive; no schema bump). ---
@@ -619,6 +624,9 @@ struct TrackerConfig {
     // a user clicking the Send button would. Off-by-default; opt-in because hands-free
     // chat is a power-user shape and accidental sends are expensive.
     bool WhisperAutoSendOnPunctuation = false;
+    // A quick tap of the hotkey keeps recording and the next press ends the clip; a longer hold
+    // is push-to-talk either way.
+    bool WhisperTapToToggle = false;
 #endif
 
     // --- Transient UI state — not round-tripped through JSON. Reset on every launch. ---

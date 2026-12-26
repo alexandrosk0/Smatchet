@@ -53,4 +53,10 @@ inline const TrackerFieldOption* FindByIdOrName(const std::vector<TrackerFieldOp
     return FindByName(options, idOrName);
 }
 
+/// True when `text` is no option's id but the name of several options with different ids: picking one could be wrong.
+inline bool IsAmbiguousName(const std::vector<TrackerFieldOption>& options, const std::string& text) {
+    const TrackerFieldOption* const found = FindByIdOrName(options, text);
+    return found != nullptr && !found->HasId(text) && IsNameShared(options, text, *found);
+}
+
 } // namespace tracker_field_options

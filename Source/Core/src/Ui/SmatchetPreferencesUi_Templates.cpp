@@ -139,8 +139,7 @@ void DrawTimeEstimatesSectionBody(UiDrawSession& d, SmatchetPreferencesUiTemplat
     // Pillar 2 (#732): seed the working list from live cfg (no disk read) and persist each edit
     // via MarkPrefsDirty's debounced save — never a synchronous per-click RMW+Save on the render
     // thread. Matches the sibling comment-template sub-tabs, which write the cfg field then mark
-    // dirty. The runtime consumer (TicketFieldEditor) re-reads via ConfigManager once the
-    // debounced save lands.
+    // dirty. The duration field reads the live cfg too (TicketFieldEditor_Duration.cpp).
     static std::vector<std::string> s_suggestionsList;
     if (!flags.suggestionsLoaded) {
         s_suggestionsList = d.cfg.DurationSuggestions;

@@ -372,6 +372,34 @@ TEST_CASE("FieldCatalogCache: a lastUsedUnix ahead of the clock counts as used n
     }
 }
 
+TEST_CASE("FieldCatalogCache: a GitHub snapshot saved without field families gets them on load (#3299)") {
+    // Without one the offline queue refuses the edit, and an offline start cannot fetch the catalog again.
+    smatchet_tests::TestEnvGuard env;
+    CacheFileCleanup file(env);
+    std::vector<TrackerField> saved = OneField("summary");
+    saved.push_back(OneField("status").front());
+    saved.push_back(OneField("commit.sha").front());
+    for (TrackerField& field : saved) {
+        field.Family = TrackerFieldFamily::Unknown;
+    }
+    std::string err;
+    const auto familiesAfterLoad = [&](const std::string& key) {
+        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(key, "x", "y", "p", 16, saved, {}, {}, err));
+        std::vector<TrackerField> fields;
+        std::vector<TrackerComponent> components;
+        std::vector<TrackerIssueTypeCreateMeta> meta;
+        REQUIRE(FieldCatalogCache::TryLoadFieldCatalogSnapshot(key, fields, components, meta, err));
+        std::vector<TrackerFieldFamily> out;
+        for (const TrackerField& field : fields) {
+            out.push_back(field.Family);
+        }
+        return out;
+    };
+    using F = TrackerFieldFamily;
+    CHECK(familiesAfterLoad("GitHub|https://api.github.com|o/r|") == std::vector<F>{F::Text, F::Status, F::Unknown});
+    CHECK(familiesAfterLoad("Plane|https://p|w|") == std::vector<F>{F::Unknown, F::Unknown, F::Unknown});
+}
+
 TEST_CASE("FieldCatalogCache: an empty GitHub or Linear base URL keys and lists like its default") {
     // Preferences fills the default in and saves it, so the empty and the default URL are one site.
     TrackerConfig github;

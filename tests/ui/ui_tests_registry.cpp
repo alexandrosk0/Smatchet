@@ -19,6 +19,7 @@ extern "C" void SmatchetRegisterHelpMarkerKeyboardFocusTests(ImGuiTestEngine* en
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
 extern "C" void SmatchetRegisterMcpLuaFreshStateRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAutomationReloadHooksRaceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterScenarioLuaProviderBindTests(ImGuiTestEngine* engine);
 #endif
@@ -78,6 +79,7 @@ extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDragCheckboxPaintTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterUserInfoWindowTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterWindowEscapeKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterCommandPaletteInlineTypingTests(ImGuiTestEngine* engine);
@@ -102,6 +104,7 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
 #if defined(SMATCHET_WITH_AI)
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiAssistantEnterSendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiAssistantInputPasteOverflowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiPrefsAutosaveFlowTests(ImGuiTestEngine* engine);
@@ -186,6 +189,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDragCheckboxPaintTests(engine);
     SmatchetRegisterTouchGestureTests(engine);
     SmatchetRegisterUserInfoWindowTests(engine);
+    SmatchetRegisterWindowEscapeKeysTests(engine);
     SmatchetRegisterKeybindingsEditorRebindTests(engine);
     SmatchetRegisterKeybindingsEditorTableTests(engine);
     SmatchetRegisterCommandPaletteInlineTypingTests(engine);
@@ -210,6 +214,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
 #if defined(SMATCHET_WITH_AI)
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);
     SmatchetRegisterAiChatPanelTests(engine);
+    SmatchetRegisterAiComposerTests(engine);
     SmatchetRegisterAiAssistantEnterSendTests(engine);
     SmatchetRegisterAiAssistantInputPasteOverflowTests(engine);
     SmatchetRegisterAiPrefsAutosaveFlowTests(engine);
@@ -225,7 +230,9 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterWhisperAiAssistantAutosendTests(engine);
 #endif
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)
-    SmatchetRegisterLuaScriptRunLimitsTests(engine); // last: leaves a setup script on the active list
+    // last: both leave setup scripts on the active list
+    SmatchetRegisterLuaScriptRunLimitsTests(engine);
+    SmatchetRegisterLuaApproveClickTests(engine);
 #endif
 }
 

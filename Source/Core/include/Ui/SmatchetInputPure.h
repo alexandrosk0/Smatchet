@@ -4,6 +4,8 @@
 /// the keys, the item state and the frame counter, and these say what follows. Kept apart so the
 /// doctest rig can pin every rule without an ImGui context (docs/audits/INPUT_UX_AUDIT.md § 3, § 4.2).
 
+#include "Ui/TextCapPure.h"
+
 #include <cstddef>
 #include <cstring>
 #include <string>
@@ -27,7 +29,7 @@ inline std::size_t TextOffset(const std::string& s, int pos) {
         return s.size();
     }
     std::size_t at = static_cast<std::size_t>(pos);
-    while (at > 0 && (static_cast<unsigned char>(s[at]) & 0xC0u) == 0x80u) {
+    while (at > 0 && IsUtf8Continuation(s[at])) {
         --at;
     }
     return at;

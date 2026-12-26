@@ -1,17 +1,17 @@
 #include <doctest/doctest.h>
 
+#include "SpreadsheetState.h"
 #include "TicketFieldEditorCommitPolicyPure.h"
 
 #include <cstddef>
 #include <cstring>
 #include <string>
 
-// DR23 — the inline duration editor seeds the stored value into a fixed char[512] buffer (a plain text cell uses a
-// std::string). When the
+// DR23 — a duration cell's editor seeds the stored value into a fixed char[512] buffer. When the
 // stored value needs the whole buffer its tail is dropped on seed; committing that truncated copy
 // would silently overwrite the tracker field. InlineEditLoadedTruncated is ANDed into the commit
-// gate to refuse such a commit (the value is preserved) and surface a warning. The single-line hard
-// cap stays; the long-text modal (already 64 KB + a "too large" banner) handles full documents.
+// gate to refuse such a commit (the value is preserved) and surface a warning. A text cell edits its
+// value whole, at any length, in SpreadsheetState::EditText (last case below).
 
 using TicketFieldEditorCommitPolicyPure::InlineEditLoadedTruncated;
 using TicketFieldEditorCommitPolicyPure::SeedRejectedValueIfFits;
@@ -70,4 +70,19 @@ TEST_CASE("SeedRejectedValueIfFits: a rejected value that fits is seeded whole")
 
     CHECK(SeedRejectedValueIfFits("", 0, buffer, sizeof(buffer)));
     CHECK(std::string(buffer).empty());
+}
+
+TEST_CASE("SpreadsheetState: a text cell's edit starts from the whole value, however long") {
+    const std::string value(5000, 'v');
+    SpreadsheetState state;
+    state.StartEditingField("SMAT-1", "summary", value);
+    CHECK(state.EditText == value);
+    CHECK(state.EditInitialValue == value);
+    CHECK(std::strlen(state.EditBuffer) == sizeof(state.EditBuffer) - 1);
+
+    state.StartEditingFieldWithText("SMAT-1", "summary", value, "a");
+    CHECK(state.EditText == "a");
+    CHECK(state.EditInitialValue == value); // typing the old value back is no change
+    state.ClearEditing();
+    CHECK(state.EditText.empty());
 }
