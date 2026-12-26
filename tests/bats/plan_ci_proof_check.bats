@@ -35,7 +35,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${SANDBOX:-}" ] && rm -rf "$SANDBOX"
+    [ -z "${SANDBOX:-}" ] || rm -rf "$SANDBOX"
 }
 
 # write_plan <verification-line> [<actual-line>] — a plan naming a CI proof.

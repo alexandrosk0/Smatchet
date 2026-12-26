@@ -39,7 +39,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${FIX:-}" ] && rm -rf "$FIX"
+    [ -z "${FIX:-}" ] || rm -rf "$FIX"
 }
 
 # ui_drivers <dir> — the bucket-E drivers under <dir>, one path per line. A bats
