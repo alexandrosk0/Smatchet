@@ -224,14 +224,15 @@ require_valid_signature() {
 # own: an answer from a Smatchet that was already running says nothing about the package. The
 # light build has no MCP server and answers in-process, so there is nothing to attach to.
 launch_package() {
-    local exe="$1" kind="$2" profile out rc=0
+    local exe="$1" kind="$2" profile out before rc=0
     [ "$LAUNCH_PACKAGES" -eq 1 ] || return 0
     profile="$(mktemp -d)"
     out="$profile/launch.log"
+    before="$(pids_started_from "$exe")"
     SMATCHET_USER_DATA="$(cygpath -m "$profile" 2>/dev/null || printf '%s' "$profile")" \
         env -u SMATCHET_MCP_HOST -u SMATCHET_MCP_PORT \
         timeout -k 5 120 "$exe" cmd app.version --spawn --yes >"$out" 2>&1 </dev/null || rc=$?
-    kill_started_from "$exe"
+    kill_started_from "$exe" "$before"
     if [ "$rc" -ne 0 ] || ! grep -Eq '"ok"[[:space:]]*:[[:space:]]*true' "$out"; then
         cat "$out" >&2 || true
         die "$(basename "$exe") did not start and answer app.version (exit $rc, renderer ${SMATCHET_RENDERER:-default})."

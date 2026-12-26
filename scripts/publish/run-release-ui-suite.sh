@@ -68,6 +68,7 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
     attempt=$((attempt + 1))
     home="$(mktemp -d)" || { echo "run-release-ui-suite: mktemp -d failed" >&2; exit 1; }
     home_native="$(to_native "$home")"
+    before="$(pids_started_from "$EXE")"
     echo "release-ui: attempt $attempt/$ATTEMPTS: ui_test.run --all --timeout=$DEADLINE_MS --spawn --yes"
     SMATCHET_USER_DATA="$home_native" SMATCHET_DB_PATH="$home_native/Smatchet_LocalCache.sqlite" \
         ui_test_capture "$ATTEMPT_SECS" "$EXE" cmd ui_test.run --all --frames=5400 --timeout="$DEADLINE_MS" --spawn --yes
@@ -76,9 +77,9 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
     if ui_test_timed_out; then
         echo "release-ui: attempt $attempt hit the ${ATTEMPT_SECS}s bound; its process tree was killed."
     fi
-    # The --spawn child detaches, so the bound above does not reach it. End what was started
-    # from this exe and nothing else.
-    kill_started_from "$EXE"
+    # The --spawn child detaches, so the bound above does not reach it. End what this attempt
+    # started from this exe and nothing else.
+    kill_started_from "$EXE" "$before"
     printf '%s\n' "$out" | tail -n 60
     # The CLI prints an arrow after "stderr"; which arrow is not this script's business.
     childlog="$(printf '%s\n' "$out" | sed -n 's/.*\[spawn\] child stdout\/stderr[^A-Za-z/]*//p' | tail -n 1 | tr -d '\r')"

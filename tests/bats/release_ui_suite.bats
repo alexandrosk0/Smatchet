@@ -118,6 +118,38 @@ _calls() { cat "$W/calls"; }
     [ "$(_calls)" -eq 1 ] || { echo "$output"; false; }
 }
 
+@test "cleanup spares a process that was already running from the same exe" {
+    # Stand-ins for the two Windows tools: the path is echoed back, the PowerShell command is
+    # recorded, and the process listing says 4242 was already running.
+    mkdir -p "$W/bin"
+    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "${@: -1}"\n' > "$W/bin/cygpath"
+    cat > "$W/bin/powershell.exe" <<'SH'
+#!/usr/bin/env bash
+cmd="${@: -1}"
+printf '%s\n' "$cmd" >> "$(dirname "$0")/../ps.log"
+case "$cmd" in *"-join ' '"*) printf '4242 77\r\n' ;; esac
+SH
+    chmod +x "$W/bin/cygpath" "$W/bin/powershell.exe"
+    run env PATH="$W/bin:$PATH" bash -c '. "$1"; before="$(pids_started_from "$2")"; echo "before=[$before]"; kill_started_from "$2" "$before"; kill_started_from "$2" "12; Stop-Process 1"; kill_started_from "$2"' _ \
+        "$REPO_ROOT/scripts/publish/lib/own-processes.sh" "$W/Smatchet.exe"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"before=[4242 77]"* ]] || { echo "$output"; false; }
+    run grep -c 'ProcessId -notin @(4242,77) } | ForEach-Object { Stop-Process' "$W/ps.log"
+    [ "$output" = 1 ] || { cat "$W/ps.log"; false; }
+    # Anything that is not a process id never reaches the command.
+    run grep -c 'ProcessId -notin @(1) }' "$W/ps.log"
+    [ "$output" = 1 ] || { cat "$W/ps.log"; false; }
+    run grep -c 'ProcessId -notin @() }' "$W/ps.log"
+    [ "$output" = 1 ] || { cat "$W/ps.log"; false; }
+    # Both callers take the list before they launch and hand it over afterwards.
+    for f in run-release-ui-suite.sh test-release-smoke.sh; do
+        run grep -cE '^ +before="\$\(pids_started_from "\$(EXE|exe)"\)"$' "$REPO_ROOT/scripts/publish/$f"
+        [ "$output" = 1 ] || { echo "$f"; false; }
+        run grep -cE '^ +kill_started_from "\$(EXE|exe)" "\$before"$' "$REPO_ROOT/scripts/publish/$f"
+        [ "$output" = 1 ] || { echo "$f"; false; }
+    done
+}
+
 @test "the release scripts never end processes by image name" {
     run grep -nE 'taskkill[^|]*//IM|Stop-Process +-Name' \
         "$REPO_ROOT/scripts/publish/run-release-ui-suite.sh" "$REPO_ROOT/scripts/publish/test-release-smoke.sh" \
