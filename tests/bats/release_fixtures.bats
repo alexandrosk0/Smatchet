@@ -92,7 +92,7 @@ class Handler(BaseHTTPRequestHandler):
         name = body["name"]
         envelope = {"ok": True, "data": {"items": []}}
         if name == "app.version":
-            envelope["data"] = {"version": os.environ.get("STUB_VERSION", "9.9.9")}
+            envelope["data"] = {"version": os.environ.get("STUB_VERSION", "9.9.9") + os.environ.get("STUB_VERSION_SUFFIX", "")}
         elif name == "tickets.list_active":
             write_profile()
             envelope["data"] = {"items": [{"id": i, "summary": "Summary of " + i} for i in ids]}
@@ -103,7 +103,7 @@ class Handler(BaseHTTPRequestHandler):
         elif name == "ticket.create" and os.environ.get("STUB_NO_QUEUE") != "1":
             queue_create()
         elif name == "pane.list":
-            envelope = {"ok": False, "error": {"code": "unsupported"}}
+            envelope = {"ok": False, "error": {"code": "unsupported", "message": os.environ.get("STUB_ERROR_TEXT", "")}}
         elif name == "app.quit":
             threading.Thread(target=self.server.shutdown).start()
         # The MCP result shape: the envelope as the text of the first content item.
@@ -239,6 +239,23 @@ PY
     [[ "$output" == *"privacy scan"* ]]
     [[ "$output" == *"github-token"* ]]
     [ ! -e "$WORK/out/v9.9.9" ]
+}
+
+@test "capture: a credential in the build's error text reaches neither the log nor the diagnostics" {
+    needs_posix_stub
+    STUB_ERROR_TEXT="denied for ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"withheld: matched github-token"* ]]
+    [[ "$output" != *"ghp_0123456789"* ]]
+    run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json "$WORK/out/v9.9.9/manifest.json"
+    [ "$status" -eq 1 ]
+    # A value the build reports is not printed, but it is kept: the whole file is withheld then.
+    rm -rf "$WORK/out/v9.9.9"
+    STUB_VERSION_SUFFIX=" ghp_0123456789abcdefghijABCDEFGHIJ012345" run capture_stub v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"ghp_0123456789"* ]]
+    run grep -rl "ghp_0123456789" "$WORK"/work-v9.9.9-*/diagnostics.json
+    [ "$status" -eq 1 ]
 }
 
 @test "capture: the privacy scan refuses a path under the capturing account's home" {

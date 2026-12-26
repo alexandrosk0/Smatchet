@@ -162,6 +162,17 @@ def scan_bytes(data, needles):
     return hits
 
 
+def withheld_if_private(text, credentials_only=False):
+    """`text`, or a note naming what it matched: for anything this script prints or keeps outside the set.
+
+    `credentials_only` is for this script's own messages, which name local paths on purpose.
+    """
+    hits = scan_bytes(text.encode("utf-8"), () if credentials_only else machine_needles(()))
+    if not hits:
+        return text
+    return "<withheld: matched %s>" % ", ".join(sorted({label for _, label in hits}))
+
+
 def scan_set(set_dir, names, needles):
     hits = []
     for name in names:
@@ -344,6 +355,10 @@ class Instance:
             error_text = "HTTP %d" % error.code
         except (OSError, ValueError) as error:
             error_text = str(error)[:400]
+        # The build's own words go to the job log, the diagnostics file and the error below; none is the set, so
+        # the set's scan never sees them.
+        if error_text:
+            error_text = withheld_if_private(error_text)
         if record:
             step = {"command": command, "arguments": arguments, "ok": ok, "required": required}
             if error_text:
@@ -589,8 +604,13 @@ def capture(args):
         instance.close()
 
     listings = {"user_data": list_tree(user_data), "cwd": list_tree(cwd)}
-    write_json(os.path.join(work, "diagnostics.json"),
-               {"steps": instance.steps, "reported": reported, "listings": listings})
+    # The diagnostics are uploaded whether or not the capture succeeds, so they pass the same scan as the set;
+    # a match leaves a file that says what matched and nothing else.
+    diagnostics = {"steps": instance.steps, "reported": reported, "listings": listings}
+    diagnostics_hits = scan_bytes(json.dumps(diagnostics).encode("utf-8"), machine_needles(()))
+    if diagnostics_hits:
+        diagnostics = {"withheld": sorted({label for _, label in diagnostics_hits})}
+    write_json(os.path.join(work, "diagnostics.json"), diagnostics)
     if failure:
         raise failure
 
@@ -828,7 +848,7 @@ def main(argv):
     try:
         return args.handler(args)
     except CaptureError as error:
-        print("%s: %s" % (args.mode, error), file=sys.stderr)
+        print("%s: %s" % (args.mode, withheld_if_private(str(error), credentials_only=True)), file=sys.stderr)
         return 1
 
 
