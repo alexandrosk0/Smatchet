@@ -165,12 +165,14 @@ smatchet_add_fuzz_target(fuzz_ai_ndjson
 
 # smatchet::github::Map*JsonToCachedTicket + GraphQL->REST adapters over untrusted
 # GitHub REST/GraphQL issue/PR/commit bodies. Closure: GitHubIssueSearchMapping.cpp
-# + TrackerLabelsPure.cpp (deliberately Logger-free for doctest purity — no logger srcs needed).
+# + TrackerLabelsPure.cpp + ProjectResolver.cpp, whose issue-key helper the labels file calls
+# (deliberately Logger-free for doctest purity — no logger srcs needed).
 smatchet_add_fuzz_target(fuzz_github_map
     SOURCES
         fuzz_github_map.cpp
         "${_fuzz_core}/src/Tracker/GitHubIssueSearchMapping.cpp"
         "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
+        "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
     INCLUDES
         "${_fuzz_core}/include"
         "${_fuzz_core}/include/Tracker"
@@ -196,12 +198,13 @@ smatchet_add_fuzz_target(fuzz_plane_map
 
 # smatchet::linear::MapLinearIssueNode(s)ToCachedTicket over untrusted Linear
 # GraphQL issue nodes. Closure: LinearIssueMappingPure.cpp + TrackerLabelsPure.cpp
-# (no logger). Robustness check on its documented never-throw Pillar-3 contract.
+# + ProjectResolver.cpp, as above (no logger). Robustness check on its documented never-throw Pillar-3 contract.
 smatchet_add_fuzz_target(fuzz_linear_map
     SOURCES
         fuzz_linear_map.cpp
         "${_fuzz_core}/src/Tracker/LinearIssueMappingPure.cpp"
         "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
+        "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
     INCLUDES
         "${_fuzz_core}/include"
         "${_fuzz_core}/include/Tracker"

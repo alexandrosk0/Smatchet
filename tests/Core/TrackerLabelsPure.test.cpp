@@ -300,15 +300,9 @@ TEST_CASE("Suggestion pool already holds every selected label (the old merge pas
     }
 }
 
-TEST_CASE("SuggestedLabels offers the field's own labels and those in use, once each") {
-    TrackerField field;
-    for (const char* name : {"unused", "bug"}) {
-        TrackerFieldOption option;
-        option.Id = std::string("id-") + name;
-        option.Value = name;
-        field.AllowedValueOptions.push_back(option);
-    }
-    CHECK(TrackerLabelsPure::SuggestedLabels(field, {"zed", "Bug"}) ==
-          std::vector<std::string>{"Bug", "unused", "zed"});
-    CHECK(TrackerLabelsPure::SuggestedLabels(TrackerField(), {"b", "a"}) == std::vector<std::string>{"a", "b"});
+TEST_CASE("TrackerLabelsPure: LabelProjectOfIssueKey reads the project out of an issue key") {
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("PROJ-7") == "PROJ");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("owner/repo.js#12") == "owner/repo.js");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("550e8400-e29b-41d4").empty());
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("").empty());
 }

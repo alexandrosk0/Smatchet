@@ -4,7 +4,7 @@
 #include <cstring>
 
 // Pure commit-vs-cancel policy for the inline cell text editor (RenderTextInlineEdit in
-// TicketFieldEditor.cpp), split out so both platform branches are unit-testable on the desktop
+// TicketFieldEditor_InlineText.cpp), split out so both platform branches are unit-testable on the desktop
 // test build (no ImGui, no platform macro - caller passes the compile-time isMobile value).
 // WS4 item 16: desktop commits an inline edit on focus-loss (click-away), but imgui_impl_android
 // maps neither Back nor any touch gesture to ImGuiKey_Escape, so the desktop Escape-cancel guard

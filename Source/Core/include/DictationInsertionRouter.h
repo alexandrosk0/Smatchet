@@ -37,7 +37,15 @@ class DictationInsertionRouter : public IDictationHost {
     /// the first registered one. `itemId` is `unsigned int` to avoid pulling
     /// `imgui.h` into this header — values come from `ImGui::GetItemID()`
     /// which returns `ImGuiID` (a `typedef unsigned int`).
-    void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId);
+    ///
+    /// `drawnFrame` is the frame the field was drawn in; the entry then lasts only while it is drawn
+    /// (`DropFieldsNotDrawnSince`). -1: the caller owns the entry until it unregisters it. The last
+    /// registration decides, so a panel that registers its input each frame keeps it while it is hidden.
+    void RegisterInputTextWithItemId(char* buf, std::size_t cap, int* cursor, unsigned int itemId, int drawnFrame = -1);
+
+    /// Unregister every field last drawn before `frame`. A field whose window goes away while it has the caret
+    /// is never drawn blurred, so nothing else drops it, and text dictated later would vanish into it.
+    void DropFieldsNotDrawnSince(int frame);
 
     /// Record where the caret is in the registered `buf`, as byte offsets into its text: the next splice
     /// replaces [selStart, selEnd) and lands there. Equal offsets are a plain caret; a negative one means the
@@ -87,8 +95,21 @@ class DictationInsertionRouter : public IDictationHost {
 
     /// Cancel the clip being recorded (Esc or Cancel on the recording overlay): the recording indicator
     /// goes off now, and the release that ends the press drops the audio instead of transcribing and
-    /// inserting it. UI thread; lock-free.
+    /// inserting it. UI thread.
     void RequestDiscard();
+
+    /// Runs on the UI thread after each RequestDiscard. The dictation plugin ends a latched recording with it: no
+    /// key release will come for one. Null removes it.
+    void SetDiscardCallback(std::function<void()> cb);
+
+    /// The recording goes on without the hotkey held (tap to start and stop), so the overlay tells the user to press
+    /// it again. SetRecording drops it. Any thread; lock-free.
+    void SetRecordingLatched(bool latched);
+    bool IsRecordingLatched() const;
+
+    /// Gets the dictated text no field took (none registered, none left recently), instead of the text being lost.
+    /// Runs on the UI thread, outside the router's lock.
+    void SetUnclaimedTextCallback(std::function<void(const std::string&)> cb);
 
     /// True once per requested discard, then false (test-and-clear). Read by the release worker after it
     /// stops the capture. Any thread; lock-free.
@@ -199,9 +220,14 @@ class DictationInsertionRouter : public IDictationHost {
         // Selection as of the widget's last draw (SetInputTextSelection), or -1 when unknown.
         int SelStart = -1;
         int SelEnd = -1;
+        // The frame of that draw, or -1 when the entry lasts until its owner unregisters it.
+        int DrawnFrame = -1;
         // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
         std::string Pending;
     };
+
+    /// Forget `buf`: its entry, the sticky shadow and the AI Assistant slot. Caller holds mutex_.
+    void UnregisterBufferLocked(char* buf);
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
     Entry* FirstBufferEntry();
@@ -245,9 +271,12 @@ class DictationInsertionRouter : public IDictationHost {
     // splice target the AI Assistant?" answer.
     char* aiAssistantBuf_ = nullptr;
     std::function<void()> aiAssistantSendCb_;
+    std::function<void()> discardCb_;                         // guarded by mutex_
+    std::function<void(const std::string&)> unclaimedTextCb_; // guarded by mutex_
 
     // Set/read across threads — no mutex round-trip on the UI poll path.
     std::atomic<bool> recording_{false};
+    std::atomic<bool> recordingLatched_{false};
     std::atomic<bool> transcribing_{false};
     std::atomic<bool> discardRequested_{false};
     std::atomic<float> lastPeakAmplitude_{0.0f};

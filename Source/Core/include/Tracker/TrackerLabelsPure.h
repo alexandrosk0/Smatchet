@@ -2,7 +2,6 @@
 #define SMATCHET_TRACKER_LABELS_PURE_H
 
 #include "FilterDropdown.h"
-#include "TrackerFieldSchema.h"
 
 #include <string>
 #include <vector>
@@ -58,8 +57,11 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values);
  */
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv);
 
-/// The labels a label list offers: the field's own choices, used by a loaded row or not, and the labels in `used`.
-std::vector<std::string> SuggestedLabels(const TrackerField& field, std::vector<std::string> used);
+/**
+ * The project whose labels an issue takes, read from its key: "owner/repo#12" -> "owner/repo", "PROJ-7" -> "PROJ".
+ * "" for a key that names no project (a UUID).
+ */
+std::string LabelProjectOfIssueKey(const std::string& issueKey);
 
 /// What ApplyLabelEvent did to the set.
 enum class LabelEventOutcome { Unchanged, Added, Removed };

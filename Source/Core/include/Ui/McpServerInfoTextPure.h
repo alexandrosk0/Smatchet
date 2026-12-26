@@ -16,6 +16,7 @@
 #include "SmatchetDefaults.h"
 
 #include <cstdarg>
+#include <cstddef>
 #include <cstdio>
 #include <string>
 
@@ -33,6 +34,25 @@ inline void AppendInfoLine(std::string& out, const char* fmt, ...) {
     out.push_back('\n');
 }
 
+/// True when the server refuses other machines because the token is too easy to guess. An empty token has its own rule.
+inline bool LanTokenTooShort(bool allowRemote, const std::string& token) {
+    return allowRemote && !token.empty() &&
+           token.size() < static_cast<std::size_t>(SmatchetDefaults::Mcp::kMinLanTokenLength);
+}
+
+inline void AppendLanTokenWarnings(std::string& info, const TrackerConfig& cfg) {
+    if (cfg.McpAllowRemote && cfg.McpAuthToken.empty()) {
+        info += "\nWarning: LAN bind with no token only restricts by source IP in the MCP server; use a token for "
+                "stronger access control.\n";
+    }
+    if (LanTokenTooShort(cfg.McpAllowRemote, cfg.McpAuthToken)) {
+        AppendInfoLine(info,
+                       "\nWarning: the auth token is shorter than %d characters, so other machines are refused. Set a "
+                       "longer one.",
+                       SmatchetDefaults::Mcp::kMinLanTokenLength);
+    }
+}
+
 // Build the diagnostics info text. `status` is the runtime plugin-host snapshot, or
 // nullptr when no runtime plugin host is registered (the "may require a full app restart"
 // path). Mirrors the original inline string assembly exactly.
@@ -44,10 +64,7 @@ inline std::string BuildMcpServerInfoText(const TrackerConfig& cfgOnDisk, const 
     AppendInfoLine(info, "- Port: %d", cfgOnDisk.McpPort);
     AppendInfoLine(info, "- Bind: %s", cfgOnDisk.McpAllowRemote ? "0.0.0.0 (LAN)" : "127.0.0.1 (localhost only)");
     AppendInfoLine(info, "- Auth token: %s", cfgOnDisk.McpAuthToken.empty() ? "not set" : "set (hidden)");
-    if (cfgOnDisk.McpAllowRemote && cfgOnDisk.McpAuthToken.empty()) {
-        info += "\nWarning: LAN bind with no token only restricts by source IP in the MCP server; use a token for "
-                "stronger access control.\n";
-    }
+    AppendLanTokenWarnings(info, cfgOnDisk);
 
     info += "\nRuntime (this process)\n";
     if (status == nullptr) {

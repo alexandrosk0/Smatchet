@@ -618,6 +618,7 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     j["whisper_trim"] = config.WhisperTrim;
     j["whisper_max_clip_sec"] = config.WhisperMaxClipSec;
     j["whisper_auto_send_on_punctuation"] = config.WhisperAutoSendOnPunctuation;
+    j["whisper_tap_to_toggle"] = config.WhisperTapToToggle;
 #endif
     j["mcp_export_fields"] = config.McpExportFields;
     j["quick_comment_templates"] = config.QuickCommentTemplates;

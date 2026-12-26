@@ -1,0 +1,41 @@
+name: Install Inno Setup 6 (pinned + checksum-verified)
+description: >-
+  Downloads one exact Inno Setup release from the vendor's GitHub releases,
+  checks its sha256, installs it into a private folder and puts that folder
+  first on PATH, so release-github.sh compiles the installer with these bytes
+  and not with whatever a package manager or the runner image offers that day.
+  Single source of the pin for the release job and both installer smoke jobs.
+  Bump the version and the sha256 together; the vendor publishes the hash as
+  `file-hash` in the `.issig` file next to the download.
+
+runs:
+  using: composite
+  steps:
+    - name: Install Inno Setup (pinned sha256)
+      shell: pwsh
+      env:
+        INNO_VERSION: "6.7.4"
+        INNO_SHA256: "a549929319f9120716677c685535ca4671e4b937b5fdc87e2585f32d8eb30e8c"
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $tag = 'is-' + $env:INNO_VERSION.Replace('.', '_')
+        $url = "https://github.com/jrsoftware/issrc/releases/download/$tag/innosetup-$($env:INNO_VERSION).exe"
+        $setup = Join-Path $env:RUNNER_TEMP 'innosetup-setup.exe'
+        $dir = Join-Path $env:RUNNER_TEMP 'innosetup'
+        Invoke-WebRequest -Uri $url -OutFile $setup -UseBasicParsing -MaximumRetryCount 4 -RetryIntervalSec 5
+        $actual = (Get-FileHash -LiteralPath $setup -Algorithm SHA256).Hash
+        if ($actual -ne $env:INNO_SHA256) {
+          Write-Error "Inno Setup checksum mismatch: expected $($env:INNO_SHA256), got $actual."
+          exit 1
+        }
+        # iscc is x86: it runs under emulation on the ARM64 runner.
+        $install = Start-Process -FilePath $setup -Wait -PassThru -ArgumentList @(
+          '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-', '/ALLUSERS', '/NOICONS', "/DIR=`"$dir`"")
+        $iscc = Join-Path $dir 'ISCC.exe'
+        if ($install.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $iscc)) {
+          Write-Error "Inno Setup did not install (exit code $($install.ExitCode))."
+          exit 1
+        }
+        # PATH is the first place release-github.sh looks.
+        $dir >> $env:GITHUB_PATH
+        Write-Host "iscc: $iscc ($($env:INNO_VERSION))"

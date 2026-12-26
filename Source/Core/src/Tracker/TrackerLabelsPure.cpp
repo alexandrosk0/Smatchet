@@ -1,6 +1,7 @@
 #include "TrackerLabelsPure.h"
 
 #include "StringUtil.h"
+#include "Tracker/ProjectResolver.h"
 
 #include <algorithm>
 #include <iterator>
@@ -32,7 +33,7 @@ std::vector<std::string> ParseCsv(const std::string& csv) {
 }
 
 bool LabelsEqualCaseInsensitive(const std::string& a, const std::string& b) {
-    return ToLowerAsciiCopy(a) == ToLowerAsciiCopy(b);
+    return EqualsIgnoreCaseAscii(a, b); // no copies: an open list compares thousands of labels each frame
 }
 
 bool ContainsLabelCaseInsensitive(const std::vector<std::string>& values, const std::string& needle) {
@@ -65,17 +66,15 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values) {
     return values;
 }
 
-std::vector<std::string> SuggestedLabels(const TrackerField& field, std::vector<std::string> used) {
-    used.reserve(used.size() + field.AllowedValueOptions.size());
-    std::transform(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(), std::back_inserter(used),
-                   [](const TrackerFieldOption& option) { return option.Value; });
-    return SortAndUniqueLabels(std::move(used));
-}
-
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv) {
     for (std::string& part : ParseCsv(csv)) {
         out.push_back(std::move(part));
     }
+}
+
+std::string LabelProjectOfIssueKey(const std::string& issueKey) {
+    const std::size_t hash = issueKey.rfind('#');
+    return hash != std::string::npos ? issueKey.substr(0, hash) : smatchet::ExtractIssueKeyPrefix(issueKey);
 }
 
 LabelEventOutcome ApplyLabelEvent(std::vector<std::string>& labels, const std::string& id, bool create) {

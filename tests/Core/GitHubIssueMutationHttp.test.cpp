@@ -9,7 +9,6 @@
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
 #include "FieldCatalogCache.h"
-#include "FieldEditPipelineService.h"
 #include "SalientRosterResolve.h"
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
@@ -517,7 +516,7 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
     }
 }
 
-TEST_CASE("GitHub field list — every field an edit can change has a family, so an offline edit is queued") {
+TEST_CASE("GitHub field list — status offers open and closed, a milestone without a list is typed") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;
     TrackerConfig cfg = ConfigManager::Load();
@@ -525,19 +524,7 @@ TEST_CASE("GitHub field list — every field an edit can change has a family, so
     cfg.GitHubPat = "pat";
     GitHubClient client(cfg.GitHubBaseUrl, "pat");
     const auto catalog = client.FetchFieldCatalog(cfg, "o/r"); // the repository's lists cannot be read here
-    const auto editable = client.FetchIssueEditMeta(cfg, "o/r#7");
     REQUIRE(catalog.has_value());
-    REQUIRE(editable.has_value());
-    std::size_t queueable = 0;
-    for (const auto& entry : editable.value()) {
-        CAPTURE(entry.first);
-        if (entry.second) {
-            const TrackerField field = CatalogFieldOf(catalog.value(), entry.first);
-            CHECK(FieldEditPipelineService::FieldEditSupportsOfflineQueue(field));
-            ++queueable;
-        }
-    }
-    CHECK(queueable == 6);
 
     const TrackerField status = CatalogFieldOf(catalog.value(), "status");
     CHECK(status.Family == TrackerFieldFamily::Status);

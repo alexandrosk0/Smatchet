@@ -10,6 +10,8 @@
 setup() {
     command -v python3 >/dev/null 2>&1 || skip "python3 not on PATH"
     python3 -c 'import yaml' 2>/dev/null || skip "PyYAML not installed"
+    command -v timeout >/dev/null 2>&1 || skip "GNU timeout not on PATH"
+    command -v jq >/dev/null 2>&1 || skip "jq not on PATH"
     WF="$BATS_TEST_DIRNAME/../../.github/workflows/all-checks-green.yml"
     python3 - "$WF" "$BATS_TEST_TMPDIR" <<'PY'
 import sys, yaml
@@ -22,10 +24,23 @@ open(out + "/order", "w").write("%s|%s|%s" % (checkout["uses"].split("@")[0], ev
 open(out + "/self", "w", encoding="utf-8").write("%s|%s" % (fallback["env"]["SELF"], evaluate["env"]["ACG_SELF"]))
 PY
     mkdir -p "$BATS_TEST_TMPDIR/bin" "$BATS_TEST_TMPDIR/empty"
-    # Logs its arguments and every call; the first $GH_FAILS calls fail.
-    printf '#!/usr/bin/env bash\nprintf "%%s\\n" "$@" > "$GH_LOG"\necho call >> "$GH_LOG.calls"\n[ "$(wc -l < "$GH_LOG.calls")" -gt "${GH_FAILS:-0}" ]\n' > "$BATS_TEST_TMPDIR/bin/gh"
+    # A write: logs its arguments and every call; the first $GH_FAILS calls fail. The list of
+    # open PRs: $PULLS through the step's own --jq filter, or an error when $PULLS is empty.
+    cat > "$BATS_TEST_TMPDIR/bin/gh" <<'GH'
+#!/usr/bin/env bash
+if [ "$2" = "repos/o/r/pulls?state=open&base=develop&per_page=100" ]; then
+    [ -n "$PULLS" ] || { echo "HTTP 502" >&2; exit 1; }
+    [ "$3" = --jq ] || exit 1
+    jq -r "$4" <<<"$PULLS"
+    exit
+fi
+printf "%s\n" "$@" > "$GH_LOG"
+echo call >> "$GH_LOG.calls"
+[ "$(wc -l < "$GH_LOG.calls")" -gt "${GH_FAILS:-0}" ]
+GH
     chmod +x "$BATS_TEST_TMPDIR/bin/gh"
     export GH_LOG="$BATS_TEST_TMPDIR/gh.log" REPO=o/r SHA=abc SELF="All checks green (block-on-any-red)" DETAILS_URL=https://example.invalid/run
+    export PULLS='[{"head": {"sha": "other"}}, {"head": {"sha": "abc"}}]'
 }
 
 # pending_posted — the last call posted the aggregate as pending on the head.
@@ -43,6 +58,20 @@ run_step() { cd "$BATS_TEST_TMPDIR/empty" && PATH="$BATS_TEST_TMPDIR/bin:$PATH" 
     [ "$status" -eq 0 ]
     pending_posted
     [ "$(wc -l < "$GH_LOG.calls")" -eq 1 ]
+}
+
+@test "a commit that is no open PR's head gets nothing; if that cannot be told, pending is posted" {
+    PULLS='[{"head": {"sha": "other"}}]' run_step
+    [ "$status" -eq 0 ]
+    [ ! -e "$GH_LOG.calls" ]
+    # The list could not be read, or may go on past its first page.
+    local pulls
+    for pulls in "" "$(jq -nc '[range(100) | {head: {sha: "other"}}]')"; do
+        rm -f "$GH_LOG" "$GH_LOG.calls"
+        PULLS="$pulls" run_step
+        [ "$status" -eq 0 ]
+        pending_posted
+    done
 }
 
 @test "a fallback whose write is refused tries again, and fails its step after three" {
@@ -101,9 +130,10 @@ steps = job["steps"]
 kill, limit = map(int, re.search(r"timeout -k (\d+) (\d+) bash", steps[1]["run"]).groups())
 run = steps[2]["run"]
 tries = len(re.search(r"for attempt in ([\d ]+); do", run).group(1).split())
-call = int(re.search(r"timeout (\d+) gh api", run).group(1))
-# One more call: the one that can outlive the cut-off.
-used = 60 * steps[0]["timeout-minutes"] + limit + kill + (tries + 1) * call
+calls = [int(t) for t in re.findall(r"timeout (\d+) gh api", run)]
+assert len(calls) == 2, calls
+# The list, each write, and one more call: the one that can outlive the cut-off.
+used = 60 * steps[0]["timeout-minutes"] + limit + kill + calls[0] + (tries + 1) * calls[1]
 print("used", used, "of", 60 * job["timeout-minutes"])
 sys.exit(used + 60 > 60 * job["timeout-minutes"])
 PY

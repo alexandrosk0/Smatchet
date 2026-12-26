@@ -209,7 +209,8 @@ bool TryDescribeQueuedFieldValueReadable(const std::string& fieldId, const Track
 enum class SpecialPayloadRebuild : unsigned char {
     NotSpecial,   ///< not a sprint / estimate payload: the caller builds it the usual way
     Rebuilt,      ///< `out` holds the payload for `resolvedValue`
-    Unresolvable, ///< a sprint / estimate payload, but `resolvedValue` cannot fill it (unknown sprint, empty)
+    Unresolvable, ///< a sprint / estimate payload, but `resolvedValue` cannot fill it (unknown sprint, a name sprints
+                  ///< share, empty)
 };
 
 /// Rebuild a queued sprint / estimate payload around the value the user chose in the conflict dialog. A

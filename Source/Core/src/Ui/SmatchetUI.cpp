@@ -952,8 +952,16 @@ void SmatchetUI::userInfoAddToQuery(AppController& app, UiDrawSession& d, const 
             ToastType::Warning);
         return;
     }
-    // Per-backend key clause: Plane filter syntax vs Jira JQL.
-    const std::string query = (target->backendKey == "plane") ? ("key:" + issueKey) : ("key = \"" + issueKey + "\"");
+    const std::string query = app.BuildIssueKeyQuery(target->backendKey, issueKey);
+    if (query.empty()) {
+        // Never apply an empty query: the view would list every issue.
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.user_info", "User Info"),
+                                              SmatchetLocalization::Format("userinfo.query_unsupported",
+                                                                           "This view cannot be narrowed to %s.",
+                                                                           issueKey.c_str()),
+                                              ToastType::Warning);
+        return;
+    }
     // Shared apply path (slice 2b) — same core the grid search box drives. Each variant maps
     // to this command's own User-Info toast copy; UpdateFailed stays a silent no-op to match
     // the original behaviour (ViewState.UpdateActive false → no toast).

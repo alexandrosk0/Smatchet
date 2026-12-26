@@ -32,6 +32,8 @@ bool CanCaptureMic(const TrackerConfig& cfg) {
 #endif
 }
 
+bool CanGoOnRecording(const TrackerConfig& cfg) { return cfg.FromUnreadableFile || CanCaptureMic(cfg); }
+
 bool CanDownloadModel(const TrackerConfig& cfg, std::int64_t nowEpochSec, int freshConsentWithinSec) {
 #if defined(SMATCHET_WITH_WHISPER)
     if (!cfg.WhisperEnabled) {
@@ -160,6 +162,8 @@ DictationFailureCopy CopyFor(DictationFailure kind) {
          "switch the mode to Cloud."},
         {true, "whisper.fail.other.title", "Dictation failed", "whisper.fail.other.body",
          "Dictation could not finish. The log has the details."},
+        {false, "whisper.fail.clip_limit.title", "Recording stopped", "whisper.fail.clip_limit.body",
+         "The clip reached the maximum length. Tap the dictation key to go on."},
     };
     static_assert(sizeof(kCopy) / sizeof(kCopy[0]) == static_cast<std::size_t>(DictationFailure::Count),
                   "one notice per DictationFailure");

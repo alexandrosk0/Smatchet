@@ -11,7 +11,8 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 - installed `Smatchet.exe` exists and launches
 - uninstall registration is created
 - installed uninstaller exists
-- install directory is removed on uninstall
+- the install directory is removed on uninstall, except the Lua scripts the user can edit
+- a reinstall keeps an edited Lua script
 - user data is written under `%LocalAppData%\Smatchet`
 - Unreal plugin ZIP contains synced plugin version metadata
 - Fab submission bundle contains synced version metadata

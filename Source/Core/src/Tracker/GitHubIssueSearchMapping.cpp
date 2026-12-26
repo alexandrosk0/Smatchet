@@ -19,10 +19,9 @@ namespace github {
 namespace {
 
 // Defensive upper bound on description bodies — caps memory + log volume for a
-// pathological payload. Set to GitHub's documented max issue/PR body length
-// (65536 chars) so no real body is ever clipped; mirrors the long-text field
-// editor buffer (kBufferSize = 64*1024 in TicketFieldEditor_Modal.cpp).
-constexpr std::size_t kGitHubBodyMaxBytes = 65536;
+// pathological payload. GitHub's documented max issue/PR body length is 65536
+// characters, up to four bytes each, so no real body is ever clipped.
+constexpr std::size_t kGitHubBodyMaxBytes = 65536 * 4;
 
 std::string JsonString(const nlohmann::json& j, const char* key) {
     if (!j.is_object()) {
@@ -204,11 +203,7 @@ CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue
 
     ticket.fieldValues["labels"] = CollectLabels(issue);
 
-    std::string body = JsonString(issue, "body");
-    if (body.size() > kGitHubBodyMaxBytes) {
-        body.resize(kGitHubBodyMaxBytes);
-    }
-    ticket.fieldValues["description"] = body;
+    ticket.fieldValues["description"] = TruncateUtf8WithEllipsis(JsonString(issue, "body"), kGitHubBodyMaxBytes);
 
     ticket.fieldValues["created"] = JsonString(issue, "created_at");
     ticket.fieldValues["updated"] = JsonString(issue, "updated_at");
@@ -273,14 +268,11 @@ CachedTicket MapCommitJsonToCachedTicket(const nlohmann::json& commit, const std
         }
     }
 
-    std::string message = JsonString(inner, "message");
+    const std::string message = JsonString(inner, "message");
     const std::string subject = FirstLine(message);
     ticket.fieldValues["summary"] = std::string("[commit ") + shortSha + "] " + subject;
 
-    if (message.size() > kGitHubBodyMaxBytes) {
-        message.resize(kGitHubBodyMaxBytes);
-    }
-    ticket.fieldValues["description"] = message;
+    ticket.fieldValues["description"] = TruncateUtf8WithEllipsis(message, kGitHubBodyMaxBytes);
     ticket.fieldValues["status"] = "commit";
 
     // Author/committer name+email come from the git metadata; the GitHub user
