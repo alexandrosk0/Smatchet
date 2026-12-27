@@ -145,15 +145,14 @@ int GrowingCallback(ImGuiInputTextCallbackData* data) {
         data->Buf = ti::GrowStringForEdit(*edit->Value, data->BufTextLen);
         return 0;
     }
-    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
-        return 0;
-    }
-    const ti::TextCut cut =
-        ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
-                        static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
-    if (cut.Count != 0) {
-        data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
-        edit->Cut = true;
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways) {
+        const ti::TextCut cut =
+            ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
+                            static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
+        if (cut.Count != 0) {
+            data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
+            edit->Cut = true;
+        }
     }
     if (edit->Next == nullptr) {
         return 0;
@@ -208,14 +207,31 @@ bool DrawGrowingField(const char* shownLabel, std::string& value, ImGuiInputText
     return result || (dictated && (flags & ImGuiInputTextFlags_EnterReturnsTrue) == 0);
 }
 
+// Was this frame's Esc meant for the search box? It counts when the box held the caret this frame or the last one.
+bool EscAimedAtSearch(ImGuiID searchId) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    return searchId != 0 && (g.ActiveId == searchId || g.ActiveIdPreviousFrame == searchId) &&
+           ImGui::IsKeyPressed(ImGuiKey_Escape, false);
+}
+
 } // namespace
 
-bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags,
-                 ImGuiInputTextCallback alwaysCallback, void* callbackUserData) {
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback,
+                 void* callbackUserData, const char* hint) {
     const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
-    return DrawGrowingField(shownLabel, value, flags, alwaysCallback, callbackUserData,
+    return DrawGrowingField(shownLabel, value, flags, callback, callbackUserData,
                             [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
-                                return ImGui::InputText(shownLabel, buf, bufSize, allFlags, GrowingCallback, edit);
+                                return ImGui::InputTextWithHint(shownLabel, TranslatedHint(hint), buf, bufSize,
+                                                                allFlags, GrowingCallback, edit);
+                            });
+}
+
+bool GrowingTextWithHint(const char* label, const char* shownHint, std::string& value, ImGuiInputTextFlags flags) {
+    const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
+    return DrawGrowingField(shownLabel, value, flags, nullptr, nullptr,
+                            [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
+                                return ImGui::InputTextWithHint(shownLabel, shownHint, buf, bufSize, allFlags,
+                                                                GrowingCallback, edit);
                             });
 }
 
@@ -274,7 +290,7 @@ TextResult TextBuf(const char* label, char* buf, std::size_t bufSize, const Text
     r.edited = ImGui::InputTextWithHint(shownLabel, TranslatedHint(opts.hint), buf, bufSize, SingleLineFlags(opts),
                                         opts.callback, opts.callbackUserData);
     r.active = ImGui::IsItemActive();
-    SmatchetLocalizedImGui::HookDictationOnLastItem(buf, bufSize);
+    r.edited = SmatchetLocalizedImGui::RoutedInputResult(r.edited, opts.flags, buf, bufSize);
     ApplyEnd(r, ReadSingleLineEnd(heldKeyboard));
     if (r.committed && opts.trimOnCommit && ti::TrimEdgeWhitespace(buf, bufSize)) {
         r.edited = true;
@@ -357,17 +373,28 @@ bool BoundedInt(const char* label, int& value, int lo, int hi, int step, const c
 }
 
 bool ClearSearchOnEscape(ImGuiID searchId, char* buf) {
-    const ImGuiContext& g = *ImGui::GetCurrentContext();
-    if (searchId == 0 || (g.ActiveId != searchId && g.ActiveIdPreviousFrame != searchId) ||
-        !ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+    if (!EscAimedAtSearch(searchId)) {
         return false;
     }
     ClearSearch(searchId, buf);
     return true;
 }
 
+bool ClearSearchOnEscape(ImGuiID searchId, std::string& query) {
+    if (!EscAimedAtSearch(searchId)) {
+        return false;
+    }
+    ClearSearch(searchId, query);
+    return true;
+}
+
 void ClearSearch(ImGuiID searchId, char* buf) {
     buf[0] = '\0';
+    DropFieldEdit(searchId);
+}
+
+void ClearSearch(ImGuiID searchId, std::string& query) {
+    query.clear();
     DropFieldEdit(searchId);
 }
 

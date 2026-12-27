@@ -4,8 +4,9 @@
 
 struct UiDrawSession;
 
-// Placement of a tool window (MCP Server, Scripting) that docks in its default slot and, while floating, sits at
-// the right edge of the work area. Per-window numbers live in the spec; the rules are shared.
+// Placement of tool windows. Prepare / Repair: one (MCP Server, Scripting) that docks in its default slot and, while
+// floating, sits at the right edge of the work area; per-window numbers live in the spec, the rules are shared.
+// FitOnAppear: one the user may leave floating anywhere (Annotate).
 namespace SmatchetToolWindowLayout {
 
 struct Spec {
@@ -31,5 +32,10 @@ void Prepare(UiDrawSession& d, const Spec& spec);
 // Call between Begin and End: a floating window asks for its slot back on the next frame, and one that is too
 // small or mostly outside the work area is moved back in. Docked and expanded windows are left alone.
 void Repair(UiDrawSession& d, const Spec& spec);
+
+// Call between Begin and End: on the frame a floating window appears, moves it whole into the work area, and shrinks it
+// first when it is larger than that. A saved place can be from a larger display. While the window stays open the user
+// may drag it past an edge; docked and expanded windows are left alone.
+void FitOnAppear(const UiDrawSession& d);
 
 } // namespace SmatchetToolWindowLayout

@@ -20,6 +20,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -83,6 +84,8 @@ class OfflineQueueService {
     /// instead of SQLite (Quality Pillar 2). Every queue change made through this service, and every replay
     /// pass, republishes it; the replay ticks decide from it whether there is anything to replay.
     std::shared_ptr<const OfflineQueueSnapshot> Snapshot() const;
+    /// Reread both queues from `cache` and publish them (worker).
+    void PublishSnapshot(ISyncCache& cache);
 
     /// Reread the queues (e.g. after the local cache file was replaced).
     void RequestSnapshotRefresh();
@@ -141,18 +144,23 @@ class OfflineQueueService {
     /// whether the scalar base was CAPTURED (presence) independent of its emptiness, so a blank
     /// captured base is still conflict-checked rather than mistaken for a legacy no-base row.
     /// `backendKey` is the queue namespace (replay filters on it): the pane the edit was made in; empty
-    /// means the focused pane's.
+    /// means the focused pane's. `queuedAccount` is the account the edit was made with
+    /// (cache_keys::QueuedAccountMark); empty means the one the settings name now.
     std::int64_t QueueFieldEditOffline(const std::string& issueKey, const std::string& fieldId,
                                        const std::string& fieldsPayloadJson, std::string& outError,
                                        const std::string& originalRichValue,
                                        const std::string& originalValue = std::string(), bool hasOriginalValue = false,
-                                       const std::string& backendKey = std::string());
+                                       const std::string& backendKey = std::string(),
+                                       const std::string& queuedAccount = std::string());
 
     /// False only when the queue was read and holds no edit of this cell. An unreadable queue answers true: a write
     /// sent past an edit that waits in it would be overwritten when that edit replays. Reads SQLite: a worker.
     bool MayHaveQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                                 const std::string& fieldId) const;
 
+    /// The rows of the live table. A discarded edit with a conflict stays among them while its Undo is on offer (its
+    /// dead twin cannot keep the conflict); it is not left out here, so that a grid undo of the same field queues
+    /// behind it. The published snapshot, which the panel draws, leaves it out.
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const;
     std::vector<DeadPendingFieldEdit> GetDeadPendingFieldEdits() const;
 
@@ -182,9 +190,6 @@ class OfflineQueueService {
 
     /// Field-edit twin of `DeletePendingCreates`, with the same refusals.
     ::PendingFieldEditDeleteSummary DeletePendingFieldEdits(const std::vector<std::int64_t>& ids);
-
-    /// Deletes the edit only in `database`, the cache open when the user discarded it.
-    FieldEditDiscardOutcome DiscardFieldEditIn(const std::weak_ptr<const void>& database, std::int64_t id);
 
     ::DeadFieldEditDeleteSummary DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds);
 
@@ -252,6 +257,7 @@ class OfflineQueueService {
         int Archived = 0;
         int CacheOpFailures = 0;
         bool RanUpdate = false;
+        bool Held = false; ///< a row waits for another setting (site, account, project)
     };
 
     /// Run a cache mutation under a uniform try/catch, counting failures into `tally`. Returns
@@ -312,8 +318,9 @@ class OfflineQueueService {
     /// `ServerMovedFromCapturedBase`. On divergence, unless the tracker already holds the queued value
     /// (`ServerHoldsQueuedValue`), records a `kind:"scalar"` conflict and returns Suspend; otherwise Proceed. The
     /// context's `mine` is the queued value in readable form; when it has none, `mineKnown` is false and there is no
-    /// `mine`.
+    /// `mine`. Its `base` is `shownBase`: the captured base in the form the tracker shows it.
     FieldEditConflictOutcome ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
+                                                            const std::string& shownBase,
                                                             const nlohmann::json& fieldsPayload,
                                                             const CachedTicket& fresh, ISyncCache* cache,
                                                             FieldEditReplayTally& tally);
@@ -333,9 +340,12 @@ class OfflineQueueService {
                                   const std::string& baseMd, const std::string& mineMd, const std::string& theirsMd,
                                   ISyncCache* cache, FieldEditReplayTally& tally);
 
-    /// True when the settings name another site than the edit was queued for: it stays queued, no attempt spent, and
-    /// its error says why.
+    /// True when the settings name another site or Linear account than the edit was queued for: it stays queued.
     bool HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
+
+    /// The edit cannot be sent now: no attempt is spent, and its error becomes `why`.
+    void LeaveFieldEditQueued(const PendingFieldEditRecord& row, ISyncCache& cache, const std::string& why,
+                              FieldEditReplayTally& tally);
 
     /// Replay a single queued field edit: attempt-cap gate, payload parse, 3-way merge, the
     /// tracker mutation, and the success / transport-retry / rejection / archive bookkeeping.
@@ -343,8 +353,8 @@ class OfflineQueueService {
                             ITrackerIssueMutations* mutations, IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally);
 
     /// Read the row again right before its request goes out and mark it as being sent, both under the send gate, so a
-    /// delete either comes first (false: nothing is sent) or is refused. False too when the row changed or cannot be
-    /// read (#2996).
+    /// delete either comes first (false: nothing is sent) or is refused. False too when the user discarded the row, it
+    /// changed, or it cannot be read (#2996).
     bool BeginFieldEditSend(const PendingFieldEditRecord& row, ISyncCache& cache, FieldEditReplayTally& tally);
 
     /// Handle a failed `UpdateIssueFields` for a replayed field edit: transport errors bump the
@@ -368,6 +378,7 @@ class OfflineQueueService {
         bool RanCreate = false;
         bool LeftToOtherRun = false;          ///< a row waits for another run's claim to end: look again soon
         std::vector<std::string> CreatedKeys; ///< issues this pass created, to show in the pane it ran for
+        bool Held = false;                    ///< a row waits for another setting (site, account)
     };
 
     /// Run a cache mutation under a uniform try/catch, counting failures into `tally`. Returns
@@ -378,6 +389,17 @@ class OfflineQueueService {
     /// spent, and its error says why. `claimed`: this pass holds the row's claim, which is given back.
     bool HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache, const std::string& backendKey,
                     bool claimed, CreateReplayTally& tally);
+    /// Give back the claim of a create that was not sent: no attempt spent, `why` is its error.
+    void ReleaseUnsentClaim(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
+                            CreateReplayTally& tally);
+    /// True when the user discarded the create this pass has claimed: it is not sent, and its claim is given back.
+    bool DropDiscardedCreate(const PendingCreate& pc, ISyncCache& cache, IOfflineQueueDeps& depsRef,
+                             CreateReplayTally& tally);
+
+    /// End a create replay pass: publish the queue it left, then allow the next pass after `delay`. `onlyHeld` says
+    /// that the pass held a row and failed no send: the next one is then also due once the settings differ from
+    /// `settingsAtStart`.
+    void FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld, std::uint64_t settingsAtStart);
 
     /// Replay a single queued offline create: attempt-cap gate, payload parse, the create
     /// pipeline run, and the success / retry / archive bookkeeping. Runs off the UI thread.
@@ -423,8 +445,6 @@ class OfflineQueueService {
     void SweepOneLegacyPendingCreate(ISyncCache& cache, const PendingCreate& pc, const std::string& legacyForBackend,
                                      LegacyProjectSweepTally& tally);
 
-    /// Reread both queues from `cache` and publish them (worker).
-    void PublishSnapshot(ISyncCache& cache);
     /// Republish from the current cache on a worker. `force` skips the backoff that paces a failing first load.
     void RefreshSnapshotAsync(bool force);
     /// Start the first load when no view has been published yet. True once a view is available.
@@ -446,6 +466,14 @@ class OfflineQueueService {
     bool offlineReplayInFlight_ = false;
     std::chrono::steady_clock::time_point nextOfflineFieldEditReplayAt_ = std::chrono::steady_clock::now();
     bool offlineFieldEditReplayInFlight_ = false;
+    // ConfigManager::ChangeCount() before a pass that held a row and failed no send: a later change makes
+    // the next pass due at once.
+    static constexpr std::uint64_t kNothingHeld = (std::numeric_limits<std::uint64_t>::max)();
+    /// Whether a replay pass may start: its wait is over, or the settings changed since a pass that held a row and
+    /// failed no send.
+    static bool IsPassDue(std::chrono::steady_clock::time_point nextAt, std::uint64_t heldAtSettings);
+    std::uint64_t createsHeldAtSettings_ = kNothingHeld;
+    std::uint64_t fieldEditsHeldAtSettings_ = kNothingHeld;
 
     /// The field edit whose request is out, 0 when none is. Its mutex is held across the re-read before a send and
     /// across a delete, never across a request.

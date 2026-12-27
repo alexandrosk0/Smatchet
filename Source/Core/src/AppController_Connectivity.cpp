@@ -151,16 +151,3 @@ void AppController::ResolveFieldEditConflictAsync(FieldEditResolution resolution
         },
         std::move(onDone));
 }
-
-void AppController::DiscardFieldEditAsync(std::int64_t id, std::weak_ptr<const void> database,
-                                          std::function<void(FieldEditDiscardOutcome)> onDone) {
-    if (IsShuttingDown()) {
-        // The undo window that closes with the app: a worker started now can be skipped, and the discarded edit would
-        // be back at the next start.
-        onDone(offlineQueue_ ? offlineQueue_->DiscardFieldEditIn(database, id) : FieldEditDiscardOutcome::Failed);
-        return;
-    }
-    RunOfflineQueueWork_<FieldEditDiscardOutcome>(
-        "discard", FieldEditDiscardOutcome::Failed,
-        [this, database, id]() { return offlineQueue_->DiscardFieldEditIn(database, id); }, std::move(onDone));
-}

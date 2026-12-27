@@ -111,6 +111,10 @@ struct PendingActionTarget {
     /// That pane's backend generation when latched. A local update applies only while it still matches, so a
     /// pane that was retired or switched tracker since never receives another tracker's rows (#1081).
     std::uint64_t BackendGeneration = 0;
+    /// The account the write was made with (cache_keys::QueuedAccountMark); read when the target is latched. A
+    /// write is sent only while the settings still name it, and otherwise queued under it. A target without a mark
+    /// takes the one of the moment its send starts.
+    std::string QueuedAccount;
 };
 
 /// Outcome of submitting a tracker write: an action (PendingActionQueueService::SubmitOrQueue) or a field
@@ -125,6 +129,10 @@ struct PendingActionSubmitResult {
     /// Queued but never resent on its own: a worklog whose send may have landed (a timeout or 5xx after the
     /// request went out) waits for the user to check the issue and send or discard it (`needs_review`).
     bool NeedsReview = false;
+    /// Queued only: the settings name another account now, so it waits for that API key and not for the tracker.
+    bool HeldForAccount = false;
+    /// Failed only: a field edit that was sent and may have been applied, or may still be. Neither queued nor resent.
+    bool Unconfirmed = false;
     std::string Error;
     /// A field edit that was sent or queued: the value as the ticket shows it now (empty: cleared).
     std::string AppliedDisplay;

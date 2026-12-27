@@ -51,18 +51,17 @@ struct DeadFieldEditRestoreSummary {
     int Failed = 0;
 };
 
-/** The queue rows one panel action deletes or restores, by table. A `Restore...` id is the row's original id. */
+/** The failed rows one panel action deletes or restores, by table. A `Restore...` id is the row's original id. Queued
+ *  rows are discarded with an Undo instead (Sync/QueuedRowDiscards.h). */
 struct OfflineRowActionRequest {
-    std::vector<std::int64_t> DeleteCreates;
-    std::vector<std::int64_t> DeleteFieldEdits;
     std::vector<std::int64_t> DeleteDeadCreates;
     std::vector<std::int64_t> DeleteDeadFieldEdits;
     std::vector<std::int64_t> RestoreCreates;
     std::vector<std::int64_t> RestoreFieldEdits;
 
     std::size_t Size() const {
-        return DeleteCreates.size() + DeleteFieldEdits.size() + DeleteDeadCreates.size() + DeleteDeadFieldEdits.size() +
-               RestoreCreates.size() + RestoreFieldEdits.size();
+        return DeleteDeadCreates.size() + DeleteDeadFieldEdits.size() + RestoreCreates.size() +
+               RestoreFieldEdits.size();
     }
 };
 
@@ -78,14 +77,6 @@ struct FieldEditResolution {
     std::string Value;
     std::string RichKind;
     std::string Kind = "text"; ///< text | scalar | scalar_mine | unverified
-};
-
-/** What became of a queued field edit the user discarded. */
-enum class FieldEditDiscardOutcome {
-    Deleted,       ///< the row is gone (it may have been gone already)
-    NoCache,       ///< no local cache is open (a recreate is running): nothing was tried
-    OtherDatabase, ///< the cache was recreated since: its row of that id is another edit, and stays
-    Failed,        ///< the row is still queued
 };
 
 #endif // SMATCHET_SYNC_OFFLINE_QUEUE_TYPES_H

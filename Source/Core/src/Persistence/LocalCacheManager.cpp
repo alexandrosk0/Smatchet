@@ -80,6 +80,7 @@ void InitFieldEditQueueSchema(const LocalCacheManager::ConnGuard& guard, SQLite:
     // Multi-grid Slice 1c (ADR-0018 decision 4): additive backend namespace for queue rows.
     // Legacy rows land as '' and are backfilled once by RunOneTimePendingQueueBackendKeyStamp.
     AddColumnIfMissing(guard, db, "pending_field_edits", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_field_edits", "queued_account", "TEXT NOT NULL DEFAULT ''");
     db.exec("CREATE TABLE IF NOT EXISTS pending_field_edits_dead ("
             "dead_id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "original_id INTEGER NOT NULL, "
@@ -104,6 +105,7 @@ void InitFieldEditQueueSchema(const LocalCacheManager::ConnGuard& guard, SQLite:
     // Multi-grid Slice 1c: backend-namespace twin on the dead-letter table (carried over on
     // archive so the UI can attribute the row and a restore re-queues under the same backend).
     AddColumnIfMissing(guard, db, "pending_field_edits_dead", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_field_edits_dead", "queued_account", "TEXT NOT NULL DEFAULT ''");
     db.exec("CREATE INDEX IF NOT EXISTS idx_pending_field_edits_dead_archived_at "
             "ON pending_field_edits_dead(archived_at DESC)");
 }
@@ -494,6 +496,9 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     AddColumnIfMissing(guard, db, "pending_creates_dead", "archived_at", "INTEGER NOT NULL DEFAULT 0");
     // Multi-grid Slice 1c: backend-namespace twin on the dead-letter table.
     AddColumnIfMissing(guard, db, "pending_creates_dead", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    // A create discarded while it is being sent keeps its claim, so that Undo cannot get it sent a second time.
+    AddColumnIfMissing(guard, db, "pending_creates_dead", "claimed_by", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_creates_dead", "claimed_at", "INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE INDEX IF NOT EXISTS idx_pending_creates_dead_archived_at "
             "ON pending_creates_dead(archived_at DESC)");
     db.exec("CREATE TABLE IF NOT EXISTS cache_meta ("
@@ -727,12 +732,12 @@ void LocalCacheManager::UpdateChatMessagePin(std::int64_t id, bool pinned) {
     }
 }
 
-void LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+bool LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                                          std::vector<std::int64_t>& outIds) {
     outMessages.clear();
     outIds.clear();
     if (cap == 0) {
-        return;
+        return true;
     }
     try {
         const ConnGuard guard(*this, "LoadChatMessages");
@@ -755,10 +760,12 @@ void LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>
             outMessages.push_back(std::move(m));
             outIds.push_back(id);
         }
+        return true;
     } catch (const std::exception& ex) {
         LOG_WARN("LocalCacheManager::LoadChatMessages failed err=%s", ex.what());
         outMessages.clear();
         outIds.clear();
+        return false;
     }
 }
 

@@ -1,6 +1,7 @@
 #ifndef SMATCHET_VCS_GITHUB_COMMITS_H
 #define SMATCHET_VCS_GITHUB_COMMITS_H
 
+#include "CancelToken.h"
 #include "ConfigManager.h"
 #include "Vcs/GitHubCommitsParse.h"
 #include "Vcs/VcsSubmission.h"
@@ -29,10 +30,13 @@ namespace Vcs {
  * hides the section + shows a status warning; empty repo list; empty author).
  * Per-repo HTTP failures are non-fatal: appended to `outError`, remaining
  * repos still fetched, partial rows kept (return stays true).
+ * `cancel` is asked before each repo: once set, no further request is sent and the
+ * call returns false.
  * Blocking HTTP — call from a worker thread only (Pillar 2).
  */
 bool GitHubCommitsForUser(const TrackerConfig& cfg, const std::string& authorEmailOrLogin, int maxN,
-                          std::vector<VcsSubmission>& outCommits, std::string& outError);
+                          std::vector<VcsSubmission>& outCommits, std::string& outError,
+                          const smatchet::ui::CancelToken& cancel = smatchet::ui::CancelToken());
 
 } // namespace Vcs
 

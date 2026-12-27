@@ -173,7 +173,7 @@ TEST_CASE("Saved issue: a create that fails is queued with the account it was su
     cfg.LinearApiKey = "first-workspace";
     ConfigManager::Save(cfg);
     const std::string key = "Linear@api.linear.app/ENG";
-    const std::string submittedWith = smatchet::cache_keys::QueuedCreateAccountMark(cfg, key);
+    const std::string submittedWith = smatchet::cache_keys::QueuedCreateAccountMark(cfg, key, Draft().ProjectKey);
     REQUIRE_FALSE(submittedWith.empty());
     const std::shared_ptr<CountingClient> linear = std::make_shared<CountingClient>("Linear");
     (void)rig.Pane->InstallBackend(linear, key);
@@ -271,7 +271,13 @@ TEST_CASE("offline queue rows: a panel action runs on a worker and reports on th
     Rig rig;
     const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
     OfflineRowActionRequest request;
-    request.DeleteCreates = {cache->EnqueuePendingCreate(kKey, "{}"), cache->EnqueuePendingCreate(kKey, "{}"), 9001};
+    for (int i = 0; i < 2; ++i) {
+        cache->ArchivePendingCreate(cache->EnqueuePendingCreate(kKey, "{}"), "test", "refused");
+    }
+    for (const DeadPendingCreate& dead : cache->LoadDeadPendingCreates()) {
+        request.DeleteDeadCreates.push_back(dead.DeadId);
+    }
+    request.DeleteDeadCreates.push_back(9001);
     int calls = 0;
     OfflineRowActionResult result;
     std::thread::id reportedOn;
@@ -289,13 +295,13 @@ TEST_CASE("offline queue rows: a panel action runs on a worker and reports on th
     CHECK(result.Done == 2);
     CHECK(result.Failed == 1);
     CHECK(reportedOn == std::this_thread::get_id());
-    CHECK(cache->LoadPendingCreates().empty());
+    CHECK(cache->LoadDeadPendingCreates().empty());
 }
 
 TEST_CASE("offline queue rows: a panel action that cannot start answers at once that every row failed (#2984)") {
     AppController app; // no queue yet
     OfflineRowActionRequest request;
-    request.DeleteCreates = {1, 2, 3};
+    request.DeleteDeadCreates = {1, 2, 3};
     int calls = 0;
     app.RunOfflineRowActionAsync(std::move(request), [&](const OfflineRowActionResult& done) {
         ++calls;
@@ -364,51 +370,19 @@ TEST_CASE("offline queue rows: a conflict is resolved on a worker and answered o
     CHECK(calls == 1);
 }
 
-TEST_CASE("offline queue rows: a discarded conflict is deleted on a worker, and in the database it was in (#2984)" *
+TEST_CASE("offline queue rows: a conflict is resolved only in the database it was in (#2984)" *
           doctest::test_suite("[high-risk]")) {
     Rig rig;
     const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
     const std::int64_t id = QueueConflict(rig, cache);
-    const auto discard = [&](const std::weak_ptr<const void>& database) {
-        int calls = 0;
-        FieldEditDiscardOutcome outcome = FieldEditDiscardOutcome::Failed;
-        rig.App.DiscardFieldEditAsync(id, database, [&](FieldEditDiscardOutcome answer) {
-            ++calls;
-            outcome = answer;
-        });
-        CHECK(calls == 0);
-        REQUIRE(WaitUntil([&]() {
-            rig.App.DrainMainThreadOnce();
-            return calls != 0;
-        }));
-        CHECK(calls == 1);
-        return outcome;
-    };
-    // A cache recreated since the discard: the same id is another edit there.
+    // A cache recreated since the choice: the same id is another edit there.
     const std::shared_ptr<const void> before = std::make_shared<const int>(0);
-    CHECK(discard(before) == FieldEditDiscardOutcome::OtherDatabase);
-    CHECK(discard(std::weak_ptr<const void>()) == FieldEditDiscardOutcome::OtherDatabase);
     GridContextDepsAdapter deps(rig.App);
     OfflineQueueService service(deps);
     CHECK_FALSE(service.ResolveFieldEditConflictIn(before, UseMine(id)));
+    CHECK_FALSE(service.ResolveFieldEditConflictIn(std::weak_ptr<const void>(), UseMine(id)));
     REQUIRE(cache->LoadPendingFieldEdits().size() == 1u);
     CHECK(cache->LoadPendingFieldEdits().front().HasMergeConflict);
-
-    CHECK(discard(cache) == FieldEditDiscardOutcome::Deleted);
-    CHECK(cache->LoadPendingFieldEdits().empty());
-    CHECK(discard(cache) == FieldEditDiscardOutcome::Deleted); // gone already is what the user asked for
-}
-
-TEST_CASE("offline queue rows: a discard that settles while the app closes is done in the call (#2984)") {
-    Rig rig;
-    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
-    const std::int64_t id = QueueConflict(rig, cache);
-    rig.App.BeginClosing();
-    int calls = 0;
-    rig.App.DiscardFieldEditAsync(id, cache, [&](FieldEditDiscardOutcome answer) {
-        ++calls;
-        CHECK(answer == FieldEditDiscardOutcome::Deleted);
-    });
-    CHECK(calls == 1);
-    CHECK(cache->LoadPendingFieldEdits().empty());
+    CHECK(service.ResolveFieldEditConflictIn(cache, UseMine(id)));
+    CHECK_FALSE(cache->LoadPendingFieldEdits().front().HasMergeConflict);
 }

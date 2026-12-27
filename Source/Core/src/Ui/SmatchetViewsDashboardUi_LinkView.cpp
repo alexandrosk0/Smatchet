@@ -9,6 +9,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "Tracker/JiraLinkGesturePure.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 #include "Views.h"
 
 #include <string>
@@ -54,6 +55,7 @@ std::string SmatchetUI::addOrReuseLinkView(UiDrawSession& d, const smatchet::jir
         plan.Keys, SmatchetLocalization::T("link_gesture.view_name_prefix", "Links: "));
     proto.Id.clear();
     bool created = false;
+    const SmatchetViewsDashboardUiDetail::SavedQueryDuringWrite savedQuery(d, ViewState);
     const std::string id = ViewState.AddOrFindInBucket(kJiraBucket, proto, d.cfg, created);
     outReused = !created;
     return id;

@@ -266,27 +266,31 @@ TEST_CASE("Offline queue rows: a row that is gone counts as failed, never as res
 TEST_CASE("Offline queue rows: one panel action over several tables counts every row it was given (#2984)") {
     RowActionsRig rig;
     OfflineRowActionRequest request;
-    request.DeleteCreates = {rig.QueueCreate("one"), 9001};
-    request.DeleteFieldEdits = {rig.QueueEdit("PROJ-1")};
+    rig.QueueCreate("one"); // a queued row, which no panel action deletes
+    const std::int64_t gone = rig.QueueCreate("two");
+    rig.Deps.CacheImpl->ArchivePendingCreate(gone, "test", "refused");
+    request.DeleteDeadCreates = {rig.Deps.CacheImpl->LoadDeadPendingCreates().front().DeadId, 9001};
+    const std::int64_t edit = rig.QueueEdit("PROJ-1");
+    rig.Deps.CacheImpl->ArchivePendingFieldEdit(edit, "test", "refused");
+    request.DeleteDeadFieldEdits = {rig.Deps.CacheImpl->LoadDeadPendingFieldEdits().front().DeadId, 9002};
     const std::int64_t dead = rig.QueueCreate("failed");
     rig.Deps.CacheImpl->ArchivePendingCreate(dead, "test", "refused");
     request.RestoreCreates = {dead};
-    request.DeleteDeadFieldEdits = {9002};
 
     // A cache recreated since the click: the same ids are other rows there.
     const std::shared_ptr<const void> before = std::make_shared<const int>(0);
     const OfflineRowActionResult refused = rig.Svc.RunRowActionIn(before, request);
     CHECK(refused.Done == 0);
     CHECK(refused.Failed == 5);
-    CHECK(rig.Deps.CacheImpl->LoadPendingCreates().size() == 1u);
-    CHECK(rig.Deps.CacheImpl->LoadPendingFieldEdits().size() == 1u);
+    CHECK(rig.Deps.CacheImpl->LoadDeadPendingCreates().size() == 2u);
+    CHECK(rig.Deps.CacheImpl->LoadDeadPendingFieldEdits().size() == 1u);
 
     const OfflineRowActionResult result = rig.Svc.RunRowActionIn(rig.Deps.CacheShared(), request);
 
     CHECK(result.Done == 3);
     CHECK(result.Failed == 2);
-    CHECK(rig.Deps.CacheImpl->LoadPendingCreates().size() == 1u); // the restored one
-    CHECK(rig.Deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(rig.Deps.CacheImpl->LoadPendingCreates().size() == 2u); // the queued one and the restored one
+    CHECK(rig.Deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
     CHECK(rig.Deps.CacheImpl->LoadDeadPendingCreates().empty());
 }
 

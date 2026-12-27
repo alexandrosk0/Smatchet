@@ -13,6 +13,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h" // g_ui — this TU has no UiDrawSession& parameter to thread through
 #include "SmatchetWindowExpand.h"
+#include "StringUtil.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerFieldSchema.h"
 #include "Ui/GestureKeys.h"
@@ -20,8 +21,10 @@
 #include "Ui/P4vLaunch.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetTheme.h"
+#include "Ui/SmatchetToolWindowLayout.h"
 #include "Tracker/AnnotateContextCommentPure.h"
 #include "Tracker/TrackerInputNormalisePure.h"
 
@@ -205,7 +208,11 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         "and copies the result into this field.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100.f);
-    ImGui::InputText("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf));
+    const SmatchetInput::TextResult clField = SmatchetInput::TextBuf(
+        "##before_cl_optional", State().atClBuf, sizeof(State().atClBuf), SmatchetInput::ReplaceValueOptions());
+    if (clField.edited) {
+        AbandonBeforeClResolve(); // a typed changelist wins over a day still being looked up
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Perforce changelist number only (decimal digits).");
     }
@@ -222,6 +229,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     ImGui::SameLine();
     if (TrackerDateTimeFieldEditor::RenderGenericDatePicker("##annotate_before_day", State().beforeDateIso, false,
                                                             228.f)) {
+        // A new day replaces the one still being looked up. The running scan is parked, not overwritten:
+        // dropping the last reference to an unready std::async state blocks until it ends (#1459, Pillar 2).
+        AbandonBeforeClResolve();
         ParsedJiraDateTime parsed;
         if (TryParseJiraDateTime(State().beforeDateIso, parsed)) {
             // Pillar 2 — finding #761: the resolve does a slow server-wide `p4 changes` scan; run it
@@ -231,33 +241,27 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
             const int y = parsed.Year;
             const int mo = parsed.Month;
             const int d = parsed.Day;
-            State().beforeClResolving = true;
-            State().lastUiStatus = "Resolving first submitted changelist for that day...";
-            // Issue #1459 — detach a still-pending previous scan before overwriting beforeClFut.
-            // The future comes from std::async, so dropping the last reference to an unready state
-            // blocks until the scan finishes — a p4-changes-length UI stall (Pillar 2). The reaper
-            // in PollDetails drops it once ready, off the hot path (mirror P4ClPreview detach-reap).
-            if (State().beforeClFut.valid() &&
-                State().beforeClFut.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-                State().detachedBeforeClFuts.push_back(State().beforeClFut);
-            }
-            State().beforeClFut = std::async(std::launch::async, [cfgCopy, y, mo, d]() {
+            const P4CancelFlag cancel = State().beforeClCancel;
+            State().beforeClFut = std::async(std::launch::async, [cfgCopy, y, mo, d, cancel]() {
                                       // Encode failure as an empty changelist so the UI-thread apply
                                       // branches exactly as the old synchronous code did on `false`.
                                       Result<std::string> clResult =
-                                          P4FirstSubmittedChangelistOnCalendarDay(cfgCopy, y, mo, d);
+                                          P4FirstSubmittedChangelistOnCalendarDay(cfgCopy, y, mo, d, cancel);
                                       if (clResult.has_value()) {
                                           return std::make_pair(clResult.value(), std::string());
                                       }
                                       return std::make_pair(std::string(), clResult.error());
                                   }).share();
+            State().beforeClResolving = true; // only now: the launch may throw
+            State().lastUiStatus = kBeforeClResolvingStatus;
         } else {
             State().lastUiStatus = "Error: that date couldn't be parsed - pick the date again.";
         }
     }
 
-    // Poll the off-thread day→CL resolve (finding #761) and apply on the UI thread once ready.
-    if (State().beforeClResolving && State().beforeClFut.valid() &&
+    // Poll the off-thread day→CL resolve (finding #761) and apply on the UI thread once ready. Not while the caret is
+    // in the field: ImGui would write its own copy of the old text back over the changelist.
+    if (State().beforeClResolving && !clField.active && State().beforeClFut.valid() &&
         State().beforeClFut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         State().beforeClResolving = false;
         const std::pair<std::string, std::string> res = State().beforeClFut.get();
@@ -387,6 +391,13 @@ void DrawCallstackRowIndexCell(AnnotateDrawCtx& ctx, size_t i, const AnnotateRow
     }
 }
 
+// The status line for a P4V start that failed on its worker; the window may be gone by then.
+void ShowP4vFailure(const std::string& status) {
+    if (HasLiveStateInstance()) {
+        State().lastUiStatus = status;
+    }
+}
+
 // Function (col 1) + Location (col 2) cells: copy-name / open-timelapse links.
 void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
     const AnnotateUiThemeColors& theme = ctx.Theme;
@@ -419,9 +430,9 @@ void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
         const std::string shortLoc = shortPath + ":" + std::to_string(row.Parsed.LineNumber);
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(shortLoc.c_str(), false, ImGuiSelectableFlags_AllowOverlap)) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, true,
+            P4vLaunch::LaunchP4VcLikeReporting(ctx.App, State().annotateCfg, State().timeTpl, State().changeTpl, true,
                                                row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
-                                               &State().lastUiStatus);
+                                               ShowP4vFailure);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -500,9 +511,9 @@ void DrawCallstackRowClDateCells(AnnotateDrawCtx& ctx, const AnnotateRow& row, b
             }
         }
         if (ImGui::IsItemClicked() && !pending && !row.Annotate.Changelist.empty()) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
+            P4vLaunch::LaunchP4VcLikeReporting(ctx.App, State().annotateCfg, State().timeTpl, State().changeTpl, false,
                                                row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
-                                               &State().lastUiStatus);
+                                               ShowP4vFailure);
         }
     }
 
@@ -680,8 +691,8 @@ void DrawEntryLineClCell(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(ln.Changelist.c_str(), false, ImGuiSelectableFlags_AllowOverlap,
                                  ImVec2(clCellW, lc.HitH))) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
-                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, &State().lastUiStatus);
+            P4vLaunch::LaunchP4VcLikeReporting(lc.App, State().annotateCfg, State().timeTpl, State().changeTpl, false,
+                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, ShowP4vFailure);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -777,7 +788,7 @@ void DrawEntryLineCopyMenu(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
                 br.Annotate.User = ln.User;
                 br.Annotate.Changelist = ln.Changelist;
                 br.Parsed.LineNumber = ln.SourceLine;
-                br.Annotate.LineSnippet = ln.Code;
+                br.Annotate.LineSnippet = TrimCopy(ln.Code);
                 br.Annotate.Date = ln.Date;
                 br.Annotate.Approximate = false;
                 PrepareAssignModal(lc.App, br, ln.User);
@@ -906,7 +917,10 @@ void RunAnnotateTrackerWrite(AppController& app, SubmitFn submit, StatusFn statu
 std::function<std::string(const PendingActionSubmitResult&)> SentOrQueuedStatus(const std::string& sentText,
                                                                                 const std::string& queuedText) {
     return [sentText, queuedText](const PendingActionSubmitResult& result) {
-        return result.K == PendingActionSubmitResult::Kind::Sent ? sentText : queuedText;
+        if (result.K == PendingActionSubmitResult::Kind::Sent) {
+            return sentText;
+        }
+        return std::string(smatchet::ui::QueuedWriteText(result, queuedText.c_str()));
     };
 }
 
@@ -1060,6 +1074,10 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
                 },
                 [assignQueued](const PendingActionSubmitResult& commented) {
                     const bool commentQueued = commented.K == PendingActionSubmitResult::Kind::Queued;
+                    if (commented.HeldForAccount) {
+                        return (assignQueued->load() ? std::string() : std::string("Assigned; comment: ")) +
+                               smatchet::ui::QueuedWriteText(commented, "");
+                    }
                     if (assignQueued->load()) {
                         return std::string(commentQueued ? "Saved offline; the assignment and the comment are sent "
                                                            "when the tracker is reachable."
@@ -1241,6 +1259,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
         ImGui::End();
         return;
     }
+    SmatchetToolWindowLayout::FitOnAppear(g_ui);
     SmatchetWindowExpand::DrawToggle(g_ui);
     if (!*pOpen) {
         CloseAnnotateModal(pOpen);
@@ -1300,6 +1319,7 @@ void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const 
     }
     if (justOpened || selectedJiraIssueKey != State().lastCallstackIssueKey) {
         State().lastCallstackIssueKey = selectedJiraIssueKey;
+        AbandonBeforeClResolve();
         TryFillCallstackFromJira(app, selectedJiraIssueKey);
         TryFillBeforeChangelistAndDateFromJira(app, selectedJiraIssueKey);
     }
