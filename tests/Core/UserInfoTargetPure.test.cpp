@@ -103,7 +103,10 @@ TEST_CASE("User info target: whose commits are asked for") {
     CHECK(GitAuthorOf("ada@example.com", "id", false) == "ada@example.com");
     CHECK(GitAuthorOf("", "ada-login", true) == "ada-login");
     CHECK(GitAuthorOf("", "ada@example.com", false) == "ada@example.com"); // the cell's own text
-    CHECK(GitAuthorOf("", "Bob @ Ops", false) == "Bob @ Ops");
-    CHECK(GitAuthorOf("", "@octocat", false) == "@octocat");
+    // An '@' alone makes no address: these are names, and a name can be a stranger's login.
+    for (const char* name : {"Bob @ Ops", "@octocat", "bob@ops", "bob@.com", "bob@ops.", "a@b@c.de", "@b.de", "@"}) {
+        CAPTURE(name);
+        CHECK(GitAuthorOf("", name, false).empty());
+    }
     CHECK(GitAuthorOf("", "ada", false).empty()); // a name elsewhere can be a stranger's login
 }

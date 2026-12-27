@@ -68,13 +68,24 @@ inline TrackerUser UserInfoTarget(const std::string& cellText, const TrackerFiel
     return person;
 }
 
+/// "name@host.tld": one '@' with text before it, a dot inside the host, no white space.
+inline bool HasEmailShape(const std::string& text) {
+    const std::size_t at = text.find('@');
+    if (at == 0 || at == std::string::npos || text.find('@', at + 1) != std::string::npos ||
+        text.find_first_of(" \t\r\n") != std::string::npos) {
+        return false;
+    }
+    const std::size_t dot = text.rfind('.');
+    return dot != std::string::npos && dot > at + 1 && dot + 1 < text.size();
+}
+
 /// Whom the commit feed asks GitHub for: an email address, or the login that is the account id on a GitHub pane. Empty
 /// for anything else: the name or id of another tracker can be the login of a stranger.
 inline std::string GitAuthorOf(const std::string& email, const std::string& accountId, bool onGitHub) {
     if (!email.empty()) {
         return email;
     }
-    return onGitHub || accountId.find('@') != std::string::npos ? accountId : std::string();
+    return onGitHub || HasEmailShape(accountId) ? accountId : std::string();
 }
 
 } // namespace ui
