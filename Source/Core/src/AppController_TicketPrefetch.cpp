@@ -44,13 +44,6 @@ void ErasePrefetchInFlight(std::mutex& mutex, std::unordered_set<std::string>& i
     }
 }
 
-// Whether a read with `cfg` answers for the site `cacheBackendKey` names. A Jira client reads the site it was built for
-// whatever `cfg` says; the other clients read the site `cfg` names, which may have changed since the key was latched.
-bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& cacheBackendKey) {
-    return smatchet::cache_keys::CacheBackendKeyKind(cacheBackendKey) == "Jira" ||
-           smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, cacheBackendKey);
-}
-
 } // namespace
 
 void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& issueKeys, bool includeAlreadyActive) {
@@ -159,7 +152,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
     };
 
     TrackerConfig cfg = ConfigManager::Load();
-    if (!ReadAnswersForCacheKey(cfg, cacheBackendKey)) {
+    if (!smatchet::cache_keys::ReadAnswersForCacheKey(cfg, cacheBackendKey)) {
         // Another site can answer the same issue key with its own issue, which must not be saved under this one.
         // Best effort: the cached rows stay, and the next sync of the site reads these keys. The backoff keeps a
         // caller that asks every frame from relaunching this worker until the pane has moved too.

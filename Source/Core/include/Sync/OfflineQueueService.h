@@ -325,8 +325,9 @@ class OfflineQueueService {
     void ReplayOneFieldEdit(const PendingFieldEditRecord& row, ISyncCache* cache, ITrackerIssueReader* reader,
                             ITrackerIssueMutations* mutations, IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally);
 
-    /// Handle a failed `UpdateIssueFields` for a replayed field edit: transport errors bump the
-    /// attempt count (archiving at the cap), non-transport errors archive as `replay_rejected`.
+    /// Handle a failed `UpdateIssueFields` for a replayed field edit: one that waits for its setup stays as it is, one
+    /// that can be repeated (`TrackerError::CanRepeatQueuedWrite`) bumps the attempt count (archiving at the cap), and
+    /// any other archives as `replay_rejected`.
     void HandleFieldEditUpdateFailure(const PendingFieldEditRecord& row, ISyncCache* cache,
                                       const TrackerError& updateErr, FieldEditReplayTally& tally);
 

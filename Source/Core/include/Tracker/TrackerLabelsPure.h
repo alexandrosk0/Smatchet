@@ -58,6 +58,37 @@ std::vector<std::string> SortAndUniqueLabels(std::vector<std::string> values);
 void AppendCsvLabels(std::vector<std::string>& out, const std::string& csv);
 
 /**
+ * Labels are cached and edited as comma-joined text, so a label with a comma in its own name comes back from
+ * an edit as its parts. This puts such labels back together before the set is written.
+ *
+ * `current` is the issue's label set on the tracker. When every part of a comma label it holds is in
+ * `intended`, the parts become the label again (a part that is also a label of its own on the issue stays).
+ * When only some parts are left, the label was removed if exactly the parts that are labels of their own stay.
+ * Otherwise what the user meant cannot be told: returns false, `outUnclear` names the label and the edit must be
+ * refused. No part left means the label was removed. Names are compared without case, as the editor does.
+ */
+bool RejoinCurrentLabels(const std::vector<std::string>& current, std::vector<std::string>& intended,
+                         std::string& outUnclear);
+
+/**
+ * The same for a tracker whose current set is not read before the write: `known` is every label name of the
+ * catalog. Parts that are all in `intended` become the label again, unless a part is a known label too:
+ * then both readings are possible and it returns false with the label in `outUnclear`. It cannot see a label
+ * that lost only some of its parts: EditCutsKnownLabel does, with the text the edit started from. Both also take
+ * the labels joined in one value, as a command or a Plane draft hands them over.
+ */
+bool RejoinKnownLabels(const std::vector<std::string>& known, std::vector<std::string>& intended,
+                       std::string& outUnclear);
+
+/// True when `original` (the cached labels the edit started from) holds every part of a comma label of `known` and
+/// `intended` only some of them: sent as it is, the edit would swap that label for other ones. `outUnclear` names it.
+bool EditCutsKnownLabel(const std::vector<std::string>& known, const std::vector<std::string>& original,
+                        const std::vector<std::string>& intended, std::string& outUnclear);
+
+/// The reason shown when an edit is refused for `label`.
+std::string UnclearLabelError(const std::string& label);
+
+/**
  * The project whose labels an issue takes, read from its key: "owner/repo#12" -> "owner/repo", "PROJ-7" -> "PROJ".
  * "" for a key that names no project (a UUID).
  */

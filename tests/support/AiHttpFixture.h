@@ -121,6 +121,12 @@ class AiHttpFixture {
         silenceMs_ = ms;
     }
 
+    /// The body of the last request.
+    std::string LastRequestBody() const {
+        std::lock_guard<std::mutex> lk(mutex_);
+        return lastRequestBody_;
+    }
+
     /// Number of times the stream path was hit.
     int RequestCount() const {
         std::lock_guard<std::mutex> lk(mutex_);
@@ -163,6 +169,7 @@ class AiHttpFixture {
         {
             std::lock_guard<std::mutex> lk(mutex_);
             ++requestCount_;
+            lastRequestBody_ = req.body;
             proto = proto_;
             chunks = chunks_;
             perChunkSleepMs = perChunkSleepMs_;
@@ -174,7 +181,6 @@ class AiHttpFixture {
         while (!stopping_.load() && std::chrono::steady_clock::now() < silentUntil) {
             std::this_thread::sleep_for(std::chrono::milliseconds(10));
         }
-        (void)req;
 
         if (errStatus != 0) {
             res.status = errStatus;
@@ -275,6 +281,7 @@ class AiHttpFixture {
     int requestCount_ = 0;
     int silenceMs_ = 0;
     std::atomic<bool> stopping_{false};
+    std::string lastRequestBody_;
 };
 
 } // namespace smatchet_tests

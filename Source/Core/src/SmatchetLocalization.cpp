@@ -371,13 +371,13 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.reasoning_effort.short", "OpenAI `reasoning_effort` request parameter.",
      u8"Paramètre de requête OpenAI « reasoning_effort »."},
     {"prefs.assistant.reasoning_effort.help",
-     "OpenAI `reasoning_effort` body parameter for o-series / reasoning-tuned "
-     "models. LM Studio + LocalAI pass it through to local reasoning models "
-     "(Qwen3, gemma-3, etc.). Providers that don't understand the parameter "
-     "ignore it.",
-     u8"Paramètre de corps OpenAI « reasoning_effort » pour les modèles de raisonnement "
-     u8"(série o). LM Studio + LocalAI le transmettent aux modèles locaux (Qwen3, gemma-3, "
-     u8"etc.). Les fournisseurs qui ne le comprennent pas l'ignorent."},
+     "How long a reasoning model thinks (OpenAI `reasoning_effort`). Sent to OpenAI "
+     "reasoning models (o-series, GPT-5 and later), DeepSeek and local "
+     "OpenAI-compatible servers. Not sent to other OpenAI models, Anthropic or "
+     "native Ollama.",
+     u8"Durée de réflexion d'un modèle de raisonnement (« reasoning_effort » d'OpenAI). Envoyé "
+     u8"aux modèles de raisonnement d'OpenAI (série o, GPT-5 et suivants), à DeepSeek et aux "
+     u8"serveurs locaux compatibles OpenAI. Pas aux autres modèles OpenAI, à Anthropic ni à Ollama natif."},
     {"prefs.assistant.agents_md.help",
      "Layered system prompt injected into every Assistant turn. Global layer "
      "defaults to %LOCALAPPDATA%/Smatchet/agents.md when blank. Each layer "
@@ -681,10 +681,12 @@ const TranslationEntry kEntries[] = {
     {"ai.turn_effort.short", "Per-turn OpenAI `reasoning_effort` override.",
      u8"Surcharge `reasoning_effort` OpenAI pour ce tour."},
     {"ai.turn_effort.help",
-     "Per-turn reasoning effort. Applied as the OpenAI `reasoning_effort` parameter; "
-     "providers that don't understand the param ignore it.",
-     u8"Effort de raisonnement pour ce tour. Appliqué comme paramètre OpenAI "
-     u8"`reasoning_effort` ; les fournisseurs qui ne le comprennent pas l'ignorent."},
+     "How long a reasoning model thinks, for the next messages. Sent to OpenAI reasoning "
+     "models (o-series, GPT-5 and later), DeepSeek and local OpenAI-compatible "
+     "servers; other models do not get it.",
+     u8"Durée de réflexion d'un modèle de raisonnement, pour les prochains messages. Envoyé aux modèles de "
+     u8"raisonnement d'OpenAI (série o, GPT-5 et suivants), à DeepSeek et aux serveurs locaux compatibles "
+     u8"OpenAI ; les autres modèles ne le reçoivent pas."},
 
     // Bug-report screenshot redaction — (?) help body.
     {"bugreport.screenshot_redaction.help",
@@ -1763,6 +1765,8 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
+    {"grid.bulk.skip_saving", "an earlier change is still being saved",
+     u8"une modification précédente est encore en cours d'enregistrement"},
     {"grid.bulk.skip_gone", "no longer in this view", u8"n'est plus dans cette vue"},
     {"grid.bulk.skip_not_editable", "not editable on this issue", u8"non modifiable sur ce ticket"},
     {"grid.bulk.skip_unchanged", "already has this value", u8"a déjà cette valeur"},
@@ -2227,6 +2231,11 @@ const TranslationEntry kEntries[] = {
      u8"Les arguments de \"%s\" ne sont pas un objet JSON valide. Effacez le raccourci dans Préférences, sous "
      u8"Raccourcis."},
     {"keybindings.bad_args.title", "Shortcut not run", u8"Raccourci non exécuté"},
+    {"longtext.too_long",
+     "This change does not fit, so it was not made: this editor holds up to 64 KB of text. Shorten the text first, "
+     "or edit it in the tracker.",
+     u8"Cette modification ne tient pas et n'a pas été faite : cet éditeur accepte 64 Ko de texte au plus. "
+     u8"Raccourcissez d'abord le texte, ou modifiez-le dans le tracker."},
     {"longtext.dictation_cut.title", "Dictated text cut short", u8"Texte dicté tronqué"},
     {"longtext.dictation_cut.body", "The text has reached the editor's size limit.",
      u8"Le texte a atteint la taille maximale de l'éditeur."},
