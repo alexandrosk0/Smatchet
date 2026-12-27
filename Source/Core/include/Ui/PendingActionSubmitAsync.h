@@ -20,13 +20,16 @@
 namespace smatchet {
 namespace ui {
 
-/// What to tell the user about a queued write: `untilReachable`, or that it waits for its API key.
+/// What to tell the user about a queued write whose tracker site or API key was changed before it was sent.
+inline const char* WaitsForSettingsText() {
+    return SmatchetLocalization::T("offline.waits_for_key",
+                                   "Not sent: the tracker site or API key was changed after you saved this. It waits "
+                                   "in the offline queue until it is changed back.");
+}
+
+/// What to tell the user about a queued write: `untilReachable`, or that it waits for the settings.
 inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
-    return result.HeldForAccount
-               ? SmatchetLocalization::T("offline.waits_for_key",
-                                         "Not sent: the API key was changed after you saved this. It waits in the "
-                                         "offline queue until that key is back.")
-               : untilReachable;
+    return result.HeldForAccount ? WaitsForSettingsText() : untilReachable;
 }
 
 /// Runs `submit()` (returns PendingActionSubmitResult) on a background task, then `apply(result)` on

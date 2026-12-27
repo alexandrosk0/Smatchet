@@ -27,6 +27,7 @@
 #include "Tracker/TrackerFieldPayloadPure.h" // FieldUsesAdfDocument
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/GridPastePure.h" // CanRestore
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetToast.h"
 
 #include <algorithm>
@@ -54,14 +55,15 @@ using builtin_detail::RunOffUiThread;
 
 namespace {
 
-const char* const kWaitsForKeyMessage =
-    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+const char* const kWaitsForSettingsMessage =
+    "not sent: the tracker site or API key was changed after this was made; it waits in the offline queue until it is "
+    "changed back";
 
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
 // worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
-// its API key and not for the tracker.
+// the settings and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -71,7 +73,7 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
             data["needsReview"] = true;
         }
         if (result.HeldForAccount) {
-            data["message"] = kWaitsForKeyMessage;
+            data["message"] = kWaitsForSettingsMessage;
         }
     }
     return data;
@@ -104,6 +106,18 @@ PendingActionTarget TargetForSend(const IAppTicketMutations& app, PendingActionT
     return target;
 }
 
+// The toast of a queued write or create; a "message" in `data` says that it waits for the settings.
+OutcomeToast QueuedToast(const std::string& subject, const nlohmann::json& data) {
+    std::string text = SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", subject.c_str());
+    const bool waitsForSettings = data.contains("message");
+    if (waitsForSettings) {
+        text += '\n';
+        text += smatchet::ui::WaitsForSettingsText();
+    }
+    return {SmatchetLocalization::T("toast.queued_offline", "Queued Offline"), std::move(text),
+            waitsForSettings ? ToastType::Warning : ToastType::Info};
+}
+
 // The toast of a ticket write that ran in the background, from its success data (PendingActionSuccessData).
 OutcomeToast TicketWriteToast(const std::string& id, const nlohmann::json& data) {
     if (data.value("needsReview", false)) {
@@ -115,16 +129,7 @@ OutcomeToast TicketWriteToast(const std::string& id, const nlohmann::json& data)
                 ToastType::Warning};
     }
     if (data.value("queued", false)) {
-        std::string text = SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", id.c_str());
-        const bool waitsForKey = data.contains("message");
-        if (waitsForKey) {
-            text += '\n';
-            text += SmatchetLocalization::T("offline.waits_for_key",
-                                            "Not sent: the API key was changed after you saved this. It waits in the "
-                                            "offline queue until that key is back.");
-        }
-        return {SmatchetLocalization::T("toast.queued_offline", "Queued Offline"), std::move(text),
-                waitsForKey ? ToastType::Warning : ToastType::Info};
+        return QueuedToast(id, data);
     }
     return {SmatchetLocalization::T("toast.tracker", "Tracker"),
             SmatchetLocalization::Format("cmdpalette.ticket_saved", "Saved: %s", id.c_str()), ToastType::Success};
@@ -411,7 +416,7 @@ OutcomeToast SetFieldsToast(const std::string& id, const nlohmann::json& data) {
         shown["queued"] = data.value("queued", 0) > 0;
         for (const nlohmann::json& row : data.value("results", nlohmann::json::object())) {
             if (row.contains("message")) {
-                shown["message"] = row["message"]; // waits for its API key
+                shown["message"] = row["message"]; // waits for the settings
             }
         }
         return TicketWriteToast(id, shown);
@@ -826,7 +831,7 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
                 if (r.HeldForAccount) {
-                    entry["message"] = kWaitsForKeyMessage;
+                    entry["message"] = kWaitsForSettingsMessage;
                 }
                 ++t.Summary.Queued;
             } else {
@@ -1321,7 +1326,11 @@ CommandResult LiveCreateResult(const IssueCreateResult& r) {
     if (r.QueuedOfflineId > 0) {
         QueuedCreateOutcome q;
         q.QueueId = r.QueuedOfflineId;
-        return QueuedCreateResult(q);
+        CommandResult queued = QueuedCreateResult(q);
+        if (r.HeldForAccount) {
+            (*queued.Data)["message"] = kWaitsForSettingsMessage;
+        }
+        return queued;
     }
     if (IsAmbiguousCreateFailure(r)) {
         // A timeout or 5xx after the request went out: a caller that simply tries again makes a duplicate (#3105).
@@ -1335,8 +1344,7 @@ CommandResult LiveCreateResult(const IssueCreateResult& r) {
 
 OutcomeToast CreateToast(const std::string& summary, const nlohmann::json& data) {
     if (data.value("queued", false)) {
-        return {SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
-                SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", summary.c_str()), ToastType::Info};
+        return QueuedToast(summary, data);
     }
     return {SmatchetLocalization::T("toast.new_issue", "New issue"),
             SmatchetLocalization::Format("quickcreate.created", "Created %s",

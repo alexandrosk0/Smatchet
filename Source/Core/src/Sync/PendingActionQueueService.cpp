@@ -290,7 +290,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     if (route == smatchet::offline::WriteRoute::QueueImmediately || otherAccount || otherSite ||
         IsOffSiteUpload(kind, target.BackendKey)) {
         out = Enqueue(account, kind, target.BackendKey, issueKey, payloadJson, PendingActionState::kPending);
-        out.HeldForAccount = otherAccount && out.K == SubmitOutcome::Kind::Queued;
+        out.HeldForAccount = (otherAccount || otherSite) && out.K == SubmitOutcome::Kind::Queued;
         return out;
     }
     const TrackerError err = Dispatch(collab, mutations, deps_, cfg, kind, target.BackendKey, issueKey, payloadJson);

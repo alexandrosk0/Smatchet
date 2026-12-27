@@ -343,7 +343,7 @@ TEST_CASE("ticket.create from the palette returns before the tracker's create co
     CHECK(toast->Type == ToastType::Success);
 }
 
-TEST_CASE("a write queued from the palette says when it waits for its API key") {
+TEST_CASE("a write queued from the palette says when it waits for the settings") {
     const smatchet_tests::TestEnvGuard env; // a profile with no setup is read-only
     SmatchetToastManager::Instance().ClearHistory();
     GatedTracker tracker;
@@ -606,6 +606,11 @@ TEST_CASE("ticket.create from the palette toasts a create the unreachable tracke
     GatedTracker tracker;
     tracker.CreateOk = false;
     tracker.Failure.QueuedOfflineId = 12;
+    SUBCASE("the tracker cannot be reached") {}
+    SUBCASE("the site changed before it was sent: the toast and the result say so") {
+        tracker.Failure.HeldForAccount = true;
+    }
+    const bool held = tracker.Failure.HeldForAccount;
     FakeFrameLoop ui;
     CommandRegistry reg;
     smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
@@ -617,13 +622,15 @@ TEST_CASE("ticket.create from the palette toasts a create the unreachable tracke
     const ToastHistoryEntry* toast = LastToast();
     REQUIRE(toast != nullptr);
     CHECK(toast->Title == SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
-    CHECK(toast->Type == ToastType::Info);
+    CHECK(toast->Type == (held ? ToastType::Warning : ToastType::Info));
+    CHECK((toast->Message.find("tracker site") != std::string::npos) == held);
 
     ui.FrameLoop = false; // the same outcome for a caller that waits
     const CommandResult inlineRun = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));
     REQUIRE(inlineRun.Ok);
     CHECK((*inlineRun.Data)["queued"] == true);
     CHECK((*inlineRun.Data)["offlineId"] == 12);
+    CHECK(inlineRun.Data->contains("message") == held);
 }
 
 TEST_CASE("ticket.create queues a create the quit dropped before it started, under the pane it was made in (#3093)") {

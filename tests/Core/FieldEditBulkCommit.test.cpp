@@ -335,6 +335,49 @@ TEST_CASE("CommitBatchOrQueue sends nothing to another Linear account than the o
     }
 }
 
+TEST_CASE("CommitBatchOrQueue sends nothing to another site than the one it began with") {
+    BatchRig rig(5, 2);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_one_workspace";
+    ConfigManager::Save(cfg);
+    rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const auto switchTeam = [&cfg]() {
+        cfg.LinearTeamKey = "OPS";
+        ConfigManager::Save(cfg);
+    };
+    std::size_t queued = 5;
+    SUBCASE("the team changes while the first request runs: the next chunk is not sent") {
+        queued = 3;
+        rig.Deps.Fake()->OnBulkUpdate = [switchTeam](const std::vector<std::string>& ids,
+                                                     const std::function<bool()>&) {
+            switchTeam();
+            return MakeTrackerBulkRows(ids, State::Applied, TrackerError::Ok());
+        };
+    }
+    SUBCASE("the team changes after a refused sign-in: the rest waits for the first team and does not fail") {
+        queued = 4;
+        TrackerError refused = TrackerErrorAuth("key revoked");
+        refused.RequestNotSent = true;
+        rig.Answer(State::NotApplied, refused);
+        rig.Deps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorAuth("key revoked"));
+        rig.Batch.Refresh = [switchTeam](FieldEditRowRequest& row) {
+            if (row.IssueId == Key(2)) {
+                switchTeam();
+            }
+        };
+    }
+    rig.Run();
+    CHECK(rig.BulkCalls() == 1);
+    CHECK(rig.SingleCalls() == (queued == 4 ? 1u : 0u));
+    CHECK(rig.Count(Kind::QueuedOffline) == queued);
+    REQUIRE(rig.Deps.Enqueued.size() == queued);
+    for (const PendingFieldEditRecord& edit : rig.Deps.Enqueued) {
+        CHECK(edit.BackendKey == rig.Batch.Target.BackendKey);
+    }
+}
+
 TEST_CASE("CommitBatchOrQueue: the later batches of one bulk edit keep the account it was made with (#2922)") {
     BatchRig rig(2);
     TrackerConfig cfg = ConfigManager::Load();

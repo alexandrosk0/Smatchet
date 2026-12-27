@@ -25,6 +25,7 @@
 #include "Ui/GuardedFutureGet.h"
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetNewIssueDraftFields.h"
@@ -487,8 +488,10 @@ void PollCreateFuture(AppController& app, UiDrawSession& d) {
         if (app.QueueCreateOffline(s_sentDraft, s_quickCreateSendKey, queueRefusal) > 0) {
             SmatchetToastManager::Instance().Push(
                 SmatchetLocalization::T("toast.quick_create", "Quick create"),
-                SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
-                ToastType::Info);
+                r.HeldForAccount
+                    ? smatchet::ui::WaitsForSettingsText()
+                    : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
+                r.HeldForAccount ? ToastType::Warning : ToastType::Info);
             FinishSentQuickCreate(app, d);
             return;
         }

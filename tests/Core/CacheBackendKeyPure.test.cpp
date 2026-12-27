@@ -430,7 +430,15 @@ TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was 
 
     cfg.GitHubOwner = "octo";
     cfg.GitHubRepo = "one";
-    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
+    // An issue key and a create name their repo, so only the host decides where they go.
+    CHECK(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/other/two", "", "labels").empty());
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@ghe.example.com/octo/one").empty());
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com.example.com/octo/one").empty());
+    // A Projects v2 field belongs to the project of the configured owner.
+    CHECK(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/octo/two", "", "pv2.sprint").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/other/two", "", "pv2.sprint").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/octo-two/one", "", "pv2.sprint").empty());
     CHECK(QueuedWriteHoldReason(cfg, "Jira@elsewhere.example.com#0123456789ab", "").empty());
     CHECK(QueuedWriteHoldReason(cfg, "Plane", "").empty());
 }

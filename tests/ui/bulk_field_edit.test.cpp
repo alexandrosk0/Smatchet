@@ -1642,9 +1642,9 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(StepUntil(ctx, 600, idle));
             takeBack();
         };
-        const std::string reason = SmatchetLocalization::T(
-            "toast.field_edit_waits_for_key",
-            "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+        const std::string reason = SmatchetLocalization::T("toast.field_edit_waits_for_key",
+                                                           "Not sent: the tracker site or API key was changed after "
+                                                           "this edit was made. It waits in the offline queue.");
 
         sendAndTakeBack();
         const ToastHistoryEntry* one =

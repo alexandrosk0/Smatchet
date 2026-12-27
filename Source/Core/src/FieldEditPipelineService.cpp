@@ -466,7 +466,7 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
                      issueId.c_str(), field.Id.c_str());
             return false;
         }
-        if (SiteOrAccountChanged(ConfigManager::Load(), target)) {
+        if (SiteOrAccountChanged(ConfigManager::Load(), target, field.Id)) {
             outResult.ErrorOtherAccount = true; // the client would send the retry with the new key or site
             return false;
         }
@@ -614,8 +614,10 @@ bool FieldEditPipelineService::AccountChanged(const TrackerConfig& cfg, const Pe
     return smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount;
 }
 
-bool FieldEditPipelineService::SiteOrAccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
-    return AccountChanged(cfg, target) || !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey).empty();
+bool FieldEditPipelineService::SiteOrAccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target,
+                                                    const std::string& fieldId) {
+    return AccountChanged(cfg, target) ||
+           !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey, fieldId).empty();
 }
 
 std::string FieldEditPipelineService::AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey) {
@@ -657,8 +659,7 @@ FieldEditCommitOutcome FieldEditPipelineService::HoldForAccount(const FieldEditC
              req.IssueId.c_str(), req.Field.Id.c_str());
     if (FieldEditSupportsOfflineQueue(req.Field)) {
         FieldEditCommitOutcome held = QueuePreparedEdit(req, target, false);
-        held.HeldForAccount =
-            held.Kind == FieldEditCommitKind::QueuedOffline && AccountChanged(ConfigManager::Load(), target);
+        held.HeldForAccount = held.Kind == FieldEditCommitKind::QueuedOffline;
         return held;
     }
     FieldEditCommitOutcome refused;
@@ -677,7 +678,7 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         rejected.Error = "Read-only mode is enabled in Preferences.";
         return rejected;
     }
-    if (SiteOrAccountChanged(cfg, target)) {
+    if (SiteOrAccountChanged(cfg, target, req.Field.Id)) {
         return HoldForAccount(req, target); // it waited behind another edit while the API key or the site changed
     }
     if (route == WriteRoute::QueueImmediately) {

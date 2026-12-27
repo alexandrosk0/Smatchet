@@ -9,6 +9,7 @@
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -1064,7 +1065,8 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             FinishSentNewIssueDraft(d, "Created " + r.IssueKey + ".");
             ReportCreatedWithAttachmentFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
-            FinishSentNewIssueDraft(d, "Offline detected; queued offline.");
+            FinishSentNewIssueDraft(d, r.HeldForAccount ? smatchet::ui::WaitsForSettingsText()
+                                                        : "Offline detected; queued offline.");
         } else {
             s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
             d.newIssueMissingFieldIds = r.MissingFieldIds;

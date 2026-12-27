@@ -57,15 +57,18 @@ std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string&
 /// Why a write queued under `key` must wait, for the user to read; empty when it may be sent with `cfg`. `storedMark`
 /// is the mark it was queued with; one without a mark passes only while a team id is configured. The Plane, GitHub and
 /// Linear clients send to whatever site the settings name at that moment, so a write waits while `cfg` names another
-/// one than `key` does. A Jira client keeps to its own site.
-std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark);
+/// one than `key` does. A Jira client keeps to its own site. A GitHub issue key and create name their repo, so only the
+/// host counts there, and for a Projects v2 field (`fieldId`, field edits only) the owner of the project as well.
+std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                                  const std::string& fieldId = std::string());
 
 /// QueuedWriteHoldReason for a create for `project`: one without a mark passes only when it is sent by a team id.
 std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
                                    const std::string& project);
 
 /// The site half of QueuedWriteHoldReason. A replay loop asks for the whole of it.
-std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key);
+std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key,
+                                 const std::string& fieldId = std::string());
 
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
 /// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`

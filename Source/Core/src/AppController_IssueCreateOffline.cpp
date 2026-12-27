@@ -124,10 +124,11 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
 }
 
 // A create held back before anything was sent: the caller may save it to the offline queue, where it waits.
-IssueCreateResult NotSentResult(const std::string& reason) {
+IssueCreateResult NotSentResult() {
     IssueCreateResult held;
-    held.Error = reason;
+    held.Error = "Not created: the tracker site or API key was changed before the issue was sent.";
     held.ErrorTransient = true;
+    held.HeldForAccount = true;
     return held;
 }
 
@@ -236,7 +237,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(
             ConfigManager::Load(), cacheBackendKey, draftCopy.QueuedAccount, draftCopy.ProjectKey);
         IssueCreateResult result =
-            !hold.empty() ? NotSentResult(hold)
+            !hold.empty() ? NotSentResult()
             : offlineQueue_
                 ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
                 : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);

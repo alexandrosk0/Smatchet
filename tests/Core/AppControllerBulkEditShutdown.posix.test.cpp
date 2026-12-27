@@ -451,7 +451,7 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
     draft.IssueTypeId = draft.IssueTypeName = "issue";
     draft.FieldValues["summary"] = "New";
 
-    SUBCASE("the same site: sent") {
+    const auto sends = [&]() {
         CHECK(app->SubmitFieldEditOrQueue(target, "octo/one#1", *field, {"v"}).K ==
               PendingActionSubmitResult::Kind::Sent);
         CHECK(app->SubmitOrQueueComment(target, "octo/one#1", "hi").K == PendingActionSubmitResult::Kind::Sent);
@@ -459,17 +459,29 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
         CHECK(factory->UpdatesSent() == 1);
         CHECK(factory->CommentsSent() == 1);
         CHECK(factory->CreatesSent() == 1);
+    };
+    SUBCASE("the same site: sent") { sends(); }
+    SUBCASE("only the default repo changed: sent, because the issue and the create name theirs") {
+        cfg.GitHubRepo = "two";
+        ConfigManager::Save(cfg);
+        sends();
     }
     SUBCASE("another host: queued") {
         cfg.GitHubBaseUrl = "https://github.example.com/api/v3";
         ConfigManager::Save(cfg); // the pane still has the client of the first host
         const PendingActionSubmitResult edit = app->SubmitFieldEditOrQueue(target, "octo/one#1", *field, {"v"});
         CHECK(edit.K == PendingActionSubmitResult::Kind::Queued);
-        CHECK_FALSE(edit.HeldForAccount); // no API key to switch back to
+        CHECK(edit.HeldForAccount); // so the toast does not say that the tracker is unreachable
         const PendingActionSubmitResult comment = app->SubmitOrQueueComment(target, "octo/one#1", "hi");
         CHECK(comment.K == PendingActionSubmitResult::Kind::Queued);
-        CHECK_FALSE(comment.HeldForAccount);
-        CHECK(app->CreateOrQueueIssueAsync(draft).get().QueuedOfflineId > 0);
+        CHECK(comment.HeldForAccount);
+        const IssueCreateResult create = app->CreateOrQueueIssueAsync(draft).get();
+        CHECK(create.QueuedOfflineId > 0);
+        CHECK(create.HeldForAccount);
+        const IssueCreateResult unqueued = app->CreateIssueAsync(draft).get(); // what a script's create gets
+        CHECK_FALSE(unqueued.Ok);
+        CHECK(unqueued.QueuedOfflineId == 0);
+        CHECK(unqueued.Error.find("Not created") == 0);
         CHECK(factory->UpdatesSent() == 0);
         CHECK(factory->CommentsSent() == 0);
         CHECK(factory->CreatesSent() == 0);
@@ -481,6 +493,38 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
         CHECK(reopened.LoadPendingActions()[0].BackendKey == target.BackendKey);
         CHECK(reopened.LoadPendingCreates()[0].BackendKey == target.BackendKey);
     }
+}
+
+TEST_CASE("a Linear create sent by a team id that is held keeps no account mark, so it goes out after a switch back") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("held_team_id_create.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    const TrackerConfig first = cfg;
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "Linear");
+    const std::string key = app->LatchPendingActionTarget().BackendKey;
+    IssueDraft draft;
+    draft.ProjectKey = "ENG";
+    cfg.LinearTeamId = "9b2504e0-4f89-41d3-9a0c-0305e82c3302";
+    cfg.LinearTeamKey = "OPS";
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    std::string refusal;
+    REQUIRE(app->QueueCreateOffline(draft, key, refusal) > 0); // latched with the first settings: no mark
+    LocalCacheManager reopened(db.Path);
+    const std::vector<PendingCreate> rows = reopened.LoadPendingCreates();
+    REQUIRE(rows.size() == 1);
+    IssueDraft queued;
+    std::string error;
+    REQUIRE(IssueDraftHelpers::FromJson(rows[0].Payload, queued, error));
+    using smatchet::cache_keys::QueuedCreateHoldReason;
+    CHECK_FALSE(QueuedCreateHoldReason(cfg, rows[0].BackendKey, queued.QueuedAccount, queued.ProjectKey).empty());
+    CHECK(QueuedCreateHoldReason(first, rows[0].BackendKey, queued.QueuedAccount, queued.ProjectKey).empty());
 }
 
 TEST_CASE("a quit while a bulk request is out queues only the rows without an answer, once each") {
@@ -886,6 +930,27 @@ TEST_CASE("offline.replay_now does not count what waits for another Linear accou
     CHECK(start.Creates == 0);
     CHECK(start.FieldEdits == 0);
     CHECK(start.Actions == 0);
+}
+
+TEST_CASE("offline.replay_now counts a GitHub edit that waits for another owner's project as held") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_project_owner.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "GitHub");
+    app->SetNoFrameLoop(true); // counts only: nothing is sent
+    const std::string key = app->LatchPendingActionTarget().BackendKey;
+    LocalCacheManager other(db.Path);
+    other.EnqueuePendingFieldEdit(key, "octo/one#1", "labels", "{}", "", "", false, "");
+    other.EnqueuePendingFieldEdit(key, "octo/one#1", "pv2.sprint", "{}", "", "", false, "");
+    CHECK(app->ReplayOfflineQueuesNow(true).FieldEdits == 2);
+    cfg.GitHubOwner = "other";
+    ConfigManager::Save(cfg);
+    CHECK(app->ReplayOfflineQueuesNow(true).FieldEdits == 1);
 }
 
 TEST_CASE("offline.replay_now counts the creates without an account mark that a replay takes") {

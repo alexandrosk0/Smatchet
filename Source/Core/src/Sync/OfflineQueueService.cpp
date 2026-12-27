@@ -582,7 +582,9 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     // queued under Jira never replays against Plane.
     const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
     IssueDraft queued = draft;
-    if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
+    // A create that was latched at submit brings the account it was submitted with; none means a team id names its
+    // team.
+    if (queued.QueuedAccount.empty() && backendKey.empty()) {
         queued.QueuedAccount =
             smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey, draft.ProjectKey);
     }
@@ -1488,8 +1490,8 @@ bool OfflineQueueService::ApplyOrRecordMergeResult(const PendingFieldEditRecord&
 
 bool OfflineQueueService::HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache,
                                                     FieldEditReplayTally& tally) {
-    const std::string hold =
-        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), row.BackendKey, row.QueuedAccount);
+    const std::string hold = smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), row.BackendKey,
+                                                                         row.QueuedAccount, row.FieldId);
     if (hold.empty()) {
         return false;
     }

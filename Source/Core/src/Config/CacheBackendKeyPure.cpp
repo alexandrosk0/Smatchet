@@ -164,7 +164,8 @@ bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
 
 namespace {
 
-const char* const kNoAccount = "none"; // the mark of a write made while no API key was set
+constexpr char kProjectFieldPrefix[] = "pv2."; // GitHubProjectsV2Pure.h: a field of the owner's project
+const char* const kNoAccount = "none";         // the mark of a write made while no API key was set
 const char* const kUnknownAccountHold =
     "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard it and write "
     "it again.";
@@ -176,6 +177,15 @@ bool LinearCreateNamesTeamId(const TrackerConfig& cfg, const std::string& projec
     }
     return !TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() &&
            (project.empty() || EqualsIgnoreCaseAscii(project, cfg.LinearTeamKey));
+}
+
+// True when a GitHub write queued under `key` goes where it was written for: see QueuedWriteHoldReason.
+bool GitHubSendsToSite(const TrackerConfig& cfg, const std::string& key, const std::string& fieldId) {
+    std::string site = "GitHub@" + HostOr(cfg.GitHubBaseUrl, kGitHubDefaultApiHost) + "/";
+    if (fieldId.compare(0, sizeof(kProjectFieldPrefix) - 1, kProjectFieldPrefix) == 0) {
+        site += LowerTrimmed(cfg.GitHubOwner) + "/";
+    }
+    return key.compare(0, site.size(), site) == 0;
 }
 
 } // namespace
@@ -192,15 +202,18 @@ std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string&
     return LinearCreateNamesTeamId(cfg, project) ? std::string() : QueuedAccountMark(cfg, key);
 }
 
-std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key) {
-    if (CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key)) {
+std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& fieldId) {
+    const std::string kind = CacheBackendKeyKind(key);
+    if (kind == "Jira" || ConfigNamesCacheKeySite(cfg, key) ||
+        (kind == "GitHub" && GitHubSendsToSite(cfg, key, fieldId))) {
         return std::string();
     }
     return "Waiting: this was written for " + DescribeCacheBackendKey(key) + ", but the settings name another site.";
 }
 
-std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
-    const std::string site = QueuedSiteHoldReason(cfg, key);
+std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                                  const std::string& fieldId) {
+    const std::string site = QueuedSiteHoldReason(cfg, key, fieldId);
     if (!site.empty() || QueuedAccountMark(cfg, key) == storedMark) {
         return site;
     }

@@ -127,7 +127,7 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
         count(row.BackendKey, createMayGo(row), start.Creates);
     }
     for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
-        const bool here = keys::QueuedWriteHoldReason(cfg, row.BackendKey, row.QueuedAccount).empty();
+        const bool here = keys::QueuedWriteHoldReason(cfg, row.BackendKey, row.QueuedAccount, row.FieldId).empty();
         count(row.BackendKey, !row.HasMergeConflict && here, start.FieldEdits);
     }
     for (const PendingActionRecord& row : cache->LoadPendingActions()) {

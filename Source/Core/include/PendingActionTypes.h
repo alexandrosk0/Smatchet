@@ -132,7 +132,7 @@ struct PendingActionSubmitResult {
     /// Handed to a background worker and not finished yet (a Lua edit made on the UI thread, #2826). `K` is Sent, for
     /// "accepted"; the real outcome follows in the grid, or as a toast when it fails.
     bool Started = false;
-    /// Queued only: the settings name another account now, so it waits for that API key and not for the tracker.
+    /// Queued only: the settings name another site or account now, so it waits for those and not for the tracker.
     bool HeldForAccount = false;
     /// Failed only: a field edit that was sent and may have been applied, or may still be. Neither queued nor resent.
     bool Unconfirmed = false;

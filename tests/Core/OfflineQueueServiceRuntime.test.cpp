@@ -2693,6 +2693,47 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a GitHub edit waits only while the settings send it elsewhere" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("octo/one#1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueFieldEditOffline("octo/one#1", "pv2.sprint", R"({"pv2.sprint":"x"})", err, std::string()) > 0);
+    const TrackerConfig first = cfg;
+    std::size_t sent = 0;
+    SUBCASE("another host: both wait") { cfg.GitHubBaseUrl = "https://github.example.com/api/v3"; }
+    SUBCASE("another owner: only the field of the first owner's project waits") {
+        cfg.GitHubOwner = "other";
+        sent = 1;
+    }
+    SUBCASE("another default repo: both are sent, because the issue names its own") {
+        cfg.GitHubRepo = "two";
+        sent = 2;
+    }
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 2 - sent);
+    for (const PendingFieldEditRecord& row : rows) {
+        CHECK(row.Attempts == 0);
+        CHECK(row.LastError.find("another site") != std::string::npos);
+        CHECK((sent == 0 || row.FieldId == "pv2.sprint"));
+    }
+    ConfigManager::Save(first);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as the settings change" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
