@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -236,6 +236,9 @@ S1 and S4 share `LinearClient.cpp` and `LinearIssueMutation.cpp`, so S4 follows 
   1. *Parents*: `parent { identifier title }` with every issue; sub-issues by the filter `parent: { or: [{ team, number }] }`; a new issue gets `parentId`, which takes the key. Lookups by key go out 50 at a time, because Linear limits what one query may cost.
   2. *Refresh and reasons*: `FetchIssuesChangedSince` adds `updatedAt: { gte }` to the view's filter, `FetchIssueKeysForView` asks for keys only, `ProbeIssueExists` asks for one issue, and `FetchIssueFieldChanges` reads `issue.history`.
   3. *Activity*: Linear has no list of one person's changes, so it is read from the histories of the issues updated in the chosen days, up to a cap.
+- **S13b** (revision, checked against GitHub's published schemas): two parts, each with its own Issue.
+  1. *Parents*: `Issue.parent` with every issue of a view; `subIssues` for the issues that have some; a new issue is created and then put under its parent (`POST .../issues/{n}/sub_issues`).
+  2. *Refresh and reasons*: the sorted views (#2941) and why an issue left a view.
 
 **Open PRs in the same files**: #2816 (`include/AppController.h`, `SmatchetLocalization.cpp`, `tests/support/FakeTrackerClient.h`) before S1, S5, S6, S10 and S11; #2820 owns the new-issue and quick-create pickers, so S1 is re-tested on top of it; #2835 and every slice touch `tests/CMakeLists.txt`; #2861 adds second-tracker panes to the UI tests, which S6 uses.
 
@@ -311,6 +314,7 @@ Commits:
 - **S8b** (#3389): tests on unchanged code, then the Linear people search and mentions sent as profile addresses.
 - **S8c** (#3391): tests on unchanged code, then the Plane people search. Shares a PR with S8b, to use fewer CI runs.
 - **S13a, part 1** (#3398): tests on unchanged code, then parents and sub-issues on Linear.
+- **S13b, part 1** (#3425): tests on unchanged code, then parents and sub-issues on GitHub, also for a new issue.
 
 ## Deviations from plan
 
@@ -398,6 +402,14 @@ Commits:
 - **S13a, part 1**: a cap on all rows of one hierarchy walk is not part of this slice (#3399). Each hop is bounded (2,500 sub-issues for each 50 parents, 16 hops), the whole walk is not; that is so on Jira too and belongs in the shared walk.
 - **S13a, part 1**: an import compares parents by key, on every tracker. The stored parent carries its title, so an unchanged one looked changed: Jira was sent it again, and Linear would have refused the row.
 - **S13a, part 1**: the parent is not offered as a column on Linear and cannot be changed there; the tree shows it.
+- **S13b, part 1**: a GitHub Enterprise server without sub-issues refuses a query that names them. A view is then read without parents, and such a server has no sub-issues; neither is an error.
+- **S13b, part 1**: a parent or sub-issue the user may not see is left out. GitHub can report one as an error beside the data, and the view would have failed for it.
+- **S13b, part 1**: GitHub is first asked how many sub-issues each issue has, 100 issues per request, and only those with some are read. Asking for the lists of all issues at once would cost a view 100 times the rows.
+- **S13b, part 1**: creating under a parent belongs to this part, because GitHub's create dropped the parent of an imported row, of a script, and of a new row when `parent` is among the fields it copies from the last one (Preferences; not by default). The parent is read before the issue is created. When the issue exists but cannot be put under its parent, the create reports that with the new key, and the draft is not sent again by itself.
+- **S13b, part 1**: the parents a view does not hold are read together, 100 per request, and a cancel ends that. What GitHub does not answer that way (a pull request, a renamed repository) is looked up by its own address, as a single key still is; the parent's title then takes one more query, and without it the key alone is shown.
+- **S13b, part 1**: a null for an issue counts as "gone" only with GitHub's own not-found error. Any other gap is an error or marks the list as not all read, so that the sync keeps the cached rows (security review).
+- **S13b, part 1**: GitHub requests now say that their body is JSON. They were labelled as a form, which GitHub accepts.
+- **S13b, part 1**, not done: changing the parent of an existing issue, and a check against live GitHub. One thing to look at there: whether the count of sub-issues includes those the user may not see. A list shorter than the count is taken as complete for now.
 - **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 

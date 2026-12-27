@@ -69,6 +69,19 @@ class GitHubClient : public ITrackerBackend,
                                                                        const std::vector<std::string>& issueKeys,
                                                                        const ViewsStore& views) override;
 
+    /// Several keys are read together, 100 per request; the ones not read that way are looked up one by one.
+    // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
+    Result<std::vector<CachedTicket>, TrackerError>
+    FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                  const ViewsStore& views, const CancelCallback& shouldCancel) override;
+
+    /// Sub-issues, also from other repositories. Up to 100 for each issue, which is GitHub's own limit.
+    // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
+    Result<std::vector<CachedTicket>, TrackerError>
+    FetchChildrenOfKeysReportingTruncation(const TrackerConfig& cfg, const std::vector<std::string>& parentKeys,
+                                           const ViewsStore& views, const CancelCallback& shouldCancel,
+                                           bool& truncated) override;
+
     // ---- ticket-change-monitor concrete overrides (ticket-change-monitor plan, deferred slice) ----
     // FetchIssuesChangedSince pushes a native `updated:>=<ISO>` window into the GraphQL search so an
     // idle probe is near-empty; ProbeIssueExists is a single `GET /issues/{n}` (404 → deleted).
@@ -203,7 +216,7 @@ class GitHubClient : public ITrackerBackend,
     /// Adds the board values to issues that were not read by a view sync. Returns the error when the board
     /// could not be read this time; Ok without values when it is gone for good, and when none is configured.
     TrackerError AddProjectV2Values(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
-                                    std::vector<CachedTicket>& tickets) const;
+                                    std::vector<CachedTicket>& tickets, const CancelCallback& shouldCancel) const;
 
     std::string baseUrl_; // ctor snapshot fallback for the base URL only (issue #979)
     std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)
