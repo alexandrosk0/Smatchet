@@ -12,7 +12,7 @@
 #
 # On 2026-12-27 develop's own saves evicted the objects "Coverage" needed. The sources
 # were part of that: their key also hashed the test lists, so in one week 38 of 110
-# merges saved new copies (about 2.2 GB each time), and one of them had changed a dependency.
+# merges changed it (four copies, 2.2 GB), and one of them had changed a dependency.
 #
 # Needs python3 with PyYAML.
 # ----------------------------------------------------------------------------
@@ -35,7 +35,8 @@ load = lambda p: yaml.safe_load(open(os.path.join(root, p), encoding="utf-8"))
 strip = lambda e: re.sub(r"^\$\{\{\s*(.*?)\s*\}\}$", r"\1", str(e).strip())
 GUARD = re.compile(re.escape(DEVELOP) + r"( && steps\.[\w-]+\.outputs\.cache-hit != 'true')?")
 # The files that pin the dependencies, except doctest's in tests/CMakeLists.txt.
-SOURCES_KEY = "-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}"
+SOURCES_HASH = "${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}"
+SOURCES_KEY = re.compile(r"\$\{\{ runner\.os \}\}-[\w-]+-" + re.escape(SOURCES_HASH))
 guarded = lambda s: bool(GUARD.fullmatch(strip(s.get("if", ""))))
 bad = []
 
@@ -71,8 +72,8 @@ for path in sorted(glob.glob(os.path.join(root, ".github/workflows/*.yml"))):
             if (save_only or configured) and "hashFiles" in key:
                 bad.append(f"{name}: hashes files again after the build changed them; use the restore step's cache-primary-key")
             key = keys.get(key, key)
-            if sources and not key.endswith(SOURCES_KEY):
-                bad.append(f"{name}: a sources key must end in {SOURCES_KEY}")
+            if sources and not SOURCES_KEY.fullmatch(key):
+                bad.append(f"{name}: a sources key must be the OS, a lane name and {SOURCES_HASH}")
             if pr and uses.startswith("actions/cache@"):
                 bad.append(f"{name}: saves from PR runs; use ./.github/actions/develop-cache or actions/cache/restore")
             if save_only and not guarded(step):
@@ -193,5 +194,7 @@ PY
 
 @test "the check flags a sources key that a new test file would change" {
     mutated workflows/coverage.yml "t.replace(\"'cmake/*.cmake'\", \"'**/CMakeLists.txt'\")"
-    flagged "coverage.yml:windows-coverage: Cache FetchContent _deps: a sources key must end in"
+    flagged "coverage.yml:windows-coverage: Cache FetchContent _deps: a sources key must be"
+    mutated workflows/coverage.yml "t.replace('-fetchcontent-msvc-\${{ hashFiles', '-fetchcontent-msvc-\${{ github.sha }}-\${{ hashFiles')"
+    flagged "coverage.yml:windows-coverage: Cache FetchContent _deps: a sources key must be"
 }
