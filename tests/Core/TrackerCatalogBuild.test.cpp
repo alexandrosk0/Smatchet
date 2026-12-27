@@ -16,6 +16,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <string>
 #include <vector>
 
@@ -131,6 +132,35 @@ void ScriptScopedEndpoints(JiraCatalogHttpFixture& fx) {
                   nlohmann::json{{"key", "BLU"},
                                  {"issueTypes", nlohmann::json::array({{{"id", "10002"}, {"name", "Task"}},
                                                                        {{"id", "10003"}, {"name", "Bug"}}})}});
+}
+
+nlohmann::json SprintField() {
+    return nlohmann::json{{"id", "customfield_10040"},
+                          {"name", "Sprint"},
+                          {"schema",
+                           {{"type", "array"},
+                            {"items", "json"},
+                            {"custom", "com.pyxis.greenhopper.jira:gh-sprint"},
+                            {"customId", 10040}}}};
+}
+
+std::string SprintPath(int board) { return "/rest/agile/1.0/board/" + std::to_string(board) + "/sprint"; }
+
+// A scoped project with a sprint field and boards 1 to 3.
+void ScriptSprintProject(JiraCatalogHttpFixture& fx) {
+    nlohmann::json fields = BaselineFieldList();
+    fields.push_back(SprintField());
+    fx.ScriptJson("/rest/api/3/field", fields);
+    ScriptGlobalEnrichmentEndpoints(fx);
+    ScriptScopedEndpoints(fx);
+    fx.ScriptJson("/rest/api/3/users/search", nlohmann::json::array());
+    fx.ScriptJson("/rest/agile/1.0/board",
+                  nlohmann::json{{"isLast", true}, {"values", {{{"id", 1}}, {{"id", 2}}, {{"id", 3}}}}});
+}
+
+nlohmann::json OneSprint(int id) {
+    return nlohmann::json{{"isLast", true},
+                          {"values", {{{"id", id}, {"name", "Sprint " + std::to_string(id)}, {"state", "active"}}}}};
 }
 
 } // namespace
@@ -316,6 +346,35 @@ TEST_CASE("FetchFieldCatalog scoped — issue-type meta harvests required fields
     CHECK(issueType->AllowedValueOptions[0].Id == "10003");
 }
 
+namespace {
+
+// Two components, one per page, whatever maxResults asked for.
+nlohmann::json ShortComponentPage(const std::string& startAt) {
+    nlohmann::json values = nlohmann::json::array();
+    if (startAt == "0") {
+        values.push_back({{"id", "40001"}, {"name", "PageOne"}});
+    } else if (startAt == "1") {
+        values.push_back({{"id", "40002"}, {"name", "PageTwo"}});
+    }
+    return nlohmann::json{{"isLast", startAt != "0"}, {"values", values}};
+}
+
+} // namespace
+
+TEST_CASE("FetchProjectComponents — a page shorter than asked for does not skip rows (#3296)") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler("/rest/api/3/project/BLU/component",
+                     [](const httplib::Request& req) { return ShortComponentPage(req.get_param_value("startAt")); });
+
+    JiraClient client;
+    const auto result = client.FetchProjectComponents(fx.Config(), "BLU");
+    REQUIRE(result);
+    REQUIRE(result.value().Options.size() == 2);
+    CHECK(result.value().Options[0].Value == "PageOne");
+    CHECK(result.value().Options[1].Value == "PageTwo");
+    CHECK(fx.RequestCount("/rest/api/3/project/BLU/component") == 2);
+}
+
 TEST_CASE("FetchFieldCatalog scoped — component endpoint paginates until isLast") {
     JiraCatalogHttpFixture fx;
     fx.ScriptJson("/rest/api/3/field", BaselineFieldList());
@@ -325,13 +384,8 @@ TEST_CASE("FetchFieldCatalog scoped — component endpoint paginates until isLas
         "/rest/api/3/project/BLU",
         nlohmann::json{{"key", "BLU"}, {"issueTypes", nlohmann::json::array({{{"id", "10002"}, {"name", "Task"}}})}});
     fx.ScriptHandler("/rest/api/3/project/BLU/component", [](const httplib::Request& req) {
-        const std::string startAt = req.get_param_value("startAt");
-        if (startAt == "0") {
-            return nlohmann::json{{"isLast", false},
-                                  {"values", nlohmann::json::array({{{"id", "40001"}, {"name", "PageOne"}}})}};
-        }
-        return nlohmann::json{{"isLast", true},
-                              {"values", nlohmann::json::array({{{"id", "40002"}, {"name", "PageTwo"}}})}};
+        // A server that caps the page below the requested size: the second page starts after the one row served.
+        return ShortComponentPage(req.get_param_value("startAt"));
     });
 
     JiraClient client;
@@ -519,4 +573,146 @@ TEST_CASE("FetchIssueEditMeta result overload — 2xx-non-200 (202) yields Err w
     CHECK(metaResult.error().Kind != TrackerErrorKind::None);
     CHECK_FALSE(metaResult.error().Detail.empty());
     CHECK(metaResult.error().Detail.find("HTTP 202") != std::string::npos);
+}
+
+TEST_CASE("FetchFieldCatalog scoped — sprints: every page of a board is read") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    // Two sprints a page, five sprints.
+    fx.ScriptHandler(SprintPath(1), [](const httplib::Request& req) {
+        const int startAt = req.has_param("startAt") ? std::stoi(req.get_param_value("startAt")) : 0;
+        nlohmann::json values = nlohmann::json::array();
+        for (int id = startAt + 1; id <= startAt + 2 && id <= 5; ++id) {
+            values.push_back({{"id", id}, {"name", "Sprint " + std::to_string(id)}});
+        }
+        return nlohmann::json{{"isLast", startAt + 2 >= 5}, {"values", values}};
+    });
+    fx.ScriptStatus(SprintPath(2), 400); // a Kanban board has no sprints
+    fx.ScriptJson(SprintPath(3), OneSprint(9));
+    JiraClient client;
+    const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
+    REQUIRE(catalog.has_value());
+    const TrackerField* sprint = FindField(catalog.value().Fields, "customfield_10040");
+    REQUIRE(sprint != nullptr);
+    CHECK(sprint->AllowedValueOptions.size() == 6);
+}
+
+TEST_CASE("FetchFieldCatalog scoped — sprints: a server error ends the walk over the boards") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    fx.ScriptJson(SprintPath(1), OneSprint(1));
+    fx.ScriptStatus(SprintPath(2), 503);
+    fx.ScriptJson(SprintPath(3), OneSprint(3));
+    JiraClient client;
+    const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
+    REQUIRE(catalog.has_value());
+    CHECK(fx.RequestCount(SprintPath(3)) == 0);
+    CHECK(FindField(catalog.value().Fields, "customfield_10040")->OptionsIncomplete);
+}
+
+TEST_CASE("FetchFieldCatalog — a field whose options may load later is marked, a refused one is not (#2933)") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    for (int board = 1; board <= 3; ++board) {
+        fx.ScriptJson(SprintPath(board), OneSprint(board));
+    }
+    const auto incompleteOf = [](const JiraCatalogHttpFixture& server, const std::string& project) {
+        JiraClient client;
+        const auto catalog = client.FetchFieldCatalog(server.Config(), project);
+        REQUIRE(catalog.has_value());
+        std::vector<std::string> ids;
+        for (const TrackerField& field : catalog.value().Fields) {
+            if (field.OptionsIncomplete) {
+                ids.push_back(field.Id);
+            }
+        }
+        return ids;
+    };
+    const auto incomplete = [&](const std::string& project) { return incompleteOf(fx, project); };
+    using Ids = std::vector<std::string>;
+    SUBCASE("nothing fails") { CHECK(incomplete("BLU").empty()); }
+    SUBCASE("a server error on the global lists") {
+        fx.ScriptStatus("/rest/api/3/priority", 503);
+        fx.ScriptStatus("/rest/api/3/status", 503);
+        CHECK(incomplete("BLU") == Ids{"priority", "status"});
+    }
+    SUBCASE("an answer that cannot be read") {
+        struct Unreadable {
+            const char* Path;
+            const char* Project;
+            Ids Marked;
+        };
+        const std::string sprintsOfOneBoard = SprintPath(2);
+        const std::vector<Unreadable> lists = {
+            {"/rest/api/3/priority", "BLU", {"priority"}},
+            {"/rest/api/3/status", "BLU", {"status"}},
+            {"/rest/api/3/issuetype", "", {"issuetype"}},
+            {"/rest/api/3/issue/createmeta", "BLU", {"summary", "labels", "customfield_10010", "customfield_10020"}},
+            {"/rest/api/3/project/BLU", "BLU", {"issuetype"}},
+            {"/rest/api/3/project/BLU/component", "BLU", {"components"}},
+            {"/rest/api/3/users/search", "BLU", {"assignee", "customfield_10030"}},
+            {"/rest/agile/1.0/board", "BLU", {"customfield_10040"}},
+            {sprintsOfOneBoard.c_str(), "BLU", {"customfield_10040"}}};
+        for (const Unreadable& list : lists) {
+            for (const char* body : {"<html>proxy login</html>", R"({"message":"moved"})"}) {
+                CAPTURE(std::string(list.Path));
+                CAPTURE(std::string(body));
+                JiraCatalogHttpFixture broken;
+                ScriptSprintProject(broken);
+                for (int board = 1; board <= 3; ++board) {
+                    broken.ScriptJson(SprintPath(board), OneSprint(board));
+                }
+                broken.ScriptRaw(list.Path, 200, body, "application/json");
+                CHECK(incompleteOf(broken, list.Project) == list.Marked);
+            }
+        }
+    }
+    SUBCASE("a refusal is final") {
+        fx.ScriptStatus("/rest/api/3/priority", 403);
+        fx.ScriptStatus("/rest/api/3/users/search", 403);
+        CHECK(incomplete("BLU").empty());
+    }
+    SUBCASE("the project's issue types replace a failed global list") {
+        fx.ScriptStatus("/rest/api/3/issuetype", 503);
+        CHECK(incomplete("BLU").empty());
+        CHECK(incomplete("") == Ids{"issuetype"});
+    }
+    SUBCASE("the project's own issue types fail") {
+        fx.ScriptStatus("/rest/api/3/project/BLU", 503);
+        CHECK(incomplete("BLU") == Ids{"issuetype"});
+    }
+    SUBCASE("the components fail") {
+        fx.ScriptStatus("/rest/api/3/project/BLU/component", 503);
+        CHECK(incomplete("BLU") == Ids{"components"});
+    }
+    SUBCASE("the users fail") {
+        fx.ScriptStatus("/rest/api/3/users/search", 503);
+        CHECK(incomplete("BLU") == Ids{"assignee", "customfield_10030"});
+    }
+    SUBCASE("the create metadata fails: every field without options") {
+        fx.ScriptStatus("/rest/api/3/issue/createmeta", 503);
+        const Ids ids = incomplete("BLU");
+        CHECK(std::find(ids.begin(), ids.end(), "customfield_10010") != ids.end());
+        CHECK(std::find(ids.begin(), ids.end(), "priority") == ids.end());
+        // Their own requests brought these after the failure.
+        CHECK(std::find(ids.begin(), ids.end(), "assignee") == ids.end());
+        CHECK(std::find(ids.begin(), ids.end(), "components") == ids.end());
+        CHECK(std::find(ids.begin(), ids.end(), "customfield_10040") == ids.end());
+    }
+}
+
+TEST_CASE("FetchFieldCatalog scoped — sprints: a server that ignores startAt is asked twice") {
+    JiraCatalogHttpFixture fx;
+    ScriptSprintProject(fx);
+    for (int board = 1; board <= 3; ++board) {
+        nlohmann::json page = OneSprint(board == 3 ? 1 : board); // board 3 shares a sprint with board 1
+        page.erase("isLast");
+        fx.ScriptJson(SprintPath(board), page);
+    }
+    JiraClient client;
+    const auto catalog = client.FetchFieldCatalog(fx.Config(), "BLU");
+    REQUIRE(catalog.has_value());
+    CHECK(FindField(catalog.value().Fields, "customfield_10040")->AllowedValueOptions.size() == 2);
+    CHECK(fx.RequestCount(SprintPath(1)) == 2);
+    CHECK(fx.RequestCount(SprintPath(3)) == 2);
 }

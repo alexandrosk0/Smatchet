@@ -9,6 +9,7 @@
 
 #include "WhisperPreferencesPage.h"
 
+#include "CappedHttpRequest.h"
 #include "ConfigManager.h"
 #include "Ui/PreferencesSectionChrome.h"
 #include "Ui/SmatchetSecretInput.h"
@@ -422,9 +423,11 @@ void DrawWhisperTestConnection(IAppThreading& app, UiDrawSession& d, WhisperPref
                 try {
                     /* PILLAR2_WORKER_ONLY */ // est-latency: ~15000ms — enclosing background task
                                               // (LaunchBackgroundTask); 15s total timeout.
-                    cpr::Response r = cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
-                                               cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
-                                               cpr::ConnectTimeout{5000}, cpr::Timeout{15000});
+                    const cpr::Response r = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+                        return cpr::Get(cpr::Url{"https://api.openai.com/v1/models"},
+                                        cpr::Header{{"Authorization", std::string("Bearer ") + resolvedKey}},
+                                        cpr::ConnectTimeout{5000}, cpr::Timeout{15000}, writeCb);
+                    });
                     if (r.error.code != cpr::ErrorCode::OK) {
                         errMsg = std::string("transport: ") + r.error.message;
                     } else if (r.status_code < 200 || r.status_code >= 300) {
@@ -853,7 +856,7 @@ void DrawWhisperAdvancedRows(UiDrawSession& d) {
         MarkPrefsDirty(d);
     }
 
-    // Max clip length: int input with explicit clamp on edit. 0 = unlimited.
+    // Max clip length: int input with explicit clamp on edit. 0 = no limit while the key is held.
     if (d.prefsFilter.ShowSetting("ai_voice.dictation.max_clip")) {
         int maxClip = d.cfg.WhisperMaxClipSec;
         ImGui::TextUnformatted(SmatchetLocalization::T("whisper.preferences.maxClipSec.label", "Max clip length:"));
@@ -870,8 +873,15 @@ void DrawWhisperAdvancedRows(UiDrawSession& d) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("whisper.preferences.maxClipSec.unit", "seconds"));
         ImGui::SameLine();
-        ImGui::TextDisabled("%s",
-                            SmatchetLocalization::T("whisper.preferences.maxClipSec.hint", "(0 = unlimited; max 600)"));
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("whisper.preferences.maxClipSec.hint",
+                                                          "(0 = no limit while you hold the key; max 600)"));
+    }
+
+    if (d.prefsFilter.ShowSetting("ai_voice.dictation.tap_toggle") &&
+        ImGui::Checkbox(SmatchetLocalization::T("whisper.preferences.tapToggle.label",
+                                                "Tap the hotkey to start and stop recording"),
+                        &d.cfg.WhisperTapToToggle)) {
+        MarkPrefsDirty(d);
     }
 
     if (d.prefsFilter.ShowSetting("ai_voice.dictation.auto_send") &&

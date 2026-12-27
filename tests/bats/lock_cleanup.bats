@@ -11,6 +11,9 @@
 #     PR with a lock-slug line releases its ref too).
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+OUT_DIR=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     WF="$REPO_ROOT/.github/workflows/lock-cleanup.yml"

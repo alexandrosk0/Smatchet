@@ -14,7 +14,10 @@ Related: [`test-authoring` skill](../../agent-layer/agents/_shared/skills/test-a
 5-bucket taxonomy authority, the verification gate and the unit-rig rules), [`quality-pillars.md`](../../agent-layer/docs/agent-rules/quality-pillars.md)
 (the invariants tests defend), [`merge-gates.md`](../../agent-layer/docs/agent-rules/merge-gates.md)
 (how checks become merge-blocking), [`ci-required-check-pattern.md`](../../agent-layer/docs/agent-rules/ci-required-check-pattern.md)
-(why a check is/ isn't *required*).
+(why a check is/ isn't *required*). The dated whole-tree audit — measured coverage, what
+ships untested, the path to 100% and the release gate — is
+[`TESTING_INFRA_AUDIT.md`](../audits/TESTING_INFRA_AUDIT.md) (2026-12-25); where the
+counts below differ from it, the audit is newer.
 
 ---
 

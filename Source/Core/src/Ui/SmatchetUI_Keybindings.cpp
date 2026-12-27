@@ -14,6 +14,7 @@
 #include "SmatchetToast.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
+#include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetScriptsKeyboard.h"
 
@@ -157,14 +158,16 @@ bool IsCtrlShiftV(const smatchet::ui::ImGuiBugHotkey& hk) {
 
 // Whether a matched binding leaves this press to something else: a tab key or an action key outside the place
 // it acts in (Ui/PaneKeysPure.h, Ui/ActionKeysPure.h), a key whose menu item is greyed out because no tracker
-// connection has worked yet, or Ctrl+Shift+V pasting into a text field.
+// connection has worked yet, Ctrl+Shift+V pasting into a text field, or Ctrl+B / Ctrl+I in a description box.
 bool BindingYields(const UiDrawSession& d, const ImGuiIO& io, const std::string& commandId, const std::string& argsJson,
                    const smatchet::ui::ImGuiBugHotkey& hk, const smatchet::ui::ActionKeyContext& actionAt,
                    bool pasteAsPlain) {
     return TabKeySuppressed(d, io, commandId) ||
            (!d.cfg.BackendHasBeenReachable && smatchet::ui::KeyNeedsTracker(commandId, argsJson)) ||
            !smatchet::ui::ActionKeyAllowed(commandId.c_str(), IsPlainF5(hk), actionAt) ||
-           (pasteAsPlain && IsCtrlShiftV(hk));
+           (pasteAsPlain && IsCtrlShiftV(hk)) ||
+           smatchet::ui::FormatsText(smatchet::ui::composer::AnyBoxHasCaret(), hk.ctrl, hk.shift, hk.alt, hk.super,
+                                     hk.key == ImGuiKey_B || hk.key == ImGuiKey_I);
 }
 } // namespace
 
@@ -210,7 +213,7 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
             continue;
         }
         // Audit #88: nothing runs behind a modal dialog. A command there could change or remove what the
-        // dialog asks about (Delete view? with its pending target), or open the palette over it. Only zoom,
+        // dialog asks about (Discard changes? with its pending view), or open the palette over it. Only zoom,
         // fullscreen and the focus-scoped list / splitter keys pass (GlobalShortcutAllowedUnderModal). Checked
         // first: a muted wheel combo leaves the wheel to the dialog, and a muted combo does not count as this
         // frame's firing of its action in the alias de-dup.

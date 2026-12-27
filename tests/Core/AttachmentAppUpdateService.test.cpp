@@ -7,8 +7,8 @@
 //
 // Scope note: the network paths (CheckForAppUpdate, DownloadAndLaunchInstallerUpdate, and the
 // download step inside OpenAttachment / OpenAttachmentInSystemViewer / DownloadAttachmentForPreview)
-// make live cpr calls and cannot run in a hermetic unit. These tests cover the deterministic,
-// pre-download decision logic that is reachable without a network: the collection-handler dispatch,
+// make live cpr calls and cannot run in a hermetic unit. These tests cover
+// the deterministic, pre-download decision logic that is reachable without a network: the collection-handler dispatch,
 // the no-handler URL fallback, and the preview-handler early-rejection branches. The compile-time
 // version helpers are covered too (non-empty contract).
 //
@@ -24,6 +24,9 @@
 #include "Types/AttachmentTypes.h"
 
 #include <doctest/doctest.h>
+#if defined(_WIN32)
+#include <windows.h>
+#endif
 
 #include <atomic>
 #include <memory>
@@ -93,17 +96,21 @@ TEST_CASE("OpenAttachment with no viewer/preview handler opens the URL directly"
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
 
-    svc.OpenAttachment("https://example.com/file.pdf", "file.pdf", "application/pdf");
+    CHECK(svc.OpenAttachment("https://example.com/file.pdf", "file.pdf", "application/pdf") ==
+          AttachmentOpenOutcome::OpenedInBrowser);
 
     REQUIRE(deps.OpenUrlCalls.size() == 1);
     CHECK(deps.OpenUrlCalls.front() == "https://example.com/file.pdf");
+    deps.OpenUrlStarts = false;
+    CHECK(svc.OpenAttachment("https://example.com/file.pdf", "file.pdf", "application/pdf") ==
+          AttachmentOpenOutcome::NotOpened);
 }
 
 TEST_CASE("OpenAttachment with an empty URL is a no-op") {
     FakeAttachmentAppUpdateDeps deps;
     AttachmentAppUpdateService svc(deps);
 
-    svc.OpenAttachment("", "x", "image/png");
+    CHECK(svc.OpenAttachment("", "x", "image/png") == AttachmentOpenOutcome::NotOpened);
 
     CHECK(deps.OpenUrlCalls.empty());
 }
@@ -279,3 +286,62 @@ TEST_CASE("the installer is not fetched or started once the app is closing or th
     CHECK(r.error() == "Download cancelled.");
     CHECK(deps.RequestAppQuitCalls == 0);
 }
+
+TEST_CASE("a failed download says it was opened in the browser only when the browser was started (#2897)") {
+    smatchet_tests::TestEnvGuard env;
+    FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService svc(deps);
+    const std::string url = "https://elsewhere.example/a.png"; // refused before any request is made
+    std::string error;
+    bool fellBackToUrl = false;
+    CHECK_FALSE(svc.OpenAttachmentInSystemViewer(url, "a.png", "image/png", &error, &fellBackToUrl));
+    CHECK(fellBackToUrl);
+    CHECK(deps.OpenUrlCalls.size() == 1);
+
+    deps.OpenUrlStarts = false;
+    CHECK_FALSE(svc.OpenAttachmentInSystemViewer(url, "a.png", "image/png", &error, &fellBackToUrl));
+    CHECK_FALSE(fellBackToUrl);
+    CHECK(deps.OpenUrlCalls.size() == 2);
+    CHECK(error.find("browser") != std::string::npos);
+}
+
+#if defined(_WIN32)
+TEST_CASE("the installer can be written to a temporary folder outside the system code page (#2973)") {
+    smatchet_tests::TestEnvGuard env;
+    const wchar_t* const names[] = {L"TMP", L"TEMP"};
+    std::wstring old[2];
+    for (int i = 0; i < 2; ++i) {
+        std::vector<wchar_t> value(32767);
+        old[i].assign(value.data(), GetEnvironmentVariableW(names[i], value.data(), 32767));
+    }
+    wchar_t base[MAX_PATH + 1] = {};
+    REQUIRE(GetTempPathW(MAX_PATH + 1, base) > 0);
+    // Devanagari: no ANSI code page of Windows has it.
+    const std::wstring dir = std::wstring(base) + L"smatchet_\x0915_" + std::to_wstring(GetCurrentProcessId());
+    REQUIRE(CreateDirectoryW(dir.c_str(), nullptr) != FALSE);
+    for (const wchar_t* name : names) {
+        SetEnvironmentVariableW(name, dir.c_str());
+    }
+
+    FakeAttachmentAppUpdateDeps deps;
+    AttachmentAppUpdateService svc(deps);
+    // The app closes after the check that comes before anything else. The next check follows the creation of the
+    // file: a second one proves it was created, and no request is sent.
+    deps.ShutsDownAfterChecks = 1;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.UpdateGithubRepo = "owner/repo";
+    ConfigManager::Save(cfg);
+    const VoidResult result = svc.DownloadAndLaunchInstallerUpdate(
+        "https://github.com/owner/repo/releases/download/v1/x-windows-setup.exe", "x-windows-setup.exe", nullptr);
+
+    for (int i = 0; i < 2; ++i) {
+        SetEnvironmentVariableW(names[i], old[i].empty() ? nullptr : old[i].c_str());
+    }
+    const bool leftEmpty = RemoveDirectoryW(dir.c_str()) != FALSE; // the partial file was deleted
+    REQUIRE_FALSE(result.has_value());
+    CHECK(result.error() == "Download cancelled.");
+    CHECK(deps.ShutdownChecks == 2);
+    CHECK(leftEmpty);
+    CHECK(deps.RequestAppQuitCalls == 0);
+}
+#endif

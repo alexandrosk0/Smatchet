@@ -1890,6 +1890,68 @@ void TextEditor::ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aT
     AddUndo(u);
 }
 
+size_t TextEditor::ByteOffsetOf(const Coordinates& aAt) const {
+    size_t offset = 0;
+    for (int line = 0; line < aAt.mLine && line < (int)mLines.size(); ++line) {
+        offset += mLines[line].size() + 1; // the line's '\n'
+    }
+    const int index = GetCharacterIndex(aAt);
+    return offset + (index > 0 ? static_cast<size_t>(index) : 0);
+}
+
+TextEditor::Coordinates TextEditor::CoordinatesOfByte(size_t aOffset) const {
+    int line = 0;
+    while (line + 1 < (int)mLines.size() && aOffset > mLines[line].size()) {
+        aOffset -= mLines[line].size() + 1;
+        ++line;
+    }
+    return Coordinates(line, GetCharacterColumn(line, static_cast<int>(aOffset)));
+}
+
+void TextEditor::GetSelectionBytes(size_t& outStart, size_t& outEnd) const {
+    if (HasSelection()) {
+        outStart = ByteOffsetOf(mState.mSelectionStart);
+        outEnd = ByteOffsetOf(mState.mSelectionEnd);
+    } else {
+        outStart = outEnd = ByteOffsetOf(GetActualCursorCoordinates());
+    }
+}
+
+void TextEditor::ReplaceBytes(size_t aBegin, size_t aEnd, const std::string& aText, size_t aSelStart, size_t aSelEnd) {
+    if (IsReadOnly()) {
+        return;
+    }
+    UndoRecord u;
+    u.mBefore = mState;
+    const Coordinates begin = CoordinatesOfByte(aBegin);
+    const Coordinates end = CoordinatesOfByte(aEnd);
+    SetSelection(begin, end);
+    SetCursorPosition(begin);
+    if (HasSelection()) {
+        u.mRemoved = GetSelectedText();
+        u.mRemovedStart = begin;
+        u.mRemovedEnd = end;
+        DeleteSelection();
+    }
+    u.mAdded = aText;
+    u.mAddedStart = begin;
+    if (!aText.empty()) {
+        InsertText(aText);
+    }
+    // Not the caret InsertText leaves: that counts a tab as one column, and Undo would then delete too little.
+    u.mAddedEnd = CoordinatesOfByte(aBegin + aText.size());
+    const Coordinates selStart = CoordinatesOfByte(aSelStart);
+    const Coordinates selEnd = CoordinatesOfByte(aSelEnd);
+    SetSelection(selStart, selEnd);
+    SetCursorPosition(selEnd);
+    mInteractiveStart = selStart;
+    mInteractiveEnd = selEnd;
+    u.mAfter = mState;
+    if (!u.mRemoved.empty() || !u.mAdded.empty()) {
+        AddUndo(u);
+    }
+}
+
 std::string TextEditor::GetCurrentLineText() const {
     auto lineLength = GetLineMaxColumn(mState.mCursorPosition.mLine);
     return GetText(Coordinates(mState.mCursorPosition.mLine, 0), Coordinates(mState.mCursorPosition.mLine, lineLength));

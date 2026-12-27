@@ -13,6 +13,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetUiSession.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Ui/SmatchetToast.h"
 #include "Ui/SmatchetToolbarUi.h"
 
@@ -91,8 +92,8 @@ void CheckFailure(ImGuiTestContext* ctx, AppController& app) {
     ctx->Yield(2);
     Press(app, kFailing);
     ctx->Yield(2);
-    IM_CHECK_EQ(static_cast<int>(toasts.History().size()), 1);
-    const ToastHistoryEntry shown = toasts.History().front();
+    IM_CHECK_EQ(static_cast<int>(toast_ui_test::CountToasts(kFailing)), 1);
+    const ToastHistoryEntry shown = *toast_ui_test::FindToast(kFailing);
     IM_CHECK_STR_EQ_NO_RET(shown.Title.c_str(), "Toolbar button not run");
     IM_CHECK_STR_EQ_NO_RET(shown.Message.c_str(), "zztest.dispatch.fails: The probe failed.");
     toasts.DismissAllLive();
@@ -136,15 +137,14 @@ void CheckEnding(ImGuiTestContext* ctx, AppController& app, const nlohmann::json
     ctx->Yield(3);
     ctx->SetRef(kConfirmTitle);
     ctx->ItemClick("Run");
-    for (int i = 0; i < 300 && toasts.History().size() < 2; ++i) { // "Running command", then the end
+    for (int i = 0; i < 300 && toast_ui_test::CountToasts(kDestructive) < 2; ++i) { // "Running command", then the end
         ctx->Yield();
     }
-    IM_CHECK_EQ(static_cast<int>(toasts.History().size()), 2);
-    bool found = false;
-    for (const ToastHistoryEntry& e : toasts.History()) {
-        found = found || (e.Title == title && e.Message == message && e.Type == type);
-    }
-    IM_CHECK_NO_RET(found);
+    IM_CHECK_EQ(static_cast<int>(toast_ui_test::CountToasts(kDestructive)), 2);
+    const ToastHistoryEntry end = *toast_ui_test::FindToast(kDestructive);
+    IM_CHECK_STR_EQ_NO_RET(end.Title.c_str(), title);
+    IM_CHECK_STR_EQ_NO_RET(end.Message.c_str(), message);
+    IM_CHECK_NO_RET(end.Type == type);
     toasts.DismissAllLive();
     toasts.ClearHistory();
 }

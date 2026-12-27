@@ -35,6 +35,7 @@
 #include <sol/sol.hpp>
 
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaMemoryLimit.h"
 #include "Lua/LuaSandboxEnv.h"
 
 #include <memory>
@@ -99,7 +100,7 @@ class LuaHostFixture {
     void ClearInstructionCountTimeout() { hook_.reset(); }
 
   private:
-    sol::state state_;
+    smatchet::lua::LimitedLuaState state_; // the type production runs scripts on
     // Declared after state_ so the guard is torn down before the lua_State closes.
     std::unique_ptr<smatchet::lua::LuaHookGuard> hook_;
 };

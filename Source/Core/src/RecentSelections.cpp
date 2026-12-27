@@ -2,6 +2,7 @@
 
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
+#include "TextMatchPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -15,6 +16,8 @@ namespace recents {
 
 const char* const kConfigJsonKey = "recent_selections";
 const char* const kQueryScopeFieldId = "query.grid";
+const char* const kWorklogTimeFieldId = "worklog.time";
+const char* const kWorklogDescriptionFieldId = "worklog.description";
 
 namespace {
 
@@ -27,18 +30,26 @@ struct ScopeLimits {
     std::size_t MaxIdBytes = kMaxKeyBytes;
 };
 
+// True when `scope` is "<backend>|<fieldId>".
+bool ScopeIsFor(const std::string& scope, const char* fieldId) {
+    const std::string suffix = std::string("|") + fieldId;
+    return scope.size() > suffix.size() && scope.compare(scope.size() - suffix.size(), suffix.size(), suffix) == 0;
+}
+
 ScopeLimits LimitsForScope(const std::string& scope) {
-    static const std::string suffix = std::string("|") + kQueryScopeFieldId;
     ScopeLimits limits;
-    if (scope.size() > suffix.size() && scope.compare(scope.size() - suffix.size(), suffix.size(), suffix) == 0) {
+    if (ScopeIsFor(scope, kQueryScopeFieldId)) {
         limits.MaxIds = kMaxPerQueryScope;
         limits.MaxIdBytes = kMaxQueryBytes;
+    } else if (ScopeIsFor(scope, kWorklogDescriptionFieldId)) {
+        limits.MaxIdBytes = kMaxDescriptionBytes;
     }
     return limits;
 }
 
+// Text that is not UTF-8 is not kept: the config file could not be written with it, for any list.
 bool IsStorableId(const std::string& id, const ScopeLimits& limits) {
-    return !id.empty() && id.size() <= limits.MaxIdBytes;
+    return !id.empty() && id.size() <= limits.MaxIdBytes && textmatch::IsValidUtf8(id);
 }
 
 } // namespace

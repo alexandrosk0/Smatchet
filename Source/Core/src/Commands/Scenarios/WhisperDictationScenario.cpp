@@ -69,7 +69,13 @@ class WhisperDictationScenario : public IScenario {
   public:
     std::string Name() const override { return "whisper-dictation-roundtrip"; }
 
-    void OnStart(IAppScenarioHost& /*app*/, const nlohmann::json& args, std::string& /*outErr*/) override {
+    bool LocalUserOnly() const override { return true; } // it presses the dictation key
+
+    void OnStart(IAppScenarioHost& /*app*/, const nlohmann::json& args, std::string& outErr) override {
+        if (g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing()) {
+            outErr = "a dictation is in progress"; // the scenario's key press would end it
+            return;
+        }
         expectedText_ = args.value("text", std::string(kDefaultMockText));
         delayMs_ = (std::max)(0, args.value("delayMs", 50));
         frameLimit_ = (std::max)(60, args.value("frames", 300));

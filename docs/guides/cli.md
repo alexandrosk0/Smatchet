@@ -85,7 +85,7 @@ All flags apply to every `cmd` invocation.
 | `--yes` | Confirm a destructive command. Without it the command exits **5** (`confirm-required`) and never prompts. It does not unlock a [local-user-only](#local-user-only-commands-and-settings) command. |
 | `--dry-run` | Preview a mutation: validate args, compute the `wouldDo` diff, return without mutating. Commands without dry-run support exit **9** (`dry-run-unsupported`). |
 | `--tokens` | Estimate output size in tokens (`bytes ÷ 4`, ±30%) and print `{tokens_estimate, bytes}` to stderr. No stdout. Use to pre-check before pulling large results into agent context. |
-| `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap. |
+| `--timeout=<ms>` | Cap async wait; passed as `__timeout_ms` to the server. Default: `SMATCHET_SPAWN_TIMEOUT_MS` or no cap; without a cap the CLI waits up to 10 minutes for the answer. |
 | `--mcp-host=<host>` | Override the MCP host (default: `127.0.0.1` / `SMATCHET_MCP_HOST`). |
 | `--mcp-port=<int>` | Override the MCP port (default: `SMATCHET_MCP_PORT` / `instance.json` / `42360`). |
 | `--help` / `-h` | After a command name: print human-readable schema. Without a name: print this flag summary. |
@@ -114,8 +114,8 @@ Stable across versions. Agents should branch on these.
 | `4` | Handler error, backend error, or not found |
 | `5` | Confirm required — destructive command without `--yes`. Also `forbidden`: a [local-user-only](#local-user-only-commands-and-settings) command or setting asked for through an open window; `--yes` does not change that, `--spawn` does |
 | `6` | Not connected — no running instance reachable |
-| `7` | Transport error — HTTP failed after connecting |
-| `8` | Timeout — async wait exceeded `--timeout` |
+| `7` | Transport error — HTTP failed after connecting; the command may have run |
+| `8` | Timeout — no answer or no result within the wait; the command may still be running |
 | `9` | Dry-run unsupported — `--dry-run` passed to a read-only command |
 
 ---
@@ -200,7 +200,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.list` | `limit?`, `offset?` | All configured views |
 | `view.get` | `id` *(required)* | Single view by id |
 | `view.current` | — | Currently active view |
-| `view.activate` | `id` *(required)* | Switch active view + trigger sync. `{activated}`. Asks first on unapplied Views-editor edits, like `view.next` (`{activated: null, pendingConfirm}`) |
+| `view.activate` | `id` *(required)* | Switch active view + trigger sync. `{activated}`, plus `unchanged: true` when that view is active already: nothing is synced then, use `view.refresh_active` for that. Asks first on unapplied Views-editor edits, like `view.next` (`{activated: null, pendingConfirm}`) |
 | `view.switcher` | — | Open the app's command palette on the saved views, picked by name (`Enter` runs `view.activate`). `{opened: true}` |
 | `view.next` | — | Switch to the next view in the view list (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageDown`. With unapplied edits in the Views editor it asks "Discard changes?" instead and returns `{activated: null, pendingConfirm}` |
 | `view.previous` | — | Switch to the previous view (wraps) + trigger sync. `{activated}`. Default key `Ctrl+PageUp`. Asks first on unapplied editor edits, like `view.next` |
@@ -208,8 +208,8 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.save_active` / `view.save_as_new` | — | Save the active view's unsaved query change, or open the Save as new dialog for it. Fails when there is no unsaved change. `{requested: true}` |
 | `view.dashboard.new_view` / `view.dashboard.apply` | — | New view, or Apply & Sync, in the open Views dashboard. Fails when the dashboard is closed. `{requested: true}` |
 | `issue.new_draft` | — | Start a new-issue draft row in the focused grid pane (what Ctrl+N does). Fails in read-only mode. `{requested: true}` |
-| `view.create` | `name` *(required)*, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)*, `triggerSync?` | Create a new view (auto-activated). `columns` takes precedence over `fields` when both are given. Dry-run supported. |
-| `view.update` | `name?`, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)* | Edit the currently active view in place. Omitted keys preserve current value. `columns` takes precedence over `fields` when both are given; `fields` alone keeps each surviving field's position/width and appends new ones. Dry-run supported. |
+| `view.create` | `name` *(required)*, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)*, `triggerSync?` | Create a new view (auto-activated). Refuses a `name` over 1,024 bytes or a `jql` over 32,767. `columns` takes precedence over `fields` when both are given. Dry-run supported. |
+| `view.update` | `name?`, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)* | Edit the currently active view in place. Same limits on `name` and `jql` as `view.create`. Omitted keys preserve current value. `columns` takes precedence over `fields` when both are given; `fields` alone keeps each surviving field's position/width and appends new ones. Dry-run supported. |
 | `view.set_column_order` | `order` *(required, JSON array of keys)*, `id?` | Reorder columns without touching which exist or their widths. A key not naming an existing column is reported in `ignored`, not dropped; a column omitted from `order` keeps its position, appended after the ordered ones. Defaults to the active view. Dry-run supported. |
 | `view.set_column_width` | `key` *(required)*, `width` *(required, number, `<=0` resets to default)*, `id?` | Set one column's width. Defaults to the active view. Dry-run supported. |
 | `left_view.list` | `limit?` *(integer; omitted, negative or non-integer returns every row, `0` returns none)* | Issues that left a view, newest first: `{rows: [{id, issueKey, summary, kind (left_view/deleted), reasonKind, reason, author, viewId, viewName, domain, browseUrl, leftAtUnixSec, listedAtUnixSec}]}`. Read-only; no tracker request. |
@@ -314,13 +314,13 @@ Mutations — all destructive (`--yes`), dry-run supported where noted.
 
 | Command | Params | Notes |
 |---|---|---|
-| `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. |
+| `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits for the API key it was made with, not for the tracker. |
 | `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Dry-run supported. |
-| `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is a separate update: it is saved or queued offline, and audited like `ticket.set_field`. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, skipped, jobId}` (no `jobId` when nothing was written); from the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
+| `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is saved or queued offline, and audited, like `ticket.set_field`; on Linear up to 50 tickets go out in one request. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, unconfirmed, skipped, jobId}`, without `jobId` when nothing was written. An `unconfirmed` ticket was sent but the answer is missing: check it after the next sync. From the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
 | `ticket.revert_bulk` | `jobId` *(required)* | Write back the values a `ticket.set_field_bulk` job replaced. Needs `--yes`. Rows that changed since, are not loaded in the focused view, or whose previous value was not known (rich text included) are `skipped` with a reason. Rows not written stay under `jobId` to run again. Returns the same shape, with a new `jobId` when it wrote a row. Jobs live in the running app (newest 50), so the one-shot in-process CLI of a build without MCP has nothing to revert. Dry-run supported. |
 | `ticket.transition` | `id`, `toStatus` *(both required)* | Change status. Dry-run supported. |
-| `ticket.add_comment` | `id`, `body` *(both required)* | Post plain-text comment. |
-| `ticket.add_worklog` | `id`, `seconds` *(both required)*, `started?`, `comment?` | Log time. `seconds` is converted to `1h 30m` notation. |
+| `ticket.add_comment` | `id`, `body` *(both required)* | Post plain-text comment. Saved offline it returns the same fields as `ticket.set_field`. |
+| `ticket.add_worklog` | `id`, `seconds` *(both required)*, `started?`, `comment?` | Log time. `seconds` is converted to `1h 30m` notation. Saved offline it returns the same fields as `ticket.set_field`. |
 | `ticket.create` | `projectKey`, `summary` *(both required)*, `issueType?`, `offline?` | Create live (`{ok, issueKey}`) or queue offline (`{queued, offlineId}`). From the palette or a Lua ticket action it returns `{started:true, offline, projectKey}` at once, creates or queues in the background and shows the new key, or the error, as a toast. Dry-run supported. |
 
 ```bash
@@ -368,7 +368,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 | Command | Params | Notes |
 |---|---|---|
-| `attach.open` | `url`, `filename` *(both required)*, `mimeType?` | Destructive (`--yes`). Downloads + opens in viewer. A link the app will not open (not a well-formed `http`, `https` or `mailto` URL) fails with `validation-error`. |
+| `attach.open` | `url`, `filename` *(both required)*, `mimeType?` | Destructive (`--yes`). Downloads + opens in viewer. Returns `{opened, outcome}`; `outcome` is `viewer`, `browser` (the link was opened instead) or `folder` (a file type that is not opened directly: only its folder is shown, `opened` is `false`). A link the app will not open (not a well-formed `http`, `https` or `mailto` URL) fails with `validation-error`. |
 | `attach.download_preview` | `url`, `filename` *(both required)*, `mimeType?` | Download to temp file for in-app preview. |
 
 ---

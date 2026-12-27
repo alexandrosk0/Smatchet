@@ -38,7 +38,8 @@ struct FacetParse {
     /// Every other clause as a (At, Len) byte span. Empty when not chippable.
     std::vector<std::pair<std::size_t, std::size_t>> OtherSpans;
     /// Subset dialects: facet fields named by a clause that is not a chip. A second clause from "+ Filter"
-    /// would replace or contradict it, so the field cannot be added. Empty for Jql.
+    /// would replace or contradict it, so the field cannot be added. On Linear also `team` next to a key clause,
+    /// because the key names its own team. Empty for Jql.
     std::vector<std::string> LockedFieldIds;
     /// Start of the top-level ORDER BY tail, npos when there is none. Set for a non-chippable query too.
     std::size_t OrderByAt = std::string::npos;

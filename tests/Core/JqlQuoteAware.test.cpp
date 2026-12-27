@@ -31,14 +31,14 @@ TEST_CASE("Linear DR24 — ` and ` inside a quoted text value does not split the
     // split mid-value, corrupting both halves and dropping the text search.
     JqlToLinearResult r = TranslateJqlToLinearFilter("text ~ \"cut and paste\"");
     CHECK(r.Ok);
-    CHECK(r.SearchTerm == "cut and paste");
+    CHECK(r.Filter["or"][0]["title"]["containsIgnoreCase"] == "cut and paste");
 }
 
 TEST_CASE("Linear DR24 — top-level AND still splits around a quoted value") {
     using namespace smatchet::linear;
     JqlToLinearResult r = TranslateJqlToLinearFilter("text ~ \"cut and paste\" AND status = Done");
     CHECK(r.Ok);
-    CHECK(r.SearchTerm == "cut and paste");
+    CHECK(r.Filter["or"][0]["title"]["containsIgnoreCase"] == "cut and paste");
     CHECK(r.Filter["state"]["name"]["eq"] == "Done");
 }
 
@@ -48,21 +48,21 @@ TEST_CASE("Linear DR24 — ` in ` inside a quoted value is not treated as the IN
     // buried in the value. Before the fix the ` in ` won and the clause was junk.
     JqlToLinearResult r = TranslateJqlToLinearFilter("summary ~ \"work in progress\"");
     CHECK(r.Ok);
-    CHECK(r.SearchTerm == "work in progress");
+    CHECK(r.Filter["title"]["containsIgnoreCase"] == "work in progress");
 }
 
 TEST_CASE("Linear DR24 — `=` inside a quoted value is not treated as the eq operator") {
     using namespace smatchet::linear;
     JqlToLinearResult r = TranslateJqlToLinearFilter("description ~ \"a = b\"");
     CHECK(r.Ok);
-    CHECK(r.SearchTerm == "a = b");
+    CHECK(r.Filter["description"]["containsIgnoreCase"] == "a = b");
 }
 
 TEST_CASE("Linear DR24 — ` or ` inside a quoted text value does not trigger OR rejection") {
     using namespace smatchet::linear;
     JqlToLinearResult r = TranslateJqlToLinearFilter("summary ~ \"cats or dogs\"");
     CHECK(r.Ok);
-    CHECK(r.SearchTerm == "cats or dogs");
+    CHECK(r.Filter["title"]["containsIgnoreCase"] == "cats or dogs");
     CHECK_FALSE(Contains(r.Warning, "OR is not supported"));
 }
 

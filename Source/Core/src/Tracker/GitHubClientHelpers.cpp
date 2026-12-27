@@ -2,19 +2,32 @@
 #include "Tracker/TrackerHttpPure.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "MarkdownConvert.h" // RewriteMentionTokens
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <chrono>
 #include <cstdio> // snprintf / sscanf — some toolchains don't transitively include via <ctime>/<sstream>
 #include <cstdlib>
+#include <cstring>
 #include <ctime>
+#include <iterator>
 #include <sstream>
 #include <string>
 
 namespace smatchet {
 namespace github {
+
+bool IsGitHubNameSegment(const std::string& name) {
+    if (name.empty() || name == "." || name == "..") {
+        return false;
+    }
+    return std::all_of(name.begin(), name.end(), [](char c) {
+        return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' || c == '_' || c == '.';
+    });
+}
 
 bool ParseGitHubIssueKey(const std::string& issueKey, ParsedIssueKey& out) {
     // Format: <owner>/<repo>#<positive-int>. Owner + repo: GitHub allows
@@ -34,18 +47,7 @@ bool ParseGitHubIssueKey(const std::string& issueKey, ParsedIssueKey& out) {
     const std::string repo = issueKey.substr(slash + 1, hash - slash - 1);
     const std::string numStr = issueKey.substr(hash + 1);
 
-    auto valid_seg = [](const std::string& s) {
-        if (s.empty()) {
-            return false;
-        }
-        for (char c : s) {
-            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-                return false;
-            }
-        }
-        return true;
-    };
-    if (!valid_seg(owner) || !valid_seg(repo)) {
+    if (!IsGitHubNameSegment(owner) || !IsGitHubNameSegment(repo)) {
         return false;
     }
     for (char c : numStr) {
@@ -86,18 +88,7 @@ bool ParseGitHubCommitKey(const std::string& commitKey, ParsedCommitKey& out) {
     const std::string repo = commitKey.substr(slash + 1, at - slash - 1);
     const std::string sha = commitKey.substr(at + 1);
 
-    auto valid_seg = [](const std::string& s) {
-        if (s.empty()) {
-            return false;
-        }
-        for (char c : s) {
-            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '-' && c != '_' && c != '.') {
-                return false;
-            }
-        }
-        return true;
-    };
-    if (!valid_seg(owner) || !valid_seg(repo)) {
+    if (!IsGitHubNameSegment(owner) || !IsGitHubNameSegment(repo)) {
         return false;
     }
     if (sha.size() < 7 || sha.size() > 40) {
@@ -243,7 +234,7 @@ Result<nlohmann::json, std::string> BuildGitHubCreatePayload(const std::string& 
     nlohmann::json out = nlohmann::json::object();
     out["title"] = summary;
     if (!body.empty()) {
-        out["body"] = body;
+        out["body"] = MentionTokensToLogins(body);
     }
     const nlohmann::json labels = SplitCsvToJsonArray(labelsCsv);
     if (!labels.empty()) {
@@ -389,6 +380,65 @@ void ParseIso8601CreatedUpdated(const std::string& createdIso, const std::string
     outCreatedSec = created ? created.value() : 0;
     const Result<std::int64_t, std::string> updated = ParseIso8601ToUnixSec(updatedIso);
     outUpdatedSec = updated ? updated.value() : outCreatedSec;
+}
+
+namespace {
+
+bool IsAsciiAlnum(char c) { return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); }
+
+constexpr std::size_t kMaxLoginLen = 39;
+
+// The two shapes other trackers give an account id: 24 hex digits (Jira) and a UUID (Linear, Plane).
+bool LooksLikeOtherTrackerId(const std::string& text) {
+    const bool uuid = text.size() == 36;
+    if (!uuid && text.size() != 24) {
+        return false;
+    }
+    for (std::size_t i = 0; i < text.size(); ++i) {
+        const bool dash = uuid && (i == 8 || i == 13 || i == 18 || i == 23);
+        if (dash ? text[i] != '-' : std::isxdigit(static_cast<unsigned char>(text[i])) == 0) {
+            return false;
+        }
+    }
+    return true;
+}
+
+// True for a byte that ends a login and starts nothing GitHub could read as the rest of one. A backslash, `&` and `<`
+// are not here: they can stand for a letter or a slash in the rendered text.
+bool EndsLogin(char next) { return next == '\0' || std::strchr(" \t\r\n.,;:!?()]{}*~\"'>|", next) != nullptr; }
+
+} // namespace
+
+bool IsGitHubLogin(const std::string& text) {
+    return !text.empty() && text.size() <= kMaxLoginLen && IsAsciiAlnum(text.front()) &&
+           !LooksLikeOtherTrackerId(text) &&
+           std::all_of(text.begin(), text.end(), [](char c) { return IsAsciiAlnum(c) || c == '-' || c == '_'; });
+}
+
+std::string MentionTokensToLogins(const std::string& markdown) {
+    return MarkdownConvert::RewriteMentionTokens(markdown, [](const std::string& plainName, const std::string& id,
+                                                              char next, std::string& out) {
+        if (!IsGitHubLogin(id)) {
+            // The name could hold an '@' of its own, or follow one or a login typed by hand. None of these may turn
+            // into a mention of somebody else.
+            if (!out.empty() && (IsAsciiAlnum(out.back()) || std::strchr("@-_", out.back()) != nullptr)) {
+                out += ' ';
+            }
+            std::copy_if(plainName.begin(), plainName.end(), std::back_inserter(out), [](char c) { return c != '@'; });
+            return;
+        }
+        // GitHub reads no mention inside a word ("mail@jdoe"); a byte of a non-ASCII letter counts as one.
+        if (!out.empty() &&
+            (IsAsciiAlnum(out.back()) || out.back() == '_' || static_cast<unsigned char>(out.back()) >= 0x80)) {
+            out += ' ';
+        }
+        out += '@';
+        out += id;
+        // Anything else could make it a longer login, or a team ("@org/team").
+        if (!EndsLogin(next)) {
+            out += ' ';
+        }
+    });
 }
 
 } // namespace github

@@ -19,6 +19,8 @@
 //      host-layout drift.
 //   3. DockSwap_DefaultLayoutGoesRightAndBack — resets the live layout to the default
 //      and clicks the real button: right, back left, right again. Never skips.
+//   4. DockSwap_RightSlotSurvivesResetAndUndo — the same button after a layout reset
+//      and after that reset's Undo. Never skips.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_AI)
 
@@ -291,12 +293,64 @@ void RegisterDefaultLayoutVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// Runs the layout reset, waits until it has settled, and leaves its Undo as the newest one.
+bool ResetAndSettle(ImGuiTestContext* ctx) {
+    SmatchetToastManager::Instance().DismissAllLive();
+    SmatchetUI_ResetLayoutToDefault(g_ui);
+    ctx->Yield(20);
+    return !g_ui.pendingLayoutReset && g_ui.layoutForceDefaultsFrames == 0;
+}
+
+// Variant 4: the right-hand slot is there after a layout reset and after its Undo, with the panel in it and with it
+// empty, and the panel's button works from each of those layouts.
+void RegisterSlotSurvivesResetAndUndo(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiAssistant", "DockSwap_RightSlotSurvivesResetAndUndo");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        using SmatchetDockNodeIds::EnsureDockSlotAlive;
+        using SmatchetDockNodeIds::kPrimarySideBar;
+        using SmatchetDockNodeIds::kSecondarySideBar;
+        const AssistantLayoutGuard guard;
+        SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+
+        IM_CHECK(ResetAndSettle(ctx));
+        g_ui.assistantPanelOpen = true;
+        g_ui.requestAssistantFocus = true;
+        IM_CHECK(AssistantIsIn(ctx, kPrimarySideBar));
+        ClickSwap(ctx, "Right ->");
+        IM_CHECK(AssistantIsIn(ctx, kSecondarySideBar));
+
+        // With the panel in the slot.
+        IM_CHECK(ResetAndSettle(ctx));
+        IM_CHECK(EnsureDockSlotAlive(kSecondarySideBar) == kSecondarySideBar);
+        IM_CHECK(!g_ui.cfg.AssistantPanelOnSecondarySide);
+        IM_CHECK(toasts.UndoNewest());
+        ctx->Yield(20);
+        IM_CHECK(g_ui.cfg.AssistantPanelOnSecondarySide);
+        g_ui.assistantPanelOpen = true;
+        IM_CHECK(AssistantIsIn(ctx, kSecondarySideBar));
+        ClickSwap(ctx, "<- Left");
+        IM_CHECK(AssistantIsIn(ctx, kPrimarySideBar));
+
+        // With the slot empty.
+        IM_CHECK(ResetAndSettle(ctx));
+        IM_CHECK(toasts.UndoNewest());
+        ctx->Yield(20);
+        IM_CHECK(EnsureDockSlotAlive(kSecondarySideBar) == kSecondarySideBar);
+        g_ui.assistantPanelOpen = true;
+        IM_CHECK(AssistantIsIn(ctx, kPrimarySideBar));
+        ClickSwap(ctx, "Right ->");
+        IM_CHECK(AssistantIsIn(ctx, kSecondarySideBar));
+        toasts.DismissAllLive();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine) {
     RegisterStateReplicaVariant(engine);
     RegisterLiveHostProbeVariant(engine);
     RegisterDefaultLayoutVariant(engine);
+    RegisterSlotSurvivesResetAndUndo(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_AI

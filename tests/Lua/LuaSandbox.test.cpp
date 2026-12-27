@@ -319,3 +319,28 @@ TEST_CASE("Lua sandbox env · ordinary scripts are unaffected") {
     REQUIRE(run.ok);
     CHECK(run.text == "1,2,3 2 number false ABC");
 }
+
+TEST_CASE("Lua sandbox env · a script cannot change an API or library table for the next script" *
+          doctest::test_suite("[high-risk]")) {
+    LuaHostFixture fx;
+    sol::state& L = fx.state();
+    sol::table api = L.create_table();
+    api.set_function("name", []() { return std::string("host"); });
+    L["tracker"] = api;
+
+    // The script's own change works for itself...
+    const SandboxRun change = RunSandboxed(L, "tracker.name = function() return 'script' end\n"
+                                              "tracker.extra = 1\n"
+                                              "table.concat = function() return 'script' end\n"
+                                              "math.floor = nil; os.time = nil; string.upper = nil\n"
+                                              "return tracker.name() .. table.concat({})");
+    REQUIRE(change.ok);
+    CHECK(change.text == "scriptscript");
+
+    // ...and is gone for the next one.
+    const SandboxRun next =
+        RunSandboxed(L, "return tracker.name() .. ',' .. type(tracker.extra) .. ',' .. table.concat({ 'a', 'b' }) ..\n"
+                        "       ',' .. type(math.floor) .. ',' .. type(os.time) .. ',' .. string.upper('x')");
+    REQUIRE(next.ok);
+    CHECK(next.text == "host,nil,ab,function,function,X");
+}

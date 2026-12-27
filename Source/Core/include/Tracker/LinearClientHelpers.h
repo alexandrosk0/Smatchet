@@ -8,6 +8,7 @@
 #include <nlohmann/json_fwd.hpp>
 
 #include "SmatchetResult.h"
+#include "TrackerError.h"
 
 // LinearClientHelpers — pure (cpr-free) helpers consumed by LinearClient, split
 // out like GitHubClientHelpers so the doctest rig links them without a network
@@ -25,13 +26,13 @@ extern const char* const kDefaultLinearApiUrl; // "https://api.linear.app/graphq
 /// populated only on success; callers must check the return value of
 /// `ParseLinearIssueKey` before reading.
 struct ParsedLinearIssueKey {
-    std::string TeamKey;        // e.g. "ENG"
-    std::int64_t Number = 0;    // e.g. 123
+    std::string TeamKey;     // e.g. "ENG"
+    std::int64_t Number = 0; // e.g. 123
 };
 
 /// Parse a Linear issue identifier of the form `TEAM-123` (e.g. `ENG-42`).
-/// Strict — a team key of one or more ASCII letters/digits starting with a
-/// letter, a single `-`, then a positive integer. Returns false + leaves `out`
+/// Strict — a team key of one or more ASCII letters/digits (Linear does not say
+/// that a letter comes first), a single `-`, then a positive integer. Returns false + leaves `out`
 /// unchanged on any mismatch. The team key doubles as the draft-scope prefix
 /// (Linear's draft scope is the Team — see plan § Approach), mirroring how
 /// Jira's project prefix is recovered from `PROJ-123`.
@@ -67,6 +68,16 @@ std::string BuildLinearAuthHeaderValue(const std::string& apiKey);
 /// when `errors` is a non-empty array; false otherwise (`outMessage` cleared).
 bool LinearResponseHasErrors(const nlohmann::json& parsed, std::string& outMessage);
 
+/// What the `errors` array says about the kind of failure: RateLimited, Auth, or None when it names neither. Linear
+/// answers a spent allowance with HTTP 400, so the status alone cannot tell (`extensions.code` RATELIMITED, or
+/// `extensions.type` "ratelimited"; both are read, in any letter case).
+TrackerErrorKind LinearErrorsKind(const nlohmann::json& parsed);
+
+/// The web page of `issueKey`, built from the workspace address in Preferences: `https://linear.app/acme` and ENG-1
+/// give `https://linear.app/acme/issue/ENG-1`. Only the workspace part of the address is used, so a pasted link to a
+/// team or view of that workspace works too. Empty when the address names no workspace or the key is malformed.
+std::string BuildLinearIssueUrl(const std::string& workspaceUrl, const std::string& issueKey);
+
 /// Best-effort human-readable error message from a Linear GraphQL response body.
 /// Prefers the joined `errors[].message`; falls back to `"HTTP <status>"` when
 /// the body has no usable `errors` (or fails to parse). Used by write paths to
@@ -87,8 +98,8 @@ struct LinearRateLimit {
 
     /// True when at least one field parsed (i.e. the server sent rate headers).
     bool Present() const {
-        return RequestsLimit >= 0 || RequestsRemaining >= 0 || RequestsResetUnixSec >= 0 ||
-               ComplexityLimit >= 0 || ComplexityRemaining >= 0 || Complexity >= 0;
+        return RequestsLimit >= 0 || RequestsRemaining >= 0 || RequestsResetUnixSec >= 0 || ComplexityLimit >= 0 ||
+               ComplexityRemaining >= 0 || Complexity >= 0;
     }
 };
 

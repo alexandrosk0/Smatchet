@@ -18,7 +18,7 @@
 // class that draws it can have several instances, see Ui/DialogScopeState.h), call BeginDialog where the
 // BeginPopupModal was, draw the message, then call ConfirmFooter with a spec (DestructiveFooter,
 // ConsentFooter or UnsavedChangesFooter cover most dialogs) and act on the pick it returns. EndDialog
-// closes the body. "Delete view?" in SmatchetViewsDashboardUi.cpp is a short example.
+// closes the body. "Discard changes?" in SmatchetViewsDashboardUi.cpp is a short example.
 // Cancel (button or Esc) closes the popup inside ConfirmFooter; Primary and Alternate leave closing to the
 // caller, since some actions keep the dialog open when they are refused.
 //
@@ -60,6 +60,15 @@ struct DialogKeys {
 /// pane is not mistaken for leaving the field, and only that field is left on Esc / Ctrl+Enter.
 DialogKeys DialogReadKeys(DialogScopeState& s, bool nothingTyped, bool readSubmit = true, ImGuiID typingField = 0);
 
+/// The same Esc rule for a plain window that closes on it (Annotate, User Info): call EscCloses at the top of its body,
+/// RememberWindowKeys before its End, and reset the state on frames it is not drawn. True on the press that closes the
+/// window or dialog; a held Esc, or one a popup or dialog above it took, is not that press. Closing on the first Esc,
+/// it is for windows that keep what was typed.
+bool EscCloses(DialogScopeState& s);
+
+/// What EndDialog records, for a window that ends with ImGui::End.
+void RememberWindowKeys(DialogScopeState& s);
+
 /// The button row of a confirm dialog: [Primary] [Alternate] [Cancel], action first (P2-M16 order).
 struct ConfirmFooterSpec {
     const char* PrimaryLabel = nullptr;   ///< required
@@ -67,7 +76,7 @@ struct ConfirmFooterSpec {
     bool PrimaryEnabled = true;           ///< drawn disabled when false; Enter never runs it then
     const char* AlternateLabel = nullptr; ///< optional second action
     bool AlternateDestructive = false;    ///< red
-    const char* CancelLabel = nullptr;    ///< nullptr: "Cancel"
+    const char* CancelLabel = nullptr;    ///< nullptr: "Cancel"; "Keep editing" when the action drops typed text
     bool SafeByDefault = false;           ///< the safe button takes the keyboard even for a non-destructive action
     ImVec2 ButtonSize = ImVec2(0.0f, 0.0f);
 };
@@ -101,8 +110,9 @@ inline ConfirmFooterSpec UnsavedChangesFooter(const char* saveLabel, const char*
     return spec;
 }
 
-/// Draws the row, places the opening focus on the default button, and maps Enter and Esc. Returns the
-/// button the user ran this frame. Cancel closes the popup; Primary and Alternate do not.
+/// Draws the row, places the opening focus on the default button, maps Enter and Esc and names both keys, dim, on
+/// the buttons they run. Returns the button the user ran this frame. Cancel closes the popup; Primary and Alternate do
+/// not.
 dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSpec& spec);
 
 /// "Discard your changes?" asked over the dialog that holds them: `body`, then [discardLabel] (red) and

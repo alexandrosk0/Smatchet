@@ -4,6 +4,7 @@
 #include "P4Annotate.h"
 #include "StringUtil.h"
 #include "Tracker/TrackerFieldSchema.h"
+#include "Tracker/UuidPure.h"
 
 #include <algorithm>
 #include <sstream>
@@ -82,11 +83,20 @@ bool PickJiraAccountForP4User(const std::vector<TrackerUser>& users, const std::
             return true;
         }
     }
-    if (!users.empty()) {
+    // Where the id is a user name (a GitHub login), the same name is a better guess than the first result.
+    for (const auto& u : users) {
+        if (!pl.empty() && ToLowerAsciiCopy(u.AccountId) == pl) {
+            outAccountId = u.AccountId;
+            return true;
+        }
+    }
+    // The search of a tracker with logins (GitHub: the id is the name shown) or with plain UUIDs (Linear, Plane) also
+    // matches the name people gave themselves, which anybody can set to somebody else's: no guess.
+    if (!users.empty() && users.front().AccountId != users.front().DisplayName && !IsUuid(users.front().AccountId)) {
         outAccountId = users.front().AccountId;
         return true;
     }
-    outError = "No Jira user match.";
+    outError = "No tracker user match.";
     return false;
 }
 
@@ -98,6 +108,15 @@ UserLookupOutcome ClassifyUserLookupOutcome(bool searchOk, bool liveMatch, bool 
         return UserLookupOutcome::FoundInRoster;
     }
     return trackerUnreachable ? UserLookupOutcome::UnknownOffline : UserLookupOutcome::LookupFailed;
+}
+
+UserLookupOutcome ClassifyFoundUsers(const std::vector<TrackerUser>& users, const std::string& p4User) {
+    std::string accountId;
+    std::string error;
+    if (PickJiraAccountForP4User(users, p4User, accountId, error)) {
+        return UserLookupOutcome::Found;
+    }
+    return users.empty() ? UserLookupOutcome::NotFound : UserLookupOutcome::Unsure;
 }
 
 const TrackerUser* FindRosterUserForP4User(const std::vector<TrackerUser>& roster, const std::string& p4User) {

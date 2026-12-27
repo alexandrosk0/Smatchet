@@ -218,6 +218,12 @@ class TextEditor {
     /// leaving the caret after the inserted text, as one undo step. An existing selection is dropped (not
     /// deleted). Does nothing in read-only mode.
     void ReplaceTextBeforeCaret(size_t aByteCount, const std::string& aText);
+    // Smatchet — added for Ctrl+B / Ctrl+I in the long-text editor.
+    /// The selection as byte offsets into GetText(); both are the caret when nothing is selected.
+    void GetSelectionBytes(size_t& outStart, size_t& outEnd) const;
+    /// Replaces bytes [aBegin, aEnd) of GetText() with `aText` as one undo step, then selects bytes
+    /// [aSelStart, aSelEnd) of the new text with the caret at its end. Does nothing in read-only mode.
+    void ReplaceBytes(size_t aBegin, size_t aEnd, const std::string& aText, size_t aSelStart, size_t aSelEnd);
     inline bool IsHandleKeyboardInputsEnabled() const { return mHandleKeyboardInputs; }
 
     inline void SetImGuiChildIgnored(bool aValue) { mIgnoreImGuiChild = aValue; }
@@ -336,6 +342,8 @@ class TextEditor {
     Coordinates FindNextWord(const Coordinates& aFrom) const;
     int GetCharacterIndex(const Coordinates& aCoordinates) const;
     int GetCharacterColumn(int aLine, int aIndex) const;
+    size_t ByteOffsetOf(const Coordinates& aAt) const;   // Smatchet
+    Coordinates CoordinatesOfByte(size_t aOffset) const; // Smatchet
     int GetLineCharacterCount(int aLine) const;
     int GetLineMaxColumn(int aLine) const;
     bool IsOnWordBoundary(const Coordinates& aAt) const;

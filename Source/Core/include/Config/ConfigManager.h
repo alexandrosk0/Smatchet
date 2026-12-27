@@ -299,8 +299,6 @@ struct TrackerConfig {
     std::string DefaultIssueTypeId;
     // Display name fallback matching DefaultIssueTypeId (optional, shown in UI before first catalog fetch).
     std::string DefaultIssueTypeName;
-    // Quick Create stays open for the next issue, on the same project and type, once one is created.
-    bool QuickCreateAnother = false;
     // Max concurrent in-flight POST /issue requests during bulk import.
     int ImportMaxConcurrent = 4;
     // Last directory picked in the bulk-import file dialog. Empty = use cwd.
@@ -413,6 +411,9 @@ struct TrackerConfig {
     // command eligible.
     bool RepairedMigratedChordCollisionsV1 = false;
 
+    // "Create another" in the new-issue row and Quick Create: after a create the form stays open for the next issue.
+    bool CreateAnotherIssue = false;
+
     // --- Quick-create issue popup: engine-context prefill toggles ---
     // Which host-engine snapshot fields (pushed by the Unreal plugin) are folded into the
     // quick-create description prefill. Each maps to a Preferences checkbox; missing snapshot
@@ -462,10 +463,6 @@ struct TrackerConfig {
 
     // Side bar orientation: true = right (VS Code default), false = left.
     bool PrimarySideBarOnRight = true;
-
-    // "Don't ask again" for the confirm shown before Panel Position / Move Primary Side Bar
-    // (both currently reset the whole window layout — the targeted re-dock is deferred).
-    bool SkipLayoutResetConfirm = false;
 
     // --- Smatchet Assistant (AI) — Phase A' ---
     // AiProvider enum value persisted as int; unknown / out-of-range values clamp to 0 (OpenAi)
@@ -565,6 +562,10 @@ struct TrackerConfig {
     // grandfathered to true on Load so an upgrade never silently breaks a proxy.
     bool AiAllowCustomEndpointOpenAi = false;
     bool AiAllowCustomEndpointAnthropic = false;
+    // The same consent for DeepSeek (api.deepseek.com) and for the local providers,
+    // Ollama native and OpenAI-compatible, whose own host is this machine.
+    bool AiAllowCustomEndpointDeepSeek = false;
+    bool AiAllowCustomEndpointOllama = false;
 
 #if defined(SMATCHET_WITH_WHISPER)
     // --- Whisper dictation (push-to-talk) — Phase A schema (additive; no schema bump). ---
@@ -622,6 +623,9 @@ struct TrackerConfig {
     // a user clicking the Send button would. Off-by-default; opt-in because hands-free
     // chat is a power-user shape and accidental sends are expensive.
     bool WhisperAutoSendOnPunctuation = false;
+    // A quick tap of the hotkey keeps recording and the next press ends the clip; a longer hold
+    // is push-to-talk either way.
+    bool WhisperTapToToggle = false;
 #endif
 
     // --- Transient UI state — not round-tripped through JSON. Reset on every launch. ---
@@ -635,6 +639,8 @@ struct TrackerConfig {
 
     // Font setting
     std::string SelectedFontName = "Segoe UI";
+    // Chinese, Japanese and Korean glyphs from the system's fonts. Off: the files take about 50 MB of memory.
+    bool CjkGlyphs = false;
     // Font size in points, used by View > Zoom In/Out/Reset.
     // Default + clamp range come from SmatchetDefaults::kFontSize*Pt (single source of truth).
     int FontSizePt = SmatchetDefaults::kFontSizeDefaultPt;
@@ -828,7 +834,8 @@ struct AnnotateAnalysisConfig {
     P4RunCommandFn P4RunOverride;
     std::string P4Executable = "p4";
     std::string P4VcExecutable = "p4vc";
-    /** If non-empty, used instead of default `p4vc timelapse -l {line} {file}`. Placeholders: {file}, {line}, {cl}. */
+    /** If non-empty, used instead of the default p4vc call, e.g. `p4vc timelapse -l {line} "{file}"`. Placeholders:
+     *  {file}, {line}, {cl}. */
     std::string TimelapseCommandTemplate;
     /** If non-empty, used instead of default `p4vc change {cl}`. Placeholders: {cl}, {file}, {line}. */
     std::string ChangeCommandTemplate;
@@ -1035,6 +1042,9 @@ class ConfigManager {
     /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys. Environment
     /// overrides and clamps apply. Never waits for the config write lock.
     static TrackerConfig LoadSaved();
+    /// Grows whenever the settings `Load` gives may have changed. Work that waits for a setting looks again when this
+    /// differs from the value read before its last look. Any thread; no file access.
+    static std::uint64_t ChangeCount();
     /// UI thread. Give `live` the value of a `KeyEffect::Live` write, and let its later saves carry whatever value
     /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
     /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.

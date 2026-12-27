@@ -8,6 +8,7 @@
 #include "ConfigManager.h"
 #include "IOfflineQueueDeps.h"
 #include "ISyncCache.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "ITrackerBackend.h"
 #include "ITrackerCollaboration.h"
 #include "ITrackerIssueMutations.h"
@@ -104,6 +105,12 @@ std::string HoldReason(const TrackerConfig& cfg, const PendingActionRecord& row)
                                  ? std::string()
                                  : pendingaction::QueuedAccountOf(row.PayloadJson);
     return smatchet::cache_keys::QueuedWriteHoldReason(cfg, row.BackendKey, mark);
+}
+
+// The account a write belongs to: the one it was made with, else the one `cfg` names.
+std::string AccountOf(const TrackerConfig& cfg, const PendingActionTarget& target) {
+    return target.QueuedAccount.empty() ? smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey)
+                                        : target.QueuedAccount;
 }
 
 // Upload the staged copy a queued attachment names, after checking it is still the file that was queued. The
@@ -240,9 +247,13 @@ void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
 } // namespace smatchet
 
 PendingActionQueueService::PendingActionQueueService(IOfflineQueueDeps& deps)
-    : deps_(deps), snapshot_("PendingActionQueueService", deps, [](ISyncCache& cache, PendingActionsSnapshot& next) {
+    : deps_(deps),
+      snapshot_("PendingActionQueueService", deps, [&deps](ISyncCache& cache, PendingActionsSnapshot& next) {
           next.Pending = cache.LoadPendingActions();
           next.Dead = cache.LoadDeadPendingActions();
+          if (const smatchet::sync::QueuedRowDiscards* const discards = deps.QueuedDiscards()) {
+              discards->DropHeldRows(SyncQueue::Actions, next.Pending, next.Dead);
+          }
       }) {}
 
 std::shared_ptr<const PendingActionsSnapshot> PendingActionQueueService::Snapshot() const { return snapshot_.Get(); }
@@ -271,8 +282,14 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
         out.Error = UnsupportedKindError(kind).Detail;
         return out;
     }
-    if (route == smatchet::offline::WriteRoute::QueueImmediately || IsOffSiteUpload(kind, target.BackendKey)) {
-        return Enqueue(cfg, kind, target.BackendKey, issueKey, payloadJson, PendingActionState::kPending);
+    const std::string account = AccountOf(cfg, target);
+    // Another account can have an issue with the same key: the row waits until the first one is back.
+    const bool otherAccount = smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != account;
+    if (route == smatchet::offline::WriteRoute::QueueImmediately || otherAccount ||
+        IsOffSiteUpload(kind, target.BackendKey)) {
+        out = Enqueue(account, kind, target.BackendKey, issueKey, payloadJson, PendingActionState::kPending);
+        out.HeldForAccount = otherAccount && out.K == SubmitOutcome::Kind::Queued;
+        return out;
     }
     const TrackerError err = Dispatch(collab, mutations, deps_, cfg, kind, target.BackendKey, issueKey, payloadJson);
     if (err.IsOk()) {
@@ -281,14 +298,15 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
         deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
         return out;
     }
-    const char* state = pendingaction::StateAfterFailedSend(kind, err);
+    // The tracker is reachable and the user can act on `WaitsForSetup` now; only a replayed action waits for it.
+    const char* state = err.WaitsForSetup ? "" : pendingaction::StateAfterFailedSend(kind, err);
     if (state[0] == '\0') {
         LOG_WARN("PendingActionQueueService: %s on %s rejected: %s", PendingActionKindWire(kind), issueKey.c_str(),
                  err.Detail.c_str());
         out.Error = err.Detail.empty() ? std::string("The tracker rejected the action.") : err.Detail;
         return out;
     }
-    out = Enqueue(cfg, kind, target.BackendKey, issueKey, payloadJson, state);
+    out = Enqueue(account, kind, target.BackendKey, issueKey, payloadJson, state);
     out.QueuedAfterNetworkFailure = out.K == SubmitOutcome::Kind::Queued;
     // A worklog that may have landed is never resent blind (replay moves it to needs_review), so the caller
     // must not promise it will be logged.
@@ -301,7 +319,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
 }
 
 PendingActionQueueService::SubmitOutcome
-PendingActionQueueService::Enqueue(const TrackerConfig& cfg, PendingActionKind kind, const std::string& backendKey,
+PendingActionQueueService::Enqueue(const std::string& account, PendingActionKind kind, const std::string& backendKey,
                                    const std::string& issueKey, const std::string& payloadJson, const char* state) {
     SubmitOutcome out;
     if (backendKey.empty()) {
@@ -329,9 +347,8 @@ PendingActionQueueService::Enqueue(const TrackerConfig& cfg, PendingActionKind k
     }
     const char* wire = PendingActionKindWire(kind);
     try {
-        const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, backendKey);
         out.QueueId = cache->EnqueuePendingAction(backendKey, wire, issueKey,
-                                                  pendingaction::WithQueuedAccount(payloadJson, mark), state);
+                                                  pendingaction::WithQueuedAccount(payloadJson, account), state);
         out.K = SubmitOutcome::Kind::Queued;
     } catch (const std::exception& ex) {
         out.Error = "Saving it to the offline queue failed (local database error).";
@@ -375,8 +392,9 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
     std::vector<std::string> awaited;
     bool networkFailure = false;
+    bool heldForAccount = false;
     PendingActionTarget fileTarget = target;
-    const TrackerConfig cfg = ConfigManager::Load(); // before the uploads: the account the comment was written for
+    const std::string account = AccountOf(ConfigManager::Load(), target); // read before the uploads
     for (std::size_t i = 0; i < files.size(); ++i) {
         pendingaction::AttachmentActionPayload attachment;
         attachment.StagedId = files[i].StagedId;
@@ -394,6 +412,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
         }
         if (sent.K == SubmitOutcome::Kind::Queued) {
             awaited.push_back(files[i].StagedId);
+            heldForAccount = heldForAccount || sent.HeldForAccount;
             if (sent.QueuedAfterNetworkFailure) {
                 networkFailure = true;
                 fileTarget.Connectivity = TrackerConnectivityState::TransportDown; // no timeout per remaining file
@@ -404,9 +423,10 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     if (awaited.empty()) {
         return SubmitOrQueue(PendingActionKind::CommentAdd, target, issueKey, payload);
     }
-    out =
-        Enqueue(cfg, PendingActionKind::CommentAdd, target.BackendKey, issueKey, payload, PendingActionState::kPending);
+    out = Enqueue(account, PendingActionKind::CommentAdd, target.BackendKey, issueKey, payload,
+                  PendingActionState::kPending);
     out.QueuedAfterNetworkFailure = networkFailure && out.K == SubmitOutcome::Kind::Queued;
+    out.HeldForAccount = heldForAccount && out.K == SubmitOutcome::Kind::Queued;
     return out;
 }
 
@@ -414,7 +434,7 @@ CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std:
                                                                       const std::string& issueKey,
                                                                       const IssueCreateResult& result) {
     CreateLeftoverOutcome outcome;
-    const TrackerConfig cfg = ConfigManager::Load();
+    const std::string account = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), backendKey);
     for (const AttachmentUploadLeftover& leftover : result.AttachmentLeftovers) {
         StagedAttachment file = leftover.Attachment;
         const auto lose = [&](const std::string& why) {
@@ -444,7 +464,7 @@ CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std:
         const char* state = pendingaction::StateAfterFailedSend(PendingActionKind::AttachmentAdd, leftover.Error);
         const bool rejected = state[0] == '\0';
         // A rejected file is parked until it is archived below, so no replay pass sends it.
-        const SubmitOutcome queued = Enqueue(cfg, PendingActionKind::AttachmentAdd, backendKey, issueKey, payload,
+        const SubmitOutcome queued = Enqueue(account, PendingActionKind::AttachmentAdd, backendKey, issueKey, payload,
                                              rejected ? PendingActionState::kNeedsReview : state);
         if (queued.K != SubmitOutcome::Kind::Queued) {
             lose(queued.Error);
@@ -578,7 +598,8 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
               backendKey.c_str(), static_cast<long long>(leases.ActionSec),
               static_cast<long long>(leases.AttachmentSec));
     for (const PendingActionRecord& row : rows) {
-        if (!IsReplayable(row, backendKey, nowSec, leases)) {
+        if (!IsReplayable(row, backendKey, nowSec, leases) ||
+            !smatchet::sync::IsStillQueued(cache, deps_.QueuedDiscards(), SyncQueue::Actions, row.Id)) {
             continue;
         }
         LOG_TRACE("cache.queue: action replay id=%lld kind=%s issue=%s state=%s attempts=%d",
@@ -660,8 +681,10 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
     const TrackerError err =
         Dispatch(send.Collab, send.Mutations, deps_, cfg, kind, row.BackendKey, row.IssueKey, row.PayloadJson);
     LOG_TRACE("cache.queue: action id=%lld send %s", static_cast<long long>(row.Id), err.IsOk() ? "ok" : "failed");
-    BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
-                                    std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
+    if (!err.WaitsForSetup) { // nothing was sent, and a waiting row would add a line on every pass
+        BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
+                                        std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
+    }
     if (!err.IsOk()) {
         RecordFailure(cache, row, err, pendingaction::StateAfterFailedSend(kind, err), tally);
         return;
@@ -796,7 +819,20 @@ bool PendingActionQueueService::WaitsForAttachments(ISyncCache& cache, const Pen
     }
     try {
         // Read again, not the list the pass started with: an earlier row of this pass may have been the file.
-        return pendingaction::CommentWaitsForAttachments(awaited, cache.LoadPendingActions(), row.BackendKey);
+        std::vector<PendingActionRecord> uploads = cache.LoadPendingActions();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            // A discarded file whose Undo is still on offer may come back, and the comment must not go out without it.
+            for (const DeadPendingAction& dead : cache.LoadDeadPendingActions()) {
+                if (dead.TerminalReason == kDiscardedByUserReason &&
+                    discards->IsHeld(SyncQueue::Actions, dead.Row.Id)) {
+                    uploads.push_back(dead.Row);
+                }
+            }
+            // And once more: an Undo between the two reads puts a file back that neither of them saw.
+            const std::vector<PendingActionRecord> again = cache.LoadPendingActions();
+            uploads.insert(uploads.end(), again.begin(), again.end());
+        }
+        return pendingaction::CommentWaitsForAttachments(awaited, uploads, row.BackendKey);
     } catch (const std::exception& ex) {
         LOG_ERROR("PendingActionQueueService: checking the attachments of id=%lld failed: %s",
                   static_cast<long long>(row.Id), ex.what());
@@ -940,7 +976,7 @@ void PendingActionQueueService::RecordFailure(ISyncCache& cache, const PendingAc
         Archive(cache, row, "replay_rejected", error.Detail);
         return;
     }
-    const int attempts = cancelled ? row.Attempts : row.Attempts + 1;
+    const int attempts = cancelled || error.WaitsForSetup ? row.Attempts : row.Attempts + 1;
     try {
         cache.UpdatePendingAction(row.Id, retryState, attempts, error.Detail);
     } catch (const std::exception& ex) {

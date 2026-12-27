@@ -3,6 +3,7 @@
 #include "ConnectivityMonitorService.h"
 #include "EditMetaCacheService.h"
 #include "IssueTransitionsCacheService.h"
+#include "LabelListCacheService.h"
 #include "ProjectComponentsCacheService.h"
 
 #include <chrono>
@@ -39,6 +40,9 @@ bool AppController::ConsumeTrackerConnectivityRecovery() {
         }
         if (components_) {
             components_->OnConnectivityRecovered();
+        }
+        if (labelLists_) {
+            labelLists_->OnConnectivityRecovered();
         }
         if (editMeta_) {
             editMeta_->OnConnectivityRecovered();

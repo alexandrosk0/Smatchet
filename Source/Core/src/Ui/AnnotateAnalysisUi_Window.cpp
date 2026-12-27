@@ -13,6 +13,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h" // g_ui — this TU has no UiDrawSession& parameter to thread through
 #include "SmatchetWindowExpand.h"
+#include "StringUtil.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerFieldSchema.h"
 #include "Ui/GestureKeys.h"
@@ -20,8 +21,10 @@
 #include "Ui/P4vLaunch.h"
 #include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetTheme.h"
+#include "Ui/SmatchetToolWindowLayout.h"
 #include "Tracker/AnnotateContextCommentPure.h"
 #include "Tracker/TrackerInputNormalisePure.h"
 
@@ -205,7 +208,11 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
         "and copies the result into this field.");
     ImGui::SameLine();
     ImGui::SetNextItemWidth(100.f);
-    ImGui::InputText("##before_cl_optional", State().atClBuf, sizeof(State().atClBuf));
+    const SmatchetInput::TextResult clField = SmatchetInput::TextBuf(
+        "##before_cl_optional", State().atClBuf, sizeof(State().atClBuf), SmatchetInput::ReplaceValueOptions());
+    if (clField.edited) {
+        AbandonBeforeClResolve(); // a typed changelist wins over a day still being looked up
+    }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip("Perforce changelist number only (decimal digits).");
     }
@@ -222,6 +229,9 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
     ImGui::SameLine();
     if (TrackerDateTimeFieldEditor::RenderGenericDatePicker("##annotate_before_day", State().beforeDateIso, false,
                                                             228.f)) {
+        // A new day replaces the one still being looked up. The running scan is parked, not overwritten:
+        // dropping the last reference to an unready std::async state blocks until it ends (#1459, Pillar 2).
+        AbandonBeforeClResolve();
         ParsedJiraDateTime parsed;
         if (TryParseJiraDateTime(State().beforeDateIso, parsed)) {
             // Pillar 2 — finding #761: the resolve does a slow server-wide `p4 changes` scan; run it
@@ -231,33 +241,27 @@ void DrawCallstackProcessControls(AnnotateDrawCtx& ctx) {
             const int y = parsed.Year;
             const int mo = parsed.Month;
             const int d = parsed.Day;
-            State().beforeClResolving = true;
-            State().lastUiStatus = "Resolving first submitted changelist for that day...";
-            // Issue #1459 — detach a still-pending previous scan before overwriting beforeClFut.
-            // The future comes from std::async, so dropping the last reference to an unready state
-            // blocks until the scan finishes — a p4-changes-length UI stall (Pillar 2). The reaper
-            // in PollDetails drops it once ready, off the hot path (mirror P4ClPreview detach-reap).
-            if (State().beforeClFut.valid() &&
-                State().beforeClFut.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
-                State().detachedBeforeClFuts.push_back(State().beforeClFut);
-            }
-            State().beforeClFut = std::async(std::launch::async, [cfgCopy, y, mo, d]() {
+            const P4CancelFlag cancel = State().beforeClCancel;
+            State().beforeClFut = std::async(std::launch::async, [cfgCopy, y, mo, d, cancel]() {
                                       // Encode failure as an empty changelist so the UI-thread apply
                                       // branches exactly as the old synchronous code did on `false`.
                                       Result<std::string> clResult =
-                                          P4FirstSubmittedChangelistOnCalendarDay(cfgCopy, y, mo, d);
+                                          P4FirstSubmittedChangelistOnCalendarDay(cfgCopy, y, mo, d, cancel);
                                       if (clResult.has_value()) {
                                           return std::make_pair(clResult.value(), std::string());
                                       }
                                       return std::make_pair(std::string(), clResult.error());
                                   }).share();
+            State().beforeClResolving = true; // only now: the launch may throw
+            State().lastUiStatus = kBeforeClResolvingStatus;
         } else {
             State().lastUiStatus = "Error: that date couldn't be parsed - pick the date again.";
         }
     }
 
-    // Poll the off-thread day→CL resolve (finding #761) and apply on the UI thread once ready.
-    if (State().beforeClResolving && State().beforeClFut.valid() &&
+    // Poll the off-thread day→CL resolve (finding #761) and apply on the UI thread once ready. Not while the caret is
+    // in the field: ImGui would write its own copy of the old text back over the changelist.
+    if (State().beforeClResolving && !clField.active && State().beforeClFut.valid() &&
         State().beforeClFut.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         State().beforeClResolving = false;
         const std::pair<std::string, std::string> res = State().beforeClFut.get();
@@ -387,6 +391,13 @@ void DrawCallstackRowIndexCell(AnnotateDrawCtx& ctx, size_t i, const AnnotateRow
     }
 }
 
+// The status line for a P4V start that failed on its worker; the window may be gone by then.
+void ShowP4vFailure(const std::string& status) {
+    if (HasLiveStateInstance()) {
+        State().lastUiStatus = status;
+    }
+}
+
 // Function (col 1) + Location (col 2) cells: copy-name / open-timelapse links.
 void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
     const AnnotateUiThemeColors& theme = ctx.Theme;
@@ -419,9 +430,9 @@ void DrawCallstackRowFnLocCells(AnnotateDrawCtx& ctx, const AnnotateRow& row) {
         const std::string shortLoc = shortPath + ":" + std::to_string(row.Parsed.LineNumber);
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(shortLoc.c_str(), false, ImGuiSelectableFlags_AllowOverlap)) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, true,
+            P4vLaunch::LaunchP4VcLikeReporting(ctx.App, State().annotateCfg, State().timeTpl, State().changeTpl, true,
                                                row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
-                                               &State().lastUiStatus);
+                                               ShowP4vFailure);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -454,7 +465,7 @@ void DrawCallstackRowUserCell(AnnotateDrawCtx& ctx, const AnnotateRow& row, bool
         if (pending) {
             ImGui::SetTooltip("Waiting for Annotate results for this row.");
         } else if (userActionable) {
-            ImGui::SetTooltip("Left-click: look up this Perforce user in Jira.\n"
+            ImGui::SetTooltip("Left-click: look up this Perforce user in the tracker.\n"
                               "Right-click: open the assign dialog for this row.\n%s",
                               row.Annotate.Approximate ? "\nApproximate Annotate (line may not match exact CL)." : "");
         } else {
@@ -500,9 +511,9 @@ void DrawCallstackRowClDateCells(AnnotateDrawCtx& ctx, const AnnotateRow& row, b
             }
         }
         if (ImGui::IsItemClicked() && !pending && !row.Annotate.Changelist.empty()) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
+            P4vLaunch::LaunchP4VcLikeReporting(ctx.App, State().annotateCfg, State().timeTpl, State().changeTpl, false,
                                                row.PathForP4, row.Parsed.LineNumber, row.Annotate.Changelist,
-                                               &State().lastUiStatus);
+                                               ShowP4vFailure);
         }
     }
 
@@ -680,8 +691,8 @@ void DrawEntryLineClCell(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
         PushAnnotateLinkTextOnly(theme);
         if (ImGui::SelectableRaw(ln.Changelist.c_str(), false, ImGuiSelectableFlags_AllowOverlap,
                                  ImVec2(clCellW, lc.HitH))) {
-            P4vLaunch::LaunchP4VcLikeReporting(State().annotateCfg, State().timeTpl, State().changeTpl, false,
-                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, &State().lastUiStatus);
+            P4vLaunch::LaunchP4VcLikeReporting(lc.App, State().annotateCfg, State().timeTpl, State().changeTpl, false,
+                                               lc.Row.PathForP4, ln.SourceLine, ln.Changelist, ShowP4vFailure);
         }
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
@@ -713,7 +724,7 @@ void DrawEntryLineUserCell(const EntryLineCtx& lc, const P4AnnotatedLine& ln, bo
         ImGui::SelectableRaw(ln.User.c_str(), false, ImGuiSelectableFlags_AllowOverlap, ImVec2(userCellW, lc.HitH));
         PopAnnotateLinkTextOnly();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-            std::string tip = "Left-click: look up this Perforce user in Jira.\n"
+            std::string tip = "Left-click: look up this Perforce user in the tracker.\n"
                               "Right-click: row menu - Copy (full line as TSV); Assign... when the "
                               "user is eligible (not '-' or '...').";
             if (hl && lc.Row.Annotate.Approximate) {
@@ -777,7 +788,7 @@ void DrawEntryLineCopyMenu(const EntryLineCtx& lc, const P4AnnotatedLine& ln) {
                 br.Annotate.User = ln.User;
                 br.Annotate.Changelist = ln.Changelist;
                 br.Parsed.LineNumber = ln.SourceLine;
-                br.Annotate.LineSnippet = ln.Code;
+                br.Annotate.LineSnippet = TrimCopy(ln.Code);
                 br.Annotate.Date = ln.Date;
                 br.Annotate.Approximate = false;
                 PrepareAssignModal(lc.App, br, ln.User);
@@ -906,7 +917,10 @@ void RunAnnotateTrackerWrite(AppController& app, SubmitFn submit, StatusFn statu
 std::function<std::string(const PendingActionSubmitResult&)> SentOrQueuedStatus(const std::string& sentText,
                                                                                 const std::string& queuedText) {
     return [sentText, queuedText](const PendingActionSubmitResult& result) {
-        return result.K == PendingActionSubmitResult::Kind::Sent ? sentText : queuedText;
+        if (result.K == PendingActionSubmitResult::Kind::Sent) {
+            return sentText;
+        }
+        return std::string(smatchet::ui::QueuedWriteText(result, queuedText.c_str()));
     };
 }
 
@@ -920,10 +934,10 @@ void DrawAssignIssueAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool commitI
     if (ImGui::Selectable("Assign issue to user", false)) {
         const std::shared_ptr<const TrackerField> f = app.FindFieldSnapshotById("assignee");
         if (!hasJiraAccount) {
-            LOG_ERROR("Annotate UI: assign skipped — no Jira account match for this Perforce user.");
+            LOG_ERROR("Annotate UI: assign skipped — no tracker account match for this Perforce user.");
             State().lastUiStatus =
                 State().assignNoAccountReason.empty()
-                    ? std::string("Error: couldn't match this Perforce user to a Jira account - assign the issue "
+                    ? std::string("Error: couldn't match this Perforce user to a tracker account - assign the issue "
                                   "manually in the grid.")
                     : "Error: " + State().assignNoAccountReason;
         } else if (!f) {
@@ -941,7 +955,7 @@ void DrawAssignIssueAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool commitI
             RunAnnotateTrackerWrite(
                 app,
                 [appPtr, target, capturedIssueKey, capturedAccountId, fieldCopy]() {
-                    return appPtr->SubmitFieldEditOrQueue(target, capturedIssueKey, fieldCopy, {capturedAccountId});
+                    return appPtr->AssignPersonOrQueue(target, capturedIssueKey, fieldCopy, capturedAccountId);
                 },
                 SentOrQueuedStatus("Assignee updated.",
                                    "Saved offline; the assignee will update when the tracker is reachable."),
@@ -1006,7 +1020,7 @@ void DrawAssignQuickCommentTemplates(AnnotateDrawCtx& ctx, const TrackerConfig& 
     }
     ImGui::EndDisabled();
     if (readOnlyMode && ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        ImGui::SetTooltip("Disabled while Jira is in read-only mode.");
+        ImGui::SetTooltip("Disabled while read-only mode is on.");
     }
 }
 
@@ -1039,7 +1053,7 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
                 app,
                 [appPtr, target, capturedIssueKey, capturedAccountId, fieldCopy, body, assignQueued]() {
                     const PendingActionSubmitResult assigned =
-                        appPtr->SubmitFieldEditOrQueue(target, capturedIssueKey, fieldCopy, {capturedAccountId});
+                        appPtr->AssignPersonOrQueue(target, capturedIssueKey, fieldCopy, capturedAccountId);
                     if (assigned.K == PendingActionSubmitResult::Kind::Failed) {
                         return assigned;
                     }
@@ -1056,6 +1070,10 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
                 },
                 [assignQueued](const PendingActionSubmitResult& commented) {
                     const bool commentQueued = commented.K == PendingActionSubmitResult::Kind::Queued;
+                    if (commented.HeldForAccount) {
+                        return (assignQueued->load() ? std::string() : std::string("Assigned; comment: ")) +
+                               smatchet::ui::QueuedWriteText(commented, "");
+                    }
                     if (assignQueued->load()) {
                         return std::string(commentQueued ? "Saved offline; the assignment and the comment are sent "
                                                            "when the tracker is reachable."
@@ -1075,12 +1093,12 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         if (hasJiraAccount) {
-            ImGui::SetTooltip("Assign the issue, then add a Jira comment summarizing Annotate context "
+            ImGui::SetTooltip("Assign the issue, then add a comment summarizing Annotate context "
                               "(user, function, path, line, CL, date).");
         } else if (!State().assignNoAccountReason.empty()) {
             ImGui::SetTooltip("%s", State().assignNoAccountReason.c_str());
         } else {
-            ImGui::SetTooltip("Enable this action by matching the Perforce user to a Jira account.");
+            ImGui::SetTooltip("Enable this action by matching the Perforce user to a tracker account.");
         }
     }
 }
@@ -1096,9 +1114,10 @@ void DrawAssignModalBody(AnnotateDrawCtx& ctx, const TrackerConfig& cfg, bool re
     PopAnnotateLinkTextOnly();
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
         ImGui::SetTooltip(
-            "Set the Jira assignee on the selected issue to the Jira user matched from the Perforce user on "
-            "the Annotate row you used (callstack table or Entry tab row menu).\n"
-            "Requires a matching Jira account; otherwise an error is shown.");
+            "Assign the selected issue to the tracker user matched from the Perforce user on the Annotate row you "
+            "used (callstack table or Entry tab row menu).\n"
+            "Where an issue can have several assignees, the others stay.\n"
+            "Requires a matching tracker account; otherwise an error is shown.");
     }
     DrawAssignContextCommentAction(ctx, readOnly, commitInFlight);
     DrawAssignQuickCommentTemplates(ctx, cfg, readOnly, commitInFlight);
@@ -1109,10 +1128,12 @@ void DrawAssignModalBody(AnnotateDrawCtx& ctx, const TrackerConfig& cfg, bool re
 // Enter straight away posts nothing, and Esc closes. Arrows reach the actions above Close.
 smatchet::ui::DialogScopeState s_assignDialog;
 smatchet::ui::DialogScopeState s_profileDialog;
+// The Annotate window itself: an Esc that closes one of the dialogs above is not also the window's.
+smatchet::ui::DialogScopeState s_windowKeys;
 
 // Esc closes the dialog. Read before any item of the dialog.
 void CloseOnEsc(smatchet::ui::DialogScopeState& s) {
-    if (smatchet::ui::DialogReadKeys(s, true, /*readSubmit=*/false).Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
+    if (smatchet::ui::EscCloses(s)) {
         ImGui::CloseCurrentPopup();
     }
 }
@@ -1154,7 +1175,7 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
         ImGui::Separator();
     }
     if (ctx.SelectedJiraIssueKey.empty()) {
-        ImGui::TextDisabled("Select a Jira issue in the grid.");
+        ImGui::TextDisabled("Select an issue in the grid.");
     } else {
         DrawAssignModalBody(ctx, cfg, cfg.ReadOnlyMode);
     }
@@ -1173,10 +1194,10 @@ void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx) {
 void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
     const AnnotateUiThemeColors& theme = ctx.Theme;
     if (State().openProfileModal) {
-        ImGui::OpenPopup("Jira user profile");
+        ImGui::OpenPopup("User profile");
         State().openProfileModal = false;
     }
-    if (!smatchet::ui::BeginDialog(s_profileDialog, "Jira user profile", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (!smatchet::ui::BeginDialog(s_profileDialog, "User profile", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         return;
     }
     CloseOnEsc(s_profileDialog);
@@ -1204,7 +1225,7 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
         ImGui::CloseCurrentPopup();
     }
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_DelayShort)) {
-        ImGui::SetTooltip("Close the Jira user profile dialog.");
+        ImGui::SetTooltip("Close the user profile dialog.");
     }
     PopAnnotateLinkButtonColors();
     smatchet::ui::EndDialog(s_profileDialog);
@@ -1214,6 +1235,7 @@ void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx) {
 
 void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::string& selectedJiraIssueKey) {
     if (!pOpen || !*pOpen) {
+        s_windowKeys = smatchet::ui::DialogScopeState();
         // An Esc-hide with work in flight keeps the pasted callstack / results alive for
         // reopen (P2-H5); every other closed state still runs the full teardown.
         if (pOpen && !State().annotateHidePreservesState)
@@ -1226,12 +1248,14 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     ImGui::SetNextWindowSize(ImVec2(640.0f, 480.0f), ImGuiCond_FirstUseEver);
     SmatchetWindowExpand::BeginWindow(g_ui, "Annotate###AnnotateAnalysisModal");
     if (!ImGui::Begin("Annotate###AnnotateAnalysisModal", pOpen, kPanelFlags)) {
+        s_windowKeys = smatchet::ui::DialogScopeState(); // collapsed or behind another tab
         if (!*pOpen) {
             CloseAnnotateModal(pOpen);
         }
         ImGui::End();
         return;
     }
+    SmatchetToolWindowLayout::FitOnAppear(g_ui);
     SmatchetWindowExpand::DrawToggle(g_ui);
     if (!*pOpen) {
         CloseAnnotateModal(pOpen);
@@ -1240,7 +1264,7 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     }
     // Visible again: a subsequent explicit close (title-bar X / Close button) must wipe.
     State().annotateHidePreservesState = false;
-    if (ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows) && ImGui::IsKeyPressed(ImGuiKey_Escape)) {
+    if (smatchet::ui::EscCloses(s_windowKeys)) {
         // Esc is a reflexive "get this out of my way" — it must not destroy a pasted
         // callstack or computed annotation rows (P2-H5). With work present the window
         // just hides; the destructive reset stays on the explicit close paths.
@@ -1263,8 +1287,16 @@ void AnnotateAnalysisUi::DrawWindow(AppController& app, bool* pOpen, const std::
     DrawContent(app, &wantClose, selectedJiraIssueKey);
     if (wantClose)
         CloseAnnotateModal(pOpen);
+    smatchet::ui::RememberWindowKeys(s_windowKeys);
     ImGui::End();
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// Bucket-E seams (tests/ui/window_escape_keys.test.cpp): both dialogs open from an annotated row, which needs a p4
+// server.
+extern "C" void SmatchetUiTestOpenAnnotateProfileDialog() { State().openProfileModal = true; }
+extern "C" void SmatchetUiTestOpenAnnotateAssignDialog() { State().openAssignModal = true; }
+#endif
 
 void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const std::string& selectedJiraIssueKey) {
     ensureSettingsBuffersLoaded();
@@ -1283,6 +1315,7 @@ void AnnotateAnalysisUi::DrawContent(AppController& app, bool* wantClose, const 
     }
     if (justOpened || selectedJiraIssueKey != State().lastCallstackIssueKey) {
         State().lastCallstackIssueKey = selectedJiraIssueKey;
+        AbandonBeforeClResolve();
         TryFillCallstackFromJira(app, selectedJiraIssueKey);
         TryFillBeforeChangelistAndDateFromJira(app, selectedJiraIssueKey);
     }

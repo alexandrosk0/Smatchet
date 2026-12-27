@@ -86,6 +86,9 @@ BulkSummary Summarize(const BulkFieldEditJob& job) {
         case BulkRowState::Skipped:
             ++summary.Skipped;
             break;
+        case BulkRowState::Unconfirmed:
+            ++summary.Unconfirmed;
+            break;
         case BulkRowState::Pending:
         case BulkRowState::Saving:
             ++summary.Remaining;
@@ -140,6 +143,9 @@ std::vector<std::string> ComputeValuesForRow(BulkMode mode, const std::vector<st
             }
         }
         break;
+    }
+    if (caseInsensitive) {
+        return TrackerLabelsPure::SortAndUniqueLabels(std::move(out)); // the order the rows keep labels in
     }
     std::sort(out.begin(), out.end());
     return out;
@@ -242,6 +248,9 @@ std::string BulkSummaryText(const BulkSummary& s) {
     if (s.Failed > 0) {
         append(SmatchetLocalization::Format("grid.bulk.n_failed", "%d failed", s.Failed));
     }
+    if (s.Unconfirmed > 0) {
+        append(SmatchetLocalization::Format("grid.bulk.n_unconfirmed", "%d not confirmed", s.Unconfirmed));
+    }
     if (s.Skipped > 0) {
         append(SmatchetLocalization::Format("grid.bulk.n_skipped", "%d skipped", s.Skipped));
     }
@@ -277,6 +286,7 @@ std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys) {
     appendLine(BulkRowState::Saved, SmatchetLocalization::T("grid.bulk.toast_saved", "Saved:"));
     appendLine(BulkRowState::Queued, SmatchetLocalization::T("grid.bulk.toast_queued", "Queued:"));
     appendLine(BulkRowState::Failed, SmatchetLocalization::T("grid.bulk.toast_failed", "Failed:"));
+    appendLine(BulkRowState::Unconfirmed, SmatchetLocalization::T("grid.bulk.toast_unconfirmed", "Not confirmed:"));
     return out;
 }
 
@@ -307,7 +317,10 @@ std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines) {
 
 ToastType BulkSummaryToastType(const BulkSummary& s) {
     if (s.Failed > 0) {
-        return (s.Saved + s.Queued) > 0 ? ToastType::Warning : ToastType::Error;
+        return (s.Saved + s.Queued + s.Unconfirmed) > 0 ? ToastType::Warning : ToastType::Error;
+    }
+    if (s.Unconfirmed > 0) {
+        return ToastType::Warning;
     }
     return s.Queued > 0 ? ToastType::Info : ToastType::Success;
 }

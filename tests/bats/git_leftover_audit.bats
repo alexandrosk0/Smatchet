@@ -6,6 +6,12 @@
 # the real run (read-only, exit 0) in a temp repo with gh absent.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes them, also when setup skips.
+ORIGIN=""
+GHSTUB=""
+MAIN=""
+NOGH=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SCRIPT="$REPO_ROOT/scripts/dev/git-leftover-audit.sh"

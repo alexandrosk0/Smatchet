@@ -1,5 +1,6 @@
 #include "SmatchetImGuiFonts.h"
 #include "Logger.h"
+#include "Ui/SmatchetCjkFonts.h"
 #include "imgui_internal.h"
 
 #if defined(_WIN32)
@@ -92,64 +93,60 @@ bool FileExistsUtf8(const char* path) { return path && GetFileAttributesA(path) 
 
 namespace {
 
-const char* GetFontFilePath(const std::string& fontName) {
+// The font's file in the system font folder; null for the built-in font or an unknown name.
+const char* GetFontFileName(const std::string& fontName) {
     if (fontName == "Segoe UI")
-        return "C:\\Windows\\Fonts\\segoeui.ttf";
+        return "segoeui.ttf";
     if (fontName == "Consolas")
-        return "C:\\Windows\\Fonts\\consola.ttf";
+        return "consola.ttf";
     if (fontName == "Arial")
-        return "C:\\Windows\\Fonts\\arial.ttf";
+        return "arial.ttf";
     if (fontName == "Courier New")
-        return "C:\\Windows\\Fonts\\cour.ttf";
+        return "cour.ttf";
     if (fontName == "Georgia")
-        return "C:\\Windows\\Fonts\\georgia.ttf";
+        return "georgia.ttf";
     if (fontName == "Lucida Console")
-        return "C:\\Windows\\Fonts\\lucon.ttf";
+        return "lucon.ttf";
     if (fontName == "Microsoft Sans Serif")
-        return "C:\\Windows\\Fonts\\micross.ttf";
+        return "micross.ttf";
     if (fontName == "Trebuchet MS")
-        return "C:\\Windows\\Fonts\\trebuc.ttf";
+        return "trebuc.ttf";
     if (fontName == "Verdana")
-        return "C:\\Windows\\Fonts\\verdana.ttf";
+        return "verdana.ttf";
     return nullptr; // Proggy (Clean/Default) or unknown
 }
 
-// Style-variant TTF paths for each supported font family. Used by the Markdown
+// Style-variant TTF files for each supported font family. Used by the Markdown
 // preview pane to render bold / italic / bold-italic runs without per-glyph
 // font tricks. Any null/missing variant falls back to regular at load time.
 // cppcheck-suppress unusedStructMember ; members read on Windows preview-font load path only
-struct FontVariantPaths {
+struct FontVariantFiles {
     const char* bold;
     const char* italic;
     const char* boldItalic;
 };
 
-FontVariantPaths GetFontVariantPaths(const std::string& fontName) {
+FontVariantFiles GetFontVariantFiles(const std::string& fontName) {
     if (fontName == "Segoe UI") {
-        return {"C:\\Windows\\Fonts\\segoeuib.ttf", "C:\\Windows\\Fonts\\segoeuii.ttf",
-                "C:\\Windows\\Fonts\\segoeuiz.ttf"};
+        return {"segoeuib.ttf", "segoeuii.ttf", "segoeuiz.ttf"};
     }
     if (fontName == "Arial") {
-        return {"C:\\Windows\\Fonts\\arialbd.ttf", "C:\\Windows\\Fonts\\ariali.ttf", "C:\\Windows\\Fonts\\arialbi.ttf"};
+        return {"arialbd.ttf", "ariali.ttf", "arialbi.ttf"};
     }
     if (fontName == "Consolas") {
-        return {"C:\\Windows\\Fonts\\consolab.ttf", "C:\\Windows\\Fonts\\consolai.ttf",
-                "C:\\Windows\\Fonts\\consolaz.ttf"};
+        return {"consolab.ttf", "consolai.ttf", "consolaz.ttf"};
     }
     if (fontName == "Courier New") {
-        return {"C:\\Windows\\Fonts\\courbd.ttf", "C:\\Windows\\Fonts\\couri.ttf", "C:\\Windows\\Fonts\\courbi.ttf"};
+        return {"courbd.ttf", "couri.ttf", "courbi.ttf"};
     }
     if (fontName == "Georgia") {
-        return {"C:\\Windows\\Fonts\\georgiab.ttf", "C:\\Windows\\Fonts\\georgiai.ttf",
-                "C:\\Windows\\Fonts\\georgiaz.ttf"};
+        return {"georgiab.ttf", "georgiai.ttf", "georgiaz.ttf"};
     }
     if (fontName == "Trebuchet MS") {
-        return {"C:\\Windows\\Fonts\\trebucbd.ttf", "C:\\Windows\\Fonts\\trebucit.ttf",
-                "C:\\Windows\\Fonts\\trebucbi.ttf"};
+        return {"trebucbd.ttf", "trebucit.ttf", "trebucbi.ttf"};
     }
     if (fontName == "Verdana") {
-        return {"C:\\Windows\\Fonts\\verdanab.ttf", "C:\\Windows\\Fonts\\verdanai.ttf",
-                "C:\\Windows\\Fonts\\verdanaz.ttf"};
+        return {"verdanab.ttf", "verdanai.ttf", "verdanaz.ttf"};
     }
     // Lucida Console, Microsoft Sans Serif, default — no separate variants on disk.
     return {nullptr, nullptr, nullptr};
@@ -293,29 +290,34 @@ void MergeFontAwesomeSolid(ImGuiIO& io, float fontSizePixels) {
     }
 }
 
+// Null when the family has no such variant or its file is missing.
+ImFont* AddVariantFont(ImGuiIO& io, const char* fileName, float fontSizePixels, const ImFontConfig& cfg) {
+    const std::string path = SmatchetSystemFontPath(fileName);
+    if (!FileExistsUtf8(path.c_str())) {
+        return nullptr;
+    }
+    ImFont* const font = io.Fonts->AddFontFromFileTTF(path.c_str(), fontSizePixels, &cfg, cfg.GlyphRanges);
+    if (font != nullptr) {
+        SmatchetMergeCjkFonts(io, fontSizePixels);
+    }
+    return font;
+}
+
 // Markdown preview style variants + the Consolas monospace pin. Each variant is a separate ImFont
 // (no MergeMode). Symbol and emoji merging is intentionally skipped on variants — the atlas would
 // ~5x in size; bold / italic text containing emoji is rare enough to live with the missing-glyph
 // fallback for now. Consolas is pinned regardless of body font choice for inline `code` blocks.
+// The Chinese, Japanese and Korean glyphs are merged when that setting is on: they share one copy of the font files.
 MarkdownVariantFonts BuildMarkdownVariantFonts(ImGuiIO& io, const std::string& fontName, float fontSizePixels,
                                                const ImWchar* glyphRanges) {
     MarkdownVariantFonts out;
-    const FontVariantPaths variants = GetFontVariantPaths(fontName);
+    const FontVariantFiles variants = GetFontVariantFiles(fontName);
     ImFontConfig variant_cfg;
     variant_cfg.GlyphRanges = glyphRanges;
-    if (variants.bold && FileExistsUtf8(variants.bold)) {
-        out.bold = io.Fonts->AddFontFromFileTTF(variants.bold, fontSizePixels, &variant_cfg, glyphRanges);
-    }
-    if (variants.italic && FileExistsUtf8(variants.italic)) {
-        out.italic = io.Fonts->AddFontFromFileTTF(variants.italic, fontSizePixels, &variant_cfg, glyphRanges);
-    }
-    if (variants.boldItalic && FileExistsUtf8(variants.boldItalic)) {
-        out.boldItalic = io.Fonts->AddFontFromFileTTF(variants.boldItalic, fontSizePixels, &variant_cfg, glyphRanges);
-    }
-    static const char kConsolasPath[] = "C:\\Windows\\Fonts\\consola.ttf";
-    if (FileExistsUtf8(kConsolasPath)) {
-        out.mono = io.Fonts->AddFontFromFileTTF(kConsolasPath, fontSizePixels, &variant_cfg, glyphRanges);
-    }
+    out.bold = AddVariantFont(io, variants.bold, fontSizePixels, variant_cfg);
+    out.italic = AddVariantFont(io, variants.italic, fontSizePixels, variant_cfg);
+    out.boldItalic = AddVariantFont(io, variants.boldItalic, fontSizePixels, variant_cfg);
+    out.mono = AddVariantFont(io, "consola.ttf", fontSizePixels, variant_cfg);
     return out;
 }
 
@@ -450,6 +452,7 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
 
     io.Fonts->Clear();
     g_PreviewFonts = SmatchetPreviewFonts{};
+    SmatchetReleaseUnusedCjkFonts();
 
     // Safe to swap in a pending re-injection now — Clear() just dropped every atlas
     // pointer into the old g_InjectedFontBytes buffer (CPP_CODE_AUDIT.md #28).
@@ -472,29 +475,32 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
     }
 
 #if defined(_WIN32)
-    const char* path = GetFontFilePath(fontName);
-    if (path && FileExistsUtf8(path)) {
-        newFont = io.Fonts->AddFontFromFileTTF(path, fontSizePixels, &main_cfg, glyph_ranges.Data);
+    const std::string path = SmatchetSystemFontPath(GetFontFileName(fontName));
+    if (FileExistsUtf8(path.c_str())) {
+        newFont = io.Fonts->AddFontFromFileTTF(path.c_str(), fontSizePixels, &main_cfg, glyph_ranges.Data);
 
         // Merge Segoe UI symbols and emojis for premium character rendering
         ImFontConfig merge_cfg;
         merge_cfg.MergeMode = true;
         merge_cfg.GlyphRanges = glyph_ranges.Data;
         merge_cfg.PixelSnapH = true;
-        static const char kSegoeUiSymbolPath[] = "C:\\Windows\\Fonts\\seguisym.ttf";
-        if (FileExistsUtf8(kSegoeUiSymbolPath)) {
-            io.Fonts->AddFontFromFileTTF(kSegoeUiSymbolPath, fontSizePixels, &merge_cfg, glyph_ranges.Data);
+        const std::string symbolPath = SmatchetSystemFontPath("seguisym.ttf");
+        if (FileExistsUtf8(symbolPath.c_str())) {
+            io.Fonts->AddFontFromFileTTF(symbolPath.c_str(), fontSizePixels, &merge_cfg, glyph_ranges.Data);
         }
-        static const char kSegoeUiEmojiPath[] = "C:\\Windows\\Fonts\\seguiemj.ttf";
-        if (FileExistsUtf8(kSegoeUiEmojiPath)) {
+        const std::string emojiPath = SmatchetSystemFontPath("seguiemj.ttf");
+        if (FileExistsUtf8(emojiPath.c_str())) {
             ImFontConfig emoji_cfg;
             emoji_cfg.MergeMode = true;
             emoji_cfg.GlyphRanges = glyph_ranges.Data;
             emoji_cfg.PixelSnapH = true;
-            io.Fonts->AddFontFromFileTTF(kSegoeUiEmojiPath, fontSizePixels, &emoji_cfg, glyph_ranges.Data);
+            io.Fonts->AddFontFromFileTTF(emojiPath.c_str(), fontSizePixels, &emoji_cfg, glyph_ranges.Data);
         }
 
         MergeFontAwesomeSolid(io, fontSizePixels);
+        if (newFont != nullptr) {
+            SmatchetMergeCjkFonts(io, fontSizePixels);
+        }
 
         const MarkdownVariantFonts variantFonts =
             BuildMarkdownVariantFonts(io, fontName, fontSizePixels, glyph_ranges.Data);
@@ -503,7 +509,7 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
         ImFont* boldItalicFont = variantFonts.boldItalic;
         ImFont* monoFont = variantFonts.mono;
 
-        ImFont* redactFont = BuildRedactionFont(io, path, fontSizePixels, glyph_ranges.Data);
+        ImFont* redactFont = BuildRedactionFont(io, path.c_str(), fontSizePixels, glyph_ranges.Data);
 
         g_PreviewFonts.Regular = newFont;
         g_PreviewFonts.Bold = boldFont ? boldFont : newFont;
@@ -521,6 +527,7 @@ void SmatchetApplyImGuiFont(ImGuiIO& io, const std::string& fontName, float font
 #endif
 
     newFont = io.Fonts->AddFontDefault(&main_cfg);
+    SmatchetMergeCjkFonts(io, fontSizePixels);
     g_PreviewFonts.Regular = newFont;
     g_PreviewFonts.Bold = newFont;
     g_PreviewFonts.Italic = newFont;
@@ -589,15 +596,46 @@ void SmatchetRequestFontReload(const std::string& fontName, float fontSizePixels
 
 bool SmatchetIsFontAvailable(const std::string& fontName) {
 #if defined(_WIN32)
-    const char* path = GetFontFilePath(fontName);
-    return FileExistsUtf8(path);
+    return FileExistsUtf8(SmatchetSystemFontPath(GetFontFileName(fontName)).c_str());
 #else
     (void)fontName;
     return false;
 #endif
 }
 
+std::string SmatchetSystemFontPath(const char* fileName) {
+#if defined(_WIN32)
+    if (fileName != nullptr && fileName[0] != '\0') {
+        // The shared Windows folder, whichever drive it is on; GetWindowsDirectory can name a private one per user.
+        char dir[MAX_PATH] = {0};
+        const UINT length = GetSystemWindowsDirectoryA(dir, MAX_PATH);
+        if (length > 0 && length < MAX_PATH) {
+            return std::string(dir, length) + "\\Fonts\\" + fileName;
+        }
+    }
+#else
+    (void)fileName;
+#endif
+    return std::string();
+}
+
 bool SmatchetCheckAndApplyFontReload() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    // The test engine copies the whole ImGuiIO before a test and puts it back after it. When the test rebuilt the
+    // fonts, that copy still names the default font of the freed atlas.
+    ImGui::GetIO().FontDefault = g_PreviewFonts.Regular;
+#endif
+    // A font change that is already waiting picks the new glyphs up by itself.
+    if (SmatchetTakeCjkFontRebuild() && !g_FontReloadRequested.load()) {
+        std::string font;
+        float size = 0.0f;
+        {
+            std::lock_guard<std::mutex> lock(g_FontReloadMutex);
+            font = g_CurrentFontName;
+            size = g_CurrentFontSize;
+        }
+        SmatchetRequestFontReload(font, size);
+    }
     if (!g_FontReloadRequested.load()) {
         return false;
     }

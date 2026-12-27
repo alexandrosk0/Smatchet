@@ -12,6 +12,7 @@
 #include "Logger.h"
 #include "NewIssueInheritDefaults.h"
 #include "SmatchetDefaults.h"
+#include "StringUtil.h"
 
 // Full nlohmann::json is needed here because we (a) define CommentTemplate's friend serializers
 // and (b) construct json values in the view-disk helpers and the per-method bodies below. The
@@ -29,6 +30,7 @@
 #include <limits>
 #include <mutex>
 #include <string>
+#include <utility>
 
 using smatchet::config_detail::GetCachedConfigRef;
 using smatchet::config_detail::GetCacheMutexRef;
@@ -191,7 +193,7 @@ constexpr char kDefaultImGuiDockLayoutIni[] =
 
 template <typename T> struct FieldDesc {
     const char* key;
-    T TrackerConfig::*member;
+    T TrackerConfig::* member;
 };
 
 // Plain string / bool / int fields: `cfg.member = j.value(key, cfg.member)` on Load,
@@ -258,7 +260,6 @@ const FieldDesc<bool> kBoolFields[] = {
     {"bare_duration_is_hours", &TrackerConfig::BareDurationIsHours},
     {"highlight_grid_row_on_hover", &TrackerConfig::HighlightGridRowOnHover},
     {"load_parent_issues", &TrackerConfig::LoadParentIssues},
-    {"quick_create_another", &TrackerConfig::QuickCreateAnother},
     {"delta_sync_enabled", &TrackerConfig::DeltaSyncEnabled},
     {"default_long_text_editor_preview", &TrackerConfig::DefaultLongTextEditorPreview},
     {"read_only_mode", &TrackerConfig::ReadOnlyMode},
@@ -269,6 +270,7 @@ const FieldDesc<bool> kBoolFields[] = {
     {"show_performance_window", &TrackerConfig::ShowPerformanceWindow},
     {"show_log_window", &TrackerConfig::ShowLogWindow},
     {"vsync_enabled", &TrackerConfig::VsyncEnabled},
+    {"cjk_glyphs", &TrackerConfig::CjkGlyphs},
     {"log_p4_io", &TrackerConfig::LogP4Io},
     {"mcp_enabled", &TrackerConfig::McpEnabled},
     {"mcp_allow_remote", &TrackerConfig::McpAllowRemote},
@@ -288,13 +290,14 @@ const FieldDesc<bool> kBoolFields[] = {
     {"ai_prefs_verify_on_save", &TrackerConfig::AiPrefsVerifyOnSave},
     {"ai_allow_custom_endpoint_openai", &TrackerConfig::AiAllowCustomEndpointOpenAi},
     {"ai_allow_custom_endpoint_anthropic", &TrackerConfig::AiAllowCustomEndpointAnthropic},
+    {"ai_allow_custom_endpoint_deepseek", &TrackerConfig::AiAllowCustomEndpointDeepSeek},
+    {"ai_allow_custom_endpoint_ollama", &TrackerConfig::AiAllowCustomEndpointOllama},
     {"show_primary_side_bar", &TrackerConfig::ShowPrimarySideBar},
     {"show_secondary_side_bar", &TrackerConfig::ShowSecondarySideBar},
     {"show_panel", &TrackerConfig::ShowPanel},
     {"show_status_bar", &TrackerConfig::ShowStatusBar},
     {"status_bar_auto_hide", &TrackerConfig::StatusBarAutoHide},
     {"primary_side_bar_on_right", &TrackerConfig::PrimarySideBarOnRight},
-    {"skip_layout_reset_confirm", &TrackerConfig::SkipLayoutResetConfirm},
     {"update_check_enabled", &TrackerConfig::UpdateCheckEnabled},
     {"update_include_prerelease", &TrackerConfig::UpdateIncludePrerelease},
     {"ticket_change_monitor_enabled", &TrackerConfig::TicketChangeMonitorEnabled},
@@ -304,6 +307,7 @@ const FieldDesc<bool> kBoolFields[] = {
     {"quick_create_ctx_level", &TrackerConfig::QuickCreateCtxLevel},
     {"quick_create_ctx_pie_state", &TrackerConfig::QuickCreateCtxPieState},
     {"quick_create_ctx_selected_actors", &TrackerConfig::QuickCreateCtxSelectedActors},
+    {"create_another_issue", &TrackerConfig::CreateAnotherIssue},
     {"quick_create_ctx_log_tail", &TrackerConfig::QuickCreateCtxLogTail},
 };
 
@@ -364,9 +368,33 @@ std::string ConfigUrlHostLower(const std::string& url) {
     const std::size_t colon = host.find(':'); // strip :port (IPv6 literals not expected here)
     if (colon != std::string::npos)
         host.erase(colon);
-    std::transform(host.begin(), host.end(), host.begin(),
-                   [](char c) { return (c >= 'A' && c <= 'Z') ? static_cast<char>(c - 'A' + 'a') : c; });
-    return host;
+    return ToLowerAsciiCopy(std::move(host));
+}
+
+/// True when `url` names a host other than this machine.
+bool NamesAnotherMachine(const std::string& url) {
+    const std::string host = ConfigUrlHostLower(url);
+    const bool loopbackV4 =
+        host.compare(0, 4, "127.") == 0 && host.find_first_not_of("0123456789.") == std::string::npos;
+    const bool loopback = host == "localhost" || loopbackV4 || url.find("://[::1]") != std::string::npos;
+    return !host.empty() && !loopback;
+}
+
+/// The DeepSeek and local-server consents came later than the OpenAI and Anthropic ones. A config without their key
+/// that already names another server keeps working, as for those two.
+void KeepEarlierCustomAiServers(const nlohmann::json& j, TrackerConfig& cfg) {
+    if (!j.contains("ai_allow_custom_endpoint_deepseek")) {
+        const std::string host = ConfigUrlHostLower(cfg.AiDeepSeekBaseUrl);
+        cfg.AiAllowCustomEndpointDeepSeek = !host.empty() && host != "api.deepseek.com";
+    }
+    if (!j.contains("ai_allow_custom_endpoint_ollama")) {
+        const auto kind = j.find("ai_provider_kind");
+        int provider = 0;
+        const bool compatServer = kind != j.end() && ConfigManager::JsonToInt(*kind, provider) &&
+                                  provider == static_cast<int>(AiProvider::OllamaOpenAiCompat);
+        cfg.AiAllowCustomEndpointOllama =
+            NamesAnotherMachine(cfg.AiOllamaBaseUrl) || (compatServer && NamesAnotherMachine(cfg.AiBaseUrl));
+    }
 }
 
 } // namespace
@@ -486,6 +514,7 @@ void LoadScalarFields(const nlohmann::json& j, TrackerConfig& cfg) {
             cfg.AiAllowCustomEndpointAnthropic = true;
         }
     }
+    KeepEarlierCustomAiServers(j, cfg);
     // Per key and type-guarded: a hand-edited or config.set-written non-integer must cost only its own field
     // (it keeps its default), never abort the reads of every field after it.
     for (std::size_t i = 0; i < CountOf(kIntFields); ++i) {
@@ -587,7 +616,7 @@ bool ConfigManager::IsStringConfigKey(const std::string& jsonKey) {
 
 namespace {
 
-template <typename T> bool CopyMember(T TrackerConfig::*member, const TrackerConfig& from, TrackerConfig& to) {
+template <typename T> bool CopyMember(T TrackerConfig::* member, const TrackerConfig& from, TrackerConfig& to) {
     if (to.*member == from.*member) {
         return false;
     }

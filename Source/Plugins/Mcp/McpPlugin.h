@@ -65,6 +65,8 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     /// request may proceed; on rejection it has already populated `res` with the
     /// appropriate 401/403 status and body. Must be called first in each handler.
     bool Authorize(const httplib::Request& req, httplib::Response& res);
+    /// Authorize's last step: the token itself, with the limit on wrong ones (McpAuthFailureLimiter).
+    bool AuthorizeToken(const httplib::Request& req, httplib::Response& res);
 
     /// OnStart registration phases. Each installs a disjoint set of routes on
     /// `impl_->svr`; OnStart calls them in declaration order, preserving the

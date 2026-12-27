@@ -9,6 +9,7 @@
 // The pure-unit half (classify table + predicate semantics, no socket) is in
 // TrackerHttpRetry.test.cpp.
 
+#include "CappedHttpRequest.h"
 #include "JiraCatalogHttpFixture.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
@@ -17,6 +18,9 @@
 
 #include <nlohmann/json.hpp>
 
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <string>
 
 namespace {
@@ -113,4 +117,158 @@ TEST_CASE("TrackerGetJson keeps the kind of every failure") {
         REQUIRE(good.has_value());
         CHECK(good.value().value("n", 0) == 1);
     }
+}
+
+TEST_CASE("A reply cut off inside its body is a connection error, never a success (#2929)") {
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
+
+    SUBCASE("GET: retried, and the caller sees no status and no half body") {
+        fx.ScriptCutOff("/doc", 200, "{\"n\": 1");
+        const cpr::Response resp = TrackerGetLogged("test", Url(fx, "/doc"), BuildTrackerHeaders(cfg));
+        CHECK(resp.status_code == 0);
+        CHECK(resp.text.empty());
+        CHECK(fx.RequestCount("/doc") == TrackerHttpDefaultMaxAttempts());
+
+        const auto json = TrackerGetJson("test", Url(fx, "/doc"), BuildTrackerHeaders(cfg), "thing fetch");
+        REQUIRE_FALSE(json.has_value());
+        CHECK(json.error().Kind == TrackerErrorKind::Transport);
+        CHECK_FALSE(json.error().RequestNotSent);
+    }
+    SUBCASE("a POST that only reads: retried like a GET when it can be cancelled, else sent once") {
+        std::function<bool()> cancelled;
+        int expected = 1;
+        SUBCASE("no way to cancel") {}
+        SUBCASE("can be cancelled") {
+            cancelled = []() { return false; };
+            expected = TrackerHttpDefaultMaxAttempts();
+        }
+        fx.ScriptCutOff("/query", 200, "{\"data\": ", "POST");
+        const cpr::Response resp =
+            TrackerPostQueryLogged("test", Url(fx, "/query"), BuildTrackerHeaders(cfg, true), "{}", cancelled);
+        CHECK(resp.status_code == 0);
+        CHECK(resp.text.empty());
+        CHECK(fx.RequestCount("/query") == expected);
+    }
+    SUBCASE("a download is not Ok") {
+        fx.ScriptCutOff("/file", 200, "half a file");
+        const TrackerDownloadResult download =
+            TrackerDownloadLogged("test", Url(fx, "/file"), BuildTrackerHeaders(cfg), 1024 * 1024, 10000);
+        CHECK_FALSE(download.Http.IsOk());
+        CHECK(download.Http.Error.Kind == TrackerErrorKind::Transport);
+        CHECK_FALSE(download.SizeExceeded);
+    }
+    SUBCASE("a write landed, so it is not sent again") {
+        fx.ScriptCutOff("/item", 200, "{", "PUT");
+        CHECK(TrackerPutLogged("test", Url(fx, "/item"), BuildTrackerHeaders(cfg, true), "{}").status_code == 200);
+        CHECK(fx.RequestCount("/item") == 1);
+        fx.ScriptCutOff("/edit", 200, "{", "PATCH");
+        CHECK(TrackerPatchLogged("test", Url(fx, "/edit"), BuildTrackerHeaders(cfg, true), "{}").status_code == 200);
+        CHECK(fx.RequestCount("/edit") == 1);
+        fx.ScriptCutOff("/gone", 200, "{", "DELETE");
+        CHECK(TrackerDeleteLogged("test", Url(fx, "/gone"), BuildTrackerHeaders(cfg)).status_code == 200);
+        CHECK(fx.RequestCount("/gone") == 1);
+        fx.ScriptCutOff("/create", 201, "{", "POST");
+        CHECK(TrackerPostLogged("test", Url(fx, "/create"), BuildTrackerHeaders(cfg, true), "{}").status_code == 201);
+        CHECK(fx.RequestCount("/create") == 1);
+    }
+    SUBCASE("a connectivity probe reports the connection as down") {
+        cpr::Response reply;
+        reply.status_code = 200;
+        reply.error.code = cpr::ErrorCode::NETWORK_RECEIVE_ERROR;
+        CHECK(ClassifyReachabilityProbe(reply).Kind == TrackerReachabilityProbeKind::TransportDown);
+    }
+    SUBCASE("only an interim answer arrived: no answer, so an idempotent write may be sent again") {
+        cpr::Response reply;
+        reply.status_code = 100;
+        reply.error.code = cpr::ErrorCode::NETWORK_SEND_FAILURE;
+        const TrackerHttpResult result = ClassifyTrackerResponse(reply);
+        CHECK(result.Error.Kind == TrackerErrorKind::Transport);
+        CHECK(result.Response.status_code == 0);
+        CHECK(TrackerShouldRetryIdempotentWrite(result.Error));
+    }
+    SUBCASE("a refusal keeps its own kind") {
+        fx.ScriptCutOff("/secret", 401, "{");
+        CHECK(TrackerGetLogged("test", Url(fx, "/secret"), BuildTrackerHeaders(cfg)).status_code == 401);
+        CHECK(fx.RequestCount("/secret") == 1);
+    }
+}
+
+TEST_CASE("A cancel ends a read that is still waiting for its answer, and never a write (#2919)") {
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
+    std::atomic<bool> arrived{false};
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    std::chrono::milliseconds serverWait(20000);
+    const auto cancelled = [&arrived]() { return arrived.load(); };
+    const auto slow = [&](const httplib::Request&) {
+        arrived = true;
+        released.wait_for(serverWait);
+        return nlohmann::json{{"done", true}};
+    };
+    const auto start = std::chrono::steady_clock::now();
+    cpr::Response resp;
+    SUBCASE("GET") {
+        fx.ScriptHandler("/slow", slow);
+        resp = TrackerGetLogged("test", Url(fx, "/slow"), BuildTrackerHeaders(cfg), cancelled);
+        CHECK(resp.status_code == 0);
+    }
+    SUBCASE("a POST that only reads") {
+        fx.ScriptHandler("/slow", slow, "POST");
+        resp = TrackerPostQueryLogged("test", Url(fx, "/slow"), BuildTrackerHeaders(cfg, true), "{}", cancelled);
+        CHECK(resp.status_code == 0);
+    }
+    SUBCASE("a write is not cut short: its answer says whether it landed") {
+        serverWait = std::chrono::milliseconds(1500); // longer than curl waits between two looks at the callback
+        fx.ScriptHandler("/slow", slow, "POST");
+        resp = TrackerPostLogged("test", Url(fx, "/slow"), BuildTrackerHeaders(cfg, true), "{}", cancelled);
+        CHECK(resp.status_code == 200);
+    }
+    release.set_value();
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(10));
+    CHECK(fx.RequestCount("/slow") == 1);
+}
+
+TEST_CASE("An answer over the limit is dropped and keeps its status") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw("/big", 200, std::string(200u * 1024u, 'x'), "text/plain", "GET");
+    const std::string url = Url(fx, "/big");
+    const auto send = [&url](const cpr::WriteCallback& writeCb) { return cpr::Get(cpr::Url{url}, writeCb); };
+
+    const cpr::Response over = SendWithAnswerLimit(send, 100u * 1024u);
+    CHECK(over.status_code == 200);
+    CHECK(over.text.empty());
+    CHECK(over.error.code != cpr::ErrorCode::OK);
+    CHECK(over.error.message.find("larger than") != std::string::npos);
+
+    const cpr::Response fits = SendWithAnswerLimit(send, 200u * 1024u);
+    CHECK(AnswerExceededLimit(over));
+    CHECK(fits.error.code == cpr::ErrorCode::OK);
+    CHECK(fits.text.size() == 200u * 1024u);
+}
+
+TEST_CASE("A tracker answer over the limit is a parse failure and is requested once") {
+    JiraCatalogHttpFixture fx;
+    fx.ScriptRaw("/big", 200, std::string(kMaxHttpAnswerBytes + 1, ' '), "application/json", "GET");
+    fx.ScriptRaw("/big", 201, std::string(kMaxHttpAnswerBytes + 1, ' '), "application/json", "POST");
+    const TrackerConfig cfg = fx.Config();
+
+    const auto got = TrackerGetJson("test", Url(fx, "/big"), BuildTrackerHeaders(cfg), "Reading");
+    REQUIRE_FALSE(static_cast<bool>(got));
+    CHECK(got.error().Kind == TrackerErrorKind::Parse);
+    CHECK(fx.RequestCount("/big") == 1);
+
+    // The create was accepted: it keeps its status and is not sent again.
+    const cpr::Response created = TrackerPostLogged("test", Url(fx, "/big"), BuildTrackerHeaders(cfg, true), "{}");
+    CHECK(created.status_code == 201);
+    CHECK(created.text.empty());
+    CHECK(fx.RequestCount("/big") == 2);
+
+    // Neither is a POST that only reads, although a cut-off reply to one would be sent again.
+    const cpr::Response read =
+        TrackerPostQueryLogged("test", Url(fx, "/big"), BuildTrackerHeaders(cfg, true), "{}", []() { return false; });
+    CHECK(read.status_code == 201);
+    CHECK(read.text.empty());
+    CHECK(fx.RequestCount("/big") == 3);
 }

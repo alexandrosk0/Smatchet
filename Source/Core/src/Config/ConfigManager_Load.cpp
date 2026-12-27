@@ -62,6 +62,7 @@ void LoadWhisperFields(const nlohmann::json& j, TrackerConfig& cfg) {
     cfg.WhisperTrim = j.value("whisper_trim", cfg.WhisperTrim);
     cfg.WhisperMaxClipSec = j.value("whisper_max_clip_sec", cfg.WhisperMaxClipSec);
     cfg.WhisperAutoSendOnPunctuation = j.value("whisper_auto_send_on_punctuation", cfg.WhisperAutoSendOnPunctuation);
+    cfg.WhisperTapToToggle = j.value("whisper_tap_to_toggle", cfg.WhisperTapToToggle);
     // Clamp WhisperMaxClipSec into the documented range so a hand-edited config can't drive
     // runaway cloud cost. 0 disables; positive values clamp at 600 s.
     if (cfg.WhisperMaxClipSec < 0) {
@@ -1569,6 +1570,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 }
 
 } // namespace
+
+std::uint64_t ConfigManager::ChangeCount() {
+    std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+    return smatchet::config_detail::GetConfigCacheGenerationRef();
+}
 
 TrackerConfig ConfigManager::Load(const CliOverrides& cli) { return LoadImpl(cli, /*forWriteLock=*/false); }
 

@@ -4,6 +4,7 @@
 #include "WhisperApiClient.h"
 
 #include "AiErrorRedact.h"
+#include "CappedHttpRequest.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
@@ -167,9 +168,11 @@ bool WhisperApiClient::Transcribe(const std::vector<std::uint8_t>& wavBytes,
     // Connect timeout: short so a hung DNS / TCP handshake doesn't freeze the
     // CLI for the user. Total timeout: 60s — Whisper API quotes p99 < 30s for
     // a 30-second clip; doubling that gives slack for network jitter.
-    cpr::Response r = cpr::Post(cpr::Url{url}, headers, multipart,
-                                cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false}, cpr::ConnectTimeout{5000},
-                                cpr::Timeout{60000});
+    const cpr::Response r = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
+        return cpr::Post(cpr::Url{url}, headers, multipart,
+                         cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false}, cpr::ConnectTimeout{5000},
+                         cpr::Timeout{60000}, writeCb);
+    });
 
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai,
                                            static_cast<std::uint64_t>(wavBytes.size()), r);

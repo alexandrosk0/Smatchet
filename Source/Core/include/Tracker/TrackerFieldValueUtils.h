@@ -25,13 +25,6 @@ bool IsNonEditableTimetrackingFieldId(const std::string& fieldId);
 // TrackerConfig, so wiring them back would reintroduce a lost-update race against that path (and
 // the sync ConfigManager::Save on the render thread that historical-review finding #732 removed).
 // gate-blind-spot-sweep Slice 1b.
-std::vector<std::string> LoadDurationSuggestions();
 std::vector<std::string> LoadCommentTemplates();
 
 } // namespace TrackerFieldValueUtils
-
-
-
-
-
-

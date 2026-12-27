@@ -4,6 +4,7 @@
 #include "Tracker/TrackerBackendKind.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldSchema.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 
 #include <algorithm>
 #include <cctype>
@@ -153,10 +154,6 @@ template <size_t N> inline bool CopyStringToBuffer(char (&dst)[N], const std::st
     return str.size() <= cap;
 }
 
-/// Whether `str` fits a text field's buffer whole. A field that holds only its start must not write back: the edit
-/// would drop the rest.
-template <size_t N> inline bool FitsBuffer(const char (&)[N], const std::string& str) { return str.size() < N; }
-
 inline bool ContainsCaseInsensitive(const std::string& text, const std::string& needle) {
     if (needle.empty())
         return true;
@@ -295,18 +292,7 @@ bool RebindPanesToRestoredView(Panes& panes, const std::string& focusedPaneId, c
     return changed;
 }
 
-/// DR13b — resolve a view's display name by id from the store, for the delete-confirm prompt +
-/// toast (the target may not be the active view). Returns `fallback` when the id is absent. Pure —
-/// bucket-A testable.
-inline std::string FindViewName(const ViewsStore& store, const std::string& id, const std::string& fallback) {
-    for (const auto& view : store.Views) {
-        if (view.Id == id) {
-            return view.Name;
-        }
-    }
-    return fallback;
-}
-
+/// ::SyncWithCurrentView (SmatchetGridUiSupport.h) for changed tickets only.
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
 
 /// Loads the Views editor's draft and its text buffers from a saved view, dropping any edit in progress.
@@ -316,13 +302,8 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view);
 /// rebased), keeping what the user edited.
 void SyncViewsEditorDraft(UiDrawSession& d, const ViewDefinition& active);
 
-/// Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word such as
-/// "in" are plain text.
-bool ViewsQueryIsJql(const UiDrawSession& d);
-
-/// The editor's check of a query, in the tracker's own dialect. `catalog` may be null.
-TrackerParseExplain::ParseMessage CheckViewsQuery(const std::string& query, bool isJql,
-                                                  const std::vector<TrackerField>* catalog);
+/// What is wrong with the query in the Views editor's box, checked against the focused tracker's dialect and catalog.
+TrackerParseExplain::ParseMessage ViewsEditorQueryProblem(const AppController& app, const UiDrawSession& d);
 
 /// Snapshot the active view's full ViewDefinition into UiDrawSession on the first transition
 /// into dirty state. GRID-side only now (column-view-save-simplification): layout
@@ -379,7 +360,7 @@ struct ViewsDashboardDrawCtx {
     const ViewDefinition* activeView;
     // Sidebar layout, computed once in the orchestrator and consumed by drawViewsSidebar.
     float sidebarWidth;
-    std::function<bool()> applyAndSync; // false: refused, nothing was saved
+    std::function<bool()> applyAndSync; ///< false when nothing was saved
     std::function<void()> discardChanges;
     std::function<void()> createNewView;
     std::function<void(const std::string&)> requestActivate;

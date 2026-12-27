@@ -41,6 +41,8 @@
 #include <string>
 #include <vector>
 
+extern "C" void SmatchetUiTestMarkKeybindingsDirty(); // Ui/SmatchetUI_Keybindings.cpp, UI-test builds only
+
 namespace {
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 300) {
@@ -342,8 +344,8 @@ std::string QuickCreateSummary() {
 
 class CreateAnotherTick {
   public:
-    explicit CreateAnotherTick(bool on) : saved_(g_ui.cfg.QuickCreateAnother) { g_ui.cfg.QuickCreateAnother = on; }
-    ~CreateAnotherTick() { g_ui.cfg.QuickCreateAnother = saved_; }
+    explicit CreateAnotherTick(bool on) : saved_(g_ui.cfg.CreateAnotherIssue) { g_ui.cfg.CreateAnotherIssue = on; }
+    ~CreateAnotherTick() { g_ui.cfg.CreateAnotherIssue = saved_; }
     CreateAnotherTick(const CreateAnotherTick&) = delete;
     CreateAnotherTick& operator=(const CreateAnotherTick&) = delete;
 
@@ -453,8 +455,18 @@ void RegisterCreateAnotherLeavesTheRestAlone(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "CreateAnother_LeavesOtherFieldsAndDraftsAlone");
     t->GuiFunc = DrawElsewhere;
     t->TestFunc = [](ImGuiTestContext* ctx) {
+        PeopleFixture people(ctx);
+        if (!people.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable; // a fresh profile is read-only
         const CreateAnotherTick on(true);
         s_elsewhere[0] = '\0';
+        // A finishing create empties only the text it sent: send it once for real, then again as a create that waits.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        SendQuickCreate(ctx, "First");
+        CloseQuickCreate(ctx);
+        ctx->Yield(3);
         const auto send = [](std::promise<IssueCreateResult>& sent) {
             g_ui.quickCreateFuture = sent.get_future();
             g_ui.quickCreateInFlight = true; // what Submit does
@@ -497,11 +509,11 @@ void RegisterCreateAnotherLeavesTheRestAlone(ImGuiTestEngine* engine) {
 
         smatchet::drafts::Put("quickcreate.summary", "popup", "Mine");
         smatchet::drafts::Put("quickcreate.description", "popup", "My text");
-        g_ui.quickCreateArgSummary = "From the caller";
+        g_ui.quickCreateArgSummary = "First";
         g_ui.showQuickCreateIssue = true;
         g_ui.quickCreateOpenLatch = true;
         ctx->Yield(4);
-        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "From the caller");
+        IM_CHECK_STR_EQ_NO_RET(QuickCreateSummary().c_str(), "First");
         {
             std::promise<IssueCreateResult> sent;
             send(sent);
@@ -791,6 +803,99 @@ bool DiscardConfirmOpen() {
     const ImGuiPopupData* top = GImGui->OpenPopupStack.Size > 0 ? &GImGui->OpenPopupStack.back() : nullptr;
     return top != nullptr && top->Window != nullptr && top->Window->ParentWindow != nullptr &&
            std::strcmp(top->Window->ParentWindow->Name, "Composer row host") == 0;
+}
+
+// Audit #55: Ctrl+B and Ctrl+I mark the selection in a description box. In the inline row, which is not a dialog, the
+// app's own bindings on those chords must not run as well, and still run from any other field.
+void RegisterFormatKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CtrlBAndCtrlIMarkTheSelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyChars("one two");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_LeftArrow);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one **two**");
+        // The word stays selected: italic goes inside the bold, and each second press takes its marks off again.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one ***two***");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one two");
+        // One undo step per press.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "one *two*");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "NewIssueRow_CtrlBIsTheBoxsAlone");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: the app did not boot");
+            return;
+        }
+        ClearRow(*app);
+        const bool readOnlyBefore = g_ui.cfg.ReadOnlyMode;
+        const bool reachableBefore = g_ui.cfg.BackendHasBeenReachable;
+        const std::vector<Keybinding> bindingsBefore = g_ui.cfg.Keybindings.Bindings;
+        g_ui.cfg.ReadOnlyMode = true; // see s_drawRowHost
+        g_ui.cfg.BackendHasBeenReachable = true;
+        // The palette stands in for the side bar: whether a binding ran is plain to see.
+        Keybinding palette;
+        palette.CommandId = "ui.command_palette";
+        palette.Hotkeys = {"Ctrl+B", "Ctrl+I"};
+        g_ui.cfg.Keybindings.Bindings = {palette};
+        SmatchetUiTestMarkKeybindingsDirty();
+        const auto paletteOpen = [] {
+            const ImGuiWindow* w = ImGui::FindWindowByName("##cmdpalette");
+            return w != nullptr && w->Active;
+        };
+        s_drawRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("//Composer row host");
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraftActive = true;
+        g_ui.newIssueFocusSummaryPending = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return GImGui->ActiveId != 0 && !g_ui.newIssueFocusSummaryPending; }, 60));
+        ctx->SetRef("Composer row host");
+        ctx->ItemClick("row_host/description/##input");
+        ctx->KeyChars("word");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "**word**");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.FieldValues["description"].c_str(), "**word**");
+        IM_CHECK_NO_RET(!paletteOpen());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_I);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "***word***");
+        IM_CHECK_NO_RET(!paletteOpen());
+
+        // From another field the binding runs and the description stays.
+        ctx->ItemClick("##row_host_filter");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(paletteOpen());
+        IM_CHECK_STR_EQ_NO_RET(RowDescText().c_str(), "***word***");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+
+        g_ui.cfg.Keybindings.Bindings = bindingsBefore;
+        SmatchetUiTestMarkKeybindingsDirty();
+        ImGui::ClearActiveID();
+        ClearRow(*app);
+        s_drawRowHost = false;
+        g_ui.cfg.BackendHasBeenReachable = reachableBefore;
+        g_ui.cfg.ReadOnlyMode = readOnlyBefore;
+        ctx->Yield(2);
+    };
 }
 
 // The row's own keys around the template picker and the preview. Quick Create has other key handling, so its cases
@@ -1246,6 +1351,15 @@ void RegisterPeopleInComments(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
         IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().DraftRestored);
 
+        // Ctrl+B marks here too: a pair of marks around the caret, and off again.
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), (withPerson + "****").c_str());
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_B);
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(draft().c_str(), withPerson.c_str());
+
         const std::size_t postsBefore = people.Fake().AddCommentCalls().size();
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
         IM_CHECK_NO_RET(WaitPostSettled(ctx));
@@ -1518,5 +1632,6 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterCreateAnotherLeavesTheRestAlone(engine);
     RegisterTemplatePicker(engine);
     RegisterPreviewToggle(engine);
+    RegisterFormatKeys(engine);
     RegisterProjectChangeLoadsCatalog(engine);
 }

@@ -109,3 +109,16 @@ TEST_CASE("Chat URLs collapse a base URL's repeated trailing slashes") {
     CHECK(AnthropicResolveChatUrl(MakeCfg("https://proxy.example//")) == "https://proxy.example/v1/messages");
     CHECK(OllamaNativeResolveChatUrl(MakeCfg("http://localhost:11434///")) == "http://localhost:11434/api/chat");
 }
+
+TEST_CASE("OpenAi wire body: max_tokens and the chosen reasoning_effort are sent whatever the model (#3141, #3318)") {
+    AiChatRequest r = MakeReq();
+    r.ReasoningEffort = "high";
+    for (const char* model : {"gpt-4o-mini", "o3", "qwen3"}) {
+        CAPTURE(model);
+        r.Model = model;
+        const nlohmann::json b = OpenAiBuildChatBodyJson(r);
+        CHECK(b.value("max_tokens", 0) == 4096); // pinned bug: a reasoning model rejects it
+        CHECK_FALSE(b.contains("max_completion_tokens"));
+        CHECK(b.value("reasoning_effort", std::string()) == "high"); // pinned bug: gpt-4o-mini rejects it
+    }
+}

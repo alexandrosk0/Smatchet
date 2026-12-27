@@ -24,7 +24,6 @@
 #include "SmatchetUiDensity.h"
 #include "Ui/TouchInputRouter.h"
 #include "Ui/SmatchetDialogScope.h"
-#include "Ui/IssueKeyQueryPure.h"
 #include "Ui/SmatchetFileDrop.h"
 #include "Ui/SmatchetLinkGesture.h"
 #include "Ui/StartupConfigWarningText.h"
@@ -49,6 +48,7 @@
 #include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
+#include "Ui/SmatchetCjkFonts.h"
 #include "SmatchetLocalization.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "SmatchetWhisperOverlayUi.h"
@@ -234,6 +234,7 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
         LOG_INFO("SmatchetUI: LayoutSchemaVersion %d < %d — resetting layout to VS shell default.",
                  g_ui.cfg.LayoutSchemaVersion, ConfigManager::kCurrentLayoutSchemaVersion);
         resetWindowLayoutToDefault(g_ui);
+        g_ui.pendingLayoutResetOffersUndo = false; // the old layout does not fit this version
         g_ui.cfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
         ConfigManager::Save(g_ui.cfg);
     }
@@ -250,6 +251,7 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
     if (!g_ui.cfg.SelectedFontName.empty() && g_ui.cfg.SelectedFontName != "Segoe UI") {
         SmatchetRequestFontReload(g_ui.cfg.SelectedFontName, 16.0f);
     }
+    SmatchetSetCjkGlyphs(g_ui.cfg.CjkGlyphs);
 }
 
 // Per-frame zoom / density / theme re-application. All three are idempotent and only
@@ -601,8 +603,8 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
 void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession& d) {
     {
         SMATCHET_UI_PERF_SCOPE("ViewState::EnsureLoaded");
-        ViewState.EnsureLoaded(g_ui.cfg);
         const std::string bk = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+        ViewState.EnsureLoaded(g_ui.cfg);
         // SESSION-level backend-change detector (review HIGH-4): the state this reset
         // guards (catalog, initial sync, live context, view-editor buffers) is
         // session-scoped, so the delta must be too. Per-pane tracking went blind on
@@ -954,10 +956,16 @@ void SmatchetUI::userInfoAddToQuery(AppController& app, UiDrawSession& d, const 
             ToastType::Warning);
         return;
     }
-    const ViewDefinition* const paneView = ViewState.FindInBucket(target->backendKey, target->viewId);
-    const std::string query =
-        smatchet::gridsearch::BuildIssueKeyQuery(smatchet::gridsearch::GridSearchBackendFromKey(target->backendKey),
-                                                 paneView ? paneView->Jql : std::string(), issueKey);
+    const std::string query = app.BuildIssueKeyQuery(target->backendKey, issueKey);
+    if (query.empty()) {
+        // Never apply an empty query: the view would list every issue.
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.user_info", "User Info"),
+                                              SmatchetLocalization::Format("userinfo.query_unsupported",
+                                                                           "This view cannot be narrowed to %s.",
+                                                                           issueKey.c_str()),
+                                              ToastType::Warning);
+        return;
+    }
     // Shared apply path (slice 2b) — same core the grid search box drives. Each variant maps
     // to this command's own User-Info toast copy; UpdateFailed stays a silent no-op to match
     // the original behaviour (ViewState.UpdateActive false → no toast).
@@ -991,11 +999,6 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
     // Drained here, not on the desktop path alone: the check also runs in Mobile mode, and must end there too.
     smatchet::ui_detail::DrainAppUpdateCheck(d);
     smatchet::ui_detail::DrawAppUpdateModal(app, d);
-    // Mode-independent home for the layout-reset confirm (latched by the View menu
-    // items): if it were submitted only from the menu-bar path, flipping Zen mode (or the
-    // mobile fork) mid-confirm would leave an unsubmitted modal in ImGui's popup stack —
-    // invisible, yet blocking all mouse input via GetTopMostPopupModal.
-    drawLayoutResetConfirmModal(d);
     // Not with the bar: a shortcut can open the editor where the bar is not drawn (Zen mode, the mobile layout).
     toolbar_.DrawEditor(app, d.cfg);
     smatchet::ui::DrawCommandConfirmDialog(app);

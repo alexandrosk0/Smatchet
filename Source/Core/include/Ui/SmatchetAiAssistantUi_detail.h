@@ -56,8 +56,7 @@ inline float AiHistoryBodyHeight(float availY, float headerH, float inputH, floa
 /// text room is `bufCapBytes - 1`; anything beyond that is silently clamped by
 /// ImGui, so this returns the count the user lost (0 when nothing was dropped or
 /// inputs are degenerate). Pure so AiAssistantUiDetail.test.cpp can pin the
-/// boundary without an ImGui context — see the CallbackResize wiring in
-/// SmatchetAiAssistantUi.cpp::InputBufferResizeCallback.
+/// boundary without an ImGui context — see AnnounceDroppedInput in SmatchetAiAssistantUi.cpp.
 inline std::size_t AiTruncatedPasteDroppedBytes(int requestedTextLen, int bufCapBytes) {
     if (requestedTextLen <= 0 || bufCapBytes <= 1) {
         return 0;

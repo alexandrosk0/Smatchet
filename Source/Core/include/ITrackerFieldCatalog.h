@@ -48,6 +48,22 @@ class ITrackerFieldCatalog {
     /// True when FetchIssueTransitions is implemented; callers skip the request (and its log) otherwise.
     virtual bool SupportsIssueTransitions() const { return false; }
 
+    /// The names of the labels the tracker knows, for suggestions while a labels field is edited. `projectKey` is
+    /// used only when LabelListIsPerProject(). Blocking HTTP: call it on a worker (LabelListCacheService does).
+    // SMATCHET_DEVIATION(rule=duplication; reason=default not-supported stubs repeat one Err shape; owner=tracker-backend; revisit=2027-09-01)
+    virtual Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& /*cfg*/,
+                                                                       const std::string& /*projectKey*/) {
+        return Result<std::vector<std::string>, TrackerError>::Err(
+            TrackerErrorInvalidRequest("FetchLabels is not supported by this backend."));
+    }
+
+    /// True when FetchLabels is implemented. Default false: a client whose field catalog lists all the labels
+    /// as options, or whose tracker has no label list, leaves it so.
+    virtual bool SupportsLabelList() const { return false; }
+
+    /// True when each project has its own label list; false when one list serves the whole site.
+    virtual bool LabelListIsPerProject() const { return false; }
+
     /// True when FetchIssueEditMeta's answer for `issueKeyOrId` can differ from another issue of the same
     /// project and issue type (a Done issue lists nothing editable; a commit row is read-only). Callers then
     /// fetch that issue's own edit metadata; when false one fetch per project and type stands for every

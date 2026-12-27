@@ -172,6 +172,45 @@ TEST_CASE("ScenarioRunner::Start tears the outgoing scenario down (OnCancel + jo
     CHECK(probeB->workerJoined.load());
 }
 
+TEST_CASE("ScenarioRunner::Start refuses a local-user-only scenario to an MCP client and a script") {
+    smatchet_tests::TestEnvGuard env;
+    class LocalProbeScenario : public ThreadedProbeScenario {
+      public:
+        using ThreadedProbeScenario::ThreadedProbeScenario;
+        bool LocalUserOnly() const override { return true; }
+    };
+    ScenarioRunner runner;
+    auto running = std::make_shared<ReplaceProbe>();
+    auto local = std::make_shared<ReplaceProbe>();
+    runner.RegisterFactory("running", [&running]() { return std::make_unique<ThreadedProbeScenario>(running); });
+    runner.RegisterFactory("local", [&local]() { return std::make_unique<LocalProbeScenario>(local); });
+
+    NullScenarioHost host;
+    CommandContext ctx;
+    ctx.ScenarioHost = &host;
+    ctx.Source = smatchet::cmd::CommandSource::Mcp;
+    REQUIRE(runner.Start("running", nlohmann::json::object(), ctx).Ok);
+
+    for (const auto source : {smatchet::cmd::CommandSource::Mcp, smatchet::cmd::CommandSource::Lua}) {
+        for (const bool dryRun : {false, true}) {
+            CAPTURE(dryRun);
+            ctx.Source = source;
+            ctx.DryRun = dryRun;
+            const smatchet::cmd::CommandResult refused = runner.Start("local", nlohmann::json::object(), ctx);
+            CHECK_FALSE(refused.Ok);
+            CHECK(refused.Error.Code == smatchet::cmd::ErrorCode::Forbidden);
+        }
+    }
+    CHECK(running->onCancelCalls.load() == 0); // a refused start leaves the running scenario alone
+
+    // The command line's own instance arrives over MCP too, and says so.
+    ctx.Source = smatchet::cmd::CommandSource::Mcp;
+    ctx.DryRun = false;
+    ctx.FromLocalCommandLine = true;
+    CHECK(runner.Start("local", nlohmann::json::object(), ctx).Ok);
+    runner.Cancel();
+}
+
 TEST_CASE("A scenario owning a joinable worker joins it in its destructor (no std::terminate)") {
     auto probe = std::make_shared<ReplaceProbe>();
 

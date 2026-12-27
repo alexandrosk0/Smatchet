@@ -17,13 +17,15 @@
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "StringUtil.h"
 #include "Tracker/JqlQueryValidatePure.h"
-#include "TrackerFieldSchema.h"
+#include "Tracker/TrackerBackendKind.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetGridPaneWindows.h"
 #include "ViewColumnsPure.h"
 #include "Views.h"
 
 #include "imgui.h"
 
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -40,8 +42,8 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     d.viewDraft = view;
     d.viewDraftBase = view;
     d.viewDraftId = view.Id;
-    SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewNameBuf, view.Name);
-    SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewJqlEditor.buf, view.Jql);
+    d.viewNameBuf = view.Name;
+    d.viewJqlEditor.buf = view.Jql;
     d.selectedColumnOrderIndex = -1;
     // viewsHasOriginalSnapshot is the grid query strip's pre-edit copy of the view. Reloading the
     // editor from the same view (its Discard) must keep it while the strip is up, or the strip's
@@ -49,19 +51,11 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view) {
     // another view is stale here and goes.
     if (d.viewsHasOriginalSnapshot && d.viewsOriginalSnapshot.Id != view.Id) {
         d.viewsHasOriginalSnapshot = false;
+        d.viewsDirty = false;
     }
     d.viewsKeyboardReorderRow = -1;
     d.viewsTitleEditing = false;
-}
-
-bool ViewsQueryIsJql(const UiDrawSession& d) {
-    return smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
-}
-
-TrackerParseExplain::ParseMessage CheckViewsQuery(const std::string& query, bool isJql,
-                                                  const std::vector<TrackerField>* catalog) {
-    return JqlQueryValidate::ValidateQuery(
-        query, isJql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue, catalog);
+    d.viewsTitleWasEditing = false; // a rename asked for right after this is a new one
 }
 
 // Bring the editor draft in line with the active view before anything reads it: reload on a
@@ -77,19 +71,120 @@ void SyncViewsEditorDraft(UiDrawSession& d, const ViewDefinition& active) {
     // The inline title editor commits to the draft only on Enter/deactivate, so mid-rename the
     // draft still equals its base; leave the buffer the user is typing into alone.
     if (rebased.NameAdopted && !d.viewsTitleEditing) {
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewNameBuf, d.viewDraft.Name);
+        d.viewNameBuf = d.viewDraft.Name;
     }
     if (rebased.JqlAdopted) {
-        SmatchetViewsDashboardUiDetail::CopyStringToBuffer(d.viewJqlEditor.buf, d.viewDraft.Jql);
+        d.viewJqlEditor.buf = d.viewDraft.Jql;
     }
 }
 
+TrackerParseExplain::ParseMessage ViewsEditorQueryProblem(const AppController& app, const UiDrawSession& d) {
+    // Only Jira queries are JQL: the other backends take field:value filters, where an apostrophe and a word such as
+    // "in" are plain text.
+    const bool isJql = smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
+    const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
+    return JqlQueryValidate::ValidateQuery(
+        d.viewJqlEditor.buf, isJql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue,
+        catalog.get());
+}
+
+void SyncOtherPanesOffQuery(AppController& app, const UiDrawSession& d, const Views& views, const std::string& viewId,
+                            const std::string& dropped) {
+    const ViewDefinition* const found = views.Find(viewId);
+    if (found == nullptr) {
+        return;
+    }
+    const ViewDefinition& view = *found;
+    for (const GridPane& pane : d.gridPanes) {
+        // A view id names a view of one tracker only.
+        const bool showsView = pane.viewId == viewId && (pane.backendKey.empty() || pane.backendKey == views.Backend());
+        if (pane.id == d.focusedPaneId || !showsView || app.GetPaneLastSyncedJql(pane.id) != dropped) {
+            continue;
+        }
+        TrackerConfig cfg = d.cfg;
+        if (!pane.backendKey.empty()) {
+            cfg.TrackerType = pane.backendKey;
+        }
+        cfg.JqlQuery = view.Jql;
+        cfg.SelectedFields = view.Fields;
+        ViewsStore store = views.GetStore();
+        store.ActiveViewId = view.Id;
+        app.RecordPaneSyncKick(pane.id, view.Jql);
+        app.SyncPaneWithBackend(pane.id, &cfg, &store);
+    }
+}
+
+bool RestoreSavedQuery(UiDrawSession& d, Views& views, std::string& dropped) {
+    const bool unsaved = d.viewsDirty && d.viewsHasOriginalSnapshot;
+    d.viewsDirty = false;
+    d.viewsHasOriginalSnapshot = false;
+    ViewDefinition* const view = unsaved ? views.FindMutable(d.viewsOriginalSnapshot.Id) : nullptr;
+    if (view != nullptr) {
+        dropped = std::move(view->Jql);
+        // Only the query: layout keeps autosaving into this same view after the snapshot was taken.
+        view->Jql = d.viewsOriginalSnapshot.Jql;
+        views.BumpRevision();
+    }
+    return unsaved;
+}
+
+bool DropUnsavedQuery(AppController& app, UiDrawSession& d, Views& views) {
+    const std::string viewId = d.viewsOriginalSnapshot.Id;
+    std::string dropped;
+    if (!RestoreSavedQuery(d, views, dropped)) {
+        return false;
+    }
+    SyncOtherPanesOffQuery(app, d, views, viewId, dropped);
+    return true;
+}
+
+SavedQueryDuringWrite::SavedQueryDuringWrite(const UiDrawSession& d, Views& views) : views_(views) {
+    if (!d.viewsDirty || !d.viewsHasOriginalSnapshot) {
+        return;
+    }
+    if (ViewDefinition* const view = views_.FindMutable(d.viewsOriginalSnapshot.Id)) {
+        viewId_ = view->Id;
+        unsaved_ = view->Jql;
+        view->Jql = d.viewsOriginalSnapshot.Jql;
+    }
+}
+
+SavedQueryDuringWrite::~SavedQueryDuringWrite() {
+    if (viewId_.empty()) {
+        return;
+    }
+    if (ViewDefinition* const view = views_.FindMutable(viewId_)) {
+        view->Jql = std::move(unsaved_);
+    }
+}
+
+namespace {
+
+// A query the user changed to one that cannot be sent is not saved (#3282): says why, titled `title`, and returns true.
+// A query `saved` already holds never refuses, so it cannot block a save of the name or the columns.
+bool RefuseQueryThatCannotBeSent(const AppController& app, const UiDrawSession& d, const ViewDefinition& saved,
+                                 const char* title) {
+    if (d.viewDraft.Jql == saved.Jql) {
+        return false;
+    }
+    const TrackerParseExplain::ParseMessage problem = ViewsEditorQueryProblem(app, d);
+    if (!JqlQueryValidate::IsBlockingQueryError(problem)) {
+        return false;
+    }
+    SmatchetToastManager::Instance().Push(title, TrackerParseExplain::DescribeParseMessage(problem),
+                                          ToastType::Warning);
+    return true;
+}
+
+} // namespace
+
 } // namespace SmatchetViewsDashboardUiDetail
 
-using SmatchetViewsDashboardUiDetail::CheckViewsQuery;
+using SmatchetViewsDashboardUiDetail::DropUnsavedQuery;
 using SmatchetViewsDashboardUiDetail::LoadBuffersFromView;
+using SmatchetViewsDashboardUiDetail::RefuseQueryThatCannotBeSent;
+using SmatchetViewsDashboardUiDetail::SavedQueryDuringWrite;
 using SmatchetViewsDashboardUiDetail::SyncViewsEditorDraft;
-using SmatchetViewsDashboardUiDetail::ViewsQueryIsJql;
 
 // Commit the editor's edits (name, query, column set/order) onto the active view and sync the
 // grid. Layout comes from the live saved view (MergeDraftEditsOntoSaved), so Apply never reverts
@@ -102,58 +197,62 @@ bool SmatchetUI::viewsApplyAndSync(AppController& app, UiDrawSession& d, const V
     SyncViewsEditorDraft(d, *activeView);
     // The Apply key runs before the title field draws, so a name still being typed is only in its buffer. Take it the
     // way Enter there would; a blank one keeps the old name.
-    if (d.viewsTitleEditing && SmatchetViewsDashboardUiDetail::FitsBuffer(d.viewNameBuf, d.viewDraft.Name)) {
+    if (d.viewsTitleEditing) {
         std::string typedName = TrimCopyAsciiWhitespace(d.viewNameBuf);
         if (!typedName.empty()) {
             d.viewDraft.Name = std::move(typedName);
         }
     }
-    // A query that cannot be sent is neither saved nor run, whichever key or button asked; the error stays under the
-    // editor and the edits stay in it.
-    const bool isJql = ViewsQueryIsJql(d);
-    const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
-    const TrackerParseExplain::ParseMessage problem = CheckViewsQuery(d.viewDraft.Jql, isJql, catalog.get());
-    if (JqlQueryValidate::IsBlockingQueryError(problem)) {
-        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("gridsearch.query_refused", "Query not applied"),
-                                              TrackerParseExplain::DescribeParseMessage(problem), ToastType::Warning);
+    if (RefuseQueryThatCannotBeSent(app, d, *activeView,
+                                    SmatchetLocalization::T("views.save_refused", "View not saved"))) {
         return false;
     }
     const ViewDefinition merged = MergeDraftEditsOntoSaved(d.viewDraft, *activeView);
-    if (!ViewState.UpdateActive(merged)) {
-        return false;
+    const bool updated = ViewState.UpdateActive(merged);
+    if (updated) {
+        // UpdateActive persisted the whole view, including a query the grid search box applied
+        // (the draft adopted it on sync), so the grid's "not saved" strip no longer applies —
+        // and its pre-edit snapshot must go too, or a later strip Discard restores that stale
+        // query over the one just saved.
+        d.viewsDirty = false;
+        d.viewsHasOriginalSnapshot = false;
+        const ViewDefinition* saved = ViewState.GetActiveView();
+        if (saved) {
+            d.cfg.JqlQuery = saved->Jql;
+            d.cfg.SelectedFields = saved->Fields;
+            SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
+            LoadBuffersFromView(d, *saved);
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_saved", "View saved"),
+                                                  saved->Name, ToastType::Success, 1800);
+        }
     }
-    // UpdateActive persisted the whole view, including a query the grid search box applied
-    // (the draft adopted it on sync), so the grid's "not saved" strip no longer applies —
-    // and its pre-edit snapshot must go too, or a later strip Discard restores that stale
-    // query over the one just saved.
-    d.viewsDirty = false;
-    d.viewsHasOriginalSnapshot = false;
-    const ViewDefinition* saved = ViewState.GetActiveView();
-    if (saved) {
-        d.cfg.JqlQuery = saved->Jql;
-        d.cfg.SelectedFields = saved->Fields;
-        SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
-        LoadBuffersFromView(d, *saved);
-        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_saved", "View saved"), saved->Name,
-                                              ToastType::Success, 1800);
-    }
-    return true;
+    return updated;
 }
 
-// Reload the draft from the store, discarding any in-progress edit. Former discardChanges
-// closure. No snapshot to restore (column-view-save-simplification) — the draft never
-// touches the store until Apply & Sync, so there is nothing in the store to revert.
-void SmatchetUI::viewsDiscardChanges(UiDrawSession& d) {
+// Reload the draft from the store, discarding any in-progress edit. The draft itself never touches the store until
+// Apply & Sync, but a query Enter ran is in the live view already: that one is put back first.
+void SmatchetUI::viewsDiscardChanges(AppController& app, UiDrawSession& d) {
+    const bool queryApplied = d.viewsDirty;
+    if (queryApplied) {
+        revertUnsavedQuery(app, d); // says "Reverted query"
+    }
     const ViewDefinition* a = ViewState.GetActiveView();
     if (a) {
         LoadBuffersFromView(d, *a);
-        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.discarded_changes", "Discarded changes"),
-                                              a->Name, ToastType::Info, 1500);
+        if (!queryApplied) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("toast.discarded_changes", "Discarded changes"), a->Name, ToastType::Info,
+                1500);
+        }
     }
 }
 
-// Activate a view by id + reload buffers/grid. Former activateView closure body.
+// Activate a view by id + reload buffers/grid. A query applied to the view being left and not saved is dropped.
 void SmatchetUI::viewsActivateView(AppController& app, UiDrawSession& d, const std::string& id, bool kickSync) {
+    if (ViewState.Find(id) == nullptr) {
+        return;
+    }
+    DropUnsavedQuery(app, d, ViewState);
     if (ViewState.Activate(id)) {
         const ViewDefinition* nowActive = ViewState.GetActiveView();
         if (nowActive) {
@@ -179,7 +278,7 @@ void SmatchetUI::viewsActivateView(AppController& app, UiDrawSession& d, const s
 
 // Request activation, guarded by the unsaved-changes confirm. Only an editor edit the user has
 // not applied (name / query / column set or order) prompts — never a layout change, which is
-// already saved. d.viewsDirty is the GRID's own query-strip flag, unrelated to this draft.
+// already saved. A query that was applied and not saved does not prompt either: viewsActivateView drops it.
 void SmatchetUI::viewsRequestActivate(AppController& app, UiDrawSession& d, const ViewDefinition* activeView,
                                       const std::string& id) {
     if (id == activeView->Id) {
@@ -200,9 +299,12 @@ void SmatchetUI::viewsRequestActivate(AppController& app, UiDrawSession& d, cons
 // captured action lambdas, each pane's activeViewForGrid). The payload is copied while
 // *activeView is still valid; applyPendingViewCreate consumes the latch next frame.
 void SmatchetUI::viewsCreateNewView(AppController& app, UiDrawSession& d, const ViewDefinition* activeView) {
-    (void)app;
     if (activeView) {
         SyncViewsEditorDraft(d, *activeView);
+        if (RefuseQueryThatCannotBeSent(app, d, *activeView,
+                                        SmatchetLocalization::T("views.create_refused", "View not created"))) {
+            return;
+        }
     }
     ViewDefinition created = d.viewDraft;
     created.Name = "New View";
@@ -211,7 +313,6 @@ void SmatchetUI::viewsCreateNewView(AppController& app, UiDrawSession& d, const 
     d.viewsPendingCreatePayload = std::move(created);
     d.viewsPendingCreateToastTitle = "View created";
     d.viewsPendingCreateToastMs = 1800;
-    d.viewsPendingCreateAdoptCfg = false;
 }
 
 // Consume the one-frame deferred view-create latch (see UiDrawSession::viewsPendingCreate).
@@ -224,33 +325,25 @@ void SmatchetUI::applyPendingViewCreate(AppController& app, UiDrawSession& d) {
     // Consume-once means ALL latch state — capture + reset the auxiliary fields
     // up front so no early return can leak them into a later latch cycle
     // (review M: the reset was previously split across the success path only).
-    const bool adoptCfg = d.viewsPendingCreateAdoptCfg;
     const std::string toastTitle = d.viewsPendingCreateToastTitle;
     const int toastMs = d.viewsPendingCreateToastMs;
-    d.viewsPendingCreateAdoptCfg = false;
     d.viewsPendingCreateToastTitle.clear();
     d.viewsPendingCreateToastMs = 1800;
-    // What the grid shows. Not d.cfg: a switch by key or command leaves the query of the view before it there.
-    const ViewDefinition* shown = ViewState.GetActiveView();
-    const bool hadView = shown != nullptr;
-    const std::string shownJql = hadView ? shown->Jql : std::string();
-    const std::vector<std::string> shownFields = hadView ? shown->Fields : std::vector<std::string>();
+    DropUnsavedQuery(app, d, ViewState); // Create leaves the active view, and saves it
     const ViewDefinition* nowActive = SmatchetViewsDashboardUiDetail::ApplyPendingViewCreateCore(
         ViewState, d.viewsPendingCreate, d.viewsPendingCreatePayload);
     if (!nowActive) {
         return;
     }
     LoadBuffersFromView(d, *nowActive);
-    if (adoptCfg) {
-        d.cfg.JqlQuery = nowActive->Jql;
-        d.cfg.SelectedFields = nowActive->Fields;
+    // The grid moves to the new view: it asks for that view's query, unless its rows are that query's already.
+    // Changed columns count too: the rows on screen hold only the fields the old ones asked for.
+    const bool rowsAreItsOwn = d.cfg.JqlQuery == nowActive->Jql && d.cfg.SelectedFields == nowActive->Fields;
+    d.cfg.JqlQuery = nowActive->Jql;
+    d.cfg.SelectedFields = nowActive->Fields;
+    if (rowsAreItsOwn) {
         smatchet::config_save::EnqueueTrackerConfig(d.cfg);
-    } else if (!hadView || shownJql != nowActive->Jql || shownFields != nowActive->Fields ||
-               d.cfg.JqlQuery != nowActive->Jql || d.cfg.SelectedFields != nowActive->Fields) {
-        // New from an edited query, or a copy of a view that is not the active one: the grid still holds the issues
-        // of the view that was active.
-        d.cfg.JqlQuery = nowActive->Jql;
-        d.cfg.SelectedFields = nowActive->Fields;
+    } else {
         SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
     }
     SmatchetToastManager::Instance().Push(toastTitle, nowActive->Name, ToastType::Success, toastMs);
@@ -280,10 +373,10 @@ static void PushViewRestoreRefusedToast() {
 // Undo only latches what the delete captured (UiDrawSession::viewsPendingRestore): the store is resized at the
 // top of the next frame, never from the toast's click handler. `paneIds` are the grid panes that showed the
 // view; in the next frame they fall back to `fallbackId`, the view active after the delete (resolvePaneView),
-// so the restore binds them to it again.
+// so the restore binds them to it again. `draft` holds the Views editor's unapplied edits of the view (empty id: none).
 static void PushViewDeletedUndoToast(UiDrawSession& d, const std::string& name, const ViewDefinition& removed,
-                                     bool wasActive, const std::vector<std::string>& paneIds,
-                                     const std::string& fallbackId) {
+                                     const ViewDefinition& draft, bool wasActive,
+                                     const std::vector<std::string>& paneIds, const std::string& fallbackId) {
     if (removed.Id.empty()) {
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.view_deleted", "View deleted"), name,
                                               ToastType::Info, 1800);
@@ -294,7 +387,7 @@ static void PushViewDeletedUndoToast(UiDrawSession& d, const std::string& name, 
     const std::string focusedPaneId = d.focusedPaneId;
     SmatchetToastManager::Instance().PushUndoable(
         SmatchetLocalization::T("toast.view_deleted", "View deleted"), name, 8000,
-        [dp, removed, wasActive, backendKey, paneIds, fallbackId, focusedPaneId]() {
+        [dp, removed, draft, wasActive, backendKey, paneIds, fallbackId, focusedPaneId]() {
             // Checked again when the latch is consumed; this one answers the click at once.
             if (ConfigManager::NormalizeViewsBackendKey(dp->cfg.TrackerType) != backendKey) {
                 LOG_INFO("views: undo of the '%s' delete refused, the tracker changed", removed.Id.c_str());
@@ -303,6 +396,7 @@ static void PushViewDeletedUndoToast(UiDrawSession& d, const std::string& name, 
             }
             dp->viewsPendingRestore = true;
             dp->viewsPendingRestorePayload = removed;
+            dp->viewsPendingRestoreDraft = draft;
             dp->viewsPendingRestoreWasActive = wasActive;
             dp->viewsPendingRestoreBackendKey = backendKey;
             dp->viewsPendingRestorePaneIds = paneIds;
@@ -339,6 +433,8 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
         PushViewRestoreRefusedToast();
         return;
     }
+    ViewDefinition draft = std::move(d.viewsPendingRestoreDraft);
+    d.viewsPendingRestoreDraft = ViewDefinition();
     // Read before Create: it appends to the store, which invalidates every ViewDefinition*.
     std::string keepActiveId;
     if (const ViewDefinition* activeBefore = views.GetActiveView()) {
@@ -352,6 +448,10 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
             keepActiveId = activeBefore->Id;
         }
     }
+    if (keepActiveId.empty()) {
+        DropUnsavedQuery(app, d, views);
+    }
+    const SavedQueryDuringWrite savedQuery(d, views); // the view that stays active keeps its unsaved query
     if (!views.Create(payload)) {
         LOG_WARN("views: undo could not re-create view '%s'", payload.Id.c_str());
         return;
@@ -371,6 +471,13 @@ static void ApplyPendingViewRestore(AppController& app, UiDrawSession& d, Views&
         views.Activate(keepActiveId);
     } else {
         RehomeOnActiveView(app, d, views);
+        if (!draft.Id.empty()) {
+            // The editor's edits that were not applied when the view was deleted, over the view just loaded.
+            draft.Id = restoredId;
+            d.viewNameBuf = draft.Name;
+            d.viewJqlEditor.buf = draft.Jql;
+            d.viewDraft = std::move(draft);
+        }
     }
     LOG_INFO("views: undo restored view '%s' (active: '%s')", restoredId.c_str(),
              keepActiveId.empty() ? restoredId.c_str() : keepActiveId.c_str());
@@ -400,20 +507,32 @@ void SmatchetUI::applyPendingViewDelete(AppController& app, UiDrawSession& d) {
     const ViewDefinition* activeBefore = ViewState.GetActiveView();
     const std::string activeIdBefore = activeBefore ? activeBefore->Id : std::string();
     const bool deletingActive = targetId.empty() || targetId == activeIdBefore;
-    // Taken before the erase: Undo puts this definition back, and the panes that showed it.
+    // Taken before the erase: Undo puts this definition back, the panes that showed it, and the editor's edits. A
+    // query applied and not saved goes back as such an edit, never as the view's saved query.
+    ViewDefinition draft;
+    if (deletingActive && activeBefore != nullptr) {
+        SyncViewsEditorDraft(d, *activeBefore);
+        draft = d.viewDraft;
+        DropUnsavedQuery(app, d, ViewState);
+    }
     const ViewDefinition* const doomed = ViewState.Find(deletingActive ? activeIdBefore : targetId);
     const ViewDefinition removedView = doomed ? *doomed : ViewDefinition();
+    if (!ViewDraftHasUnsavedEdits(draft, removedView)) {
+        draft = ViewDefinition();
+    }
     const std::vector<std::string> paneIds =
         SmatchetViewsDashboardUiDetail::PaneIdsShowingView(d.gridPanes, removedView.Id);
-    const bool ok = deletingActive ? ViewState.DeleteActive() : ViewState.Delete(targetId);
-    if (!ok) {
-        return;
+    {
+        const SavedQueryDuringWrite savedQuery(d, ViewState); // deleting another view must not save this one's query
+        if (!(deletingActive ? ViewState.DeleteActive() : ViewState.Delete(targetId))) {
+            return;
+        }
     }
     if (deletingActive) {
         RehomeOnActiveView(app, d, ViewState);
     }
     const ViewDefinition* const fallback = ViewState.GetActiveView();
-    PushViewDeletedUndoToast(d, deletedName, removedView, deletingActive, paneIds,
+    PushViewDeletedUndoToast(d, deletedName, removedView, draft, deletingActive, paneIds,
                              fallback ? fallback->Id : std::string());
 }
 

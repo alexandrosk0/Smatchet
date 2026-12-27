@@ -69,6 +69,7 @@
 #include "EditMetaCacheService.h"
 #include "FieldEditPipelineService.h"
 #include "IssueTransitionsCacheService.h"
+#include "LabelListCacheService.h"
 #include "ProjectComponentsCacheService.h"
 #include "ConnectivityMonitorService.h"
 #include "AttachmentAppUpdateService.h"
@@ -232,6 +233,7 @@ void AppController::WireCoreServices() {
     }
     // OfflineQueueService — the legacy-pending startup migration below writes to
     // `offlineQueue_->legacyPendingStartupBanner_` (item 12 extraction).
+    impl_->InitQueuedDiscards();
     if (!offlineQueue_) {
         offlineQueue_ = std::make_unique<OfflineQueueService>(*depsAdapter_);
     }
@@ -250,6 +252,9 @@ void AppController::WireCoreServices() {
     // (Pillar 6: saved for offline use). The editor and the post-sync warm reach it from the first tick.
     if (!components_) {
         components_ = std::make_unique<ProjectComponentsCacheService>(*depsAdapter_);
+    }
+    if (!labelLists_) {
+        labelLists_ = std::make_unique<LabelListCacheService>(*depsAdapter_);
     }
     // FieldEditPipelineService — every field-edit delegator (SubmitFieldEdit, SubmitFieldEditNetworkOnly,
     // TryPrepareOfflineFieldEdit, ApplyFieldEditResult) needs a live target from the first tick (Phase 2).

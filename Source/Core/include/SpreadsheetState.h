@@ -379,16 +379,18 @@ struct SpreadsheetState {
     bool PendingGridInputTextDeselect = false;
     /** Enter opened the editor: select the whole value on its first active frame, so typing replaces it. */
     bool PendingGridInputTextSelectAll = false;
+    /** The text being edited in a text cell, whole: the editor grows it as the user types. */
+    std::string EditText;
+    /** The same start value in a fixed buffer, cut to fit: the duration and date editors type into this one. */
     char EditBuffer[512] = "";
-    /** The buffer's content at edit-start — the dirty-check baseline for the inline editor. The
-     *  value AS LOADED into EditBuffer, captured once so the "did the user change it?" verdict is
-     *  stable: a background grid refresh / sync can mutate the field's live value mid-edit, and
-     *  comparing the buffer against that live value would read an untouched edit as dirty → spurious
-     *  PUT. Captured in CopyToEditBuffer, cleared in ClearEditing. */
+    /** The whole value at edit-start — the dirty-check baseline for the inline editor. Captured once so the "did the
+     *  user change it?" verdict is stable: a background grid refresh / sync can mutate the field's live value mid-edit,
+     *  and comparing the text against that live value would read an untouched edit as dirty → spurious PUT. Captured in
+     *  SeedEditText, cleared in ClearEditing. */
     std::string EditInitialValue;
     /** A cell whose last save the tracker rejected hands its rejected value and message to the editor that opens on it
      *  (input UX Wave 3, S3). The cell draw points these at the feedback entry for the span of its RenderFieldCell call
-     *  only (null otherwise); the text editor copies the value into EditBuffer on its first frame and keeps the message
+     *  only (null otherwise); the text editor copies the value into EditText on its first frame and keeps the message
      *  to draw under the field while it is open. */
     const std::string* CellRejectedValue = nullptr;
     const std::string* CellRejectedMessage = nullptr;
@@ -472,6 +474,7 @@ struct SpreadsheetState {
         EditJustStarted = false;
         PendingGridInputTextDeselect = false;
         PendingGridInputTextSelectAll = false;
+        EditText.clear();
         EditInitialValue.clear();
         EditRejectedMessage.clear();
         EditRejectedSeed.clear();
@@ -483,7 +486,7 @@ struct SpreadsheetState {
         EditingColumn = col;
         EditJustStarted = true;
         PendingGridInputTextDeselect = true;
-        CopyToEditBuffer(val);
+        SeedEditText(val);
     }
 
     void StartEditingField(const std::string& id, const std::string& fieldId, const std::string& val) {
@@ -494,16 +497,16 @@ struct SpreadsheetState {
         PendingGridInputTextDeselect = true;
         PendingGridInputTextSelectAll = false; // Enter asks for it after this call
         EditRejectedSeed.clear();              // another cell's; the caller sets this cell's after this call
-        CopyToEditBuffer(val);
+        SeedEditText(val);
     }
 
-    /// Type-to-edit: the buffer holds `seed` (the typed text replaces the value) while the dirty baseline stays the
-    /// original value as loaded (truncated like the buffer), so an edit that ends equal to it never PUTs.
+    /// Type-to-edit: the text is `seed` (what was typed replaces the value) while the dirty baseline stays the
+    /// original value, so an edit that ends equal to it never PUTs.
     void StartEditingFieldWithText(const std::string& id, const std::string& fieldId, const std::string& originalValue,
                                    const std::string& seed) {
         StartEditingField(id, fieldId, originalValue);
-        std::snprintf(EditBuffer, sizeof(EditBuffer), "%s", seed.c_str());
-        EditBuffer[sizeof(EditBuffer) - 1] = '\0';
+        CopyToEditBuffer(seed);
+        EditText = seed;
     }
 
     void ClearBulkCommand() {
@@ -562,12 +565,14 @@ struct SpreadsheetState {
     GridListEdit ListEdit;
 
   private:
+    void SeedEditText(const std::string& val) {
+        CopyToEditBuffer(val);
+        EditText = val;
+        EditInitialValue = val;
+    }
     void CopyToEditBuffer(const std::string& val) {
         std::snprintf(EditBuffer, sizeof(EditBuffer), "%s", val.c_str());
         EditBuffer[sizeof(EditBuffer) - 1] = '\0';
-        // Baseline from the (possibly truncated) buffer content, so the dirty check stays exact even
-        // when val exceeds the buffer — the live buffer can only ever equal the truncated start.
-        EditInitialValue = EditBuffer;
     }
 };
 

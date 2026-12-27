@@ -5,8 +5,8 @@
 // fits the pane. Discard is the one button whose enabled state depends on the draft, so that gate
 // is asserted as well.
 //
-// The button-order case clicks nothing: Apply & Sync would start a backend sync, Delete view would open its
-// confirm modal, and Discard would leave a toast over whichever test runs next. The dashboard-keys case does
+// The button-order case clicks nothing: Apply & Sync would start a backend sync, Delete view would delete
+// the view, and Discard would leave a toast over whichever test runs next. The dashboard-keys case does
 // press Ctrl+Enter (which syncs, as the view-switch cases do) and the strip's Save, on a view of its own.
 //
 // SEEDING SEAM: a fresh backend key (cfg.TrackerType flip) bootstraps a default workspace, so
@@ -20,9 +20,12 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h" // what reached the disk
+#include "FakeTrackerClient.h"    // a tracker with and without a search page
+#include "ITrackerBackend.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetToast.h" // the undo toast of a deleted view
+#include "views_on_disk.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -35,9 +38,13 @@
 #include <cstring>
 #include <functional>
 #include <future>
+#include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
 #include <vector>
+
+using views_test::ViewOnDisk;
+using views_test::WaitWallClock;
 
 namespace {
 
@@ -457,6 +464,7 @@ ImGuiWindow* OpenDashboardOn(ImGuiTestContext* ctx, AppController* app, const st
     activate["id"] = viewId;
     if (!RunCommand(ctx, app, "view.activate", activate).Ok) {
         ctx->LogError("view.activate '%s' failed", viewId.c_str());
+        IM_CHECK_NO_RET(false); // LogError alone does not fail the test
         return nullptr;
     }
     g_ui.cfg.BackendHasBeenReachable = true; // the first-launch gate on drawViewsDashboardWindow
@@ -471,6 +479,7 @@ ImGuiWindow* OpenDashboardOn(ImGuiTestContext* ctx, AppController* app, const st
     });
     if (!live) {
         ctx->LogError("Views dashboard never showed view '%s'", viewId.c_str());
+        IM_CHECK_NO_RET(live);
         return nullptr;
     }
     return editor;
@@ -628,6 +637,65 @@ void CheckTitleRename(ImGuiTestContext* ctx, AppController* app, const std::vect
     ctx->Yield(2);
 }
 
+// The Name field on the Filter tab writes each keystroke to the draft.
+void CheckFilterTabName(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
+    ImGuiWindow* editor = OpenDashboardOn(ctx, app, created[0]);
+    if (editor == nullptr) {
+        return;
+    }
+    const std::string before = g_ui.viewDraft.Name;
+    ctx->SetRef(editor);
+    ctx->ItemClick("**/Filter");
+    ctx->ItemInput("**/##ViewNameInput");
+    ctx->KeyPress(ImGuiKey_End);
+    ctx->KeyChars(" two");
+    ctx->Yield();
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (before + " two").c_str());
+    ImGui::ClearActiveID();
+    g_ui.viewDraftId = kReseedSentinel; // drop the unapplied name
+    ctx->Yield(2);
+}
+
+// A name of any length survives the title and the Filter tab's Name field: no edit, Esc, and typing at its end.
+void CheckLongNameIsKeptWhole(ImGuiTestContext* ctx, AppController* app) {
+    const std::string longName = "zz sidebar keys " + std::string(200, 'n') + " end";
+    nlohmann::json args;
+    args["name"] = longName;
+    const smatchet::cmd::CommandResult made = RunCommand(ctx, app, "view.create", args);
+    IM_CHECK_NO_RET(made.Ok && made.Data);
+    if (!made.Ok || !made.Data) {
+        return;
+    }
+    const std::string id = made.Data->value("id", std::string());
+    ctx->Yield(3); // the deferred create lands
+    if (ImGuiWindow* editor = OpenDashboardOn(ctx, app, id)) {
+        ctx->SetRef(editor);
+        ctx->ItemClick("Rename");
+        IM_CHECK_NO_RET(TypeIntoTitle(ctx, "x", ImGuiKey_Escape));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), longName.c_str());
+
+        ctx->ItemClick("Rename");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.viewsTitleEditing; }, 30));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_End);
+        IM_CHECK_NO_RET(TypeIntoTitle(ctx, "ing", ImGuiKey_Enter));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (longName + "ing").c_str());
+
+        ctx->ItemClick("**/Filter");
+        ctx->ItemInput("**/##ViewNameInput");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("s");
+        ctx->Yield();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (longName + "ings").c_str());
+        ImGui::ClearActiveID();
+        g_ui.viewDraftId = kReseedSentinel; // drop the unapplied rename
+        ctx->Yield(2);
+    }
+    nlohmann::json del;
+    del["id"] = id;
+    RunCommand(ctx, app, "view.delete", del);
+}
+
 // 3. Rename... in a row's right-click menu takes the caret too, with no window focused beforehand.
 void CheckMenuRename(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
     if (OpenDashboardOn(ctx, app, created[0]) == nullptr) {
@@ -660,6 +728,37 @@ void CheckMenuRename(ImGuiTestContext* ctx, AppController* app, const std::vecto
     ctx->Yield(2);
 }
 
+// 4. Rename... on another row while a rename was left open without the caret is a new rename: it brings the editor to
+// the front again.
+void CheckMenuRenameOverAnOpenOne(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
+    ImGuiWindow* editor = OpenDashboardOn(ctx, app, created[0]);
+    if (editor == nullptr) {
+        return;
+    }
+    ImGuiWindow* const list = FindLiveSidebarChild("/ViewsSidebarList_");
+    IM_CHECK_NO_RET(list != nullptr);
+    if (list == nullptr) {
+        return;
+    }
+    g_ui.requestViewsDashboardFocus = false;
+    ImGui::FocusWindow(nullptr);
+    ctx->Yield(2);
+    g_ui.viewsTitleEditing = true; // open, already drawn, and no window has the keyboard
+    g_ui.viewsTitleWasEditing = true;
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(g_ui.viewsTitleEditing);
+    IM_CHECK_NO_RET(ImGui::GetCurrentContext()->NavWindow != editor);
+
+    ctx->SetRef(list);
+    ctx->ItemClick((created[1] + "/##row").c_str(), ImGuiMouseButton_Right, ImGuiTestOpFlags_NoFocusWindow);
+    ctx->ItemClick("//$FOCUSED/Rename...");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.viewDraftId == created[1] && g_ui.viewsTitleEditing; }, 30));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ImGui::GetCurrentContext()->NavWindow == editor; }, 30));
+
+    g_ui.viewDraftId = kReseedSentinel; // ends the rename
+    ctx->Yield(2);
+}
+
 void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
     std::vector<std::string> created;
     for (const char* name : {"zz sidebar keys alpha", "zz sidebar keys kilo"}) {
@@ -678,8 +777,11 @@ void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
         CheckSidebarEnterAndMarks(ctx, app, created);
         SetSidebarSearch("");
         CheckTitleRename(ctx, app, created);
+        CheckLongNameIsKeptWhole(ctx, app);
+        CheckFilterTabName(ctx, app, created);
         ctx->SetInputMode(ImGuiInputSource_Mouse);
         CheckMenuRename(ctx, app, created);
+        CheckMenuRenameOverAnOpenOne(ctx, app, created);
         g_ui.requestViewsDashboardFocus = false;
     }
     for (const std::string& id : created) {
@@ -712,7 +814,7 @@ bool HasView(ImGuiTestContext* ctx, AppController* app, const std::string& id) {
     return std::find(ids.begin(), ids.end(), id) != ids.end();
 }
 
-// Sets the latch the "Delete view?" confirm sets on Delete, and waits for the top-of-frame delete to run.
+// Sets the latch Delete view sets, and waits for the top-of-frame delete to run.
 bool DeleteThroughLatch(ImGuiTestContext* ctx, AppController* app, const std::string& id, const char* name) {
     g_ui.viewsPendingDeleteId = id;
     g_ui.viewsPendingDeleteToastName = name;
@@ -834,6 +936,7 @@ void RegisterViewDeleteUndo(ImGuiTestEngine* engine) {
         g_ui.viewsPendingDeleteToastName.clear();
         g_ui.viewsPendingRestore = false;
         g_ui.viewsPendingRestorePayload = ViewDefinition();
+        g_ui.viewsPendingRestoreDraft = ViewDefinition();
         g_ui.viewsPendingRestoreWasActive = false;
         g_ui.viewsPendingRestoreBackendKey.clear();
         g_ui.viewsPendingRestorePaneIds.clear();
@@ -974,33 +1077,6 @@ void RegisterDashboardKeysAndStrip(ImGuiTestEngine* engine) {
 }
 
 // ---- The editor's tabs: field ticks and sort keys, and the sidebar splitter ------------------------------
-
-// Yields until `pred` holds, for up to `seconds` of real time: disk writes are debounced on the real clock.
-template <typename Pred> bool WaitWallClock(ImGuiTestContext* ctx, Pred pred, int seconds = 5) {
-    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (std::chrono::steady_clock::now() < until) {
-        for (int i = 0; i < 10; ++i) {
-            ctx->Yield();
-        }
-        if (pred()) {
-            return true;
-        }
-    }
-    return false;
-}
-
-// The view as smatchet_views.json holds it; an empty Id when it is not there.
-ViewDefinition ViewOnDisk(const std::string& id) {
-    const PersistentViewsFile file = ConfigManager::LoadPersistentViewsFromDisk();
-    for (const auto& backend : file.Backends) {
-        for (const ViewDefinition& view : backend.second.Views) {
-            if (view.Id == id) {
-                return view;
-            }
-        }
-    }
-    return ViewDefinition();
-}
 
 bool HasColumn(const ViewDefinition& view, const std::string& key) {
     return std::any_of(view.Columns.begin(), view.Columns.end(), [&](const ViewColumn& c) { return c.Key == key; });
@@ -1299,29 +1375,9 @@ void CheckViewToasts(ImGuiTestContext* ctx, AppController* app, const std::strin
     }
     IM_CHECK(!copy.empty());
     openRowMenu(copy);
-    ctx->ItemClick("//$FOCUSED/Delete view...");
-    ctx->Yield(3);
-    ctx->ItemClick("//$FOCUSED/Delete");
+    ctx->ItemClick("//$FOCUSED/Delete view"); // at once: nothing is asked
     CheckOneToast(ctx, "View deleted", name + " (copy)", ToastType::Success);
     IM_CHECK_NO_RET(!HasView(ctx, app, copy));
-}
-
-int ToastsRaised(const char* title) {
-    int n = 0;
-    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
-        n += entry.Title == title ? 1 : 0;
-    }
-    return n;
-}
-
-std::string ViewJqlOf(ImGuiTestContext* ctx, AppController* app, const std::string& id) {
-    nlohmann::json args;
-    args["id"] = id;
-    const smatchet::cmd::CommandResult r = RunCommand(ctx, app, "view.get", args);
-    if (r.Ok && r.Data) {
-        return r.Data->value("jql", std::string());
-    }
-    return std::string();
 }
 
 bool SetViewJql(ImGuiTestContext* ctx, AppController* app, const std::string& id, const std::string& jql) {
@@ -1336,54 +1392,11 @@ bool SetViewJql(ImGuiTestContext* ctx, AppController* app, const std::string& id
 
 const char* const kQueryField = "##ViewsEditorTabs/Filter/##JQLEmbedded";
 
-// Ctrl+Enter in the query field runs once and by the same rule as the button: a query that does not pass the check is
-// neither saved nor reported as saved, a good one is saved once.
-void CheckQueryApplyKey(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
-    IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
-    if (!OpenEditorTab(ctx, app, a, "Filter")) {
-        return;
-    }
-    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
-    const auto typeAndApply = [ctx, &toasts](const char* query, ImGuiKey enter = ImGuiKey_Enter) {
-        toasts.DismissAllLive();
-        toasts.ClearHistory();
-        ctx->SetRef(FindLiveEditorPane());
-        ctx->ItemInput(kQueryField);
-        ctx->KeyCharsReplace(query);
-        ctx->Yield(2);
-        ctx->KeyPress(ImGuiMod_Ctrl | enter);
-        ctx->Yield(5);
-    };
-    typeAndApply("project = (ABC");
-    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = AAA");
-    IM_CHECK_EQ_NO_RET(ToastsRaised("View saved"), 0);
-    IM_CHECK_EQ_NO_RET(ToastsRaised("Query not applied"), 1);
-
-    // "Save & switch" with that query stays on the view, with the edit still in the editor.
-    ImGui::ClearActiveID();
-    ClickSidebarRow(ctx, b);
-    ctx->ItemClick("//$FOCUSED/Save & switch");
-    ctx->Yield(3);
-    IM_CHECK_STR_EQ_NO_RET(CurrentViewId(ctx, app).c_str(), a.c_str());
-    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Jql.c_str(), "project = (ABC");
-
-    typeAndApply("project = ABC");
-    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = ABC");
-    IM_CHECK_EQ_NO_RET(ToastsRaised("View saved"), 1);
-    IM_CHECK_EQ_NO_RET(ToastsRaised("Query not applied"), 0);
-
-    // The apply shortcut is the main Enter key; the keypad's applies as well, through the field.
-    typeAndApply("project = ABD", ImGuiKey_KeypadEnter);
-    IM_CHECK_STR_EQ_NO_RET(ViewJqlOf(ctx, app, a).c_str(), "project = ABD");
-}
-
 // A copy of a view that is not the active one becomes active with its own query, not the one of the view before.
 void CheckDuplicateRunsItsQuery(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
     IM_CHECK(SetViewJql(ctx, app, b, "project = BBB"));
     IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
     IM_CHECK(OpenDashboardOn(ctx, app, a) != nullptr);
-    // As after a switch by key from b to a: the live query is still b's, while the grid shows a's issues.
-    g_ui.cfg.JqlQuery = "project = BBB";
     g_ui.navHistory.Push(NavigationEntry{"project = AAA"});
     const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
     SmatchetToastManager::Instance().DismissAllLive();
@@ -1405,9 +1418,30 @@ void CheckDuplicateRunsItsQuery(ImGuiTestContext* ctx, AppController* app, const
     }
 }
 
-// A long query survives an edit whole, and one longer than the field is shown but cannot be edited.
+// New view from an editor draft with one more column: the query is the same, but the rows on screen were fetched
+// without that field, so the grid asks again.
+void CheckNewViewWithAColumnSyncs(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
+    IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
+    IM_CHECK(OpenDashboardOn(ctx, app, a) != nullptr);
+    const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
+    ViewColumn added;
+    added.Key = "field:customfield_90001";
+    g_ui.viewDraft.Columns.push_back(added);
+    g_ui.navHistory.Push(NavigationEntry{"sentinel"}); // each sync pushes the query it runs
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.dashboard.new_view", nlohmann::json::object()).Ok);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ViewIdsInOrder(ctx, app).size() == before.size() + 1; }, 30));
+    const NavigationEntry* ran = g_ui.navHistory.Current();
+    IM_CHECK_NO_RET(ran != nullptr && ran->Jql == "project = AAA");
+    for (const std::string& id : ViewIdsInOrder(ctx, app)) {
+        if (std::find(before.begin(), before.end(), id) == before.end()) {
+            RunCommand(ctx, app, "view.delete", {{"id", id}});
+        }
+    }
+}
+
+// A query of any length survives an edit whole.
 void CheckLongQueries(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
-    std::string query = "project = AAA AND summary ~ \"" + std::string(900, 'x') + "\"";
+    const std::string query = "project = AAA AND summary ~ \"" + std::string(9000, 'x') + "\"";
     IM_CHECK(SetViewJql(ctx, app, a, query));
     if (!OpenEditorTab(ctx, app, a, "Filter")) {
         return;
@@ -1417,56 +1451,12 @@ void CheckLongQueries(ImGuiTestContext* ctx, AppController* app, const std::stri
     ctx->KeyPress(ImGuiKey_End);
     ctx->KeyChars(" ");
     ctx->Yield(2);
-    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Jql.c_str(), (query + " ").c_str());
+    IM_CHECK_NO_RET(g_ui.viewDraft.Jql == query + " ");
     ImGui::ClearActiveID();
-    ctx->Yield(2);
-
-    query = "project = AAA AND summary ~ \"" + std::string(sizeof(g_ui.viewJqlEditor.buf), 'y') + "\"";
-    IM_CHECK(SetViewJql(ctx, app, a, query));
-    g_ui.viewDraftId = kReseedSentinel; // drop the edit above, so the editor shows the stored query
-    ctx->Yield(3);
-    ctx->SetRef(FindLiveEditorPane());
-    IM_CHECK_NO_RET(IsDisabled(ctx->ItemInfo(kQueryField)));
-    IM_CHECK_NO_RET(g_ui.viewDraft.Jql == query);
-}
-
-// "Open in browser" follows the tracker: only Jira has a search page to open, and with a
-// Jira domain set the button must not send another tracker's query there.
-void CheckQueryLabelAndBrowser(ImGuiTestContext* ctx) {
-    ViewsDashboardStateGuard guard;
-    const std::string domain = g_ui.cfg.Domain;
-    g_ui.cfg.UiMode = UiMode::Desktop;
-    g_ui.cfg.Domain = "jira.invalid";
-    g_ui.cfg.BackendHasBeenReachable = true;
-    for (const char* tracker : {"Jira", "GitHub", "Linear"}) {
-        g_ui.cfg.TrackerType = tracker;
-        g_ui.viewDraftId = kReseedSentinel;
-        g_ui.showViewsDashboard = true;
-        const bool live = YieldUntil(ctx, [] {
-            g_ui.requestViewsDashboardFocus = true;
-            return FindLiveEditorPane() != nullptr;
-        });
-        IM_CHECK_NO_RET(live);
-        if (!live) {
-            break;
-        }
-        ctx->SetRef(FindLiveEditorPane());
-        ctx->ItemClick("##ViewsEditorTabs/Filter");
-        std::snprintf(g_ui.viewJqlEditor.buf, sizeof(g_ui.viewJqlEditor.buf), "%s", "status = Open");
-        ctx->Yield(2);
-        const ImGuiTestItemInfo open = ctx->ItemInfo("##ViewsEditorTabs/Filter/Open in browser");
-        const bool isJira = std::strcmp(tracker, "Jira") == 0;
-        IM_CHECK_NO_RET(open.ID != 0);
-        if (IsDisabled(open) == isJira) {
-            ctx->LogError("Open in browser on %s: disabled=%d", tracker, IsDisabled(open) ? 1 : 0);
-        }
-        IM_CHECK_NO_RET(IsDisabled(open) != isJira);
-    }
-    g_ui.cfg.Domain = domain;
 }
 
 // "Add to view query" in the User Info window writes the query in the form of the pane's own tracker: on Plane a JSON
-// object that keeps the view's project.
+// object with the issue's own project.
 void CheckAddToQueryOnPlane(ImGuiTestContext* ctx, AppController* app, const std::string& viewId) {
     IM_CHECK(static_cast<bool>(g_ui.onUserInfoAddToQuery));
     const std::string planeQuery = R"({"project_id":"p-1","state":"open"})";
@@ -1482,10 +1472,10 @@ void CheckAddToQueryOnPlane(ImGuiTestContext* ctx, AppController* app, const std
     const bool queryUnsaved = g_ui.viewsDirty;
     g_ui.onUserInfoAddToQuery(paneId, "PROJ-7");
     const nlohmann::json applied = nlohmann::json::parse(g_ui.cfg.JqlQuery, nullptr, false);
-    if (applied != nlohmann::json({{"project_id", "p-1"}, {"key", "PROJ-7"}})) {
+    if (applied != nlohmann::json({{"project_id", "PROJ"}, {"key", "PROJ-7"}})) {
         ctx->LogError("query on the Plane pane: %s", g_ui.cfg.JqlQuery.c_str());
     }
-    IM_CHECK_NO_RET(applied == nlohmann::json({{"project_id", "p-1"}, {"key", "PROJ-7"}}));
+    IM_CHECK_NO_RET(applied == nlohmann::json({{"project_id", "PROJ"}, {"key", "PROJ-7"}}));
     g_ui.viewsDirty = queryUnsaved; // the view is deleted with the test
     g_ui.viewsHasOriginalSnapshot = false;
 }
@@ -1547,23 +1537,6 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         g_ui.cfg.JqlQuery = query;
         g_ui.cfg.SelectedFields = fields;
     };
-    ImGuiTest* browser = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_OpenInBrowserIsForJira");
-    browser->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetActiveUiTestAppController() == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        CheckQueryLabelAndBrowser(ctx);
-    };
-    ImGuiTest* applyKey = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_CtrlEnterAppliesOnceOrRefuses");
-    applyKey->TestFunc = [](ImGuiTestContext* ctx) {
-        AppController* app = SmatchetActiveUiTestAppController();
-        if (app == nullptr) {
-            ctx->LogInfo("SKIP: app not booted");
-            return;
-        }
-        WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) { CheckQueryApplyKey(ctx, app, a, b); });
-    };
     ImGuiTest* dup = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Duplicate_RunsTheCopysQuery");
     dup->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
@@ -1573,6 +1546,16 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         }
         WithTwoViews(ctx, app,
                      [&](const std::string& a, const std::string& b) { CheckDuplicateRunsItsQuery(ctx, app, a, b); });
+    };
+    ImGuiTest* column = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "NewView_WithAColumnAsksForItsData");
+    column->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app,
+                     [&](const std::string& a, const std::string&) { CheckNewViewWithAColumnSyncs(ctx, app, a); });
     };
     ImGuiTest* longQuery = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_LongQueryIsNotCut");
     longQuery->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1591,6 +1574,289 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
             return;
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckViewToasts(ctx, app, a); });
+    };
+}
+
+// Toasts titled `title` since the history was cleared.
+int ToastsTitled(const char* title) {
+    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+    return static_cast<int>(std::count_if(history.begin(), history.end(),
+                                          [title](const ToastHistoryEntry& e) { return e.Title == title; }));
+}
+
+// The Filter tab's query field, typed over and left with the caret in it.
+void TypeEditorQuery(ImGuiTestContext* ctx, const std::string& query) {
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, "**/##JQLEmbedded");
+    ctx->KeyCharsReplace(query.c_str());
+    ctx->Yield(2);
+}
+
+// The Views editor's query field (INPUT_UX_AUDIT.md #64, #3281, #3282): Enter runs the query as an unsaved edit, and
+// Ctrl+Enter saves it, once. A query that cannot be sent is not saved, by the key or by "Save & switch". A query over
+// the old 511 bytes survives an edit whole.
+void CheckEditorQueryKeys(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
+    if (!OpenEditorTab(ctx, app, a, "Filter")) {
+        return;
+    }
+    const std::string saved = g_ui.viewDraft.Jql;
+    SmatchetToastManager::Instance().ClearHistory();
+
+    TypeEditorQuery(ctx, "summary ~ zqxeditor");
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == "summary ~ zqxeditor"; }));
+    IM_CHECK_EQ_NO_RET(ToastsTitled("View saved"), 0);
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, "Discard");
+    IM_CHECK(YieldUntil(ctx, [&saved] { return !g_ui.viewsDirty && g_ui.cfg.JqlQuery == saved; }));
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewJqlEditor.buf.c_str(), saved.c_str());
+
+    TypeEditorQuery(ctx, "(status = Open");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ToastsTitled("View not saved") == 1; }, 60));
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Jql.c_str(), "(status = Open"); // kept, to be fixed
+    ClickSidebarRow(ctx, b);
+    ClickClearOfToasts(ctx, "//$FOCUSED/Save & switch");
+    ctx->Yield(3);
+    IM_CHECK_EQ_NO_RET(ToastsTitled("View not saved"), 2);
+    IM_CHECK_STR_EQ_NO_RET(CurrentViewId(ctx, app).c_str(), a.c_str());
+    IM_CHECK_EQ_NO_RET(ToastsTitled("View saved"), 0);
+
+    const std::string longQuery = "summary ~ zqxlong OR summary ~ " + std::string(600, 'q');
+    TypeEditorQuery(ctx, longQuery);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [] { return ToastsTitled("View saved") > 0; }, 120));
+    ctx->Yield(3);
+    IM_CHECK_EQ_NO_RET(ToastsTitled("View saved"), 1);
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).Jql == longQuery; }));
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, "**/##JQLEmbedded");
+    ctx->KeyPress(ImGuiKey_End);
+    ctx->KeyChars("x");
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == longQuery + "x"; }, 60));
+    IM_CHECK_NO_RET(!WaitWallClock(ctx, [&] { return ViewOnDisk(a).Jql != longQuery; }, 1)); // Enter saved nothing
+}
+
+void RegisterEditorQueryKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Query_EnterRunsUnsavedCtrlEnterSaves");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app,
+                     [&](const std::string& a, const std::string& b) { CheckEditorQueryKeys(ctx, app, a, b); });
+    };
+}
+
+// A query run and not saved never becomes the view's saved query (the store writes a view whole): not by going to
+// another view, and not by deleting the view and undoing that. The deleted view's editor keeps what was typed.
+void CheckUnsavedQueryIsNotSaved(ImGuiTestContext* ctx, AppController* app, const std::string& a,
+                                 const std::string& b) {
+    if (!OpenEditorTab(ctx, app, a, "Filter")) {
+        return;
+    }
+    const std::string saved = g_ui.viewDraft.Jql;
+    const std::string typed = "summary ~ zqxunsaved";
+    IM_CHECK(WaitWallClock(ctx, [&] { return ViewOnDisk(a).Id == a; }));
+    TypeEditorQuery(ctx, typed);
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [&] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == typed; }));
+    // An apply leaves the draft equal to the live view, so the switch asks nothing.
+    nlohmann::json toB;
+    toB["id"] = b;
+    IM_CHECK(RunCommand(ctx, app, "view.activate", toB).Ok);
+    IM_CHECK(WaitForCurrentView(ctx, app, b));
+    IM_CHECK_NO_RET(!g_ui.viewsDirty);
+    IM_CHECK_NO_RET(!WaitWallClock(ctx, [&] { return ViewOnDisk(a).Jql == typed; }, 1));
+    IM_CHECK_STR_EQ_NO_RET(ViewOnDisk(a).Jql.c_str(), saved.c_str());
+
+    // The same by the view picker above the grid.
+    if (!OpenEditorTab(ctx, app, a, "Filter")) {
+        return;
+    }
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
+    TypeEditorQuery(ctx, typed);
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [&] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == typed; }));
+    ctx->SetRef("Smatchet - Active Project");
+    ctx->ItemClick("##ViewSelectorCombo");
+    ctx->Yield(3); // the filter box takes the keyboard
+    ctx->KeyCharsReplaceEnter("zz editor tabs B");
+    IM_CHECK(WaitForCurrentView(ctx, app, b));
+    IM_CHECK_NO_RET(!g_ui.viewsDirty);
+    IM_CHECK_NO_RET(!WaitWallClock(ctx, [&] { return ViewOnDisk(a).Jql == typed; }, 1));
+    IM_CHECK_STR_EQ_NO_RET(ViewOnDisk(a).Jql.c_str(), saved.c_str());
+
+    if (!OpenEditorTab(ctx, app, a, "Filter")) {
+        return;
+    }
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
+    TypeEditorQuery(ctx, typed);
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [&] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == typed; }));
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2);
+    IM_CHECK(DeleteThroughLatch(ctx, app, a, "zz editor tabs A"));
+    IM_CHECK_NO_RET(!g_ui.viewsDirty);
+    IM_CHECK(SmatchetToastManager::Instance().UndoNewest());
+    IM_CHECK(WaitForCurrentView(ctx, app, a));
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Jql.c_str(), typed.c_str());
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).Id == a; }));
+    IM_CHECK_STR_EQ_NO_RET(ViewOnDisk(a).Jql.c_str(), saved.c_str());
+}
+
+void RegisterUnsavedQueryIsNotSaved(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "UnsavedQuery_NotSavedBySwitchOrDeleteUndo");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app,
+                     [&](const std::string& a, const std::string& b) { CheckUnsavedQueryIsNotSaved(ctx, app, a, b); });
+        g_ui.viewsPendingRestoreDraft = ViewDefinition();
+    };
+}
+
+// A command that writes the store while a query is unsaved changes what it names and nothing else.
+void CheckCommandsKeepUnsavedQueryUnsaved(ImGuiTestContext* ctx, AppController* app, const std::string& a,
+                                          const std::string& b) {
+    if (!OpenEditorTab(ctx, app, a, "Filter")) {
+        return;
+    }
+    const std::string saved = g_ui.viewDraft.Jql;
+    const std::string typed = "summary ~ zqxunsaved";
+    TypeEditorQuery(ctx, typed);
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [&] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == typed; }));
+    // The view the user is on already, by the command and by the picker above the grid: no switch, so the query stays.
+    nlohmann::json same;
+    same["id"] = a;
+    const smatchet::cmd::CommandResult again = RunCommand(ctx, app, "view.activate", same);
+    IM_CHECK_NO_RET(again.Ok && again.Data && again.Data->value("unchanged", false));
+    ctx->SetRef("Smatchet - Active Project");
+    ctx->ItemClick("##ViewSelectorCombo");
+    ctx->Yield(3); // the filter box takes the keyboard
+    ctx->KeyCharsReplaceEnter("zz editor tabs A");
+    ctx->Yield(5);
+    IM_CHECK_NO_RET(g_ui.viewsDirty);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), typed.c_str());
+    nlohmann::json width;
+    width["key"] = "id";
+    width["width"] = 137.0;
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.set_column_width", width).Ok);
+    nlohmann::json rename;
+    rename["name"] = "zz editor tabs A2";
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.update", rename).Ok);
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).Name == "zz editor tabs A2"; }));
+    IM_CHECK_STR_EQ_NO_RET(ViewOnDisk(a).Jql.c_str(), saved.c_str());
+    IM_CHECK_NO_RET(g_ui.viewsDirty);
+    // Deleting another view leaves the user on this one, its query still unsaved.
+    nlohmann::json del;
+    del["id"] = b;
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.delete", del).Ok);
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(b).Id.empty(); }));
+    IM_CHECK_STR_EQ_NO_RET(CurrentViewId(ctx, app).c_str(), a.c_str());
+    IM_CHECK_STR_EQ_NO_RET(ViewOnDisk(a).Jql.c_str(), saved.c_str());
+    IM_CHECK_NO_RET(g_ui.viewsDirty);
+    // A query the caller names is saved, and ends the unsaved one.
+    const std::string named = "summary ~ zqxnamed";
+    nlohmann::json query;
+    query["jql"] = named;
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.update", query).Ok);
+    IM_CHECK_NO_RET(!g_ui.viewsDirty);
+    IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).Jql == named; }));
+}
+
+void RegisterCommandsKeepUnsavedQueryUnsaved(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "UnsavedQuery_NotSavedByViewCommands");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) {
+            CheckCommandsKeepUnsavedQueryUnsaved(ctx, app, a, b);
+        });
+    };
+}
+
+// The editor pane of the mobile Views page, which has no window of its own (nullptr when it is not drawn).
+ImGuiWindow* FindMobileEditorPane() {
+    for (ImGuiWindow* window : GImGui->Windows) {
+        if (window->Active && !window->SkipItems && std::strstr(window->Name, "##MobileShell") != nullptr &&
+            std::strstr(window->Name, "/ViewsEditor_") != nullptr) {
+            return window;
+        }
+    }
+    return nullptr;
+}
+
+// A query run on the mobile Views page, where no grid is drawn, is still unsaved once the grid shows the view: its
+// Save / Discard strip stays, and leaving the view does not save the query.
+void CheckUnsavedQueryOutlivesHiddenGrid(ImGuiTestContext* ctx, AppController* app, const std::string& a,
+                                         const std::string& b) {
+    struct MobileGuard {
+        MobilePage page = g_ui.mobilePage;
+        ~MobileGuard() {
+            g_ui.mobilePage = page;
+            g_ui.cfg.UiMode = UiMode::Desktop;
+        }
+    } mobileGuard;
+    IM_CHECK(WaitWallClock(ctx, [&] { return ViewOnDisk(a).Id == a; }));
+    const std::string saved = ViewOnDisk(a).Jql;
+    const std::string typed = "summary ~ zqxhidden";
+    g_ui.cfg.UiMode = UiMode::Mobile;
+    g_ui.mobilePageSeeded = true;
+    g_ui.mobilePage = MobilePage::Views;
+    ctx->Yield(3);
+    nlohmann::json view;
+    view["id"] = a;
+    IM_CHECK(RunCommand(ctx, app, "view.activate", view).Ok);
+    g_ui.viewDraftId = kReseedSentinel;
+    IM_CHECK(YieldUntil(ctx, [&] { return FindMobileEditorPane() != nullptr && g_ui.viewDraftId == a; }));
+    IM_CHECK_STR_NE(g_ui.focusedPane().lastGridActiveViewId.c_str(), a.c_str()); // the grid has not shown it yet
+    ctx->SetRef(FindMobileEditorPane());
+    ClickClearOfToasts(ctx, "##ViewsEditorTabs/Filter");
+    ctx->Yield(2);
+    ctx->SetRef(FindMobileEditorPane());
+    ClickClearOfToasts(ctx, "**/##JQLEmbedded");
+    ctx->KeyCharsReplace(typed.c_str());
+    ctx->Yield(2);
+    ctx->KeyPress(ImGuiKey_Enter);
+    IM_CHECK(YieldUntil(ctx, [&] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == typed; }));
+
+    g_ui.mobilePage = MobilePage::Grid;
+    IM_CHECK(YieldUntil(ctx, [&] { return g_ui.focusedPane().lastGridActiveViewId == a; }));
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(g_ui.viewsDirty);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), typed.c_str());
+
+    view["id"] = b;
+    IM_CHECK(RunCommand(ctx, app, "view.activate", view).Ok);
+    IM_CHECK_NO_RET(!g_ui.viewsDirty);
+    IM_CHECK_NO_RET(!WaitWallClock(ctx, [&] { return ViewOnDisk(a).Jql == typed; }, 1));
+    IM_CHECK_STR_EQ_NO_RET(ViewOnDisk(a).Jql.c_str(), saved.c_str());
+}
+
+void RegisterUnsavedQueryOutlivesHiddenGrid(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "UnsavedQuery_AppliedWhileTheGridIsHidden");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) {
+            CheckUnsavedQueryOutlivesHiddenGrid(ctx, app, a, b);
+        });
     };
 }
 
@@ -1627,10 +1893,65 @@ void RegisterSidebarSplitter(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- "Open in browser" on the Filter tab ----------------------------------------------------------------
+
+// The button is on only while the tracker has a search page for the query. Never clicked: that would open a browser.
+void CheckOpenInBrowserFollowsTracker(ImGuiTestContext* ctx, AppController* app,
+                                      smatchet_tests::FakeTrackerClient& tracker) {
+    ViewsDashboardStateGuard guard;
+    g_ui.cfg.UiMode = UiMode::Desktop;
+    g_ui.cfg.BackendHasBeenReachable = true;
+    IM_CHECK(OpenEditorTab(ctx, app, CurrentViewId(ctx, app), "Filter"));
+
+    // 1 on, 0 off, -1 not shown.
+    const auto button = [ctx] {
+        ImGuiWindow* pane = FindLiveEditorPane();
+        if (pane == nullptr) {
+            return -1;
+        }
+        ctx->SetRef(pane);
+        const ImGuiTestItemInfo item =
+            ctx->ItemInfo("##ViewsEditorTabs/Filter/Open in browser", ImGuiTestOpFlags_NoError);
+        return item.ID == 0 ? -1 : (IsDisabled(item) ? 0 : 1);
+    };
+    const auto becomes = [&](int want) {
+        return YieldUntil(ctx, [&] {
+            g_ui.requestViewsDashboardFocus = true;
+            return button() == want;
+        });
+    };
+    IM_CHECK_NO_RET(becomes(0)); // no search page, as on Plane and Linear
+    tracker.SetQueryBrowseUrlBase("https://tracker.example.test/search?q=");
+    IM_CHECK_NO_RET(becomes(1));
+    tracker.SetQueryBrowseUrlBase(std::string());
+    IM_CHECK_NO_RET(becomes(0));
+}
+
+void RegisterOpenInBrowserFollowsTracker(ImGuiTestEngine* engine) {
+    // Its own group: scripts/dev/test-ui-grid-search-apply.sh runs it with the fixture that supplies the fake tracker.
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ViewsQueryTab", "OpenInBrowser_OffWithoutASearchPage");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        const std::shared_ptr<ITrackerBackend> backend = app != nullptr ? app->BackendShared() : nullptr;
+        auto* tracker = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        if (tracker == nullptr) {
+            ctx->LogInfo("SKIP: SMATCHET_TEST_JIRA_BACKEND_FIXTURE not set — fixture backend absent");
+            return;
+        }
+        CheckOpenInBrowserFollowsTracker(ctx, app, *tracker);
+        ctx->Yield();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine) {
+    RegisterOpenInBrowserFollowsTracker(engine);
     RegisterEditorTabs(engine);
+    RegisterEditorQueryKeys(engine);
+    RegisterUnsavedQueryIsNotSaved(engine);
+    RegisterCommandsKeepUnsavedQueryUnsaved(engine);
+    RegisterUnsavedQueryOutlivesHiddenGrid(engine);
     RegisterSidebarSplitter(engine);
     RegisterDashboardKeysAndStrip(engine);
     RegisterActionButtonOrder(engine);

@@ -1,9 +1,11 @@
 #include "JiraClient.h"
 
 #include "JiraIssueMappingPure.h"
+#include "JiraUserRoster.h"
 #include "TrackerFieldCatalogPure.h"
 #include "TrackerFieldValueParser.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerLabelListPure.h"
 
 #include "JsonParseUtil.h"
 #include "Json/BoundedJsonParse.h"
@@ -12,6 +14,7 @@
 #include "StringUtil.h"
 
 #include <algorithm>
+#include <cstddef>
 #include <map>
 #include <set>
 #include <string>
@@ -24,6 +27,40 @@ using TrackerFieldCatalogPure::ExtractComponentOption;
 using TrackerFieldCatalogPure::MergeComponentIntoCatalog;
 using TrackerFieldCatalogPure::SortComponentCatalog;
 
+// TrackerGetJson for an answer that is a list, or an object with a list at `listKey`. Any other answer is a Parse
+// error: taken for an empty list, it would replace the options saved before.
+Result<nlohmann::json, TrackerError> GetJsonList(const std::string& url, const cpr::Header& headers,
+                                                 const std::string& what, const char* listKey = nullptr) {
+    auto fetched = TrackerGetJson("JiraClient", url, headers, what);
+    if (!fetched) {
+        return fetched;
+    }
+    const nlohmann::json& body = fetched.value();
+    const bool isList = listKey == nullptr ? body.is_array() : body.contains(listKey) && body[listKey].is_array();
+    if (!isList) {
+        return Result<nlohmann::json, TrackerError>::Err(
+            TrackerErrorParse(what + ": the answer does not have the expected list"));
+    }
+    return fetched;
+}
+
+// Raises OptionsIncomplete on field `id` when the options saved before are still good after `error`.
+void MarkIncomplete(const TrackerError& error, const std::string& id, std::vector<TrackerField>& fields) {
+    if (!error.KeepsCachedData()) {
+        return;
+    }
+    for (TrackerField& field : fields) {
+        field.OptionsIncomplete = field.OptionsIncomplete || field.Id == id;
+    }
+}
+
+// Lowers OptionsIncomplete on field `id`: a later request brought its whole list after an earlier one had failed.
+void ClearIncomplete(const std::string& id, std::vector<TrackerField>& fields) {
+    for (TrackerField& field : fields) {
+        field.OptionsIncomplete = field.OptionsIncomplete && field.Id != id;
+    }
+}
+
 bool MergeProjectComponentsFromEndpoint(const TrackerConfig& /*cfg*/, const std::string& projectKey,
                                         const std::string& base, const cpr::Header& headers,
                                         std::vector<TrackerField>& fields, std::vector<TrackerComponent>& components) {
@@ -34,31 +71,20 @@ bool MergeProjectComponentsFromEndpoint(const TrackerConfig& /*cfg*/, const std:
     bool mergedAny = false;
     constexpr int kPageSize = 100;
     const int kMaxPages = smatchet::limits::Get().FieldCatalogMaxPages;
+    std::size_t startAt = 0; // rows received so far: the server may cap a page below kPageSize (#3296)
     for (int page = 0; page < kMaxPages; ++page) {
-        const int startAt = page * kPageSize;
         const std::string url = base + "/rest/api/3/project/" + UrlEncode(projectKey) +
                                 "/component?startAt=" + std::to_string(startAt) +
                                 "&maxResults=" + std::to_string(kPageSize) + "&orderBy=name";
-        auto response = TrackerGetLogged("JiraClient", url, headers);
-        if (response.status_code != 200) {
-            LOG_WARN("JiraClient: project components enrichment failed. HTTP %d", response.status_code);
+        const auto fetched = GetJsonList(url, headers, "project components", "values");
+        if (!fetched) {
+            LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
+            MarkIncomplete(fetched.error(), "components", fields);
             return mergedAny;
         }
 
-        std::string parseErr;
-        auto json = smatchet::json_safe::ParseBounded(response.text, parseErr);
-        if (!parseErr.empty() || !json.is_object()) {
-            LOG_WARN("JiraClient: project components response parse failed: %s", parseErr.c_str());
-            return mergedAny;
-        }
-
-        const auto valuesIt = json.find("values");
-        if (valuesIt == json.end() || !valuesIt->is_array()) {
-            LOG_WARN("JiraClient: project components response missing values array.");
-            return mergedAny;
-        }
-
-        for (const auto& node : *valuesIt) {
+        const nlohmann::json& values = fetched.value()["values"];
+        for (const auto& node : values) {
             TrackerComponent component;
             TrackerFieldOption option;
             if (!ExtractComponentOption(node, component, option)) {
@@ -68,11 +94,13 @@ bool MergeProjectComponentsFromEndpoint(const TrackerConfig& /*cfg*/, const std:
             mergedAny = true;
         }
 
-        const bool isLast = json.value("isLast", false);
-        if (isLast || valuesIt->empty()) {
+        startAt += values.size();
+        const bool isLast = fetched.value().value("isLast", false);
+        if (isLast || values.empty()) {
             break;
         }
     }
+    ClearIncomplete("components", fields);
     return mergedAny;
 }
 
@@ -86,11 +114,11 @@ void EnrichGlobalCatalogFields(const std::string& base, const cpr::Header& heade
     try {
         const auto priorityFieldIt = fieldIndexById.find("priority");
         if (priorityFieldIt != fieldIndexById.end()) {
-            const auto fetched =
-                TrackerGetJson("JiraClient", base + "/rest/api/3/priority", headers, "priority catalog");
+            const auto fetched = GetJsonList(base + "/rest/api/3/priority", headers, "priority catalog");
             if (fetched) {
                 TrackerFieldCatalogPure::BuildSimpleCatalogOptions(fetched.value(), outFields[priorityFieldIt->second]);
             } else {
+                MarkIncomplete(fetched.error(), "priority", outFields);
                 LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
             }
         }
@@ -101,11 +129,11 @@ void EnrichGlobalCatalogFields(const std::string& base, const cpr::Header& heade
     try {
         const auto issueTypeFieldIt = fieldIndexById.find("issuetype");
         if (issueTypeFieldIt != fieldIndexById.end()) {
-            const auto fetched =
-                TrackerGetJson("JiraClient", base + "/rest/api/3/issuetype", headers, "issuetype catalog");
+            const auto fetched = GetJsonList(base + "/rest/api/3/issuetype", headers, "issuetype catalog");
             if (!fetched) {
+                MarkIncomplete(fetched.error(), "issuetype", outFields);
                 LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
-            } else if (fetched.value().is_array()) {
+            } else {
                 TrackerField& issueTypeField = outFields[issueTypeFieldIt->second];
                 TrackerFieldCatalogPure::BuildDedupedIssueTypeOptions(fetched.value(), issueTypeField.AllowedValues,
                                                                       issueTypeField.AllowedValueOptions);
@@ -119,10 +147,11 @@ void EnrichGlobalCatalogFields(const std::string& base, const cpr::Header& heade
     try {
         const auto statusFieldIt = fieldIndexById.find("status");
         if (statusFieldIt != fieldIndexById.end()) {
-            const auto fetched = TrackerGetJson("JiraClient", base + "/rest/api/3/status", headers, "status catalog");
+            const auto fetched = GetJsonList(base + "/rest/api/3/status", headers, "status catalog");
             if (fetched) {
                 TrackerFieldCatalogPure::BuildSimpleCatalogOptions(fetched.value(), outFields[statusFieldIt->second]);
             } else {
+                MarkIncomplete(fetched.error(), "status", outFields);
                 LOG_WARN("JiraClient: %s", fetched.error().Detail.c_str());
             }
         }
@@ -140,7 +169,7 @@ void EnrichFromCreateMeta(const TrackerConfig& cfg, const std::string& projectKe
                           std::set<std::string>& outUniqueIssueTypes) {
     const std::string metaUrl = base + "/rest/api/3/issue/createmeta?projectKeys=" + UrlEncode(projectKey) +
                                 "&expand=projects.issuetypes.fields";
-    const auto createMeta = TrackerGetJson("JiraClient", metaUrl, headers, "createmeta");
+    const auto createMeta = GetJsonList(metaUrl, headers, "createmeta", "projects");
     if (createMeta) {
         try {
             TrackerFieldCatalogPure::ApplyCreateMetaToCatalog(createMeta.value(), projectKey, fieldIndexById, outFields,
@@ -150,6 +179,11 @@ void EnrichFromCreateMeta(const TrackerConfig& cfg, const std::string& projectKe
         }
     } else {
         LOG_WARN("JiraClient: %s", createMeta.error().Detail.c_str());
+        // Which fields would have got options is not known: every one that has none counts.
+        for (TrackerField& field : outFields) {
+            field.OptionsIncomplete =
+                field.OptionsIncomplete || (createMeta.error().KeepsCachedData() && field.AllowedValueOptions.empty());
+        }
     }
 
     try {
@@ -175,16 +209,18 @@ void EnrichIssueTypeFromProject(const std::string& projectKey, const std::string
     bool filledFromProject = false;
     try {
         const std::string projectUrl = base + "/rest/api/3/project/" + UrlEncode(projectKey);
-        const auto project = TrackerGetJson("JiraClient", projectUrl, headers, "project issueTypes");
+        const auto project = GetJsonList(projectUrl, headers, "project issueTypes", "issueTypes");
         if (project) {
             std::vector<TrackerFieldOption> opts;
             if (TrackerFieldCatalogPure::BuildIssueTypeOptionsFromProjectJson(project.value(), opts)) {
                 issueTypeField.AllowedValueOptions = std::move(opts);
                 RefreshTrackerAllowedValuesFromOptions(issueTypeField);
                 issueTypeField.Family = ClassifyTrackerFieldFamily(issueTypeField);
+                issueTypeField.OptionsIncomplete = false; // the project's own list replaces a failed global one
                 filledFromProject = true;
             }
         } else {
+            MarkIncomplete(project.error(), "issuetype", outFields);
             LOG_WARN("JiraClient: %s", project.error().Detail.c_str());
         }
     } catch (const std::exception& ex) {
@@ -205,9 +241,9 @@ void EnrichIssueTypeFromProject(const std::string& projectKey, const std::string
     }
 }
 
-// Discover Jira Agile boards for the project, paging until isLast.
+// Discover Jira Agile boards for the project, paging until isLast. `outFailure` is the error that ended the walk early.
 std::vector<int> DiscoverSprintBoardIds(const std::string& projectKey, const std::string& base,
-                                        const cpr::Header& headers) {
+                                        const cpr::Header& headers, TrackerError& outFailure) {
     std::vector<int> boardIds;
     std::set<int> seenBoardIds;
     const int kBoardsPerPage = 50;
@@ -217,23 +253,48 @@ std::vector<int> DiscoverSprintBoardIds(const std::string& projectKey, const std
         const std::string boardsUrl = base + "/rest/agile/1.0/board?projectKeyOrId=" + UrlEncode(projectKey) +
                                       "&maxResults=" + std::to_string(kBoardsPerPage) +
                                       "&startAt=" + std::to_string(startAt);
-        auto boardsResp = TrackerGetLogged("JiraClient", boardsUrl, headers);
-        if (boardsResp.status_code != 200) {
-            LOG_WARN("JiraClient: sprint board discovery failed (HTTP %d).", boardsResp.status_code);
+        const auto boards = GetJsonList(boardsUrl, headers, "sprint board discovery", "values");
+        if (!boards) {
+            LOG_WARN("JiraClient: %s", boards.error().Detail.c_str());
+            outFailure = boards.error();
             break;
         }
-        std::string parseErr;
-        auto boardsJson = smatchet::json_safe::ParseBounded(boardsResp.text, parseErr);
-        if (!parseErr.empty() || !boardsJson.is_object() || !boardsJson.contains("values") ||
-            !boardsJson["values"].is_array()) {
-            LOG_WARN("JiraClient: sprint board discovery response missing values array.");
-            break;
-        }
-        if (TrackerFieldCatalogPure::ExtractSprintBoardIdsFromPage(boardsJson, seenBoardIds, boardIds)) {
+        if (TrackerFieldCatalogPure::ExtractSprintBoardIdsFromPage(boards.value(), seenBoardIds, boardIds)) {
             break;
         }
     }
     return boardIds;
+}
+
+// Adds the active and future sprints of one board to `options`, page by page. Returns the error that ended the walk
+// early, or Ok. A page that brings nothing new ends it too: that server ignores startAt.
+TrackerError CollectBoardSprints(int boardId, const std::string& base, const cpr::Header& headers,
+                                 std::set<std::string>& seenSprintIds, std::vector<TrackerFieldOption>& options) {
+    const std::string sprintUrl = base + "/rest/agile/1.0/board/" + std::to_string(boardId) +
+                                  "/sprint?state=active,future&maxResults=100&startAt=";
+    const int maxPages = smatchet::limits::Get().FieldCatalogMaxPages;
+    std::set<std::string> seenOnThisBoard;
+    std::size_t startAt = 0; // sprints received so far: the server may send fewer than asked for
+    for (int page = 0; page < maxPages; ++page) {
+        const auto sprints = GetJsonList(sprintUrl + std::to_string(startAt), headers, "board sprints", "values");
+        if (!sprints) {
+            return sprints.error();
+        }
+        std::vector<TrackerFieldOption> onThisPage;
+        const bool lastPage =
+            TrackerFieldCatalogPure::CollectSprintOptionsFromPage(sprints.value(), seenOnThisBoard, onThisPage);
+        for (TrackerFieldOption& sprint : onThisPage) {
+            if (seenSprintIds.insert(sprint.Id).second) {
+                options.push_back(std::move(sprint));
+            }
+        }
+        if (lastPage || onThisPage.empty()) {
+            return TrackerError::Ok();
+        }
+        startAt += sprints.value()["values"].size();
+    }
+    LOG_WARN("JiraClient: board %d has more than %zu open sprints; the rest are not listed.", boardId, startAt);
+    return TrackerError::Ok();
 }
 
 // Enrich sprint custom fields with selectable sprint options (active/future) from Jira Agile.
@@ -244,23 +305,27 @@ void EnrichSprintFields(const std::vector<std::string>& sprintFieldIds, const st
         return;
     }
     try {
-        const std::vector<int> boardIds = DiscoverSprintBoardIds(projectKey, base, headers);
+        TrackerError failure;
+        const std::vector<int> boardIds = DiscoverSprintBoardIds(projectKey, base, headers, failure);
 
         std::vector<TrackerFieldOption> sprintOptions;
         std::set<std::string> seenSprintIds;
-        for (int boardId : boardIds) {
-            const std::string sprintUrl = base + "/rest/agile/1.0/board/" + std::to_string(boardId) +
-                                          "/sprint?state=active,future&maxResults=100";
-            auto sprintResp = TrackerGetLogged("JiraClient", sprintUrl, headers);
-            if (sprintResp.status_code != 200) {
-                continue;
+        for (std::size_t i = 0; i < boardIds.size() && !failure.IsRetryable(); ++i) {
+            // A board without sprints (Kanban) answers 400: that one is skipped. A lost connection, a rate limit or a
+            // server error would meet every board after it too, each with all its retries. An answer that cannot be
+            // read is about its own board only.
+            const TrackerError error = CollectBoardSprints(boardIds[i], base, headers, seenSprintIds, sprintOptions);
+            if (error.KeepsCachedData()) {
+                LOG_WARN("JiraClient: %s; the sprints of board %zu of %zu are not loaded.", error.Detail.c_str(), i + 1,
+                         boardIds.size());
+                failure = error;
             }
-            std::string sprintParseErr;
-            auto sprintJson = smatchet::json_safe::ParseBounded(sprintResp.text, sprintParseErr);
-            if (!sprintParseErr.empty()) {
-                continue;
+        }
+        for (const std::string& sprintFieldId : sprintFieldIds) {
+            if (failure.IsOk()) {
+                ClearIncomplete(sprintFieldId, outFields);
             }
-            TrackerFieldCatalogPure::CollectSprintOptionsFromPage(sprintJson, seenSprintIds, sprintOptions);
+            MarkIncomplete(failure, sprintFieldId, outFields);
         }
 
         if (sprintOptions.empty()) {
@@ -358,8 +423,15 @@ Result<TrackerFieldCatalogResult, TrackerError> JiraClient::FetchFieldCatalog(co
 
     std::vector<TrackerUser> users;
     std::string usersError;
-    if (!FetchUsers(cfg, users, usersError)) {
+    TrackerError usersFailure;
+    const bool usersLoaded = smatchet::jira::FetchUserRoster(cfg, users, usersError, usersFailure);
+    if (!usersLoaded) {
         outCatalog.Warning = usersError;
+    }
+    for (TrackerField& field : fields) {
+        if (field.IsUserType) { // the roster is the whole list, also after a failed createmeta raised the mark
+            field.OptionsIncomplete = !usersLoaded && (field.OptionsIncomplete || usersFailure.KeepsCachedData());
+        }
     }
 
     if (!users.empty()) {
@@ -477,8 +549,8 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
     constexpr int kPageSize = 100;
     const int kMaxPages = smatchet::limits::Get().FieldCatalogMaxPages;
     bool reachedTerminalPage = false;
+    std::size_t startAt = 0; // rows received so far: the server may cap a page below kPageSize (#3296)
     for (int page = 0; page < kMaxPages; ++page) {
-        const int startAt = page * kPageSize;
         const std::string url = base + "/rest/api/3/project/" + UrlEncode(projectKey) +
                                 "/component?startAt=" + std::to_string(startAt) +
                                 "&maxResults=" + std::to_string(kPageSize) + "&orderBy=name";
@@ -524,6 +596,7 @@ Result<TrackerProjectComponents, TrackerError> JiraClient::FetchProjectComponent
             out.Options.push_back(option);
         }
 
+        startAt += valuesIt->size();
         const bool isLast = json.value("isLast", false);
         if (isLast || valuesIt->empty()) {
             reachedTerminalPage = true;
@@ -604,4 +677,28 @@ JiraClient::FetchIssueTransitions(const TrackerConfig& callerCfg, const std::str
 
     const auto options = smatchet::jira::ParseAvailableTransitionTargets(json["transitions"]);
     return Result<std::vector<TrackerFieldOption>, TrackerError>::Ok(options);
+}
+
+smatchet::labels::LabelListResult JiraClient::FetchLabels(const TrackerConfig& callerCfg,
+                                                          const std::string& /*projectKey*/) {
+    TrackerConfig siteCfg;
+    TrackerError siteError;
+    const TrackerConfig& cfg = AuthedSiteConfig(callerCfg, siteCfg, siteError);
+    if (!siteError.IsOk()) {
+        return smatchet::labels::LabelListResult::Err(siteError);
+    }
+    constexpr int kPageSize = 1000; // the endpoint's own maximum
+    const std::string listUrl =
+        NormalizeBaseUrl(cfg.Domain) + "/rest/api/3/label?maxResults=" + std::to_string(kPageSize) + "&startAt=";
+    const cpr::Header headers = BuildTrackerHeaders(cfg);
+    std::size_t startAt = 0; // counts the rows received: a site may send fewer than asked
+    const auto getPage = [&](int /*page*/) {
+        return TrackerGetJson("JiraClient", listUrl + std::to_string(startAt), headers, "Fetching the Jira label list");
+    };
+    const auto readPage = [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
+        const TrackerError error = smatchet::labels::ReadJiraLabelPage(body, names, last);
+        startAt += error.IsOk() ? body["values"].size() : 0;
+        return error;
+    };
+    return smatchet::labels::CollectLabelPages(smatchet::limits::Get().FieldCatalogMaxPages, getPage, readPage);
 }
