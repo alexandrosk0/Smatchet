@@ -84,6 +84,20 @@ TEST_CASE("StateAfterFailedSend — a request that never left the machine stays 
     CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, unread) == pending);
 }
 
+TEST_CASE("StateAfterFailedSend — a temporary redirect can pass, a permanent one is a wrong address") {
+    const std::string ambiguous = PendingActionState::kAmbiguous;
+    for (const int status : {302, 303}) {
+        CAPTURE(status);
+        // Not proof that nothing was posted, so the tracker is asked before the comment goes out again.
+        CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, TrackerErrorFromHttpStatus(status, "")) == ambiguous);
+    }
+    for (const int status : {301, 304, 307, 308}) {
+        CAPTURE(status);
+        CHECK(std::string(StateAfterFailedSend(PendingActionKind::CommentAdd, TrackerErrorFromHttpStatus(status, "")))
+                  .empty());
+    }
+}
+
 TEST_CASE("NormalizeCommentForDedupe — keeps letters, digits and non-ASCII; drops formatting") {
     CHECK(NormalizeCommentForDedupe("**Fixed** in `v2.1`,\r\nsee [PR](http://x)!") == "fixedinv21seeprhttpx");
     CHECK(NormalizeCommentForDedupe("Caf\xc3\xa9 OK") == "caf\xc3\xa9ok");

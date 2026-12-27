@@ -40,8 +40,8 @@ bool IsForeignLiveClaim(const PendingActionRecord& record, std::int64_t nowSec, 
 /// rejected it, or its answer to the send could not be read). kPending when the tracker certainly did not act on it
 /// (TrackerError::ProvablyNotApplied: never sent, or rate limited), and for a watch in any retryable
 /// case (watching twice is harmless), and when the client does not know yet where to send it
-/// (TrackerError::WaitsForSetup). kAmbiguous when it may have acted: a timeout or 5xx after the
-/// request went out.
+/// (TrackerError::WaitsForSetup). kAmbiguous when it may have acted: a timeout, a 5xx or a temporary
+/// redirect after the request went out.
 const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& error);
 
 /// The state an ambiguous comment is left in when the check for it on the tracker fails. A failed

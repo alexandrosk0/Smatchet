@@ -217,7 +217,8 @@ TEST_CASE(
         CHECK_FALSE(r.value().Warning.empty());
     }
     SUBCASE("board out of reach → an error, so the saved catalog and editmeta stay (#2934)") {
-        fx.ScriptStatus(kGraphQlPath, 500, "POST");
+        SUBCASE("a server error") { fx.ScriptStatus(kGraphQlPath, 500, "POST"); }
+        SUBCASE("a redirect to a sign-in page") { fx.ScriptStatus(kGraphQlPath, 302, "POST"); }
         TrackerField saved;
         saved.Id = "pv2.priority";
         saved.Name = "Priority";
@@ -229,10 +230,10 @@ TEST_CASE(
                                                             saveError));
         const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
         REQUIRE_FALSE(catalog);
-        CHECK(catalog.error().IsRetryable());
+        CHECK(catalog.error().KeepsCachedData());
         const auto editMeta = client.FetchIssueEditMeta(cfg, "o/r#7");
         REQUIRE_FALSE(editMeta);
-        CHECK(editMeta.error().IsRetryable());
+        CHECK(editMeta.error().KeepsCachedData());
     }
     SUBCASE("a refresh reads the board again, and keeps the last fields when that fails (#2960)") {
         const auto fieldIds = [&client, &cfg]() {

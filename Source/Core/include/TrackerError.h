@@ -59,15 +59,21 @@ struct TrackerError {
         return Kind == TrackerErrorKind::Transport || Kind == TrackerErrorKind::RateLimited ||
                Kind == TrackerErrorKind::ServerError;
     }
+    /// True for a redirect that may pass (302, 303): often a sign-in or captive portal page that answered instead of
+    /// the tracker. Redirects are never followed. 301, 307 and 308 name another address for the same request (GitHub
+    /// sends them for moved repositories), so trying the old one again does not help.
+    bool IsTemporaryRedirect() const noexcept { return HttpStatus == 302 || HttpStatus == 303; }
     /// True when a queued write can be tried again: the failure can pass, or an answer that was needed before the write
     /// could not be read (a captive portal's page), so nothing was sent.
     bool CanRepeatQueuedWrite() const noexcept {
-        return IsRetryable() || (Kind == TrackerErrorKind::Parse && RequestNotSent);
+        return IsRetryable() || IsTemporaryRedirect() || (Kind == TrackerErrorKind::Parse && RequestNotSent);
     }
-    /// True when a failed READ says nothing about the data that was asked for: the failure can pass, or the
-    /// tracker's answer could not be read. What was read or saved before is still the best known state and must not
-    /// be replaced.
-    bool KeepsCachedData() const noexcept { return IsRetryable() || Kind == TrackerErrorKind::Parse; }
+    /// True when a failed READ says nothing about the data that was asked for: the failure can pass, the
+    /// tracker did not answer itself, or its answer could not be read. What was read or saved before is still the best
+    /// known state and must not be replaced.
+    bool KeepsCachedData() const noexcept {
+        return IsRetryable() || IsTemporaryRedirect() || Kind == TrackerErrorKind::Parse;
+    }
     /// True when the tracker certainly did not apply the failed request: it never left this machine
     /// (RequestNotSent, or Cancelled — the retry loop only cancels before a send), or the tracker refused
     /// it without acting (429, 401 / 403, 404, other 4xx). Such a write can be sent again without risking a
