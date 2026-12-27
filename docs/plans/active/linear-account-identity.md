@@ -1,0 +1,310 @@
+# Plan — Linear writes and rows belong to their account
+
+> **Slug**: `linear-account-identity` (matches this file's basename without `.md`).
+>
+> **Status**: `active` — the product owner chose "Remember them" on 2026-12-26; not built yet. Covers #3421.
+>
+> **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
+
+## Context
+
+A queued Linear write is marked with a hash of the API key (#2922), so replacing the key strands every queued write. The cache key names host and team only, so two workspaces with the same team key share rows, and an edit of an old row can reach the new workspace (#3421). After this lands:
+- The same workspace and user sends automatically, also with a replaced key.
+- Another user or workspace waits.
+- An unknown account asks the user.
+- A row is never edited as a row of another workspace.
+
+## Approach
+
+**Identity.** `viewer { id name } organization { id name urlKey }` is asked once per new key, on a worker, before that key's first sync. The answer is stored in the settings as hashes plus the workspace name and URL name. A known key needs no request, so it is known offline.
+
+**Cache key.** The workspace becomes the `#` part, as the account does for Jira. `DescribeCacheBackendKey` already strips it.
+
+| State of the current key | Cache key |
+|---|---|
+| Identified | `Linear@<host>/<team>#<ws12>` (no team: `Linear@<host>#<ws12>`) |
+| Set, not identified | `Linear@<host>/<team>#k<12 hex of a domain-separated key hash>` |
+| Set, not identified, and the key this settings file had when upgraded | `Linear@<host>/<team>` (today's key), so an offline first start still shows its rows |
+| Empty | today's key, unchanged (also keeps the fixture backends unchanged) |
+
+**The one rule: a key without a workspace part is unproven.** Rows move to a workspace key only with proof. Queued writes under an unproven key never send by themselves.
+
+**Mark.** `a1:<ws12>:<user12>` when identified, else today's 12-hex key hash, else `none`. An old 12-hex mark is translated through the list.
+
+**Decision.** One pure function decides every write, live and queued. First match wins:
+
+| # | Situation | Result |
+|---|---|---|
+| 1 | Host or team differs | `OtherSite` |
+| 2 | No API key | `NoApiKey` (replay waits; a live write still reaches the client, which reports the missing key as today) |
+| 3 | Current key not identified | `NotIdentifiedYet` |
+| 4 | Row key names another workspace | `OtherWorkspace` |
+| 5 | Row key has no workspace, or `#k...` | `UnknownAccount` |
+| 6 | Mark empty, `none`, untranslatable, or its workspace contradicts the row key | `UnknownAccount` |
+| 7 | Same workspace, other user | `OtherUser` |
+| 8 | Otherwise | `None`: send |
+
+"Send with the current key" exists only for `UnknownAccount`. It is a compare-and-set on the row that gives it the current key and mark. The normal replay then sends it, with all its checks, including the conflict check against the tracker's value.
+
+**Alternatives rejected.**
+- *Identity in SQLite:* the key would not be known before the cache opens, and Recreate would lose it.
+- *A process-wide lookup inside the key functions:* a key could change in the middle of a sync. A config copy cannot.
+- *User id in the cache key:* a new user in the same workspace would lose all cached rows.
+- *Moving or deleting all old rows:* moving keeps #3421's mixture; deleting breaks offline-first.
+
+### Where the idea breaks, and the answer
+
+- **Old rows with unknown workspace.** On the first session with an identified key, tickets whose `url` names that workspace move. A queued edit or comment moves only if its issue has such a ticket under the old key. The rest stay under the old key: tickets are not shown again and age out after the existing 90 days; queue rows are never deleted and show the button.
+- **Between "key saved" and "key identified".** The pane keeps its rows and its old client, which refuses the new key, so nothing can be sent to the wrong place. Edits are queued under the row's own workspace key.
+  - It turns out to be the same workspace and user: they are sent.
+  - Another workspace: they are held and the grid is cleared.
+- **Offline restart with an unidentified new key.** The grid is empty with an explanation. The old rows stay in the cache.
+- **Sync in flight.** The session keeps its config copy, client and key. The new request supersedes it, as today for a Jira site change. A catalog result is dropped by the existing key comparison.
+- **Two processes.** Unknown members survive a whole save, because the base is read from disk. Two simultaneous first identifications can lose one entry; it is asked again when online. Each process judges shared queue rows by its own config, so a row held in one can be sent by the other. That is correct.
+- **User leaves and rejoins.** Ids are compared. Same id: sent. New id: `OtherUser`, held. I do not know which one Linear does.
+- **Empty key.** Linear has no "withheld" flag (only Jira and Plane do); a failed decrypt gives an empty key. Today's key shape is used, and replay waits.
+- **Team id versus team key.** Switching between them still changes the key, as today: rows are refetched and queued writes wait for the old setting. Unchanged.
+- **Downgrade.** The old version sees no `#ws` keys, so it refetches rows and holds the queue rows. An `a1:` mark never equals its 12-hex mark. If it runs with a new key, that key is simply unidentified after the upgrade back.
+
+## What the UI shows
+
+| State | Grid | Offline queue | Button |
+|---|---|---|---|
+| Identified, matching | normal | `Queued` | none |
+| New key, asking Linear | old rows, notice "Checking which Linear workspace this API key belongs to." | `Waiting` | disabled, with the reason |
+| New key, offline | old rows, same notice plus "Your changes wait until Linear answers." After a restart: empty grid with that text | `Waiting` | disabled, with the reason |
+| Other user | normal | `Held`: "Written by another Linear user." | none (Discard) |
+| Other workspace | not shown | `Held`: "Written for the Linear workspace <name>." | none (Discard) |
+| Unknown account | normal | `Held`: "Smatchet does not know which Linear account this was written with." | **Send with the current key...** |
+
+Confirmation text (EN and FR; every string goes through `SmatchetLocalization`):
+
+| Key | English | French |
+|---|---|---|
+| `offline.account.send` | Send with the current key... | Envoyer avec la clé actuelle... |
+| `offline.account.title` | Send this change? | Envoyer cette modification ? |
+| `offline.account.body` | It will be sent to the Linear workspace "%s". Check that the issue belongs to it. | Elle sera envoyée à l'espace de travail Linear « %s ». Vérifiez que le ticket en fait partie. |
+| `offline.account.issue` / `.value` | Issue / New value | Ticket / Nouvelle valeur |
+| `offline.account.confirm` | Send | Envoyer |
+| `offline.account.changed` | The Linear key or account changed. Nothing was sent. | La clé ou le compte Linear a changé. Rien n'a été envoyé. |
+| `offline.account.gone` | This change was modified or removed meanwhile. Nothing was sent. | Cette modification a été changée ou supprimée entre-temps. Rien n'a été envoyé. |
+
+- The window shows one row at a time. Cancel has the initial focus.
+- A create shows its summary and team instead of an issue key.
+- If the value has no readable form, the payload preview is shown and labelled as such.
+
+## Interface contracts
+
+**Settings** (new `Config/LinearAccount.h`, included by `ConfigManager.h`; no other include)
+```cpp
+struct LinearAccount { std::string KeyHash, Host, WorkspaceHash, UserHash, WorkspaceName, WorkspaceUrlName; };
+// TrackerConfig: std::vector<LinearAccount> LinearAccounts;
+```
+- JSON member `linear_accounts`, an array of at most 32 entries. The oldest is dropped first, never the current one.
+- `WorkspaceHash` and `UserHash` are the first 12 hex of SHA-256 over a prefix plus the id. Raw ids are stored nowhere.
+- `KeyHash` is the same digest as today's mark, so old marks translate.
+- **Member absent means "written by an older version".** `LoadImpl` then adds an entry with no workspace for the effective key, after `ApplyOverridesAndClamps`: the upgrade row in the table above. `ImageToJsonLocked` writes the member only when the file lacks it, and writes `[]` too. Otherwise a later key would be mistaken for the upgrade key.
+- New: `ConfigManager::RememberLinearAccount(const LinearAccount&)` (worker; `UpdateConfigJson` merge plus an in-process copy that `LoadImpl` overlays, so a failed write costs only a repeat after restart).
+- New: `ConfigManager::AdoptLinearAccounts(TrackerConfig& live)` (UI thread, no file access, true when it changed).
+
+**`Config/CacheBackendKeyPure.h`**
+- `LinearKey` as in the table above.
+- `std::string UnprovenLinearCacheKey(const TrackerConfig&)`: the key without account. Target for `LegacyCacheKeyRekeys`, and for `FocusedCacheKey` when the tracker is Linear.
+- `enum class QueuedHold` with `QueuedHold ClassifyQueuedWrite(cfg, key, mark)`. `QueuedWriteHoldReason` keeps its signature and becomes its text.
+- `bool HoldsLiveWrite(cfg, key, mark)` and `bool SameQueuedAccount(cfg, markA, markB)`.
+- `QueuedAccountMark(cfg, key)` keeps its signature.
+- Removed: `QueuedCreateAccountMark`, `QueuedCreateHoldReason`, `LinearCreateNamesTeamId`. A create is judged like any write.
+- `ConfiguredCacheBackendKeys` lists the unproven Linear key only while it is in use, so its leftovers age out.
+
+**`ITrackerConnectivity.h`** (backend-neutral)
+- `TrackerReachabilityProbeResult` gains `TrackerAccountIdentity Account { WorkspaceId, WorkspaceName, WorkspaceUrlName, UserId }`. It is empty for the other trackers.
+- `LinearClient::ProbeReachability` stops putting the viewer's name in `Diagnostic`. `ConnectivityMonitorService.cpp:95` logs that text, which breaks the no-names rule today.
+
+**`ITicketSyncDeps`** (both with defaults, so existing fakes compile)
+- `virtual TrackerConfig IdentifyTrackerAccount(TrackerConfig cfg)`: worker; default returns `cfg`.
+- `virtual void AdoptProvenCacheRows(const TrackerConfig&)`: worker; default does nothing.
+
+**`ISyncCache`**
+- `virtual bool ReassignPendingRow(SyncQueue, std::int64_t id, const PendingRowAccount& from, const PendingRowAccount& to) = 0;` with `PendingRowAccount { BackendKey, Account, Payload }`. `Account` is used for field edits, `Payload` for creates and actions, whose mark sits in the JSON.
+- It is a compare-and-set, false when anything differs or the row is `sending`. It resets attempts and last error. It keeps state and conflict.
+
+**`LocalCacheManager`** (concrete only)
+- `AdoptProvenLinearRows(from, to, urlPrefix)`: one transaction, queue rows first (they need the tickets as proof), idempotent, no `cache_meta` flag.
+- From `#k<current key>`, all queue rows move without proof: only that key wrote them.
+- **No schema change.**
+
+**`IAppOfflineQueue`**
+- `virtual void SendQueuedRowWithCurrentAccount(const QueuedAccountSwitch&, std::function<void(QueuedAccountSwitchResult)>) = 0;`
+
+No Lua, MCP or command entry: the action requires a person's confirmation.
+
+**Plumbing, hop by hop**
+- *Identify:* `TicketSyncService::SyncWithBackendNow_(cfg*, views*, mode)` → `SyncWithBackendLoadingViews_` (existing worker hop that keeps request order and pending count) → `deps_.IdentifyTrackerAccount` → `GridContextDepsAdapter` → new `TrackerAccountService::Identify(cfg, ITrackerBackendFactory&)` → `ProbeReachability(cfg)` → `RememberLinearAccount`.
+  - **Channel missing:** `SyncWithBackendNow_` needs a fourth parameter, "already asked", or it loops.
+  - One mutex in the service, with a second look at the list after locking, keeps N panes to one request.
+- *To the live config:* `AppController` has no access to `g_ui.cfg`, so `SmatchetUI.cpp` calls `AdoptLinearAccounts(g_ui.cfg)` directly after `MainThreadDispatcher::Drain`. On true it calls the pane resync below.
+- *Mark:* `LatchTargetFrom` → `PendingActionTarget::QueuedAccount` → `PendingFieldEditRecord::QueuedAccount` / `WithQueuedAccount` / `IssueDraft::QueuedAccount`. All channels exist.
+- *Client:* `LinearClient(const TrackerConfig&)` → `siteKey_` → `SiteAuth` → `ConfigNamesCacheKeySite`. The workspace arrives through the key with no signature change. This is the last check, on the same config object that supplies the API key. Its error text becomes "team or workspace".
+
+**Chokepoints**
+- *Live edits:* `FieldEditPipelineService::AccountChanged` covers single, bulk and retry.
+- *Actions:* `PendingActionQueueService.cpp:287` and `HoldReason`.
+- *Creates:* the worker in `AppController_IssueCreateOffline.cpp`, before `RunLiveCreate`. There is no account check there today. A held create goes to `QueueCreateOffline`.
+- *Bulk revert:* `BuiltinCommands_TicketMutations.cpp:816` compares strings; use `SameQueuedAccount`.
+
+## Files to modify
+
+*Config*
+1. `Source/Core/include/Config/LinearAccount.h` (new)
+2. `Source/Core/include/Config/ConfigManager.h`
+3. `Source/Core/src/Config/ConfigManager_Load.cpp`, `ConfigManager_Save.cpp`
+4. `Source/Core/{include,src}/Config/CacheBackendKeyPure.{h,cpp}`. The new functions stay in this file: a new `.cpp` would need entries in `tests/CMakeLists.txt` (two lists), `tests/Lua/CMakeLists.txt:52` and `tests/fuzz/CMakeLists.txt:257`.
+
+*Tracker*
+5. `Source/Core/include/ITrackerConnectivity.h`
+6. `Source/Core/src/Tracker/LinearClient.cpp`, `LinearFixtureBackend.cpp`, `FieldCatalogCache.cpp` (`:694`, `:708`)
+
+*Persistence*
+7. `Source/Core/include/Persistence/ISyncCache.h`, `LocalCacheManager.h`
+8. `Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp`, `LocalCacheManager_PendingQueues.cpp`
+9. `tests/support/FakeSyncCache.h`
+
+*Sync and host*
+10. `Source/Core/{include,src}/Sync/TrackerAccountService.{h,cpp}` (new)
+11. `TicketSyncService.{h,cpp}`: `SwapBackendIfTrackerChanged` is about 105 lines, so extract the "what to build" decision and the roster step first.
+12. `OfflineQueueService.cpp`, `PendingActionQueueService.cpp`, `FieldEditPipelineService.cpp`, `FieldEditBulkCommit.cpp`, `GridContextDepsAdapter.cpp`
+13. `AppController_PaneContexts.cpp`: `ResyncPanesOffActiveJiraSite` becomes `ResyncPanesOffActiveSite` and also covers Linear (callers: Preferences, `SmatchetViewsDashboardUi.cpp:1113`)
+14. `AppController_LocalCacheDb.cpp`, `AppController_Init.cpp`, `AppController_IssueCreateOffline.cpp`
+
+*Ui*
+15. `SmatchetPreferencesUi.cpp`: a changed Linear key saves at once, as a Jira site change does. Otherwise workers use the old key until the delayed save.
+16. `SmatchetUI.cpp`, `SmatchetGridPaneWindows.cpp` (notice)
+17. `SmatchetOfflineQueueUi.cpp`, `SmatchetOfflineQueueUi_Actions.cpp`: state cell and menu item only
+18. `Ui/SmatchetOfflineQueueUi_Account.cpp` and `Ui/OfflineQueueAccountPure.h` (new; the queue UI file already has 2014 lines)
+19. `SmatchetLocalization.cpp`
+
+*Swap rule.* On a Linear to Linear swap with the same host and team, keep only rows whose `url` names the new workspace, instead of clearing. That is empty for another workspace and complete for an upgrade, so there is no blank flash. If the new key is unidentified and the pane already has a Linear client for the same host and team, do not swap yet.
+
+## Existing utilities reused
+
+`SyncWithBackendLoadingViews_` · `ConfigManager::UpdateConfigJson` · `ConfigManager::ChangeCount` (held passes rerun after identification) · `GridLiveContext::InstallBackend` · `hashing::Sha256Hex` · `TrackerFieldPayloadPure::TryDescribeQueuedFieldValueReadable` (new value) · `sync::IsStillQueued` · `FakeTrackerClient`'s injectable `reachabilityResult_`.
+
+## Extraction sizing
+
+N/A — no over-cap file is split; the new UI gets its own file.
+
+## UX Pillar callouts
+
+- **1 Performance:** row states are computed when the snapshot or settings change, not per frame. One hash per Linear key lookup, as Jira already does.
+- **2 No freeze:** identification, adoption and reassignment run on workers. The immediate save in Preferences follows the existing Jira precedent.
+- **3 Never crash:** the new JSON member is read in its own `loadGroup`, and wrong types are skipped.
+- **4 Accessibility:** the confirmation is keyboard-operable with Cancel first.
+- **6 Offline-first:** no cached row or queued write is deleted. A failed identification changes nothing.
+
+## Perf-review-system gates
+
+1. PR-fast: `cell-edit-burst` (persistence and grid edit paths).
+2. Static scanner: one new network call, annotated `PILLAR2_WORKER_ONLY`.
+3. Dispatcher drain: not changed; one call is added after it.
+4. Visible cue: the notice in the pane.
+5. Markers: none added, but line numbers in `SmatchetUI.cpp` move, so check `docs/perf/MARKER_INVENTORY.md`.
+
+## Risks / non-goals
+
+- **Identification never succeeds although sync works.** Every Linear write would wait, with a disabled button. I consider this unlikely, because reading issues needs the same read right, but I have not verified it. Check with a restricted key in the live smoke test before release.
+- **Unverified Linear facts:** the fields `organization { id name urlKey }`, and that issue URLs start with exactly that `urlKey`. Pin both in `tests/live/linear_live_smoke.cpp`. If the URL differs, nothing moves and old rows are refetched: safe, only slower.
+- **Remaining gap.** `UpdateIssueFields` takes no config, so the client loads it again microseconds after the check. The workspace is still guarded, because `SiteAuth` uses one config for check and send. Only a change of *user within the same workspace* in that instant would get through. Comments have no gap. Accepted.
+- **Held longer than today:** old rows without a mark, or whose issue is no longer in the cache, now ask even with a team id. This follows decision 4.
+- **First start after the upgrade:** `users`, `labels` and pane id lists are not moved, since their workspace is unknown. They are refetched.
+- **Lua and MCP callers** may now get "queued" for about a second after a key change.
+- **A renamed workspace** shows its old name in the confirmation until its key is identified again.
+- **Dual target:** `SmatchetCore_DX12` compiles all core files. No feature flags are involved.
+- **Non-goals:** sending several held rows with one confirmation; a comment that waits for files (no button; the Linear client supports no attachments today); accounts for Plane and GitHub.
+
+## Implementation handoff: ordered commits
+
+Each commit is green on its own. Identification lands before enforcement, or everything would be held.
+
+| # | Commit | Owner | Write set | Decisions already made |
+|---|---|---|---|---|
+| 1 | `test: pin today's Linear marks, keys and swap` | Tests | tests only | No product code. Covers the key shapes, hold on another key, and #3421's kept rows |
+| 2 | `feat(config): remember identified Linear accounts` | Config | 1-3 | List never written from an image; absent differs from `[]` |
+| 3 | `feat(tracker): the reachability check names the account` | Tracker | 5-6 without `FieldCatalogCache.cpp` | Neutral struct; no name in `Diagnostic` |
+| 4 | `feat(sync): identify a new Linear key before its first sync` | Sync | 10, 11 (hop only), 12 (adapter), 16 (adopt call) | Failure changes nothing and is retried by the next sync |
+| 5 | `feat(persistence): move proven rows, reassign one row` | Persistence | 7-9 | Additive; queue rows before tickets; contract suite runs on both caches |
+| 6 | `fix(sync): Linear rows belong to their workspace` (Fixes #3421) | Sync | 4 (key part), 6 (catalog), 11, 13-15 | Swap rule above. Spans Config, Sync and host because key, swap and re-key targets must change together |
+| 7 | `feat(sync): judge every Linear write by workspace and user` | Sync | 4 (hold part), 12, 14 (create), `BuiltinCommands_TicketMutations.cpp` | One decision function; team-id exceptions removed |
+| 8 | `feat(ui): send a held change with the current key` | Ui | 16 (notice), 17-19, `IAppOfflineQueue.h` | Account compared each frame and again on the worker |
+| 9 | `docs` | Docs | leaf `AGENTS.md` of Sync, Persistence, Tracker; `Tracker/CONTEXT.md`; `docs/guides/bulk-edit.md:70`; new ADR-0028 | "The Linear check knows host and team, not the account" becomes false |
+
+Inline inventory, places that read or compare marks:
+- `FieldEditPipelineService.cpp:469,597,607-614,675,751`
+- `FieldEditBulkCommit.cpp:35,154,272`
+- `SmatchetGridFieldEditPipeline.cpp:697`
+- `AppController_IssueCreateOffline.cpp:184,218,401`
+- `OfflineQueueService.cpp:561,775,1498,1956`
+- `PendingActionQueueService.cpp:104-113,287,351,437`
+- `BuiltinCommands_TicketMutations.cpp:619,816`
+
+The implementer fills § Implementation log, § Deviations and § Verification (actual), as `process-rules.md` requires.
+
+## Verification
+
+Test-first: commit 1, plus the failing test of each behaviour before its change.
+
+| Behaviour | Test | Bucket |
+|---|---|---|
+| Key rotated, same workspace and user: queued edit, comment and create are sent | `OfflineQueueServiceRuntime`, `PendingActionQueueService` | A |
+| Other user, other workspace: held, no attempt spent, no call | same | A |
+| All eight rows of the decision table; old marks translated; `none` and empty never match | `CacheBackendKeyPure` | A |
+| No id, key, name or email in key, mark or log | `CacheBackendKeyPure`, `LinearClient` probe test | A |
+| Settings: absent versus `[]`, whole save of a stale image keeps the list, failed write, wrong types, cap | `ConfigManager` | A |
+| Known key makes no request; N panes make one; a failure keeps rows and client | new `TrackerAccountService`, `TicketSyncService` | A |
+| #3421: another workspace clears all panes; rotation keeps rows; edit in between is held | `AppControllerJiraSiteSwitch.posix` | A |
+| Key changes during the conflict check or during identification: nothing sent | `OfflineQueueServiceRuntime` | A |
+| Upgrade with mixed rows: only proven ones move; second run does nothing; queue rows never lost | `LocalCacheManager` migration test | A |
+| `ReassignPendingRow`: compare fails, `sending` refused, conflict kept | `SyncCacheContract`, both caches | A |
+| Downgrade: `a1:` mark and `#ws` key are held by a copy of the old comparison | `CacheBackendKeyPure` | A |
+| Catalog of one workspace is not offered in another | `FieldCatalogCache` | A |
+| Button only for an unknown account; dialog shows issue, value, workspace; Cancel sends nothing; Send sends once | new `tests/ui/offline_queue_account.test.cpp` | E |
+| Key changed while the dialog is open, and between click and worker: message shown, zero calls | same | E |
+| Row discarded or changed while the dialog is open: zero calls | same | E |
+| Dialog in French; button disabled with its reason while unidentified | same | E |
+| `BulkFieldEdit/Account_*` adapted: its test keys need list entries | `tests/ui/bulk_field_edit.test.cpp` | E |
+| Real field names and URL form | `tests/live/linear_live_smoke.cpp` | live, needs credentials |
+
+- **New UI test file:** add it to `tests/ui/CMakeLists.txt`.
+- **Build gate:** `SmatchetStandalone` and `SmatchetCore_DX12`, plus the sanitizer lane.
+- **Docs:** `scripts/dev/test-docs.sh`.
+- **Plan stress-test (`grill-with-docs`):** still to be run.
+- **Manual residue:** none, except that the live check needs credentials.
+
+## Open questions
+
+None left open. Decided on the recommended side in autonomous mode; the product owner can still change them:
+
+1. **Old queued writes with the hash of a key that can be identified, whose issue is proven to be in that workspace:** sent automatically. Everything unproven asks.
+2. **New key saved while offline:** the old rows stay visible with the notice, and edits wait.
+3. **Another user of the same workspace on this computer:** sees the rows cached there, because rows belong to the workspace. They can include issues of private teams that this user cannot open. **To be confirmed by the product owner before the PR merges.**
+
+## Out of scope (flagged, not designed)
+
+- Sending several held rows with one confirmation: follow-up if users ask.
+- Passing the checked config into `UpdateIssueFields`, which would close the remaining gap: follow-up, since it changes a shared interface for all trackers.
+- Treating team id and team key as the same site: existing behaviour, no action.
+
+## Implementation log
+
+- (none yet)
+
+## Deviations from plan
+
+- (none yet)
+
+## Verification (actual)
+
+- (none yet)
+
+## Archive (post-ship — DO IN THIS PR, never a follow-up)
+
+- [ ] Move this file to `docs/plans/shipped/` and refresh `docs/plans/INDEX.md` with `archive-plan.sh`.
