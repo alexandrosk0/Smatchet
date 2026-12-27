@@ -359,23 +359,13 @@ LinearClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
 
 Result<std::vector<std::string>, TrackerError> LinearClient::FetchIssueKeysForView(const TrackerConfig& cfg,
                                                                                    const ViewsStore& views) {
-    using KeysResult = Result<std::vector<std::string>, TrackerError>;
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
     if (!auth) {
-        return KeysResult::Err(auth.error());
+        return Result<std::vector<std::string>, TrackerError>::Err(auth.error());
     }
-    Result<std::vector<CachedTicket>, TrackerError> rows = smatchet::linear::FetchWholeViewViaGraphQl(
+    return smatchet::tracker::KeysOfRows(smatchet::linear::FetchWholeViewViaGraphQl(
         auth.value(), cfg.LinearTeamId, cfg.LinearTeamKey, ActiveViewQueryFromStore(&views, cfg),
-        /*updatedSince=*/std::string(), /*keysOnly=*/true);
-    if (!rows) {
-        return KeysResult::Err(rows.error());
-    }
-    std::vector<std::string> keys;
-    keys.reserve(rows.value().size());
-    for (CachedTicket& row : rows.value()) {
-        keys.push_back(std::move(row.id));
-    }
-    return KeysResult::Ok(std::move(keys));
+        /*updatedSince=*/std::string(), /*keysOnly=*/true));
 }
 
 Result<bool, TrackerError> LinearClient::ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) {

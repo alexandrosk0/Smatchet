@@ -358,6 +358,7 @@ Result<KeyedIssues, TrackerError> FetchIssuesTogether(const GitHubRequestAuth& a
     return KeyedResult::Ok(std::move(out));
 }
 
+// SMATCHET_DEVIATION(rule=duplication; reason=same signature as the Linear history fetch, an independent client; owner=tracker; revisit=never)
 Result<std::vector<TrackerFieldChange>, TrackerError> FetchFieldChanges(const GitHubRequestAuth& auth,
                                                                         const std::vector<std::string>& issueKeys,
                                                                         const std::function<bool()>& shouldCancel) {
@@ -385,9 +386,9 @@ Result<std::vector<TrackerFieldChange>, TrackerError> FetchFieldChanges(const Gi
         }
         for (std::size_t i = begin; i < end; ++i) {
             const std::string key = FormatGitHubIssueKey(keys[i].Owner, keys[i].Repo, keys[i].Number);
-            std::vector<TrackerFieldChange> found =
-                FieldChangesFromGitHubTimeline(answer.value().Issues[i - begin], key);
-            changes.insert(changes.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
+            for (TrackerFieldChange& change : FieldChangesFromGitHubTimeline(answer.value().Issues[i - begin], key)) {
+                changes.push_back(std::move(change));
+            }
         }
     }
     return ChangesResult::Ok(std::move(changes));

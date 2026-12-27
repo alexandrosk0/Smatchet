@@ -19,6 +19,8 @@
 #include <string>
 #include <vector>
 
+struct TrackerConfig;
+
 namespace smatchet {
 namespace github {
 
@@ -104,11 +106,10 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
                       TrackerError* outFetchErrorStructured = nullptr, const std::string& extraSearchQualifier = {},
                       const std::function<bool()>& shouldCancel = nullptr, bool keysOnly = false);
 
-/// The whole view for the ticket monitor, or an Err when it was not a full sync: a missing row would pass for one that
-/// left. A warning alone is no reason to refuse it: the grid leaves out the same parts of the
-/// query (#2941). `extraSearchQualifier` as above; with `keysOnly` the rows have their id and nothing else to rely on.
-Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubRequestAuth& auth, const std::string& owner,
-                                                               const std::string& repo, const std::string& jqlQuery,
+/// The whole view of `cfg` for the ticket monitor, or an Err when it was not a full sync: a missing row would pass for
+/// one that left. A warning alone is no reason to refuse it: the grid leaves out the same parts of the query (#2941).
+/// `extraSearchQualifier` as above; with `keysOnly` the rows have their id and nothing else to rely on.
+Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubRequestAuth& auth, const TrackerConfig& cfg,
                                                                const std::string& extraSearchQualifier, bool keysOnly);
 
 /// Single-issue lookup loop used by GitHubClient::FetchIssuesForKeys.

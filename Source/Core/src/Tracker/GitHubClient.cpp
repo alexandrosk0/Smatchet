@@ -535,9 +535,7 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
         smatchet::IsoSinceFromWindow(TimeNowPure::NowUnixSeconds(), static_cast<std::int64_t>(window.count()));
     const std::string qualifier = std::string("updated:>=") + sinceIso;
 
-    FetchResult results =
-        smatchet::github::FetchWholeView(auth, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, qualifier,
-                                         /*keysOnly=*/false);
+    FetchResult results = smatchet::github::FetchWholeView(auth, cfg, qualifier, /*keysOnly=*/false);
     if (!results) {
         return results;
     }
@@ -550,18 +548,8 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
 
 Result<std::vector<std::string>, TrackerError> GitHubClient::FetchIssueKeysForView(const TrackerConfig& cfg,
                                                                                    const ViewsStore& /*views*/) {
-    using KeysResult = Result<std::vector<std::string>, TrackerError>;
-    Result<std::vector<CachedTicket>, TrackerError> rows = smatchet::github::FetchWholeView(
-        ResolveAuth(&cfg), cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, std::string(), /*keysOnly=*/true);
-    if (!rows) {
-        return KeysResult::Err(rows.error());
-    }
-    std::vector<std::string> keys;
-    keys.reserve(rows.value().size());
-    for (CachedTicket& row : rows.value()) {
-        keys.push_back(std::move(row.id));
-    }
-    return KeysResult::Ok(std::move(keys));
+    return smatchet::tracker::KeysOfRows(
+        smatchet::github::FetchWholeView(ResolveAuth(&cfg), cfg, std::string(), /*keysOnly=*/true));
 }
 
 Result<std::vector<TrackerFieldChange>, TrackerError>

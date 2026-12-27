@@ -847,8 +847,7 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
     return results;
 }
 
-Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubRequestAuth& auth, const std::string& owner,
-                                                               const std::string& repo, const std::string& jqlQuery,
+Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubRequestAuth& auth, const TrackerConfig& cfg,
                                                                const std::string& extraSearchQualifier, bool keysOnly) {
     using ViewResult = Result<std::vector<CachedTicket>, TrackerError>;
     if (auth.Pat.empty()) {
@@ -859,7 +858,7 @@ Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubReque
     std::string warning;
     TrackerError classified;
     std::vector<CachedTicket> rows = FetchIssuesViaRestApi(
-        auth.BaseUrl, auth.Pat, owner, repo, jqlQuery, &complete, &error, &warning,
+        auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &complete, &error, &warning,
         /*onPage=*/nullptr, &classified, extraSearchQualifier, /*shouldCancel=*/nullptr, keysOnly);
     if (!error.empty()) {
         TrackerError failure = classified.IsOk() ? TrackerErrorUnknown(error) : std::move(classified);
