@@ -2523,8 +2523,8 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.type_or_pick", "Type a value, or pick a side.",
      u8"Saisissez une valeur ou choisissez une version."},
     {"offline.conflict.other_site",
-     "This edit belongs to another tracker site. Focus a view of that site, then resolve it again.",
-     u8"Cette modification appartient à un autre site de suivi. Activez une vue de ce site, puis résolvez-la à "
+     "This edit belongs to another tracker site. Open a view of that site, then resolve it again.",
+     u8"Cette modification appartient à un autre site de suivi. Ouvrez une vue de ce site, puis résolvez-la à "
      u8"nouveau."},
     {"offline.conflict.kept_edit", "The edit is still waiting and your resolution is still here.",
      u8"La modification est toujours en attente et votre résolution est conservée."},
@@ -2721,6 +2721,9 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.discarded", "Edit discarded", u8"Modification abandonnée"},
     {"offline.conflict.discarded_body", "Undo puts it back in the offline queue.",
      u8"Annuler la remet dans la file hors ligne."},
+    {"offline.conflict.not_requeued", "The edit could not be re-queued. It is still in the queue, as a conflict.",
+     u8"La modification n'a pas pu être remise en file. Elle y est toujours, en conflit."},
+    {"offline.conflict.working", "Working...", u8"Traitement en cours..."},
     {"offline.conflict.draft_saved",
      "What you typed is saved, also if Smatchet closes. "
      "Open the conflict again to go on with it.",

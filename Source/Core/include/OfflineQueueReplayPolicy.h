@@ -10,6 +10,12 @@
 // are kept as aliases to this constant so existing call sites continue to
 // compile without churn.
 
+#include "PendingActionTypes.h" // kMaxSendingClaimLeaseSec
+
+#include <algorithm>
+#include <cstddef>
+#include <cstdint>
+
 namespace OfflineQueueReplayPolicy {
 
 /// Maximum replay attempts per offline-queued entry before it is moved to the
@@ -28,6 +34,28 @@ constexpr int kMaxReplayAttempts = 5;
 ///     whose just-attempted replay tipped it over the cap.
 inline bool ShouldArchive(int currentAttempts, int maxAttempts = kMaxReplayAttempts) {
     return currentAttempts >= maxAttempts;
+}
+
+/// Seconds until the next pass over the queued creates. A pass that sent nothing had only rows to wait for: another
+/// Smatchet's send is over soon, anything else needs the user.
+inline int CreateReplayDelaySec(bool hadRows, bool ranCreate, bool leftToOtherRun, bool onlyFailures) {
+    if (hadRows && !ranCreate) {
+        return leftToOtherRun ? 30 : 300;
+    }
+    return onlyFailures ? 30 : 5;
+}
+
+/// True while another process's claim on a queued create can still be a send that is running: one request timeout, and
+/// one more for each file it uploads. After that the process is gone and nobody knows the outcome. Not claimed (0), and
+/// a damaged value below 0, are never running.
+inline bool CreateClaimMayStillRun(std::int64_t nowSec, std::int64_t claimedAtSec, std::size_t files) {
+    if (claimedAtSec <= 0 || nowSec <= 0) {
+        return false;
+    }
+    const auto counted = static_cast<std::int64_t>(std::min<std::size_t>(files, 100));
+    // The distance, not the age: after a clock change a claim can lie in the future.
+    const std::int64_t distance = nowSec > claimedAtSec ? nowSec - claimedAtSec : claimedAtSec - nowSec;
+    return distance < kMaxSendingClaimLeaseSec * (counted + 1);
 }
 
 } // namespace OfflineQueueReplayPolicy

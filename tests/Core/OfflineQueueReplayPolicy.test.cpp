@@ -2,6 +2,9 @@
 
 #include "OfflineQueueReplayPolicy.h"
 
+#include <cstdint>
+#include <limits>
+
 using OfflineQueueReplayPolicy::kMaxReplayAttempts;
 using OfflineQueueReplayPolicy::ShouldArchive;
 
@@ -60,4 +63,27 @@ TEST_CASE("ShouldArchive — handles negative attempts gracefully") {
     // through (not archived) so the queue service can fix it up.
     CHECK_FALSE(ShouldArchive(-1));
     CHECK_FALSE(ShouldArchive(-100));
+}
+
+TEST_CASE("CreateReplayDelaySec: a row another Smatchet is sending is looked at again soon (#2892)") {
+    using OfflineQueueReplayPolicy::CreateReplayDelaySec;
+    CHECK(CreateReplayDelaySec(true, false, true, false) == 30);
+    CHECK(CreateReplayDelaySec(true, false, false, false) == 300); // only the user can move these rows on
+    CHECK(CreateReplayDelaySec(true, true, false, true) == 30);
+    CHECK(CreateReplayDelaySec(true, true, true, false) == 5);
+    CHECK(CreateReplayDelaySec(false, false, false, false) == 5);
+}
+
+TEST_CASE("CreateClaimMayStillRun: a claim runs for one timeout and one more per file, damaged values never (#2892)") {
+    using OfflineQueueReplayPolicy::CreateClaimMayStillRun;
+    const std::int64_t now = 1800000000;
+    const std::int64_t lease = kMaxSendingClaimLeaseSec;
+    CHECK(CreateClaimMayStillRun(now, now - lease + 1, 0));
+    CHECK_FALSE(CreateClaimMayStillRun(now, now - lease, 0));
+    CHECK(CreateClaimMayStillRun(now, now + lease - 1, 0)); // the clock was set back
+    CHECK(CreateClaimMayStillRun(now, now - lease, 1));
+    CHECK_FALSE(CreateClaimMayStillRun(now, now - 2 * lease, 1));
+    CHECK_FALSE(CreateClaimMayStillRun(now, 0, 5));
+    CHECK_FALSE(CreateClaimMayStillRun(now, std::numeric_limits<std::int64_t>::min(), 0));
+    CHECK_FALSE(CreateClaimMayStillRun(now, std::numeric_limits<std::int64_t>::max(), 0));
 }
