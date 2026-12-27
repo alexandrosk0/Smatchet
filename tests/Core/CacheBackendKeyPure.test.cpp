@@ -363,80 +363,6 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
 
-TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds the API key") {
-    using smatchet::cache_keys::QueuedAccountMark;
-    using smatchet::cache_keys::QueuedCreateAccountMark;
-    TrackerConfig cfg;
-    cfg.TrackerType = "Linear";
-    cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = " lin_api_one ";
-    const std::string key = TrackerCacheBackendKey(cfg);
-    const std::string mark = QueuedAccountMark(cfg, key);
-    CHECK(mark.size() == 12u);
-    CHECK(QueuedAccountMark(cfg, "Linear") == mark); // no team configured: the draft names it
-    cfg.LinearApiKey = "lin_api_one";
-    CHECK(QueuedAccountMark(cfg, key) == mark);
-    cfg.LinearApiKey = "lin_api_two";
-    CHECK(QueuedAccountMark(cfg, key) != mark);
-    CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
-    CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
-    CHECK(QueuedCreateAccountMark(cfg, key, "ENG") == QueuedAccountMark(cfg, key));
-    CHECK(QueuedCreateAccountMark(cfg, key, "Mobile-App") == QueuedAccountMark(cfg, key)); // a project, no team id
-    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; // another workspace has no such team
-    const std::string idKey = TrackerCacheBackendKey(cfg);
-    CHECK(QueuedCreateAccountMark(cfg, idKey, "").empty());
-    CHECK(QueuedCreateAccountMark(cfg, idKey, "eng").empty());
-    CHECK(QueuedCreateAccountMark(cfg, idKey, cfg.LinearTeamId).empty());
-    CHECK(QueuedCreateAccountMark(cfg, idKey, "OPS") == QueuedAccountMark(cfg, idKey)); // looked up by its key
-    CHECK_FALSE(QueuedAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty()); // but it can have the same issue key
-    cfg.LinearTeamId.clear();
-    cfg.LinearApiKey.clear();
-    CHECK(QueuedAccountMark(cfg, key) == "none");
-}
-
-TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was queued for") {
-    using smatchet::cache_keys::QueuedSiteHoldReason;
-    using smatchet::cache_keys::QueuedWriteHoldReason;
-    TrackerConfig cfg;
-    cfg.TrackerType = "Linear";
-    cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = "lin_api_one";
-    const std::string key = TrackerCacheBackendKey(cfg);
-    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
-    CHECK(QueuedWriteHoldReason(cfg, key, mark).empty());
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "").empty()); // queued before marks existed: its account is unknown
-    // Written without a key: there is none to switch back to.
-    CHECK(QueuedWriteHoldReason(cfg, key, "none") == QueuedWriteHoldReason(cfg, key, ""));
-    CHECK(QueuedSiteHoldReason(cfg, key).empty());
-    CHECK(QueuedWriteHoldReason(cfg, "Linear", mark).empty());
-    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    const std::string idKey = TrackerCacheBackendKey(cfg);
-    CHECK(QueuedWriteHoldReason(cfg, idKey, "").empty());
-    CHECK(QueuedWriteHoldReason(cfg, idKey, mark).empty());
-    using smatchet::cache_keys::QueuedCreateHoldReason;
-    CHECK(QueuedCreateHoldReason(cfg, idKey, "", "ENG").empty());
-    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "", "OPS").empty());
-    CHECK(QueuedCreateHoldReason(cfg, idKey, mark, "OPS").empty());
-    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "0123456789ab", "OPS").empty());
-    CHECK(QueuedCreateHoldReason(cfg, "Plane", "", "OPS").empty());
-    TrackerConfig noTeam;
-    noTeam.LinearApiKey = "lin_api_one";
-    CHECK(QueuedCreateHoldReason(noTeam, "Linear", "", cfg.LinearTeamId).empty()); // sent by the team id it names
-    CHECK_FALSE(QueuedCreateHoldReason(noTeam, "Linear", "", "OPS").empty());
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, idKey, "0123456789ab").empty());
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, "Linear", "0123456789ab").empty());
-    cfg.LinearTeamId.clear();
-    cfg.LinearTeamKey = "OPS";
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, mark).empty());
-    CHECK_FALSE(QueuedSiteHoldReason(cfg, key).empty());
-
-    cfg.GitHubOwner = "octo";
-    cfg.GitHubRepo = "one";
-    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
-    CHECK(QueuedWriteHoldReason(cfg, "Jira@elsewhere.example.com#0123456789ab", "").empty());
-    CHECK(QueuedWriteHoldReason(cfg, "Plane", "").empty());
-}
-
 TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
     using smatchet::cache_keys::ConfigNamesCacheKeySite;
     TrackerConfig cfg;
@@ -624,4 +550,150 @@ TEST_CASE("ConfiguredCacheBackendKeys: rows from before the Linear workspace was
     cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")};
     CHECK_FALSE(has(unproven));
     CHECK(has(smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear")));
+}
+
+TEST_CASE("QueuedAccountMark: names a Linear write's workspace and user, and never holds the API key") {
+    using smatchet::cache_keys::QueuedAccountMark;
+    namespace la = smatchet::linear_account;
+    TrackerConfig cfg = LinearTeam(" one ");
+    const std::string key = TrackerCacheBackendKey(cfg);
+    CHECK(QueuedAccountMark(cfg, key) == la::KeyHashOf("one")); // not known yet: as older versions wrote it
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme"), LinearEntry("three", "globex")};
+    const std::string mark = QueuedAccountMark(cfg, key);
+    CHECK(mark == "a1:" + la::IdHashOf("workspace", "acme") + ":" + la::IdHashOf("user", "u"));
+    CHECK(QueuedAccountMark(cfg, "Linear") == mark);
+    cfg.LinearApiKey = "two"; // another key of the same user
+    CHECK(QueuedAccountMark(cfg, key) == mark);
+    cfg.LinearApiKey = "three";
+    CHECK(QueuedAccountMark(cfg, key) != mark);
+    cfg.LinearApiKey.clear();
+    CHECK(QueuedAccountMark(cfg, key) == "none");
+    CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
+    CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
+}
+
+TEST_CASE("ClassifyQueuedWrite: a Linear write is sent only to its workspace as its user") {
+    using smatchet::cache_keys::ClassifyQueuedWrite;
+    using smatchet::cache_keys::HoldsLiveWrite;
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::QueuedHold;
+    using smatchet::cache_keys::QueuedWriteHoldReason;
+    using smatchet::cache_keys::UnidentifiedLinearCacheKey;
+    namespace la = smatchet::linear_account;
+    TrackerConfig cfg = LinearTeam("one");
+    SUBCASE("a team key") {}
+    SUBCASE("a team id: an issue key is not enough to tell the workspace either") {
+        cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    }
+    const std::string unproven = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+    const std::string hashKey = UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("one"));
+    const std::string oldMark = la::KeyHashOf("one");
+
+    // Not identified: only what this very key wrote under its own cache key.
+    CHECK(ClassifyQueuedWrite(cfg, hashKey, oldMark) == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, hashKey, la::KeyHashOf("two")) == QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, unproven, oldMark) == QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, unproven, "") == QueuedHold::NotIdentifiedYet);
+
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme"),
+                          LinearEntry("three", "acme", "someone else"), LinearEntry("four", "globex"),
+                          LinearEntry("five", "")};
+    const std::string acme = TrackerCacheBackendKey(cfg);
+    const std::string mark = QueuedAccountMark(cfg, acme);
+    const auto markOf = [&cfg, &acme](const char* apiKey) {
+        TrackerConfig other = cfg;
+        other.LinearApiKey = apiKey;
+        return QueuedAccountMark(other, acme);
+    };
+    CHECK(ClassifyQueuedWrite(cfg, acme, mark) == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, acme, oldMark) == QueuedHold::None); // looked up in the list
+    CHECK(ClassifyQueuedWrite(cfg, acme, la::KeyHashOf("two")) == QueuedHold::None);
+    // Not moved to the workspace yet: the pane's client would refuse it.
+    CHECK(ClassifyQueuedWrite(cfg, hashKey, oldMark) == QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), oldMark) ==
+          QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, acme, markOf("three")) == QueuedHold::OtherUser);
+    CHECK(ClassifyQueuedWrite(cfg, acme, la::KeyHashOf("three")) == QueuedHold::OtherUser);
+    CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("four")), la::KeyHashOf("four")) ==
+          QueuedHold::OtherWorkspace);
+    for (const std::string& unknown : {std::string(), std::string("none"), std::string("0123456789ab"),
+                                       la::KeyHashOf("five"), markOf("four"), std::string("a1:"), std::string("a1::"),
+                                       std::string("a1:x"), "a1:" + la::IdHashOf("workspace", "acme") + ":"}) {
+        CAPTURE(unknown);
+        CHECK(ClassifyQueuedWrite(cfg, acme, unknown) == QueuedHold::UnknownAccount);
+    }
+    // A key without a workspace proves nothing, whatever the mark says.
+    CHECK(ClassifyQueuedWrite(cfg, unproven, mark) == QueuedHold::UnknownAccount);
+    CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, "0123456789ab"), mark) ==
+          QueuedHold::UnknownAccount);
+    CHECK(ClassifyQueuedWrite(cfg, "Linear", mark) == QueuedHold::UnknownAccount);
+    CHECK(ClassifyQueuedWrite(cfg, "Linear@api.linear.app/ops#" + la::IdHashOf("workspace", "acme"), mark) ==
+          QueuedHold::OtherSite);
+
+    CHECK_FALSE(HoldsLiveWrite(cfg, acme, mark));
+    CHECK(HoldsLiveWrite(cfg, acme, markOf("three")));
+    CHECK(HoldsLiveWrite(cfg, acme, ""));
+
+    // Each hold says something of its own, without a hash or a key.
+    std::vector<std::string> texts;
+    for (const std::string& held : {std::string(), markOf("three")}) {
+        texts.push_back(QueuedWriteHoldReason(cfg, acme, held));
+    }
+    TrackerConfig noKey = cfg;
+    noKey.LinearApiKey.clear();
+    CHECK(ClassifyQueuedWrite(noKey, acme, mark) == QueuedHold::NoApiKey);
+    CHECK(HoldsLiveWrite(noKey, acme, mark));
+    CHECK_FALSE(HoldsLiveWrite(noKey, acme, "none")); // the client reports the missing key
+    texts.push_back(QueuedWriteHoldReason(noKey, acme, mark));
+    TrackerConfig newKey = cfg;
+    newKey.LinearApiKey = "six";
+    CHECK(ClassifyQueuedWrite(newKey, acme, mark) == QueuedHold::NotIdentifiedYet);
+    texts.push_back(QueuedWriteHoldReason(newKey, acme, mark));
+    newKey.LinearApiKey = "four";
+    CHECK(ClassifyQueuedWrite(newKey, acme, mark) == QueuedHold::OtherWorkspace);
+    texts.push_back(QueuedWriteHoldReason(newKey, acme, mark));
+    TrackerConfig otherTeam = cfg;
+    otherTeam.LinearTeamId.clear();
+    otherTeam.LinearTeamKey = "OPS";
+    texts.push_back(QueuedWriteHoldReason(otherTeam, acme, mark));
+    for (const std::string& text : texts) {
+        CAPTURE(text);
+        CHECK_FALSE(text.empty());
+        CHECK(text.find(la::IdHashOf("workspace", "acme")) == std::string::npos);
+        CHECK(std::count(texts.begin(), texts.end(), text) == 1);
+    }
+    CHECK(QueuedWriteHoldReason(cfg, acme, mark).empty());
+}
+
+TEST_CASE("ClassifyQueuedWrite: the other trackers wait for their site only") {
+    using smatchet::cache_keys::ClassifyQueuedWrite;
+    using smatchet::cache_keys::HoldsLiveWrite;
+    using smatchet::cache_keys::QueuedHold;
+    TrackerConfig cfg;
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/one", "") == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/two", "") == QueuedHold::OtherSite);
+    CHECK(ClassifyQueuedWrite(cfg, "Jira@elsewhere.example.com#0123456789ab", "") == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, "Plane", "") == QueuedHold::None);
+    CHECK_FALSE(HoldsLiveWrite(cfg, "GitHub@api.github.com/octo/two", "")); // its client refuses by itself
+    CHECK_FALSE(HoldsLiveWrite(cfg, "Jira@elsewhere.example.com#0123456789ab", ""));
+}
+
+TEST_CASE("SameQueuedAccount: two marks of one account, also when one is from before it was known") {
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::SameQueuedAccount;
+    namespace la = smatchet::linear_account;
+    TrackerConfig cfg = LinearTeam("one");
+    const std::string before = QueuedAccountMark(cfg, "Linear");
+    CHECK(SameQueuedAccount(cfg, before, before));
+    CHECK(SameQueuedAccount(cfg, "", "")); // the trackers without accounts
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme", "someone else"),
+                          LinearEntry("three", "globex")};
+    const std::string now = QueuedAccountMark(cfg, "Linear");
+    CHECK(SameQueuedAccount(cfg, before, now));
+    CHECK_FALSE(SameQueuedAccount(cfg, la::KeyHashOf("two"), now));
+    CHECK_FALSE(SameQueuedAccount(cfg, la::KeyHashOf("three"), now));
+    CHECK_FALSE(SameQueuedAccount(cfg, "", now));
+    CHECK_FALSE(SameQueuedAccount(cfg, "0123456789ab", "none"));
 }

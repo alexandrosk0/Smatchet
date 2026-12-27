@@ -35,7 +35,7 @@ struct IssueDraft {
     std::string ExistingIssueKey;
     std::unordered_map<std::string, std::string> FieldValues;
     std::vector<StagedAttachment> StagedAttachments;
-    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedCreateAccountMark at submit
+    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedAccountMark at submit
 };
 
 struct RequiredFieldSet {

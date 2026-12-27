@@ -133,7 +133,7 @@ AccountIdentification TrackerAccountService::Identify(TrackerConfig& cfg, ITrack
         }
     }
     const AccountIdentification result = Ask(cfg, factory);
-    if (result == AccountIdentification::Known) {
+    if (result != AccountIdentification::Unreachable) {
         cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
     }
     std::lock_guard<std::mutex> lock(lastMutex_);
@@ -164,6 +164,10 @@ AccountIdentification TrackerAccountService::Ask(const TrackerConfig& cfg, ITrac
     }
     if (!RememberTrackerAccount(cfg, probe.Account)) {
         LOG_WARN("TrackerAccountService: Linear did not name the account of the API key.");
+        if (probe.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable) { // else the key does not work at all
+            ConfigManager::ForgetUnnamedLinearKey(linear_account::KeyHashOf(cfg.LinearApiKey),
+                                                  cache_keys::LinearApiHost(cfg));
+        }
         return AccountIdentification::Refused;
     }
     LOG_INFO("TrackerAccountService: the Linear API key's account is known now.");

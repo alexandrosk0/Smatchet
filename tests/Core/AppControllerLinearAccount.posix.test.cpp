@@ -266,6 +266,42 @@ TEST_CASE("Linear workspace (#3421): the queue view shows writes under the works
     CHECK(shown[0].BackendKey == smatchet::cache_keys::TrackerCacheBackendKey(cfg));
 }
 
+TEST_CASE("Linear workspace (#3421): an edit held before its pane moved to the workspace is tried again at once") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const TrackerConfig before = SavedLinearSettings();
+    const std::string from =
+        smatchet::cache_keys::UnidentifiedLinearCacheKey(before, smatchet::linear_account::KeyHashOf("key"));
+    AppController app;
+    StartWithOneCachedRow(app, before, std::make_shared<Question>());
+    GridContextDepsAdapter deps(app);
+    deps.SetCacheBackendKey(from);
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    const TrackerConfig cfg = ConfigManager::Load();
+    PendingFieldEditRecord edit;
+    edit.BackendKey = from;
+    edit.IssueKey = "ENG-1";
+    edit.FieldId = "title";
+    edit.FieldsPayloadJson = R"({"title":"x"})";
+    edit.QueuedAccount = smatchet::linear_account::KeyHashOf("key");
+    REQUIRE(deps.CacheShared()->AddPendingFieldEdit(edit) > 0);
+    std::string held;
+    const auto passChanged = [&]() {
+        app.TickOfflineFieldEdits();
+        const std::vector<PendingFieldEditRecord> rows = deps.CacheShared()->LoadPendingFieldEdits();
+        return rows.empty() || rows[0].LastError != held;
+    };
+    app.RetryOfflineQueuesNow();
+    REQUIRE(FramesUntil(app, passChanged));
+    const std::vector<PendingFieldEditRecord> waiting = deps.CacheShared()->LoadPendingFieldEdits();
+    REQUIRE(waiting.size() == 1u);
+    CHECK(waiting[0].Attempts == 0);
+    held = waiting[0].LastError;
+
+    deps.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(cfg)); // the pane's sync starts
+    deps.AdoptProvenQueuedWrites(cfg);
+    CHECK(FramesUntil(app, passChanged)); // not after the minutes a held row waits
+}
+
 TEST_CASE("Linear workspace (#3421): a pane opened with a new API key gets its catalog once the key is known") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TrackerConfig live = SavedLinearSettings();

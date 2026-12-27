@@ -532,3 +532,48 @@ TEST_CASE("Tracker account: a known account that is used again becomes the one u
     REQUIRE(service.Identify(cfg, factory) == AccountIdentification::Known);
     CHECK(ConfigManager::ChangeCount() == saved); // no write per sync
 }
+
+TEST_CASE("Tracker account: a key of an older version that Linear does not name still writes") {
+    using smatchet::cache_keys::HoldsLiveWrite;
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::TrackerCacheBackendKey;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = LinearConfig("key");
+    ConfigManager::Save(cfg);
+    // Another key's account, so that what this process learned belongs to this settings file and not to an earlier
+    // test.
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("other", "org-9", "user-9")));
+    REQUIRE(ConfigManager::UpdateConfigJson([](nlohmann::json& j) { j.erase("linear_accounts"); }));
+    cfg = ConfigManager::Load();
+    REQUIRE(cfg.LinearAccounts.size() == 2u); // the upgrade gave "key" an entry
+    const std::string older = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+    REQUIRE(TrackerCacheBackendKey(cfg) == older);
+    TrackerConfig live = cfg;
+    AnsweringFactory factory;
+    TrackerAccountService service;
+
+    factory.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError; // a key that does not work: rows stay
+    CHECK(service.Identify(cfg, factory) == AccountIdentification::Refused);
+    CHECK(TrackerCacheBackendKey(cfg) == older);
+    CHECK_FALSE(ConfigManager::AdoptLinearAccounts(live));
+
+    factory.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
+    CHECK(service.Identify(cfg, factory) == AccountIdentification::Refused);
+    const std::string own = TrackerCacheBackendKey(cfg);
+    CHECK(own == smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("key")));
+    CHECK_FALSE(HoldsLiveWrite(cfg, own, QueuedAccountMark(cfg, own)));
+    CHECK(TrackerCacheBackendKey(ConfigManager::Load()) == own);
+    CHECK(ConfigManager::AdoptLinearAccounts(live)); // the live settings follow, once
+    CHECK(TrackerCacheBackendKey(live) == own);
+    CHECK_FALSE(ConfigManager::AdoptLinearAccounts(live));
+
+    const std::uint64_t saved = ConfigManager::ChangeCount();
+    CHECK(service.Identify(cfg, factory) == AccountIdentification::Refused);
+    CHECK(ConfigManager::ChangeCount() == saved); // no write per sync
+
+    factory.Account = Someone(); // later it is named after all
+    CHECK(service.Identify(cfg, factory) == AccountIdentification::Known);
+    CHECK(ConfigManager::AdoptLinearAccounts(live));
+    CHECK(TrackerCacheBackendKey(live) == TrackerCacheBackendKey(cfg));
+    CHECK(TrackerCacheBackendKey(live) != own);
+}

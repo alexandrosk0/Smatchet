@@ -1925,6 +1925,7 @@ TEST_CASE("ticket.revert_bulk (#3421) — a Linear job written before its worksp
     cfg.LinearApiKey = "key";
     RevertRig rig;
     rig.Mut.PaneBackendKey = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+    rig.Mut.PaneAccount = smatchet::cache_keys::QueuedAccountMark(cfg, rig.Mut.PaneBackendKey);
     REQUIRE(rig.Set("Done").Ok);
     rig.Mut.SentIds.clear();
 
@@ -1933,6 +1934,7 @@ TEST_CASE("ticket.revert_bulk (#3421) — a Linear job written before its worksp
     ConfigManager::Save(cfg);
     REQUIRE(ConfigManager::RememberLinearAccount(known));
     rig.Mut.PaneBackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.Mut.PaneAccount = smatchet::cache_keys::QueuedAccountMark(cfg, rig.Mut.PaneBackendKey);
     SUBCASE("the pane shows the workspace of the API key") {
         CHECK(rig.Revert(1).Ok);
         CHECK(rig.Mut.SentIds == std::vector<std::string>{"PROJ-1"});

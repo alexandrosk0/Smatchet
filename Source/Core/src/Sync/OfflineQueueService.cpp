@@ -558,8 +558,7 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
     IssueDraft queued = draft;
     if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
-        queued.QueuedAccount =
-            smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey, draft.ProjectKey);
+        queued.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), stampKey);
     }
     const std::string payload = IssueDraftHelpers::ToJson(queued);
     // The live queue payload above is the FULL, unredacted draft — replay must reconstruct the
@@ -1953,8 +1952,8 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         }
         return;
     }
-    const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(ConfigManager::Load(), backendKey,
-                                                                          draft.QueuedAccount, draft.ProjectKey);
+    const std::string hold =
+        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), backendKey, draft.QueuedAccount);
     if (!hold.empty()) {
         LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), hold.c_str());
         if (pc.LastError != hold) {

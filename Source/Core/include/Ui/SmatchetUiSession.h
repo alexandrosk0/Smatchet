@@ -1399,6 +1399,10 @@ struct UiDrawSession {
     std::vector<std::string> newIssueMissingFieldIds;
     bool newIssueQueueFallbackVisible = false;
     std::string newIssueQueueFallbackError;
+    /// Whose the failed create is (IssueCreateResult::QueuedAccount): "Queue offline" keeps it for that account.
+    std::string newIssueQueueFallbackAccount;
+    /// Cache key of the pane the last create was sent from: "Queue offline" keeps the draft for that site.
+    std::string newIssueSendKey;
     // When the draft's ProjectKey diverges from this guard, the new-issue draft UI kicks an
     // async RefreshFieldCatalog so per-project required-fields/create-meta land before submit.
     std::string newIssueDraftLastFetchedProjectKey;

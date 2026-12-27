@@ -49,7 +49,7 @@ using builtin_detail::PString;
 namespace {
 
 const char* const kWaitsForKeyMessage =
-    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+    "not sent: the account of the API key has changed or is not known yet; it waits in the offline queue";
 
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
@@ -810,13 +810,15 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
                                               "Run fields.refresh_catalog first.");
             }
             const PendingActionTarget target = app.LatchPendingActionTarget();
-            if (target.BackendKey != job.BackendKey && !smatchet::cache_keys::IsSameLinearSiteIdentified(
-                                                           ConfigManager::Load(), job.BackendKey, target.BackendKey)) {
+            const TrackerConfig cfg = ConfigManager::Load();
+            if (target.BackendKey != job.BackendKey &&
+                !smatchet::cache_keys::IsSameLinearSiteIdentified(cfg, job.BackendKey, target.BackendKey)) {
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit ran on another tracker than the focused pane shows.",
                                               "Focus a pane on that tracker, then run it again.");
             }
-            if (target.QueuedAccount != job.Account) { // two Linear workspaces can have the same issue keys
+            if (!smatchet::cache_keys::SameQueuedAccount(
+                    cfg, target.QueuedAccount, job.Account)) { // two Linear workspaces can have the same issue keys
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit was made with another account of this tracker.",
                                               "Switch back to that account in Preferences, then run it again.");

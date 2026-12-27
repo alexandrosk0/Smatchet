@@ -163,7 +163,7 @@ bool IsRecordableChange(const TrackerField& field, const std::string& before, co
 const char* WaitsForKeyText() {
     return SmatchetLocalization::T(
         "toast.field_edit_waits_for_key",
-        "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+        "Not sent: the account of the API key has changed or is not known yet. It waits in the offline queue.");
 }
 
 // The value an undo of `edit` puts back: what the cell held when the edit was committed.

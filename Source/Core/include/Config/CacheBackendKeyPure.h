@@ -76,24 +76,36 @@ std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& pan
 /// none to disagree with, except the bare "Linear" once the workspace of the API key is known.
 bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key);
 
-/// Which Linear account a queued write was made for: the first 12 hex digits of the API key's SHA-256 (never the key),
-/// "none" without an API key. Stored with the write, because issue ENG-1 and a team's key can exist in two workspaces
-/// that share one cache key. Empty for every other tracker. Take it from the config the write was submitted with.
+/// Whose a queued write is: "a1:<workspace>:<user>" (hashes) for a known Linear account, else the hash of the API key,
+/// "none" without an API key. Never the key or an id. Stored with the write, because issue ENG-1 can exist in two
+/// workspaces. Empty for every other tracker. Take it from the config the write was submitted with.
 std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key);
 
-/// The mark of a queued create for `project` (the draft's project, or "" for the configured team). None when it is sent
-/// by a team id, since no other workspace has a team with that id; a team known by its key only needs one.
-std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project);
+/// Why a queued write has to wait.
+enum class QueuedHold {
+    None, ///< it may be sent
+    OtherSite,
+    NoApiKey,
+    NotIdentifiedYet, ///< Linear was not asked yet whose API key the settings hold
+    OtherWorkspace,
+    UnknownAccount, ///< nothing proves whose it is; only the user can say
+    OtherUser,
+};
 
-/// Why a write queued under `key` must wait, for the user to read; empty when it may be sent with `cfg`. `storedMark`
-/// is the mark it was queued with; one without a mark passes only while a team id is configured. The Plane, GitHub and
-/// Linear clients send to whatever site the settings name at that moment, so a write waits while `cfg` names another
-/// one than `key` does. A Jira client keeps to its own site.
+/// Whether a write queued under `key` with the mark `storedMark` may be sent with `cfg`. The Plane, GitHub and Linear
+/// clients send to whatever site the settings name at that moment, so a write waits while `cfg` names another one than
+/// `key` does; a Jira client keeps to its own site. A Linear write also needs the same workspace and user.
+QueuedHold ClassifyQueuedWrite(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark);
+
+/// ClassifyQueuedWrite for the user to read; empty when it may be sent.
 std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark);
 
-/// QueuedWriteHoldReason for a create for `project`: one without a mark passes only when it is sent by a team id.
-std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
-                                   const std::string& project);
+/// Whether a write made under `key` with `mark` must be queued instead of sent now, because `cfg` names another account
+/// by the time it is its turn.
+bool HoldsLiveWrite(const TrackerConfig& cfg, const std::string& key, const std::string& mark);
+
+/// Whether two marks name one account, as far as the accounts in `cfg` tell.
+bool SameQueuedAccount(const TrackerConfig& cfg, const std::string& markA, const std::string& markB);
 
 /// The site half of QueuedWriteHoldReason. A replay loop asks for the whole of it.
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key);

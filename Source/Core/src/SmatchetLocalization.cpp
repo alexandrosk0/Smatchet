@@ -1147,9 +1147,9 @@ const TranslationEntry kEntries[] = {
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
     {"offline.waits_for_key",
-     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
-     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
-     u8"retour de cette clé."},
+     "Not sent: the account of the API key has changed or is not known yet. It waits in the offline queue.",
+     u8"Non envoyé : le compte de la clé API a changé ou n'est pas encore connu. L'envoi attend dans la file "
+     u8"hors ligne."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 
@@ -1442,9 +1442,9 @@ const TranslationEntry kEntries[] = {
     {"toast.apply_queued_failed", "Failed to apply queued field edit.",
      u8"Impossible d'appliquer la modification de champ en file."},
     {"toast.field_edit_waits_for_key",
-     "Not sent: the API key was changed after this edit was made. It waits in the offline queue.",
-     u8"Non envoy\u00e9 : la cl\u00e9 API a chang\u00e9 apr\u00e8s cette modification. Elle attend dans la file hors "
-     u8"ligne."},
+     "Not sent: the account of the API key has changed or is not known yet. It waits in the offline queue.",
+     u8"Non envoyé : le compte de la clé API a changé ou n'est pas encore connu. L'envoi attend dans la file "
+     u8"hors ligne."},
     {"toast.field_edit_will_sync", "Field edit will sync when Tracker is reachable.",
      u8"La modification du champ se synchronisera quand le suivi sera joignable."},
     {"toast.save_error", "Save Error", u8"Erreur d'enregistrement"},

@@ -129,7 +129,7 @@ struct PendingActionSubmitResult {
     /// Queued but never resent on its own: a worklog whose send may have landed (a timeout or 5xx after the
     /// request went out) waits for the user to check the issue and send or discard it (`needs_review`).
     bool NeedsReview = false;
-    /// Queued only: the settings name another account now, so it waits for that API key and not for the tracker.
+    /// Queued only: the settings name another account now, so it waits for its own and not for the tracker.
     bool HeldForAccount = false;
     /// Failed only: a field edit that was sent and may have been applied, or may still be. Neither queued nor resent.
     bool Unconfirmed = false;

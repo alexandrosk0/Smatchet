@@ -298,7 +298,7 @@ TEST_CASE("CommitBatchOrQueue sends nothing to another Linear account than the o
     BatchRig rig(5, 2);
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
-    cfg.LinearTeamKey = "ENG"; // both workspaces have a team ENG, so the cache key stays the same
+    cfg.LinearTeamKey = "ENG";
     cfg.LinearApiKey = "lin_api_first_workspace";
     ConfigManager::Save(cfg);
     rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);

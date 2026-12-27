@@ -180,8 +180,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     LocalCacheManager* cache = cacheOwner.get();
     IssueDraft draftCopy = draft;
     // The account at submit: the settings can change before a failed create is queued.
-    draftCopy.QueuedAccount =
-        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, cacheBackendKey, draft.ProjectKey);
+    draftCopy.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(submitCfg, cacheBackendKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
@@ -209,12 +208,18 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             promise->set_value(std::move(cancelled));
             return;
         }
-        // Staged files go through their checked copies, and the files the issue did not get are queued
-        // (OfflineQueueService::RunLiveCreate).
-        IssueCreateResult result =
-            offlineQueue_
-                ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
-                : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        IssueCreateResult result;
+        if (smatchet::cache_keys::HoldsLiveWrite(ConfigManager::Load(), cacheBackendKey, draftCopy.QueuedAccount)) {
+            // The client would send it as whoever the settings name by now. Queued, it waits for its own account.
+            result.Error = "Not created: the account of the API key has changed or is not known yet.";
+            result.ErrorTransient = true;
+        } else if (offlineQueue_) {
+            // Staged files go through their checked copies, and the files the issue did not get are queued.
+            result =
+                offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        } else {
+            result = RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        }
         result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,

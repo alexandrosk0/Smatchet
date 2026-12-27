@@ -1019,6 +1019,9 @@ class ConfigManager {
     /// same key. Later loads give it even when the write failed; then it is written with the next one, and this returns
     /// false. Blocking: never call it on the UI thread.
     static bool RememberLinearAccount(const smatchet::linear_account::LinearAccount& account);
+    /// Linear works with this key but does not name its account: drop the entry an older version's settings gave it, so
+    /// that the key gets a cache key of its own and its writes can be sent. An identified entry stays. Blocking.
+    static void ForgetUnnamedLinearKey(const std::string& keyHash, const std::string& host);
     /// UI thread, every frame: give the live config the accounts identified since the start. No file access. Returns
     /// true when that changed `live`.
     static bool AdoptLinearAccounts(TrackerConfig& live);

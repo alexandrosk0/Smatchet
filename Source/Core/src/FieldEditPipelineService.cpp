@@ -611,7 +611,7 @@ void FieldEditPipelineService::StampAccount(PendingActionTarget& target) {
 }
 
 bool FieldEditPipelineService::AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
-    return smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount;
+    return smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, target.QueuedAccount);
 }
 
 std::string FieldEditPipelineService::AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey) {
@@ -657,7 +657,7 @@ FieldEditCommitOutcome FieldEditPipelineService::HoldForAccount(const FieldEditC
         return held;
     }
     FieldEditCommitOutcome refused;
-    refused.Error = "Not saved: the API key was changed before this edit was sent. Make the edit again.";
+    refused.Error = "Not saved: the account of the API key has changed or is not known yet. Make the edit again.";
     return refused;
 }
 

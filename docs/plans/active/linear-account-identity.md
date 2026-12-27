@@ -322,6 +322,7 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 
 - Row 5: `ReassignPendingRow` on both caches; `LocalCacheManager::MoveQueuedRows` and `AdoptProvenFieldEdits`. Nothing calls them yet (rows 6 to 8).
 - Row 6 (Fixes #3421): the cache key of a Linear pane names its workspace, `#k<key hash>` while it is not known. The client, the field catalog, the pane resync, undo, bulk revert, the change monitor and the cache retention follow that key. A pane keeps the rows of the same workspace across the change of key, and keeps everything while Linear cannot be reached. Each sync moves the queued writes that are proven to belong to the workspace.
+- Row 7: `ClassifyQueuedWrite` decides every queued write, and `HoldsLiveWrite` a write whose settings changed while it waited. New: a live create is checked right before it is sent. The team-id exceptions and `QueuedCreateAccountMark` / `QueuedCreateHoldReason` are gone. The three "waits in the offline queue" texts no longer promise that only the old key helps.
 
 ## Deviations from plan
 
@@ -336,6 +337,11 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 6: cached rows are not moved, but until the first sync of a workspace that became known has saved its own, the grid also reads the rows of the older key whose address names the workspace (`AddProvenLinearRows`). Without it, a failed first sync would leave an empty grid after a refresh or an offline restart.
 - Row 6: a client without a team also checks that the API key is the one it was made with, because its cache key `Linear` names no site.
 - Row 6: each sync with a known key puts its account last in the saved list when another one is there, so that a cleared key shows the rows of the account used last.
+- Row 6, known limits: offline, a pane that never synced can also show older rows whose issue was closed or deleted since; and a pane list recorded under the older key is not used for the new one, so after an upgrade whose first sync failed an offline restart shows each pane the rows of its whole team.
+- Row 7: a live create that must be held comes back as a failure that can be queued, so the callers queue it as they do when the tracker is not reachable. Attachments left over from a create still take the account of the settings: the Linear client uploads none.
+- Row 7: when Linear accepts a key and does not name its account, `ConfigManager::ForgetUnnamedLinearKey` drops the entry that an older version's settings gave the key. The pane then gets the key's own cache key and its new writes are sent, as those of a new key are. Without this every write of such a pane waited forever.
+- Row 7: a write whose account is known still waits until its pane has moved to the workspace, because the pane's client refuses the settings until then and each refusal costs an attempt. The move starts a replay pass at once.
+- Row 7, known limits: writes made offline by an older version, or on the first start before the key is identified, wait for row 8's button when nothing proves their workspace. While Linear does not name the account they stay held, and can only be discarded.
 
 ## Verification (actual)
 

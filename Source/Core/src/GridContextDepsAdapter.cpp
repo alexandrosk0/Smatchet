@@ -260,6 +260,7 @@ void GridContextDepsAdapter::AdoptProvenQueuedWrites(const TrackerConfig& cfg) {
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache); // a recreate may withdraw it
     if (cache && smatchet::sync::AdoptProvenLinearWrites(*cache, cfg) > 0) {
         app_.impl_->RepublishQueueViews(*cache);
+        RestartReplayTimers(std::chrono::steady_clock::now()); // a pass may just have held them for minutes
     }
 }
 

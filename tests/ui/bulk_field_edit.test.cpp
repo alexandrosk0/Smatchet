@@ -1625,6 +1625,7 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         edit.Field = *priority;
         edit.Values = {"1"};
         edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        edit.Target.BackendKey = "Linear:UITEST"; // only a Linear write has an account
         edit.Target.QueuedAccount = "uitest-earlier-key";
         // Never leak the row into a replay or a later test.
         const auto takeBack = [&] {
@@ -1644,7 +1645,7 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         };
         const std::string reason = SmatchetLocalization::T(
             "toast.field_edit_waits_for_key",
-            "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+            "Not sent: the account of the API key has changed or is not known yet. It waits in the offline queue.");
 
         sendAndTakeBack();
         const ToastHistoryEntry* one =

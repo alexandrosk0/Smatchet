@@ -3,7 +3,6 @@
 #include "JiraBackendInstancesPure.h"
 #include "Sha256.h"
 #include "StringUtil.h"
-#include "UuidPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -234,18 +233,77 @@ bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
 
 namespace {
 
-const char* const kNoAccount = "none"; // the mark of a write made while no API key was set
-const char* const kUnknownAccountHold =
-    "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard it and write "
-    "it again.";
+const char* const kNoAccount = "none";       // the mark of a write made while no API key was set
+const char* const kKnownAccountMark = "a1:"; // then "<workspace>:<user>"
 
-// True when LinearClient sends a create for `project` with a team id instead of looking a team key up.
-bool LinearCreateNamesTeamId(const TrackerConfig& cfg, const std::string& project) {
-    if (IsUuid(project)) {
-        return true;
+struct MarkedAccount {
+    std::string Workspace;
+    std::string User;
+    bool IsKnown() const { return !Workspace.empty() && !User.empty(); }
+};
+
+// Whose write `mark` names. A mark of an API key is looked up in the accounts that are known by now.
+MarkedAccount AccountOfMark(const TrackerConfig& cfg, const std::string& mark) {
+    MarkedAccount out;
+    const std::string prefix = kKnownAccountMark;
+    if (mark.compare(0, prefix.size(), prefix) == 0) {
+        const std::string::size_type sep = mark.find(':', prefix.size());
+        if (sep != std::string::npos) {
+            out.Workspace = mark.substr(prefix.size(), sep - prefix.size());
+            out.User = mark.substr(sep + 1);
+        }
+        return out;
     }
-    return !TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() &&
-           (project.empty() || EqualsIgnoreCaseAscii(project, cfg.LinearTeamKey));
+    const linear_account::LinearAccount* const account =
+        mark.empty() ? nullptr : linear_account::Find(cfg.LinearAccounts, mark, LinearApiHost(cfg));
+    if (account != nullptr) {
+        out.Workspace = account->WorkspaceHash;
+        out.User = account->UserHash;
+    }
+    return out;
+}
+
+// The workspace a Linear cache key names, "" while it names none or an API key nobody was asked about.
+std::string WorkspaceOfKey(const TrackerConfig& cfg, const std::string& key) {
+    const std::string::size_type hash = key.find('#');
+    if (hash == std::string::npos) {
+        return std::string();
+    }
+    const std::string part = key.substr(hash + 1);
+    // Hashes are hexadecimal, so none starts with a 'k'.
+    return part.compare(0, 1, "k") == 0 ? AccountOfMark(cfg, part.substr(1)).Workspace : part;
+}
+
+QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key, const std::string& mark) {
+    if (key != "Linear" && !IsSameLinearTeam(cfg, key)) {
+        return QueuedHold::OtherSite;
+    }
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    if (keyHash.empty()) {
+        return QueuedHold::NoApiKey;
+    }
+    // Once more is known about the API key, the pane's client refuses the settings until the next sync has moved the
+    // pane and its rows to the workspace. A send before that would only cost an attempt.
+    const bool clientSends = ConfigNamesCacheKeySite(cfg, key);
+    if (clientSends && mark == keyHash && key == UnidentifiedLinearCacheKey(cfg, keyHash)) {
+        return QueuedHold::None; // only this API key read and wrote under that cache key
+    }
+    const linear_account::LinearAccount* const now = CurrentLinearAccount(cfg);
+    if (now == nullptr || !now->IsIdentified()) {
+        return QueuedHold::NotIdentifiedYet;
+    }
+    const std::string workspace = WorkspaceOfKey(cfg, key);
+    if (!workspace.empty() && workspace != now->WorkspaceHash) {
+        return QueuedHold::OtherWorkspace;
+    }
+    const MarkedAccount writer = AccountOfMark(cfg, mark);
+    if (workspace.empty() || !writer.IsKnown() || writer.Workspace != workspace) {
+        return QueuedHold::UnknownAccount;
+    }
+    if (writer.User != now->UserHash) {
+        return QueuedHold::OtherUser;
+    }
+    return clientSends ? QueuedHold::None : QueuedHold::NotIdentifiedYet;
 }
 
 } // namespace
@@ -255,11 +313,38 @@ std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) 
         return std::string();
     }
     const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
-    return keyHash.empty() ? std::string(kNoAccount) : keyHash;
+    if (keyHash.empty()) {
+        return kNoAccount;
+    }
+    const linear_account::LinearAccount* const account = CurrentLinearAccount(cfg);
+    return account != nullptr && account->IsIdentified()
+               ? kKnownAccountMark + account->WorkspaceHash + ":" + account->UserHash
+               : keyHash;
 }
 
-std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project) {
-    return LinearCreateNamesTeamId(cfg, project) ? std::string() : QueuedAccountMark(cfg, key);
+QueuedHold ClassifyQueuedWrite(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
+    if (CacheBackendKeyKind(key) == "Linear") {
+        return ClassifyLinearWrite(cfg, key, storedMark);
+    }
+    return QueuedSiteHoldReason(cfg, key).empty() ? QueuedHold::None : QueuedHold::OtherSite;
+}
+
+bool HoldsLiveWrite(const TrackerConfig& cfg, const std::string& key, const std::string& mark) {
+    if (CacheBackendKeyKind(key) != "Linear") {
+        return false; // the client keeps to its own site
+    }
+    const QueuedHold hold = ClassifyLinearWrite(cfg, key, mark);
+    // Without an API key now and when it was written, the client answers that the key is missing.
+    return hold == QueuedHold::NoApiKey ? mark != kNoAccount : hold != QueuedHold::None;
+}
+
+bool SameQueuedAccount(const TrackerConfig& cfg, const std::string& markA, const std::string& markB) {
+    if (markA == markB) {
+        return true;
+    }
+    const MarkedAccount a = AccountOfMark(cfg, markA);
+    const MarkedAccount b = AccountOfMark(cfg, markB);
+    return a.IsKnown() && a.Workspace == b.Workspace && a.User == b.User;
 }
 
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key) {
@@ -270,28 +355,26 @@ std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& ke
 }
 
 std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
-    const std::string site = QueuedSiteHoldReason(cfg, key);
-    if (!site.empty() || QueuedAccountMark(cfg, key) == storedMark) {
-        return site;
+    switch (ClassifyQueuedWrite(cfg, key, storedMark)) {
+    case QueuedHold::None:
+        return std::string();
+    case QueuedHold::OtherSite:
+        return "Waiting: this was written for " + DescribeCacheBackendKey(key) +
+               ", but the settings name another site.";
+    case QueuedHold::NoApiKey:
+        return "Waiting: no Linear API key is set.";
+    case QueuedHold::NotIdentifiedYet:
+        return "Waiting: Linear has not said yet which workspace and user the current API key belongs to.";
+    case QueuedHold::OtherWorkspace:
+        return "Waiting: this was written for another Linear workspace. Switch back to an API key of that workspace to "
+               "send it, or discard it.";
+    case QueuedHold::OtherUser:
+        return "Waiting: this was written by another Linear user. Switch back to an API key of that user to send it, "
+               "or discard it.";
+    case QueuedHold::UnknownAccount:
+        break;
     }
-    if (storedMark.empty()) {
-        return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? std::string(kUnknownAccountHold) : std::string();
-    }
-    if (storedMark == kNoAccount) {
-        return kUnknownAccountHold; // no key to switch back to
-    }
-    return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
-           "to that key to send it, or discard it and write it again. The full text of a comment is in the "
-           "comments window of its issue.";
-}
-
-std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
-                                   const std::string& project) {
-    if (!storedMark.empty()) {
-        return QueuedWriteHoldReason(cfg, key, storedMark);
-    }
-    const std::string site = QueuedSiteHoldReason(cfg, key);
-    return !site.empty() || QueuedCreateAccountMark(cfg, key, project).empty() ? site : kUnknownAccountHold;
+    return "Waiting: Smatchet does not know which Linear account this was written with, so it cannot be sent safely.";
 }
 
 std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,

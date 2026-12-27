@@ -323,6 +323,7 @@ namespace {
 class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
   public:
     std::function<void()> OnMutations; ///< runs once, on the thread that starts the create
+    std::function<void()> OnCreate;    ///< runs while the create is being sent, on its worker
     const std::shared_ptr<std::atomic<int>> Rereads = std::make_shared<std::atomic<int>>(0); ///< outlives the client
     SwitchingCreateClient() : FakeTrackerClient("Jira") {
         SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
@@ -335,6 +336,12 @@ class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
             act();
         }
         return FakeTrackerClient::Mutations();
+    }
+    Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
+        if (OnCreate) {
+            OnCreate();
+        }
+        return FakeTrackerClient::CreateIssue(fields);
     }
     Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
                                                                        const std::vector<std::string>& issueKeys,
@@ -404,25 +411,45 @@ TEST_CASE("Issue create: a failed create belongs to the Linear account it was su
     const std::string eng = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
     const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, eng);
     SwitchDuringCreate pane(*app, eng, eng);
-    // The settings change while the create starts, after the submit.
-    pane.First->OnMutations = [cfg]() mutable {
+    const auto switchKey = [cfg]() mutable {
         cfg.LinearApiKey = "lin_api_second_workspace";
         ConfigManager::Save(cfg);
     };
-    pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
+    std::size_t sent = 1;
+    bool queuedByTheCreate = false;
+    const auto switchWhileSending = [&]() {
+        pane.First->OnCreate = switchKey;
+        pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
+    };
+    const auto switchBeforeSending = [&]() { // then it is not sent as the other account
+        pane.First->OnMutations = switchKey;
+        sent = 0;
+    };
+    SUBCASE("changed while it is sent, queued by the create") {
+        switchWhileSending();
+        queuedByTheCreate = true;
+    }
+    SUBCASE("changed while it is sent, queued by the caller") { switchWhileSending(); }
+    SUBCASE("changed before it is sent, queued by the create") {
+        switchBeforeSending();
+        queuedByTheCreate = true;
+    }
+    SUBCASE("changed before it is sent, queued by the caller") { switchBeforeSending(); }
 
     // A field edit takes its account here too, when the user makes it (#2922).
     CHECK(app->LatchPendingActionTarget().QueuedAccount == mark);
 
-    SUBCASE("queued by the create itself") {
+    if (queuedByTheCreate) {
         REQUIRE(app->CreateOrQueueIssueAsync(DraftForCreate()).get().QueuedOfflineId > 0);
         const std::vector<PendingCreate> queued = GridContextDepsAdapter(*app).CacheShared()->LoadPendingCreates();
         REQUIRE(queued.size() == 1u);
         CHECK(queued[0].Payload.find(mark) != std::string::npos);
+    } else { // the caller queues it afterwards, as Quick Create does
+        const IssueCreateResult result = app->CreateIssueAsync(DraftForCreate()).get();
+        CHECK(result.QueuedAccount == mark);
+        CHECK(IsOfflineQueueableFailure(result));
     }
-    SUBCASE("queued by the caller afterwards, as Quick Create does") {
-        CHECK(app->CreateIssueAsync(DraftForCreate()).get().QueuedAccount == mark);
-    }
+    CHECK(pane.First->CreateIssueCallCount() == sent);
     CHECK(ConfigManager::Load().LinearApiKey == "lin_api_second_workspace");
 }
 
@@ -466,8 +493,12 @@ TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name
         rereads = 1;
     }
     TrackerConfig saved = ConfigManager::Load();
-    saved.LinearTeamKey = savedTeam;
+    saved.LinearTeamKey = "ENG";
     ConfigManager::Save(saved);
+    pane.First->OnCreate = [&saved, savedTeam]() { // a create for another team than the settings name is not sent
+        saved.LinearTeamKey = savedTeam;
+        ConfigManager::Save(saved);
+    };
     CachedTicket answer;
     answer.id = "ENG-9";
     answer.fieldValues["summary"] = "from the read-back";

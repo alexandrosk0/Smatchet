@@ -48,6 +48,7 @@ struct IdentifiedThisRun {
     std::mutex Mutex;
     std::string ConfigPath; // whose accounts these are: another settings file starts without them
     std::vector<LinearAccount> Accounts;
+    std::vector<LinearAccount> Unnamed; // keys Linear accepts without naming their account: KeyHash and Host only
 };
 IdentifiedThisRun& ThisRunRef() {
     static IdentifiedThisRun identified;
@@ -114,6 +115,29 @@ nlohmann::json AccountsToJson(const std::vector<LinearAccount>& accounts) {
     return list;
 }
 
+bool SameKey(const LinearAccount& a, const LinearAccount& b) { return a.KeyHash == b.KeyHash && a.Host == b.Host; }
+
+// Takes the entries without an account out of `accounts` whose key is in `unnamed`. True when there was one.
+bool DropUnnamed(std::vector<LinearAccount>& accounts, const std::vector<LinearAccount>& unnamed) {
+    const auto rest = std::remove_if(accounts.begin(), accounts.end(), [&unnamed](const LinearAccount& account) {
+        return !account.IsIdentified() &&
+               std::any_of(unnamed.begin(), unnamed.end(),
+                           [&account](const LinearAccount& key) { return SameKey(account, key); });
+    });
+    const bool found = rest != accounts.end();
+    accounts.erase(rest, accounts.end());
+    return found;
+}
+
+// The accounts of the settings file in use. Caller holds run.Mutex.
+void StartRunFor(IdentifiedThisRun& run, const std::string& path) {
+    if (run.ConfigPath != path) {
+        run.ConfigPath = path;
+        run.Accounts.clear();
+        run.Unnamed.clear();
+    }
+}
+
 bool SameEntry(const LinearAccount& a, const LinearAccount& b) {
     return a.KeyHash == b.KeyHash && a.Host == b.Host && a.WorkspaceHash == b.WorkspaceHash && a.UserHash == b.UserHash;
 }
@@ -171,6 +195,7 @@ void AddLinearAccountsOfThisRun(TrackerConfig& cfg) {
     for (const LinearAccount& account : run.Accounts) {
         linear_account::Remember(cfg.LinearAccounts, account);
     }
+    (void)DropUnnamed(cfg.LinearAccounts, run.Unnamed);
 }
 
 void StartLinearAccountList(nlohmann::json& j) {
@@ -199,10 +224,10 @@ bool ConfigManager::RememberLinearAccount(const LinearAccount& account) {
     {
         IdentifiedThisRun& run = ThisRunRef();
         std::lock_guard<std::mutex> lock(run.Mutex);
-        if (run.ConfigPath != path) {
-            run.ConfigPath = path;
-            run.Accounts.clear();
-        }
+        StartRunFor(run, path);
+        run.Unnamed.erase(std::remove_if(run.Unnamed.begin(), run.Unnamed.end(),
+                                         [&kept](const LinearAccount& key) { return SameKey(key, kept); }),
+                          run.Unnamed.end());
         smatchet::linear_account::Remember(run.Accounts, std::move(kept));
         identified = run.Accounts;
         AnyThisRunRef().store(true, std::memory_order_release);
@@ -222,18 +247,51 @@ bool ConfigManager::RememberLinearAccount(const LinearAccount& account) {
     }
 }
 
+void ConfigManager::ForgetUnnamedLinearKey(const std::string& keyHash, const std::string& host) {
+    LinearAccount key;
+    key.KeyHash = keyHash;
+    key.Host = host;
+    if (!IsUsable(key)) {
+        return;
+    }
+    const TrackerConfig saved = Load();
+    const LinearAccount* const known = smatchet::linear_account::Find(saved.LinearAccounts, keyHash, host);
+    if (known == nullptr || known->IsIdentified()) {
+        return; // nothing to forget: no write for every sync that asks
+    }
+    const std::string path = GetConfigPath();
+    {
+        IdentifiedThisRun& run = ThisRunRef();
+        std::lock_guard<std::mutex> lock(run.Mutex);
+        StartRunFor(run, path);
+        smatchet::linear_account::Remember(run.Unnamed, key);
+        AnyThisRunRef().store(true, std::memory_order_release);
+    }
+    InvalidateCache();
+    try {
+        (void)UpdateConfigJson([&key](nlohmann::json& j) {
+            std::vector<LinearAccount> accounts = ReadAccounts(j);
+            (void)DropUnnamed(accounts, {key});
+            j[kAccountsKey] = AccountsToJson(accounts);
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("ConfigManager: the Linear account list could not be saved: %s", ex.what());
+    }
+}
+
 bool ConfigManager::AdoptLinearAccounts(TrackerConfig& live) {
     if (!AnyThisRunRef().load(std::memory_order_acquire)) {
         return false;
     }
     IdentifiedThisRun& run = ThisRunRef();
     std::lock_guard<std::mutex> lock(run.Mutex);
+    const bool dropped = DropUnnamed(live.LinearAccounts, run.Unnamed);
     // The order counts too: the account used last is at the end.
     const std::size_t count = run.Accounts.size();
     if (live.LinearAccounts.size() >= count &&
         std::equal(run.Accounts.begin(), run.Accounts.end(),
                    live.LinearAccounts.end() - static_cast<std::ptrdiff_t>(count), SameEntry)) {
-        return false;
+        return dropped;
     }
     for (const LinearAccount& account : run.Accounts) {
         smatchet::linear_account::Remember(live.LinearAccounts, account);
