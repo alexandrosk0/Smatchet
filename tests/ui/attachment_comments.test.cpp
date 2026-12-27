@@ -13,6 +13,7 @@
 #include "MainThreadDispatcher.h"
 #include "PendingActionTypes.h"
 #include "SmatchetCommentsModalUi.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Types/ConnectivityTypes.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -358,10 +359,8 @@ void RegisterDropUnsupported(ImGuiTestEngine* engine) {
         ImVec2 at;
         IM_CHECK_NO_RET(PointOnThread(at));
         smatchet::ui::PostFileDrop({"C:/x/notes.md"}, at.x, at.y);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&toasts] { return !toasts.History().empty(); }, 30));
-        if (!toasts.History().empty()) {
-            IM_CHECK_NO_RET(toasts.History().back().Message.find("does not accept attachments") != std::string::npos);
-        }
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [] { return toast_ui_test::FindToast("does not accept attachments") != nullptr; }, 30));
         IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
         IM_CHECK_EQ_NO_RET(GetCommentsModalSnapshotForTests().AttachedFiles, static_cast<std::size_t>(0));
         toasts.DismissAllLive();
@@ -476,9 +475,9 @@ void RegisterRefusedFile(ImGuiTestEngine* engine) {
         ctx->ItemClick("**/Post Comment");
         IM_CHECK_NO_RET(YieldUntil(
             ctx,
-            [&toasts] {
-                return !GetCommentsModalSnapshotForTests().PostInFlight && !toasts.History().empty() &&
-                       toasts.History().back().Message.find("refused.txt") != std::string::npos;
+            [] {
+                return !GetCommentsModalSnapshotForTests().PostInFlight &&
+                       toast_ui_test::FindToast("refused.txt") != nullptr;
             },
             600));
         IM_CHECK_EQ_NO_RET(fx.Fake().AddCommentCallCount(), postsBefore);
@@ -520,9 +519,9 @@ void RegisterPartlyRefused(ImGuiTestEngine* engine) {
         ctx->ItemClick("**/Post Comment");
         IM_CHECK_NO_RET(YieldUntil(
             ctx,
-            [&toasts] {
-                return !GetCommentsModalSnapshotForTests().PostInFlight && !toasts.History().empty() &&
-                       toasts.History().back().Message.find("second.txt") != std::string::npos;
+            [] {
+                return !GetCommentsModalSnapshotForTests().PostInFlight &&
+                       toast_ui_test::FindToast("second.txt") != nullptr;
             },
             600));
         IM_CHECK_EQ_NO_RET(fx.Fake().AddCommentCallCount(), postsBefore);

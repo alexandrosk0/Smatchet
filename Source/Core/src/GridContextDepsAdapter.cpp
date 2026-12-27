@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -492,6 +493,20 @@ bool GridContextDepsAdapter::HasQueuedFieldEdit(const std::string& backendKey, c
     });
 }
 
+std::unordered_set<std::string> GridContextDepsAdapter::IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                                                  const std::string& fieldId) const {
+    std::unordered_set<std::string> issues;
+    if (!app_.offlineQueue_) {
+        return issues;
+    }
+    for (const PendingFieldEditRecord& row : app_.offlineQueue_->GetPendingFieldEdits()) {
+        if (row.BackendKey == backendKey && row.FieldId == fieldId) {
+            issues.insert(row.IssueKey);
+        }
+    }
+    return issues;
+}
+
 // ---- IConnectivityDeps ----------------------------------------------------------------
 // DISTINCT from the ctx()-routed BackendShared() / catalog accessors above (Phase 3 R1): the
 // connectivity FSM re-resolves the FOCUSED context LIVE every call, so these forward to
@@ -548,7 +563,7 @@ void GridContextDepsAdapter::RestartReplayTimers(std::chrono::steady_clock::time
 // (scheme-allowlist + null-handler guard live inside them).
 const HostCallbacks& GridContextDepsAdapter::Host() const { return app_.hostCallbacks_; }
 
-void GridContextDepsAdapter::OpenUrl(const std::string& url) const { app_.OpenUrl(url); }
+bool GridContextDepsAdapter::OpenUrl(const std::string& url) const { return app_.TryOpenUrl(url); }
 
 void GridContextDepsAdapter::RequestAppQuit() const { app_.RequestAppQuit(); }
 

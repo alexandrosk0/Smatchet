@@ -980,9 +980,9 @@ void RegisterOverlongPasteUndoRestoresPrompt(ImGuiTestEngine* engine) {
 }
 
 std::size_t ToastCount(const char* title) {
-    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
-    return static_cast<std::size_t>(
-        std::count_if(all.begin(), all.end(), [title](const ToastHistoryEntry& e) { return e.Title == title; }));
+    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+    return static_cast<std::size_t>(std::count_if(history.begin(), history.end(),
+                                                  [title](const ToastHistoryEntry& e) { return e.Title == title; }));
 }
 
 std::size_t PasteWarningCount() { return ToastCount("Paste truncated"); }

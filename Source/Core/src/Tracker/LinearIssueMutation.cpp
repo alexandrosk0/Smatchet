@@ -4,17 +4,13 @@
 #include "ConfigManager.h"
 #include "IssueCreatePipelineHelpers.h"
 #include "IssueDraft.h"
-#include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
 #include "LinearGraphQl.h"
-#include "LinearIssueSearch.h" // BuildLinearHeaders
 #include "LinearMutationPure.h"
 #include "Logger.h"
 #include "StringUtil.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
-#include "TrackerHttpClient.h"
-#include "TrackerHttpUtils.h"
 #include "UuidPure.h"
 
 #include <nlohmann/json.hpp>
@@ -30,7 +26,7 @@
 // PlaneIssueMutation.cpp split their writes out of the client TU. A thin
 // HTTP-touching adapter: the cpr-free request-builders + response-parsers live in
 // LinearMutationPure.{h,cpp} (hermetically unit-tested); this TU is only the auth
-// resolution + POST orchestration. Every POST routes through TrackerPostLogged.
+// resolution + POST orchestration. Every request goes through LinearGraphQl.
 
 // ISSUE-ID INVARIANT: CachedTicket.id (the issueId / issueKey these methods
 // receive) is the human IDENTIFIER ("ENG-123"), but every Linear mutation/comment
@@ -40,69 +36,6 @@
 // that UUID (ResolveIssueUuid below).
 
 namespace {
-
-// True when a 200 with `errors` says the mutation did not run: Linear blames the input, or the reply has no `data`,
-// which GraphQL sends only when nothing was executed. Any other error may come from after the write.
-bool MutationWasRefused(const nlohmann::json& parsed) {
-    if (!parsed.is_object()) {
-        return false;
-    }
-    const nlohmann::json::const_iterator errors = parsed.find("errors");
-    if (errors == parsed.end() || !errors->is_array() || errors->empty()) {
-        return false;
-    }
-    if (parsed.find("data") == parsed.end()) {
-        return true;
-    }
-    return std::all_of(errors->begin(), errors->end(), [](const nlohmann::json& error) {
-        if (!error.is_object()) {
-            return false;
-        }
-        const nlohmann::json::const_iterator extensions = error.find("extensions");
-        if (extensions == error.end() || !extensions->is_object()) {
-            return false;
-        }
-        const nlohmann::json::const_iterator userError = extensions->find("userError");
-        return userError != extensions->end() && userError->is_boolean() && userError->get<bool>();
-    });
-}
-
-// Sends one mutation and returns the `issue` object of its payload (null for commentCreate). A failure keeps its kind,
-// so an unreachable host is retryable. InvalidRequest is only for a write Linear says it did not make; a 200 that
-// leaves it open (unreadable, no answer for the mutation, an error from after the write) is Parse, ServerError or
-// Unknown, never resent blind. Pillar-2: only reachable from the create/update/offline-replay worker paths.
-Result<nlohmann::json, TrackerError> RunLinearMutation(const smatchet::linear::LinearRequestAuth& auth,
-                                                       const char* document, const nlohmann::json& variables,
-                                                       const char* mutationName) {
-    using MutationResult = Result<nlohmann::json, TrackerError>;
-    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
-    const cpr::Response resp =
-        TrackerPostLogged("LinearClient", auth.ApiUrl, smatchet::linear::BuildLinearHeaders(auth.ApiKey),
-                          smatchet::linear::BuildGraphQLBody(document, variables));
-    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
-    const nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    nlohmann::json issue;
-    if (resp.status_code == 200 && smatchet::linear::ParseMutationSucceeded(parsed, mutationName, issue)) {
-        return MutationResult::Ok(std::move(issue)); // `errors` beside it are about a field of the reply
-    }
-    std::string errors;
-    if (resp.status_code != 200 || parsed.is_discarded() || smatchet::linear::LinearResponseHasErrors(parsed, errors)) {
-        TrackerError error = smatchet::linear::ClassifyLinearFailure(resp, parsed);
-        const bool started = parsed.is_object() && parsed.contains("data") && parsed["data"].is_object();
-        const bool open = error.Kind == TrackerErrorKind::InvalidRequest || (started && error.ProvablyNotApplied());
-        if (resp.status_code == 200 && open && !MutationWasRefused(parsed)) {
-            // A rate limit passes, so it stays retryable, but not as proof that nothing was written.
-            error.Kind =
-                error.Kind == TrackerErrorKind::RateLimited ? TrackerErrorKind::ServerError : TrackerErrorKind::Unknown;
-        }
-        return MutationResult::Err(std::move(error));
-    }
-    if (smatchet::linear::MutationSaysFailed(parsed, mutationName)) {
-        return MutationResult::Err(
-            TrackerErrorInvalidRequest(std::string("Linear ") + mutationName + " returned success=false"));
-    }
-    return MutationResult::Err(TrackerErrorParse(std::string("Linear did not say whether ") + mutationName + " ran"));
-}
 
 // The issue UUID behind a Linear identifier ("ENG-123"), which the grid carries (CachedTicket.id) and a write needs.
 // An Err keeps its kind and has RequestNotSent, since the write it is for was not sent.
@@ -162,8 +95,8 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
     nlohmann::json variables = nlohmann::json::object();
     variables["id"] = uuid.value();
     variables["input"] = std::move(input);
-    const Result<nlohmann::json, TrackerError> updated =
-        RunLinearMutation(auth, smatchet::linear::IssueUpdateMutationDocument(), variables, "issueUpdate");
+    const Result<nlohmann::json, TrackerError> updated = smatchet::linear::PostLinearMutation(
+        auth, smatchet::linear::IssueUpdateMutationDocument(), variables, "issueUpdate");
     if (!updated) {
         LOG_ERROR("LinearClient::UpdateIssueFields: issueUpdate %s failed — %s", issueId.c_str(),
                   updated.error().Detail.c_str());
@@ -277,8 +210,8 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
 
     nlohmann::json variables = nlohmann::json::object();
     variables["input"] = std::move(input);
-    const Result<nlohmann::json, TrackerError> created =
-        RunLinearMutation(auth, smatchet::linear::IssueCreateMutationDocument(), variables, "issueCreate");
+    const Result<nlohmann::json, TrackerError> created = smatchet::linear::PostLinearMutation(
+        auth, smatchet::linear::IssueCreateMutationDocument(), variables, "issueCreate");
     if (!created) {
         LOG_ERROR("LinearClient::CreateIssue: issueCreate failed — %s", created.error().Detail.c_str());
         BackendAuditTrail::AppendResult("issue_create", "linear_client", std::string(), auditOp, false,
@@ -289,7 +222,8 @@ Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json
     // issueCreate{ issue{ identifier } } — the identifier ("ENG-123") is the
     // CachedTicket.id the grid keys by. A 2xx success with no identifier is a
     // "created, key unknown" case → Ok(empty), matching the Plane/GitHub contract.
-    const std::string identifier = smatchet::linear::ParseCreatedIssueIdentifier(created.value());
+    const std::string identifier =
+        smatchet::linear::ParseCreatedIssueIdentifier(created.value().value("issue", nlohmann::json()));
     if (identifier.empty()) {
         LOG_WARN("LinearClient::CreateIssue: created but response carried no identifier");
         BackendAuditTrail::AppendResult("issue_create", "linear_client", std::string(), auditOp, true, std::string());
@@ -330,8 +264,8 @@ TrackerError LinearClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
     // it (FetchIssueComments) before it sends the comment again.
     nlohmann::json variables = nlohmann::json::object();
     variables["input"] = smatchet::linear::BuildCommentCreateInput(uuid.value(), body.value());
-    const Result<nlohmann::json, TrackerError> posted =
-        RunLinearMutation(auth, smatchet::linear::CommentCreateMutationDocument(), variables, "commentCreate");
+    const Result<nlohmann::json, TrackerError> posted = smatchet::linear::PostLinearMutation(
+        auth, smatchet::linear::CommentCreateMutationDocument(), variables, "commentCreate");
     if (!posted) {
         LOG_ERROR("LinearClient::AddIssueCommentPlain: commentCreate %s failed — %s", issueKey.c_str(),
                   posted.error().Detail.c_str());

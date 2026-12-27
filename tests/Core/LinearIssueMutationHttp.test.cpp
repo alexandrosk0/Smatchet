@@ -280,6 +280,13 @@ TEST_CASE("Linear create — a reply that leaves open whether the issue was made
     SUBCASE("may have been made") {
         SUBCASE("an internal error") { script.MutationResponse = {{"data", nullptr}, {"errors", internalError}}; }
         SUBCASE("an empty reply") { script.MutationResponse = nlohmann::json::object(); }
+        SUBCASE("made, but the new issue could not be read back") {
+            script.MutationResponse = {{"data", nullptr},
+                                       {"errors",
+                                        {{{"message", "no access"},
+                                          {"path", {"issueCreate", "issue"}},
+                                          {"extensions", {{"code", "FORBIDDEN"}, {"userError", true}}}}}}};
+        }
         SUBCASE("success of another type") {
             script.MutationResponse = {{"data", {{"issueCreate", {{"success", nullptr}}}}}};
         }
@@ -289,8 +296,19 @@ TEST_CASE("Linear create — a reply that leaves open whether the issue was made
         CHECK_FALSE(created.error().ProvablyNotApplied());
         CHECK_FALSE(created.error().RequestNotSent);
     }
+    SUBCASE("HTTP 400 beside a payload that says it failed: refused") {
+        const nlohmann::json reply = {{"data", {{"issueCreate", {{"success", false}}}}}, {"errors", internalError}};
+        fx.ScriptRaw(kGraphQlPath, 400, reply.dump(), "application/json", "POST");
+        const auto created = client.CreateIssue(input);
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
+    }
     SUBCASE("an unreadable reply and a 503 may have been made too, and are sent once") {
         SUBCASE("unreadable") { fx.ScriptRaw(kGraphQlPath, 200, "<html>", "text/html", "POST"); }
+        SUBCASE("HTTP 400 beside a payload that says it ran") {
+            const nlohmann::json reply = {{"data", {{"issueCreate", {{"success", true}}}}}, {"errors", internalError}};
+            fx.ScriptRaw(kGraphQlPath, 400, reply.dump(), "application/json", "POST");
+        }
         SUBCASE("503") { fx.ScriptStatus(kGraphQlPath, 503, "POST"); }
         const auto created = client.CreateIssue(input);
         REQUIRE_FALSE(created.has_value());

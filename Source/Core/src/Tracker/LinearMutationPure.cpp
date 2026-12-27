@@ -326,6 +326,18 @@ bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName) 
     return success != payload.end() && success->is_boolean() && !success->get<bool>();
 }
 
+bool LinearErrorFollowsMutation(const nlohmann::json& parsed, const char* mutationName) {
+    const auto errors = parsed.is_object() ? parsed.find("errors") : parsed.end();
+    if (!parsed.is_object() || errors == parsed.end() || !errors->is_array()) {
+        return false;
+    }
+    return std::any_of(errors->begin(), errors->end(), [mutationName](const nlohmann::json& error) {
+        const auto path = error.is_object() ? error.find("path") : error.end();
+        return error.is_object() && path != error.end() && path->is_array() && path->size() > 1 &&
+               path->front() == mutationName;
+    });
+}
+
 bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName) {
     const auto data = parsed.is_object() ? parsed.find("data") : parsed.end();
     if (!parsed.is_object() || data == parsed.end() || !data->is_object()) {

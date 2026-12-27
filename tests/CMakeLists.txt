@@ -361,7 +361,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     the service-test TU links in the TSan rig too. cpr/ImGui/SQLite-free (header-only
         #     FakeFieldEditDeps / FakeEditMetaDeps / FakeTrackerClient).
         Core/FieldEditPipelineService.test.cpp
+        Core/FieldEditBulkCommit.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditBulkCommit.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
         # Offline lookups (offline-first S11): EditMetaCacheService saves per-type permissions
@@ -1286,6 +1288,7 @@ add_executable(SmatchetTests
     # AppController/ImGui/cpr/SQLite. Production TU added to the prod-src block below; the audit
     # pair (BackendAuditTrail + FieldEditAuditSource) it links is already in this target.
     Core/FieldEditPipelineService.test.cpp
+    Core/FieldEditBulkCommit.test.cpp
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3) — the tracker
     # connectivity-probe FSM: the banner-formatter matrix (error-priority / session-note / both-
     # warnings / snapshot-catalog / suffix-dedup / truncation — first-ever banner coverage), the
@@ -1806,6 +1809,16 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownPreviewRender.cpp"
     Core/SubprocessCapturePure.test.cpp
     Core/SubprocessCapture.test.cpp
+    # Where a program named without a folder may be started from on Windows: never the current directory (#3157).
+    Core/ExecutableSearchPure.test.cpp
+    # The memory one image decode may take, whatever its data inflates to (#3059).
+    Core/ImageDecodeBudget.test.cpp
+    # Which documents the Plan Docs viewer lists (#3260), and reading one with a non-ASCII path (#3262).
+    Core/PlanDocIndex.test.cpp
+    # Android: bringing the drawing surface back on a context lost in the background (#3142).
+    Core/SurfaceBringUpPure.test.cpp
+    # Unreal overlay: the characters a WM_CHAR stream types (#3286).
+    Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
@@ -1813,6 +1826,12 @@ add_executable(SmatchetTests
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
     Core/P4vLaunchArgQuotePure.test.cpp
+    # The launcher's App Paths lookup and the open-file dialog's options. Bodies under _WIN32 (empty elsewhere).
+    # P4vLaunch.cpp opens links through the stand-in in MarkdownPreviewPlan.test.cpp.
+    Core/P4vLaunchAppPaths.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/P4vLaunch.cpp"
+    Core/Win32PickFiles.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32PickFiles.cpp"
     # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
     # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
     Core/ExternalUrlPolicyPure.test.cpp
@@ -1951,6 +1970,7 @@ add_executable(SmatchetTests
     # TrackerFieldSchema — all already in this target. cpr/ImGui/SQLite-free;
     # Core/FieldEditPipelineService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditBulkCommit.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
     # Offline lookups (offline-first S11): the lookup payload codecs (EditMetaCacheService, the
@@ -2290,6 +2310,11 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # One value for many Linear issues (docs/plans/bulk-edit-one-request.md).
+    Core/LinearIssueBatchHttp.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearBatchPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueBatchMutation.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerBulkEditWait.cpp"
     Core/LinearParents.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
@@ -2645,15 +2670,18 @@ endif()
 add_executable(subproc_helper_exit _helpers/subproc_helper_exit.cpp)
 add_executable(subproc_helper_sleep _helpers/subproc_helper_sleep.cpp)
 add_executable(subproc_helper_flood _helpers/subproc_helper_flood.cpp)
+add_executable(subproc_helper_env _helpers/subproc_helper_env.cpp)
 target_compile_features(subproc_helper_exit PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_sleep PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_flood PRIVATE cxx_std_14)
+target_compile_features(subproc_helper_env PRIVATE cxx_std_14)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(subproc_helper_exit PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_sleep PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_flood PRIVATE -static-libgcc -static-libstdc++ -static)
+    target_link_options(subproc_helper_env PRIVATE -static-libgcc -static-libstdc++ -static)
 endif()
-add_dependencies(SmatchetTests subproc_helper_exit subproc_helper_sleep subproc_helper_flood)
+add_dependencies(SmatchetTests subproc_helper_exit subproc_helper_sleep subproc_helper_flood subproc_helper_env)
 target_compile_definitions(SmatchetTests PRIVATE
     "SMATCHET_TEST_HELPER_DIR=\"$<TARGET_FILE_DIR:subproc_helper_exit>\"")
 
@@ -2718,6 +2746,7 @@ set(_smatchet_pure_sync_test_files
     # FieldEditPipelineService (Phase 2) + its fake stay SQLite-free too (HasCache() is a
     # predicate, not the raw Cache* — ADR-0020 sync-cache purity).
     Core/FieldEditPipelineService.test.cpp
+    Core/FieldEditBulkCommit.test.cpp
     # ConnectivityMonitorService (Phase 3) + its fake stay SQLite-free — the FSM is plain in-memory
     # state + a std::async probe future; no LocalCacheManager. Replay-timer pushes route through the
     # deps interface (recorded in the fake), never a Cache*.
@@ -2915,6 +2944,15 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # The real Annotate window in a headless ImGui context: no UI-thread wait on a loading file (#3194), a stale
+        # day lookup is dropped (#3200), Esc closes only the dialog (#3201).
+        Core/AnnotateAnalysisUi.posix.test.cpp
+        # User Info: a load a close cut short is loaded again (#3278); groups come from the pane's tracker (#3280).
+        Core/UserInfoWindow.posix.test.cpp
+        # Plan Docs: only the blocks in view are drawn (#3261); opening the shown document reads it again (#3263).
+        Core/PlanDocViewer.posix.test.cpp
+        # History: "none" only when the tracker answered (#3225).
+        Core/HistoryViewer.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

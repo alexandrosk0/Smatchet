@@ -25,7 +25,8 @@ namespace bulk {
 /// Rows above this count ask for a confirm step before the job fans out.
 constexpr int kConfirmThreshold = 10;
 
-enum class BulkRowState { Pending, Saving, Saved, Queued, Failed, Skipped };
+/// Unconfirmed: sent with others in one request whose answer is missing. The tracker may have saved it, or still may.
+enum class BulkRowState { Pending, Saving, Saved, Queued, Failed, Skipped, Unconfirmed };
 
 enum class BulkMode { Replace, Add, Remove };
 
@@ -82,6 +83,7 @@ struct BulkSummary {
     int Queued = 0;
     int Failed = 0;
     int Skipped = 0;
+    int Unconfirmed = 0;
     int Remaining = 0; ///< rows still Pending or Saving
     bool Done = false; ///< no row is Pending or Saving
 };
@@ -100,8 +102,9 @@ BulkSummary Summarize(const BulkFieldEditJob& job);
 std::string BulkSummaryText(const BulkSummary& s);
 ToastType BulkSummaryToastType(const BulkSummary& s);
 
-/// Which issues the job saved, queued and failed on: one "Saved: A-1, A-2" line per outcome that has rows, keys in
-/// row order, at most `maxKeys` per line and then "+ N more". Empty when no row ended in any of those states.
+/// Which issues the job saved, queued, failed on and could not confirm: one "Saved: A-1, A-2" line per outcome that has
+/// rows, keys in row order, at most `maxKeys` per line and then "+ N more". Empty when no row ended in any of those
+/// states.
 std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys);
 
 /// Which rows were skipped and why: a "Skipped:" heading, then one "<issue>: <reason>" line per skipped row in row
@@ -109,7 +112,7 @@ std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys);
 std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines);
 
 /// Sets the final state of `issueId`'s row. False when the job has no such row. A row that is already final
-/// (Saved / Queued / Failed / Skipped) is left as it is, so a late duplicate report cannot flip it.
+/// (every state but Pending and Saving) is left as it is, so a late duplicate report cannot flip it.
 bool SetRowState(BulkFieldEditJob& job, const std::string& issueId, BulkRowState state, const std::string& message);
 
 /// The values to write for one row. Replace: `picked`. Add: `before` plus `picked`. Remove: `before` minus
