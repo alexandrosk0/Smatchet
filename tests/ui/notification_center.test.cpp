@@ -6,7 +6,7 @@
 //   1. The transient-toast open path: SmatchetToastManager::RequestOpenCenter() (what a clicked
 //      toast raises) is consumed in SmatchetUI::Draw and flips showNotificationCenterWindow, so
 //      the window becomes live WITHOUT directly setting the flag — proving the open-center wiring.
-//   2. The window body renders its history rows + "Clear all", and Clear all empties the ring.
+//   2. The window body renders its history rows + "Clear all", and Clear all empties the ring once it is confirmed.
 // The ImGui Test Engine traps any in-frame IM_ASSERT (Begin/End or PushID/PopID imbalance), so a
 // future decomposition that unbalances the row loop fails here.
 //
@@ -18,8 +18,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
-
-#include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
+#include "ToastHistoryTestHelpers.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // FindWindowByName — docked-window-by-title probe
@@ -44,7 +43,7 @@ bool WindowIsLive(const char* title) {
 }
 
 // Open via the manager's open-center request (the transient-toast click path), then assert the
-// window renders its rows + Clear all, and that Clear all empties the history ring.
+// window renders its rows + Clear all, and that a confirmed Clear all empties the history ring.
 void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "NotificationCenter", "OpenViaToastClickRequest_RendersRowsAndClears");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -53,21 +52,14 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
-        if (SmatchetUiTestIsHeadlessSoftwareGl()) {
-            // Under llvmpipe the "Clear all" ItemClick lands but History() never
-            // empties within the yield budget (deterministic on every CI run;
-            // passes on real GL).
-            ctx->LogInfo("SKIP: render/timing-dependent under headless software GL (see ui_test_skip.h)");
-            return;
-        }
 
         SmatchetToastManager& mgr = SmatchetToastManager::Instance();
 
         // Seed two history entries so the row loop has work and the count text is non-zero.
         mgr.Push("Tickets", "SMAT-1 status changed", ToastType::Info, 1);
         mgr.Push("Sync", "Refresh complete", ToastType::Success, 1);
-        const std::size_t seeded = mgr.History().size();
-        IM_CHECK_NO_RET(seeded >= 2);
+        IM_CHECK_NO_RET(toast_ui_test::FindToast("SMAT-1 status changed") != nullptr);
+        IM_CHECK_NO_RET(toast_ui_test::FindToast("Refresh complete") != nullptr);
 
         // Do NOT set g_ui.showNotificationCenterWindow directly: raise the open-center request
         // the way a clicked transient toast does, and let SmatchetUI::Draw consume it.
@@ -87,7 +79,12 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
             if (clearPresent) {
                 ctx->ItemClick("Clear all");
                 ctx->Yield();
-                IM_CHECK_NO_RET(mgr.History().empty());
+                // The first click only asks; the history goes with the second.
+                IM_CHECK_NO_RET(toast_ui_test::FindToast("SMAT-1 status changed") != nullptr);
+                ctx->ItemClick("Confirm clear all");
+                ctx->Yield();
+                IM_CHECK_NO_RET(toast_ui_test::FindToast("SMAT-1 status changed") == nullptr);
+                IM_CHECK_NO_RET(toast_ui_test::FindToast("Refresh complete") == nullptr);
             }
         }
 

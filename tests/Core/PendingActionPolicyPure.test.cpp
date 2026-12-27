@@ -49,6 +49,9 @@ TEST_CASE("StateAfterFailedSend — a rejection is final, a maybe-landed send is
     CHECK(StateAfterFailedSend(PendingActionKind::WorklogAdd, TrackerErrorTransport("timeout")) == ambiguous);
     // Watching twice is harmless, so a watch is simply retried.
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, TrackerErrorTransport("timeout")) == pending);
+    TrackerError waits = TrackerErrorInvalidRequest("no project yet");
+    waits.WaitsForSetup = true;
+    CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, waits) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, TrackerErrorServer("503", 503)) == pending);
 }
 
@@ -121,6 +124,15 @@ TEST_CASE("CommentAlreadyPosted — a mention comes back as a name or as a login
     CHECK(CommentAlreadyPosted({Comment("@Jo Doe and @Al, please look", kQueuedAt)}, queued, kQueuedAt));
     CHECK(CommentAlreadyPosted({Comment("@jdoe and @al-b, please look", kQueuedAt)}, queued, kQueuedAt));
     CHECK_FALSE(CommentAlreadyPosted({Comment("@someone and @al-b, please look", kQueuedAt)}, queued, kQueuedAt));
+}
+
+TEST_CASE("CommentAlreadyPosted — a Linear profile address typed by hand comes back as a name") {
+    const std::string address = "https://linear.app/acme/profiles/jdoe";
+    CHECK(CommentAlreadyPosted({Comment("see @jdoe please", kQueuedAt)}, "see " + address + " please", kQueuedAt));
+    CHECK(CommentAlreadyPosted({Comment("see @jdoe", kQueuedAt)}, "see [this person](" + address + ")", kQueuedAt));
+    CHECK(CommentAlreadyPosted({Comment("see " + address, kQueuedAt)}, "see " + address, kQueuedAt)); // elsewhere
+    // A name without letters or digits leaves nothing to compare.
+    CHECK_FALSE(CommentAlreadyPosted({Comment(":)", kQueuedAt)}, "https://linear.app/acme/profiles/-", kQueuedAt));
 }
 
 TEST_CASE("Comment action payload — round trip, and malformed input is rejected") {

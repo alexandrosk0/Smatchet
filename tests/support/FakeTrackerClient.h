@@ -267,6 +267,9 @@ class FakeTrackerClient : public ITrackerBackend,
             OnRereadBySync();
         }
         fetchIssuesForKeysLastKeys_ = issueKeys;
+        if (OnFetchIssuesForKeys) {
+            OnFetchIssuesForKeys();
+        }
         {
             std::lock_guard<std::mutex> lock(fetchIssuesForKeysByKeyMutex_);
             for (const std::string& key : issueKeys) {
@@ -496,6 +499,26 @@ class FakeTrackerClient : public ITrackerBackend,
         nlohmann::json arr = nlohmann::json::array();
         std::copy(values.begin(), values.end(), std::back_inserter(arr));
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
+    }
+
+    TrackerBulkLimits BulkLimits; ///< what BulkFieldEditLimits answers; default: no bulk requests
+    /// Answers BulkUpdateField. Unset: every issue is Applied.
+    std::function<std::vector<TrackerBulkRowResult>(const std::vector<std::string>&, const std::function<bool()>&)>
+        OnBulkUpdate;
+    std::vector<std::vector<std::string>> BulkUpdateCalls; ///< the issue ids of each BulkUpdateField call
+
+    TrackerBulkLimits BulkFieldEditLimits(const TrackerField& /*field*/,
+                                          const std::vector<std::string>& /*values*/) const override {
+        return BulkLimits;
+    }
+    std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& /*field*/,
+                                                      const std::vector<std::string>& /*values*/,
+                                                      const nlohmann::json& /*payload*/,
+                                                      const std::vector<std::string>& issueIds,
+                                                      const std::function<bool()>& shouldStop) override {
+        BulkUpdateCalls.push_back(issueIds);
+        return OnBulkUpdate ? OnBulkUpdate(issueIds, shouldStop)
+                            : MakeTrackerBulkRows(issueIds, TrackerBulkRowState::Applied, TrackerError::Ok());
     }
 
     /// Default true: this fake stands in for Jira unless a test says otherwise.
@@ -1192,6 +1215,8 @@ class FakeTrackerClient : public ITrackerBackend,
         fetchErrorStructured_ = std::move(error);
     }
 
+    /// Runs inside every FetchIssuesForKeys, on the calling thread: what the user does while the request is out.
+    std::function<void()> OnFetchIssuesForKeys;
     void SetFetchIssuesForKeysResult(bool ok, std::vector<CachedTicket> tickets,
                                      const std::string& error = std::string()) {
         fetchIssuesForKeysOk_ = ok;

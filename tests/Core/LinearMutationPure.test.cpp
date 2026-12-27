@@ -309,3 +309,12 @@ TEST_CASE("BuildIssueUpdateInput keeps a label with a comma in its name") {
     REQUIRE_FALSE(refused.has_value());
     CHECK(refused.error().Detail.find("bug, urgent") != std::string::npos);
 }
+
+TEST_CASE("MutationSaysFailed — only an explicit success:false is a refusal") {
+    const auto says = [](const char* text) { return MutationSaysFailed(nlohmann::json::parse(text), "issueUpdate"); };
+    CHECK(says(R"({"data":{"issueUpdate":{"success":false}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":{"success":true}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":{"success":null}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":null}})"));
+    CHECK_FALSE(says("[]"));
+}

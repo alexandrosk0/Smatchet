@@ -194,10 +194,9 @@ std::vector<KeyTarget> KeyMenuTargets(const std::string& issueKey, const CachedT
 }
 
 // The browse URL of one key. The row's own cached url (only Linear writes fieldValues["url"]; its BuildBrowseUrl
-// returns
-// "" by design) wins first: it is bound to that row. BuildIssueBrowseUrl uses the focused pane's backend and the
-// session config, which describe a different tracker when this row is in another pane of a split view, so it is used
-// only for the focused pane's rows: a link to the wrong tracker is worse than none.
+// needs the workspace address from the settings) wins first: it is bound to that row. BuildIssueBrowseUrl uses the
+// focused pane's backend and the session config, which describe a different tracker when this row is in another pane of
+// a split view, so it is used only for the focused pane's rows: a link to the wrong tracker is worse than none.
 std::string KeyTargetUrl(AppController* app, UiDrawSession* ui, const KeyTarget& target) {
     std::string url = target.Row ? target.Row->GetFieldValue("url") : std::string();
     if (url.empty() && app && ui && ui->pane().focused && !target.Id.empty()) {
@@ -914,5 +913,11 @@ void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore&
     smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     if (pushHistory)
         d.navHistory.Push(NavigationEntry{d.cfg.JqlQuery});
+    if (app.IsPaneSyncLive(d.focusedPaneId) || app.GetPaneLastSyncSessionStats(d.focusedPaneId).RequestId != 0) {
+        // The pane's rows answer this query from now on: a focus switch back compares it with the view's. After a
+        // failed sync this also stops the timed retry, which would run the saved query over it. A pane that never ran
+        // a sync is left to its first one, which also loads its saved rows.
+        app.RecordPaneSyncKick(d.focusedPaneId, d.cfg.JqlQuery);
+    }
     app.SyncWithBackendMode(&d.cfg, &store, mode);
 }

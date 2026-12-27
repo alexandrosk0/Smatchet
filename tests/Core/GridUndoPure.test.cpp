@@ -2,6 +2,7 @@
 // inverse order, a bulk entry, a cleared field, a failed change, an entry that is still saving, the redo stack and
 // groups. Header-only.
 
+#include "PendingActionTypes.h"
 #include "Ui/GridUndoPure.h"
 
 #include <doctest/doctest.h>
@@ -382,4 +383,17 @@ TEST_CASE("History: a step has a bulk edit when any entry of its group is one") 
     CHECK(h.StepHasBulk(mixed));
     CHECK_FALSE(h.StepHasBulk(alone));
     CHECK_FALSE(h.StepHasBulk(9999));
+}
+
+TEST_CASE("Rebind takes the pane's new client and keeps the account of the edit (#2922)") {
+    PendingActionTarget latched;
+    latched.BackendKey = "Linear:ENG";
+    latched.BackendGeneration = 1;
+    latched.QueuedAccount = "first";
+    PendingActionTarget now = latched;
+    now.BackendGeneration = 2;
+    now.QueuedAccount.clear();
+    smatchet::grid::undo::Rebind(latched, now);
+    CHECK(latched.BackendGeneration == 2);
+    CHECK(latched.QueuedAccount == "first");
 }

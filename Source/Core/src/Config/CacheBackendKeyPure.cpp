@@ -3,6 +3,7 @@
 #include "JiraBackendInstancesPure.h"
 #include "Sha256.h"
 #include "StringUtil.h"
+#include "UuidPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -165,16 +166,34 @@ bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
     return CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key);
 }
 
+namespace {
+
+const char* const kNoAccount = "none"; // the mark of a write made while no API key was set
+const char* const kUnknownAccountHold =
+    "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard it and write "
+    "it again.";
+
+// True when LinearClient sends a create for `project` with a team id instead of looking a team key up.
+bool LinearCreateNamesTeamId(const TrackerConfig& cfg, const std::string& project) {
+    if (IsUuid(project)) {
+        return true;
+    }
+    return !TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() &&
+           (project.empty() || EqualsIgnoreCaseAscii(project, cfg.LinearTeamKey));
+}
+
+} // namespace
+
 std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) {
     if (CacheBackendKeyKind(key) != "Linear") {
         return std::string();
     }
     const std::string apiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
-    return apiKey.empty() ? std::string("none") : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
+    return apiKey.empty() ? std::string(kNoAccount) : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
 }
 
-std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key) {
-    return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? QueuedAccountMark(cfg, key) : std::string();
+std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project) {
+    return LinearCreateNamesTeamId(cfg, project) ? std::string() : QueuedAccountMark(cfg, key);
 }
 
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key) {
@@ -190,15 +209,23 @@ std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& k
         return site;
     }
     if (storedMark.empty()) {
-        if (!TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty()) {
-            return std::string();
-        }
-        return "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard "
-               "it and write it again.";
+        return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? std::string(kUnknownAccountHold) : std::string();
+    }
+    if (storedMark == kNoAccount) {
+        return kUnknownAccountHold; // no key to switch back to
     }
     return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
-           "to that key to send it, or discard it and write it again. A comment's full text is in its issue's "
-           "comments window.";
+           "to that key to send it, or discard it and write it again. The full text of a comment is in the "
+           "comments window of its issue.";
+}
+
+std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                                   const std::string& project) {
+    if (!storedMark.empty()) {
+        return QueuedWriteHoldReason(cfg, key, storedMark);
+    }
+    const std::string site = QueuedSiteHoldReason(cfg, key);
+    return !site.empty() || QueuedCreateAccountMark(cfg, key, project).empty() ? site : kUnknownAccountHold;
 }
 
 std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,

@@ -381,6 +381,14 @@ inline TargetState CheckTarget(const std::string& latchedKey, std::uint64_t latc
     return latchedGeneration == paneGeneration ? TargetState::Current : TargetState::Rebound;
 }
 
+// Binds the latched target of an entry to the pane's new client. The account stays the one the edit was made with, so
+// an undo never writes to the account the settings name by now.
+template <class TargetT> void Rebind(TargetT& latched, const TargetT& now) {
+    std::string account = std::move(latched.QueuedAccount);
+    latched = now;
+    latched.QueuedAccount = std::move(account);
+}
+
 // The inverse edits of an entry, newest change first. Each writes the change's Before values and carries its
 // AfterDisplay (the value we wrote) as the ADR-0016 conflict base in BeforeDisplay, so a field someone else changed
 // meanwhile reports a conflict instead of being overwritten. Only Landed changes are inverted.

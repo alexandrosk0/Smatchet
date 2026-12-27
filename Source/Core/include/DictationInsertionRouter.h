@@ -59,7 +59,12 @@ class DictationInsertionRouter : public IDictationHost {
     /// the field is the active item waits until the field is drawn next and takes it with
     /// `TakeStringTargetText`. Such an entry is only ever picked by an exact `activeId` match, never as a
     /// fallback. Re-registering a tracked id does nothing. UI thread, like every InputText hook.
-    void RegisterStringTarget(unsigned int itemId);
+    ///
+    /// `ownsKeyboard` is for a text editor that is its own window, not an ImGui item, so `GetActiveID()` never
+    /// names it: while registered it also takes the text no registered field matches, before any buffer does.
+    /// Only for an editor nothing else can type past, such as one in a modal. Its owner registers it on every draw and
+    /// passes that frame in `drawnFrame`, so the claim ends when it is no longer drawn, unless text still waits for it.
+    void RegisterStringTarget(unsigned int itemId, bool ownsKeyboard = false, int drawnFrame = -1);
 
     /// Drop the string field (it lost the caret), with any text still waiting for it.
     void UnregisterStringTarget(unsigned int itemId);
@@ -69,8 +74,9 @@ class DictationInsertionRouter : public IDictationHost {
 
     /// UI-thread variant of `InsertIntoFocusedInputText` that takes the
     /// caller's snapshot of `ImGui::GetActiveID()`. Prefers the registered
-    /// entry whose `ItemId` matches `activeId` and falls back to the first
-    /// registered entry when no match exists (the legacy contract).
+    /// entry whose `ItemId` matches `activeId`, then a text editor that owns
+    /// the keyboard, and falls back to the first registered buffer when there
+    /// is neither (the legacy contract).
     void InsertIntoFocusedInputText(const std::string& text, unsigned int activeId);
 
     /// UI-thread-only entry point: splice `text` into whichever registered
@@ -224,10 +230,17 @@ class DictationInsertionRouter : public IDictationHost {
         int DrawnFrame = -1;
         // A `RegisterStringTarget` entry (Buf is null): text waiting for the field to take it.
         std::string Pending;
+        // Such an entry that also takes text meant for no registered field (`ownsKeyboard`).
+        bool OwnsKeyboard = false;
     };
 
     /// Forget `buf`: its entry, the sticky shadow and the AI Assistant slot. Caller holds mutex_.
     void UnregisterBufferLocked(char* buf);
+
+    /// Index of the entry an insert with `activeId` goes to by its own claim: an exact id match, else the text
+    /// editor that owns the keyboard. entries_.size() when there is neither and the fallbacks apply. Caller
+    /// holds mutex_.
+    std::size_t ClaimedIndex(unsigned int activeId) const;
 
     /// The first entry with a buffer to splice into, or null. Caller holds mutex_.
     Entry* FirstBufferEntry();
@@ -249,17 +262,14 @@ class DictationInsertionRouter : public IDictationHost {
     // only when the shadow's buf is the one being explicitly unregistered
     // (panel-close paths) so dangling-pointer aliasing is impossible.
     //
-    // CPP_CODE_AUDIT.md #21: this invariant only holds because every current
-    // registration site (AI Assistant chat input, long-text editor buffer,
-    // Command Palette filter, focused-InputText catch-all) uses a buffer whose
-    // lifetime is process-static. If a future caller ever registers a non-static
-    // (heap/stack) buffer WITHOUT calling UnregisterInputText before that buffer
-    // is freed, the shadow fallback can splice into freed memory. Accepted as
-    // latent/unreachable rather than fixed with a validity-token mechanism
-    // (would require an IDictationHost interface change for a path zero current
-    // callers exercise) — see docs/plans/shipped/cpp-code-audit-remediation.md
-    // § Deviations. Any new non-static-buffer registration site MUST call
-    // UnregisterInputText in its owner's destructor, not just on blur.
+    // CPP_CODE_AUDIT.md #21: this holds only while every registered buffer
+    // outlives its registration. The focused-InputText catch-all registers
+    // whatever buffer a caller passes, so a field over a frame-local buffer must
+    // use SmatchetInput::Text over a std::string or plain ImGui (Issues #3301,
+    // #3320). A caller that registers a heap buffer and frees it without calling
+    // UnregisterInputText first lets a later splice write into freed memory; the
+    // cases that still do are Issue #3319. The owner of a heap buffer MUST call
+    // UnregisterInputText before it frees or moves the buffer, not just on blur.
     char* shadowBuf_ = nullptr;
     std::size_t shadowCap_ = 0;
     int* shadowCursor_ = nullptr;
@@ -302,9 +312,9 @@ class DictationInsertionRouter : public IDictationHost {
 /// Process-wide router instance. Defined exactly once — in
 /// DictationInsertionRouter_Whisper.cpp when SMATCHET_WITH_WHISPER=ON, or in
 /// DictationInsertionRouter_Stubs.cpp when OFF. UI call sites (the
-/// SmatchetLocalizedImGui::InputText wrapper plus the four explicit
-/// registration sites — AI Assistant input, long-text editor buffer, Command
-/// Palette filter, focused-InputText catch-all) reach the router through this
+/// SmatchetLocalizedImGui::InputText wrapper plus the explicit
+/// registration sites — AI Assistant input, long-text editor, Command
+/// Palette filter, Lua text fields) reach the router through this
 /// symbol; the stubs TU exports the same name as a no-op shell so call sites
 /// need zero per-callsite `#if defined(SMATCHET_WITH_WHISPER)` guards.
 extern DictationInsertionRouter g_dictationRouter;

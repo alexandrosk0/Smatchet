@@ -84,7 +84,10 @@ bool OpenFieldViewerForField(AppController& app, const CachedTicket& ticket, con
         OpenCommentsModal(app, ticket.id, std::string(), CommentsOpenFocus::Composer);
         return true;
     case SmatchetFieldViewer::FieldViewerKind::ActivityLog:
-        OpenFieldViewer(MakeActivityLogViewerContent(ticket.GetFieldValueRef(fieldId)), ticket.id, fieldId);
+        // A ticket cached by a sync that did not ask for the history has no such key at all (#3225).
+        OpenFieldViewer(
+            MakeActivityLogViewerContent(ticket.GetFieldValueRef(fieldId), ticket.fieldValues.count(fieldId) != 0),
+            ticket.id, fieldId);
         return true;
     case SmatchetFieldViewer::FieldViewerKind::None:
         break;

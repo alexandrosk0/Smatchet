@@ -668,6 +668,69 @@ TEST_CASE("Lua bindings · a value of the wrong type is a Lua error, not a reint
     CHECK_EQ(RunSandboxedWithTicket(fx, "assert(#tk:get_field('summary') == 200)"), std::string("ok"));
 }
 
+TEST_CASE("Lua bindings · the active tickets are a plain table, whatever a script puts in or takes out" *
+          doctest::test_suite("[high-risk]")) {
+    CachedTicket ticket;
+    ticket.id = "A-1";
+    ticket.fieldValues["summary"] = std::string(200, 'a'); // on the heap, so a use after free is one
+    const std::string list = "local ts = smatchet.get_active_tickets()\n";
+    const auto run = [&ticket, &list](const std::string& body) {
+        CoreFixture fx;
+        fx.host.ActiveTickets = {ticket, ticket, ticket};
+        return RunSandboxedWithTicket(fx, list + body);
+    };
+
+    // Any value may stand in the script's own table, at any place. None is read as a ticket.
+    for (const char* value : {"5", "'x'", "{}", "true", "nil", "ts", "tk", "function() end"}) {
+        for (const char* place : {"1", "3", "4", "0", "-5", "99", "'x'"}) {
+            const std::string body = std::string("ts[") + place + "] = " + value;
+            CAPTURE(body);
+            CHECK_EQ(run(body), std::string("ok"));
+        }
+    }
+    // The list has no methods: a call of one is an error with the name in it.
+    for (const char* name : {"add", "insert", "set", "erase", "clear", "get", "find"}) {
+        for (const char* args : {"", "nil", "5", "1, 5", "99, tk", "-5, tk", "'x'", "ts"}) {
+            const std::string body = std::string("ts:") + name + "(" + args + ")";
+            CAPTURE(body);
+            const std::string error = run(body);
+            CAPTURE(error);
+            CHECK(error.find(std::string("'") + name + "'") != std::string::npos);
+        }
+    }
+    CHECK_EQ(run("assert(type(ts) == 'table' and #ts == 3 and ts[4] == nil and ts[0] == nil)"), std::string("ok"));
+}
+
+TEST_CASE("Lua bindings · a ticket from the active list lives as long as the script holds it" *
+          doctest::test_suite("[high-risk]")) {
+    CoreFixture fx;
+    CachedTicket ticket;
+    ticket.id = "A-1";
+    ticket.fieldValues["summary"] = std::string(200, 'a');
+    fx.host.ActiveTickets = {ticket, ticket, ticket};
+
+    sol::state& L = fx.state();
+    Run(L, R"(
+        held = smatchet.get_active_tickets()
+        first = held[1]
+        for i = 1, 50 do table.insert(held, first) end
+        for i = #held, 1, -1 do table.remove(held, i) end
+        held = nil
+    )");
+    L.collect_garbage();
+    CHECK_EQ(Run(L, "return #first:get_field('summary')").get<int>(), 200);
+
+    // What a script does to its list or to a ticket does not reach the next call.
+    Run(L, "local ts = smatchet.get_active_tickets(); ts[1].id = 'changed'; ts[2] = nil");
+    CHECK_EQ(Run(L, "local ts = smatchet.get_active_tickets(); return #ts .. ts[1].id").get<std::string>(),
+             std::string("3A-1"));
+
+    fx.host.ActiveTickets.clear();
+    CHECK(Run(L, "local ts = smatchet.get_active_tickets(); return type(ts) == 'table' and #ts == 0").get<bool>());
+    L["__smatchet_app"] = sol::lua_nil; // the app is closing
+    CHECK(Run(L, "local ts = smatchet.get_active_tickets(); return type(ts) == 'table' and #ts == 0").get<bool>());
+}
+
 TEST_CASE("Lua bindings · a userdata inside a command's arguments is not walked as a table" *
           doctest::test_suite("[high-risk]")) {
     CoreFixture fx;

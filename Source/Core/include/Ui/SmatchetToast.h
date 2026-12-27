@@ -22,6 +22,17 @@ struct ToastNotification {
     bool OpenCenterOnClick = false;   // a click on the toast itself opens the Notification Center (errors always do)
     std::uint64_t UndoId = 0;         // nonzero: the toast has an Undo button for this ledger entry
     int Slot = 0;                     // lowest number no other live toast had at the push; names its hit window
+    std::uint64_t Serial = 0;         // this toast alone; a slot is reused
+};
+
+// The toast button the mouse went down on, and where it was then. A toast can move before the release: it slides in,
+// and it shifts when a toast below it arrives or ends.
+struct ToastPress {
+    ImGuiID Item = 0;
+    std::uint64_t Toast = 0; // ToastNotification::Serial
+    ImVec2 Min;
+    ImVec2 Max;
+    bool OnClose = false; // the press was on the close cross
 };
 
 class SmatchetToastManager {
@@ -133,6 +144,8 @@ class SmatchetToastManager {
     std::size_t FindUndoable(std::uint64_t undoId) const;
 
     std::vector<ToastNotification> m_toasts;
+    ToastPress m_press;
+    std::uint64_t m_lastSerial = 0;
     smatchet::undo::UndoLedger m_undo;
     bool m_undoKeyPressed = false;             // Ctrl+Z was pressed this frame; resolved at frame end
     bool m_undoKeyClaimed = false;             // a focused grid took this frame's Ctrl+Z (ClaimUndoShortcut)

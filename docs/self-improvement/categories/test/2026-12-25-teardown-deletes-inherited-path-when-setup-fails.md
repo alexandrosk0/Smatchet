@@ -1,5 +1,0 @@
-- 2026-12-25 · code-review · [test] · P3 — Bats teardowns delete an inherited path when setup fails on a command
-  Details: rule 11 of `agent-layer/agents/scripts/core/test-shell-lint.sh` accepts a variable that `setup` sets before its first `skip`, `return` or `exit`. `setup` also stops on any failing command, such as `git rev-parse` in a repository with "dubious ownership", and bats still runs `teardown`. If the environment holds a variable of the same name, `rm -rf "$NAME"` then deletes that path. Reproduced on `git_janitor.bats` with a failing `git` and `WORKDIR` set; that suite is fixed. 51 more layer suites and 22 of this repository's have the shape. It needs a failing command and an inherited name at once, so it is rare.
-  Concrete next action: add `NAME=""` at file level to the 22 suites here, then to the 51 in the layer, then let rule 11 accept only file-level values (and `setup_file`, whose variables an empty start would wipe). To list them, stop the scanner from counting assignments in `setup`.
-  Status: open
-  Last-reviewed: 2026-12-25

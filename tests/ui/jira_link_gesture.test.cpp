@@ -270,13 +270,16 @@ const ToastHistoryEntry* LastLinkToast() {
     return nullptr;
 }
 
-/// True when no toast pushed since history entry `before` is one a dropped non-Jira URL must not raise: a link-gesture
+/// True when no toast pushed since `start` is one a dropped non-Jira URL must not raise: a link-gesture
 /// message, or the file drop's "not opened" messages. A sync status toast of a pane the case opened or closed can
-/// land in the same frames and is not about the drop.
-bool NoDropToastSince(std::size_t before) {
-    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
-    for (std::size_t i = before < history.size() ? before : history.size(); i < history.size(); ++i) {
-        const std::string& title = history[i].Title;
+/// land in the same frames and is not about the drop. By time, not by place: a full history drops its oldest entry for
+/// each new one, so its size stops growing.
+bool NoDropToastSince(std::chrono::system_clock::time_point start) {
+    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
+        const std::string& title = entry.Title;
+        if (entry.CreatedAt < start) {
+            continue;
+        }
         if (title == kToastTitle || title == "File not opened" || title == "Some files not opened") {
             return false;
         }
@@ -724,11 +727,11 @@ std::string WriteTempMarkdownFile() {
 
 void CaseDropTextWithoutLink(ImGuiTestContext* ctx, Sandbox& sb) {
     g_ui.showPlanDocViewer = false;
-    const std::size_t toastsBefore = SmatchetToastManager::Instance().History().size();
+    const auto dropAt = std::chrono::system_clock::now();
     smatchet::ui::PostFileDrop({"https://example.com/page.html"}, -50.0f, -50.0f);
     ctx->Yield(6);
     IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
-    IM_CHECK_NO_RET(NoDropToastSince(toastsBefore)); // ignored without a word
+    IM_CHECK_NO_RET(NoDropToastSince(dropAt)); // ignored without a word
     IM_CHECK_NO_RET(GestureIdle());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());
 }
@@ -757,13 +760,13 @@ void CaseX11UrlDrop(ImGuiTestContext* ctx, Sandbox& sb) {
     IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
     sb.CloseNewPanes();
     // A URL that ends in .md is a URL, never a relative file path.
-    const std::size_t toastsBefore = SmatchetToastManager::Instance().History().size();
+    const auto dropAt = std::chrono::system_clock::now();
     smatchet::ui::PostFileDrop({"https://evil.example/x.md"}, -50.0f, -50.0f);
     ctx->Yield(6);
     IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
     IM_CHECK_NO_RET(GestureIdle());
     IM_CHECK_NO_RET(sb.NewPaneIds().empty());
-    IM_CHECK_NO_RET(NoDropToastSince(toastsBefore));
+    IM_CHECK_NO_RET(NoDropToastSince(dropAt));
 }
 
 void CaseTextDropThroughSeam(ImGuiTestContext* ctx, Sandbox& sb) {

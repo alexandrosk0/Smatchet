@@ -25,6 +25,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace smatchet_tests {
@@ -53,15 +54,7 @@ class FakeFieldEditDeps : public IFieldEditDeps {
     mutable int DeferredNotifyCalls = 0;      ///< RequestDeferredLiveTrackerBackendSuccessNotify() count
 
     /// One EnqueueOfflineFieldEdit() call, as persisted.
-    struct EnqueuedEdit {
-        std::string BackendKey;
-        std::string IssueKey;
-        std::string FieldId;
-        std::string FieldsPayloadJson;
-        std::string OriginalRichValue;
-        std::string OriginalValue;
-        bool HasOriginalValue = false;
-    };
+    using EnqueuedEdit = PendingFieldEditRecord;
     std::vector<EnqueuedEdit> Enqueued; ///< every successful EnqueueOfflineFieldEdit(), in order
     /// Non-empty → EnqueueOfflineFieldEdit() fails with this error and returns 0 (nothing recorded).
     std::string EnqueueFailImpl;
@@ -112,24 +105,24 @@ class FakeFieldEditDeps : public IFieldEditDeps {
         return false;
     }
 
-    std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue, const std::string& originalValue,
-                                         bool hasOriginalValue, std::string& outError) override {
+    std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                              const std::string& fieldId) const override {
+        std::unordered_set<std::string> issues;
+        for (const EnqueuedEdit& e : Enqueued) {
+            if (e.BackendKey == backendKey && e.FieldId == fieldId) {
+                issues.insert(e.IssueKey);
+            }
+        }
+        return issues;
+    }
+
+    std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) override {
         outError.clear();
         if (!EnqueueFailImpl.empty()) {
             outError = EnqueueFailImpl;
             return 0;
         }
-        EnqueuedEdit e;
-        e.BackendKey = backendKey;
-        e.IssueKey = issueKey;
-        e.FieldId = fieldId;
-        e.FieldsPayloadJson = fieldsPayloadJson;
-        e.OriginalRichValue = originalRichValue;
-        e.OriginalValue = originalValue;
-        e.HasOriginalValue = hasOriginalValue;
-        Enqueued.push_back(e);
+        Enqueued.push_back(edit);
         return static_cast<std::int64_t>(Enqueued.size());
     }
 

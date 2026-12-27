@@ -30,9 +30,11 @@
 using smatchet::plane::NormalizePlanePriority;
 using smatchet::plane_detail::JsonFieldToString;
 using smatchet::plane_detail::NormalizePlaneApiBase;
-using smatchet::plane_detail::ResolvePlaneProject;
 
 namespace {
+
+// Where BuildCreatePayload puts the draft's project; CreateIssue takes it out again before it sends the body.
+constexpr const char* kCreateProjectField = "project";
 
 constexpr const char* kCycleRemovalUnsupported = "Taking a Plane issue out of its cycle is not supported here.";
 
@@ -161,37 +163,38 @@ Result<nlohmann::json, TrackerError> PlaneClient::FetchWorkItemByKey(const Track
 Result<PlaneClient::IssueTarget, TrackerError> PlaneClient::ResolveIssueTarget(const TrackerConfig& cfg,
                                                                                const std::string& issueKey) {
     using TargetResult = Result<IssueTarget, TrackerError>;
-    IssueTarget target;
-    if (smatchet::plane::LooksLikePlaneUuid(issueKey)) {
-        target.IssueId = issueKey;
-        {
-            std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-            target.ProjectId = planeProjectId_;
-        }
-        if (!target.ProjectId.empty()) {
-            return TargetResult::Ok(std::move(target));
-        }
-        // No global cfg.PlaneProjectId: the active view's query carries the project.
-        std::string identifier;
-        std::string error;
-        TrackerError classified;
-        if (!ResolvePlaneProject(NormalizePlaneApiBase(cfg.PlaneUrl), cfg, ExtractProjectFromQuery(cfg.JqlQuery),
-                                 ToHeader(BuildPlaneHeaders(cfg)), target.ProjectId, identifier, &error, &classified)) {
-            return TargetResult::Err(NotSent(classified.IsOk() ? TrackerErrorUnknown(error) : classified));
-        }
-        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        if (planeProjectId_.empty()) { // a sync may have set it meanwhile
-            planeProjectId_ = target.ProjectId;
-            planeProjectIdentifier_ = identifier;
-        }
-        return TargetResult::Ok(std::move(target));
+    TrackerError site = CheckSite(cfg);
+    if (!site.IsOk()) {
+        return TargetResult::Err(std::move(site));
     }
+    IssueTarget target;
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        const auto known = keyToId_.find(issueKey);
+        const auto known = keyToId_.find(issueKey); // a work item without a visual key is listed by its UUID
         if (known != keyToId_.end()) {
             return TargetResult::Ok(known->second);
         }
+        target.ProjectId = planeProjectId_;
+    }
+    if (smatchet::plane::LooksLikePlaneUuid(issueKey)) {
+        target.IssueId = issueKey;
+        if (!target.ProjectId.empty()) {
+            return TargetResult::Ok(std::move(target));
+        }
+        // Before the first sync: the project the view would sync, never the one whose field list was loaded.
+        const Result<std::string, TrackerError> viewProject = SyncProject(cfg, std::string());
+        if (!viewProject) {
+            return TargetResult::Err(NotSent(viewProject.error()));
+        }
+        if (viewProject.value().empty()) {
+            return TargetResult::Err(ProjectNotKnownYet(issueKey));
+        }
+        const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, viewProject.value());
+        if (!project) {
+            return TargetResult::Err(project.error());
+        }
+        target.ProjectId = project.value().Id;
+        return TargetResult::Ok(std::move(target));
     }
     if (smatchet::plane::PlaneProjectIdentifierOfKey(issueKey).empty()) {
         return TargetResult::Err(NotSent(TrackerErrorInvalidRequest("'" + issueKey + "' is not a Plane issue key.")));
@@ -234,6 +237,70 @@ TrackerError PlaneClient::ResolveParentInPlace(const TrackerConfig& cfg, nlohman
     return TrackerError::Ok();
 }
 
+TrackerError PlaneClient::ResolveNamesInPlace(const TrackerConfig& cfg, const std::string& projectId,
+                                              nlohmann::json& wire) {
+    bool foreignLists = false;
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        foreignLists = !listsProject_.Id.empty() && listsProject_.Id != projectId;
+    }
+    for (const char* key : {"state", "labels", "assignees"}) {
+        const auto field = wire.find(key);
+        if (field == wire.end() || !(field->is_string() || field->is_array())) {
+            continue;
+        }
+        const nlohmann::json entries = field->is_array() ? *field : nlohmann::json::array({*field});
+        std::vector<std::string> values;
+        bool named = false;
+        bool any = false;
+        for (const nlohmann::json& entry : entries) {
+            if (!entry.is_string()) {
+                return NotSent(TrackerErrorInvalidRequest(std::string("The Plane ") + key + " are not ids or names."));
+            }
+            values.push_back(entry.get<std::string>());
+            any = any || !values.back().empty();
+            named = named || (!values.back().empty() && !smatchet::plane::LooksLikePlaneUuid(values.back()));
+        }
+        // Ids are checked too when the loaded lists are another project's: they may have been picked there, and a
+        // server that drops the labels it does not know would clear the rest.
+        if (!named && !(any && foreignLists)) {
+            continue;
+        }
+        const Result<std::vector<smatchet::plane::UserDisplayLookup>, TrackerError> known =
+            FetchProjectOptions(cfg, projectId, key);
+        if (!known) {
+            if (!named && !known.error().KeepsCachedData()) {
+                continue; // a list this account may not read: Plane decides
+            }
+            return NotSent(known.error());
+        }
+        const bool state = field->is_string();
+        const char* const noun =
+            state ? "state" : (std::string(key) == "labels" ? "label" : smatchet::plane::kPlaneMemberNoun);
+        const Result<std::vector<std::string>> ids = smatchet::plane::ResolvePlaneIds(values, known.value(), noun);
+        if (!ids) {
+            return NotSent(TrackerErrorInvalidRequest(ids.error()));
+        }
+        const auto isKnown = [&known](const std::string& id) {
+            return std::any_of(
+                known.value().begin(), known.value().end(),
+                [&id](const smatchet::plane::UserDisplayLookup& entry) { return entry.AccountId == id; });
+        };
+        if (!std::all_of(ids.value().begin(), ids.value().end(), isKnown)) {
+            return NotSent(TrackerErrorInvalidRequest(std::string("A chosen ") + noun +
+                                                      " does not belong to this issue's Plane project."));
+        }
+        if (!state) {
+            *field = ids.value();
+        } else if (ids.value().size() == 1) {
+            *field = ids.value().front();
+        } else {
+            return NotSent(TrackerErrorInvalidRequest("A Plane issue has exactly one state."));
+        }
+    }
+    return TrackerError::Ok();
+}
+
 std::function<bool()> PlaneClient::CancelCheck() const {
     const std::shared_ptr<std::atomic<bool>> token = mutationCancel_;
     if (!token) {
@@ -242,52 +309,70 @@ std::function<bool()> PlaneClient::CancelCheck() const {
     return [token]() { return token->load(); };
 }
 
-TrackerError PlaneClient::UpdateIssueFields(const std::string& issueId, const nlohmann::json& fields) {
-    const std::string auditOp = BackendAuditTrail::MakeOperationId("issue-update");
-    BackendAuditTrail::AppendBegin("issue_update_fields", "plane_client", issueId, auditOp, AuditDiff(fields));
-    const TrackerError error = SendIssueUpdate(issueId, fields);
-    BackendAuditTrail::AppendResult("issue_update_fields", "plane_client", issueId, auditOp, error.IsOk(),
-                                    error.Detail);
+TrackerError PlaneClient::SendAudited(const TrackerConfig& cfg, const Result<IssueWrite, TrackerError>& prepared,
+                                      const char* action, const char* operation, const std::string& issueKey,
+                                      const nlohmann::json& auditData, const nlohmann::json& resultData) {
+    if (!prepared && prepared.error().WaitsForSetup) {
+        return prepared.error(); // nothing was sent, and a waiting row would add two entries on every pass
+    }
+    const std::string auditOp = BackendAuditTrail::MakeOperationId(operation);
+    BackendAuditTrail::AppendBegin(action, "plane_client", issueKey, auditOp, auditData);
+    const TrackerError error = prepared ? SendIssueWrite(cfg, prepared.value()) : prepared.error();
+    BackendAuditTrail::AppendResult(action, "plane_client", issueKey, auditOp, error.IsOk(), error.Detail, resultData);
     return error;
 }
 
-TrackerError PlaneClient::SendIssueUpdate(const std::string& issueId, const nlohmann::json& fields) {
-    const TrackerConfig cfg = ConfigManager::Load();
+TrackerError PlaneClient::SendIssueWrite(const TrackerConfig& cfg, const IssueWrite& write) {
+    // §B2 decision (2026-07-05): this stays a SINGLE HTTP attempt — do NOT wrap in
+    // TrackerHttpRequestWithRetry. The offline-queue replay loop (OfflineQueueService::ReplayOneFieldEdit) already
+    // retries transient failures on its own tick with attempt bookkeeping; adding per-call retry here would stack two
+    // retry loops and block the replay worker for the internal backoff. Direct (online) callers accept a single
+    // attempt and surface a retryable TrackerError to the user.
+    const auto send = write.Post ? TrackerPostLogged : TrackerPatchLogged;
+    const cpr::Response response =
+        send("PlaneClient", write.Url, ToHeader(BuildPlaneHeaders(cfg)), write.Body.dump(), CancelCheck());
+    LogTrackerHttpResult("PlaneClient", write.Post ? "POST" : "PATCH", write.Url, response);
+    const bool accepted = response.status_code == 200 || response.status_code == (write.Post ? 201 : 204);
+    return accepted ? TrackerError::Ok() : ClassifyRejectedTrackerResponse(response, DescribeRejectedWrite(response));
+}
+
+Result<PlaneClient::IssueWrite, TrackerError>
+PlaneClient::PrepareIssueUpdate(const TrackerConfig& cfg, const std::string& issueId, const nlohmann::json& fields) {
+    using WriteResult = Result<IssueWrite, TrackerError>;
     nlohmann::json wire = smatchet::plane::ToPlaneWireFields(fields);
     const auto cycle = wire.find("cycle");
     if (cycle != wire.end()) {
         if (cycle->is_null()) {
-            return TrackerErrorInvalidRequest(kCycleRemovalUnsupported);
+            return WriteResult::Err(TrackerErrorInvalidRequest(kCycleRemovalUnsupported));
         }
         if (wire.size() != 1 || !cycle->is_string()) {
-            return TrackerErrorInvalidRequest("A Plane cycle is set on its own, not together with other fields.");
+            return WriteResult::Err(
+                TrackerErrorInvalidRequest("A Plane cycle is set on its own, not together with other fields."));
         }
-        return SendIssueToCycle(cfg, issueId, cycle->get<std::string>());
+        return PrepareIssueToCycle(cfg, issueId, cycle->get<std::string>());
     }
     // The lookups run without the cache lock, so UI-thread display-name lookups never wait on them.
     const Result<IssueTarget, TrackerError> target = ResolveIssueTarget(cfg, issueId);
     if (!target) {
-        return target.error();
+        return WriteResult::Err(target.error());
     }
-    const TrackerError parentError = ResolveParentInPlace(cfg, wire);
-    if (!parentError.IsOk()) {
-        return parentError;
+    TrackerError error = ResolveParentInPlace(cfg, wire);
+    if (error.IsOk()) {
+        error = ResolveNamesInPlace(cfg, target.value().ProjectId, wire);
     }
+    if (!error.IsOk()) {
+        return WriteResult::Err(std::move(error));
+    }
+    IssueWrite write;
+    write.Url = WorkItemUrl(cfg, target.value().ProjectId, target.value().IssueId);
+    write.Body = std::move(wire);
+    return WriteResult::Ok(std::move(write));
+}
 
-    const std::string url = WorkItemUrl(cfg, target.value().ProjectId, target.value().IssueId);
-    // §B2 decision (2026-07-05): this stays a SINGLE HTTP attempt — do NOT wrap in
-    // TrackerHttpRequestWithRetry. UpdateIssueFields is driven by the offline-queue replay loop
-    // (OfflineQueueService::ReplayOneFieldEdit), which already retries transient failures on its
-    // own tick with attempt bookkeeping; adding per-call retry here would stack two retry loops
-    // and block the replay worker for the internal backoff. Direct (online) callers accept a
-    // single attempt and surface a retryable TrackerError to the user.
-    const cpr::Response response =
-        TrackerPatchLogged("PlaneClient", url, ToHeader(BuildPlaneHeaders(cfg)), wire.dump(), CancelCheck());
-    LogTrackerHttpResult("PlaneClient", "PATCH", url, response);
-    if (response.status_code != 200 && response.status_code != 204) {
-        return ClassifyRejectedTrackerResponse(response, DescribeRejectedWrite(response));
-    }
-    return TrackerError::Ok();
+TrackerError PlaneClient::UpdateIssueFields(const std::string& issueId, const nlohmann::json& fields) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    return SendAudited(cfg, PrepareIssueUpdate(cfg, issueId, fields), "issue_update_fields", "issue-update", issueId,
+                       AuditDiff(fields), nlohmann::json::object());
 }
 
 Result<bool, TrackerError> PlaneClient::ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) {
@@ -476,67 +561,41 @@ Result<std::string, TrackerError> PlaneClient::CreateIssue(const nlohmann::json&
 }
 
 Result<std::string, TrackerError> PlaneClient::SendIssueCreate(const nlohmann::json& fields) {
-    std::string outError;
-    // Resolve config + headers + project under the cache lock, then drop the lock before the HTTP
-    // POST so UI display-name lookups are not blocked during the round trip. Re-acquire briefly at
-    // the end to record `visualKey -> uuid` in `keyToId_`.
-    // Backlog #12: the cfg snapshot and the cache read must happen under the same lock.
-    // Snapshotting cfg before the lock would let a concurrent ConfigManager::Save() rotate
-    // credentials or workspace identifiers between the snapshot and the cache lookup — the
-    // request would then go out with stale auth while the cache was inspected with fresh state.
-    std::string planeApi;
-    cpr::Header headers;
-    std::string workspaceSlug;
-    std::string resolvedProjectId;
-    std::string projectIdentifier;
-    TrackerConfig cfg;
-    {
-        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        cfg = ConfigManager::Load();
-        // No global cfg.PlaneProjectId (see remove-global-project-key.md §2.5).
-        // Resolve from the active view's query — same pattern as UpdateIssueFields above.
-        const std::string projectKey = ExtractProjectFromQuery(cfg.JqlQuery);
-        planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
-        for (const auto& kv : BuildPlaneHeaders(cfg)) {
-            headers.insert({kv.first, kv.second});
-        }
-        workspaceSlug = cfg.PlaneWorkspaceSlug;
-        TrackerError resolveClassified;
-        if (planeProjectId_.empty()) {
-            ResolvePlaneProject(planeApi, cfg, projectKey, headers, planeProjectId_, planeProjectIdentifier_, &outError,
-                                &resolveClassified);
-        }
-        if (planeProjectId_.empty()) {
-            // Classified at the resolve failure site (N12 slice 3) so a transport failure stays retryable.
-            if (resolveClassified.IsOk()) {
-                resolveClassified = TrackerErrorInvalidRequest(outError);
-            }
-            resolveClassified.RequestNotSent = true; // Project lookup failed before the create POST.
-            return Result<std::string, TrackerError>::Err(resolveClassified);
-        }
-        resolvedProjectId = planeProjectId_;
-        projectIdentifier = planeProjectIdentifier_;
-    }
-
+    using CreateResult = Result<std::string, TrackerError>;
+    const TrackerConfig cfg = ConfigManager::Load();
     nlohmann::json wire = smatchet::plane::ToPlaneWireFields(fields);
+    // BuildCreatePayload names the draft's own project; the view may show another one by now (#2928).
+    std::string projectKey;
+    const auto projectField = wire.find(kCreateProjectField);
+    if (projectField != wire.end()) {
+        projectKey = projectField->is_string() ? projectField->get<std::string>() : std::string();
+        wire.erase(projectField);
+    }
+    // The lookups run without the cache lock, so UI-thread display-name lookups never wait on them (#2931).
+    const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, projectKey);
+    if (!project) {
+        return CreateResult::Err(project.error());
+    }
     const TrackerError parentError = ResolveParentInPlace(cfg, wire);
     if (!parentError.IsOk()) {
-        return Result<std::string, TrackerError>::Err(parentError);
+        return CreateResult::Err(parentError);
+    }
+    const TrackerError namesError = ResolveNamesInPlace(cfg, project.value().Id, wire);
+    if (!namesError.IsOk()) {
+        return CreateResult::Err(namesError);
     }
 
-    const std::string url =
-        planeApi + "/api/v1/workspaces/" + workspaceSlug + "/projects/" + resolvedProjectId + "/work-items/";
+    const std::string url = ProjectUrl(cfg, project.value().Id) + "/work-items/";
 
     // §B2 decision (2026-07-05): SINGLE HTTP attempt — do NOT add retry. CreateIssue is a
     // non-idempotent POST: a retry after the server already committed the create (5xx / timeout
     // after receipt) would duplicate the issue. Durability/retry for queued creates is owned by
     // OfflineQueueService::ReplayOneCreate (which de-dups via the pending-create latch), not here.
-    auto response = TrackerPostLogged("PlaneClient", url, headers, wire.dump());
+    auto response = TrackerPostLogged("PlaneClient", url, ToHeader(BuildPlaneHeaders(cfg)), wire.dump(), CancelCheck());
     LogTrackerHttpResult("PlaneClient", "POST", url, response);
 
     if (response.status_code != 200 && response.status_code != 201) {
-        return Result<std::string, TrackerError>::Err(
-            ClassifyRejectedTrackerResponse(response, DescribeRejectedWrite(response)));
+        return CreateResult::Err(ClassifyRejectedTrackerResponse(response, DescribeRejectedWrite(response)));
     }
 
     try {
@@ -549,12 +608,12 @@ Result<std::string, TrackerError> PlaneClient::SendIssueCreate(const nlohmann::j
             LOG_WARN("PlaneClient::CreateIssue: issue created but response JSON failed to parse: %s", parseErr.c_str());
         } else {
             const std::string uuid = JsonFieldToString(j, "id");
-            const std::string visualKey =
-                smatchet::plane::PlaneVisualIssueKey(projectIdentifier, JsonFieldToString(j, "sequence_id"), uuid);
+            const std::string visualKey = smatchet::plane::PlaneVisualIssueKey(
+                project.value().Identifier, JsonFieldToString(j, "sequence_id"), uuid);
 
             if (!uuid.empty() && !visualKey.empty()) {
                 std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-                keyToId_[visualKey] = IssueTarget{resolvedProjectId, uuid};
+                keyToId_[visualKey] = IssueTarget{project.value().Id, uuid};
             }
 
             return Result<std::string, TrackerError>::Ok(visualKey);
@@ -580,36 +639,29 @@ PlaneClient::AttachFilesToIssue(const std::string& /*issueKey*/, const std::vect
 }
 
 TrackerError PlaneClient::AddIssueToSprint(const std::string& issueKey, const std::string& sprintId) {
-    const std::string auditOp = BackendAuditTrail::MakeOperationId("sprint");
+    const TrackerConfig cfg = ConfigManager::Load();
     const nlohmann::json auditData{{"sprint_id", sprintId}};
-    BackendAuditTrail::AppendBegin("issue_add_to_sprint", "plane_client", issueKey, auditOp, auditData);
-    const TrackerError error = SendIssueToCycle(ConfigManager::Load(), issueKey, sprintId);
-    BackendAuditTrail::AppendResult("issue_add_to_sprint", "plane_client", issueKey, auditOp, error.IsOk(),
-                                    error.Detail, auditData);
-    return error;
+    return SendAudited(cfg, PrepareIssueToCycle(cfg, issueKey, sprintId), "issue_add_to_sprint", "sprint", issueKey,
+                       auditData, auditData);
 }
 
-TrackerError PlaneClient::SendIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey,
-                                           const std::string& cycleId) {
+Result<PlaneClient::IssueWrite, TrackerError>
+PlaneClient::PrepareIssueToCycle(const TrackerConfig& cfg, const std::string& issueKey, const std::string& cycleId) {
+    using WriteResult = Result<IssueWrite, TrackerError>;
     if (cycleId.empty()) {
-        return TrackerErrorInvalidRequest("No Plane cycle was named.");
+        return WriteResult::Err(TrackerErrorInvalidRequest("No Plane cycle was named."));
     }
     const Result<IssueTarget, TrackerError> target = ResolveIssueTarget(cfg, issueKey);
     if (!target) {
-        return target.error();
+        return WriteResult::Err(target.error());
     }
     // The work item has no writable cycle field: a cycle takes issues through its own route, and Plane moves an
     // issue that is in another cycle. Adding the same issue twice changes nothing, so a replay is safe.
-    const std::string url =
-        ProjectUrl(cfg, target.value().ProjectId) + "/cycles/" + UrlEncode(cycleId) + "/cycle-issues/";
-    const nlohmann::json body = {{"issues", nlohmann::json::array({target.value().IssueId})}};
-    const cpr::Response response =
-        TrackerPostLogged("PlaneClient", url, ToHeader(BuildPlaneHeaders(cfg)), body.dump(), CancelCheck());
-    LogTrackerHttpResult("PlaneClient", "POST", url, response);
-    if (response.status_code != 200 && response.status_code != 201) {
-        return ClassifyRejectedTrackerResponse(response, DescribeRejectedWrite(response));
-    }
-    return TrackerError::Ok();
+    IssueWrite write;
+    write.Post = true;
+    write.Url = ProjectUrl(cfg, target.value().ProjectId) + "/cycles/" + UrlEncode(cycleId) + "/cycle-issues/";
+    write.Body["issues"] = nlohmann::json::array({target.value().IssueId});
+    return WriteResult::Ok(std::move(write));
 }
 
 TrackerError PlaneClient::AddDraftFields(const IssueDraft& draft, const std::vector<TrackerField>& catalog,
@@ -650,14 +702,26 @@ TrackerError PlaneClient::AddDraftFields(const IssueDraft& draft, const std::vec
     if (!draft.ParentKey.empty()) {
         payload["parent"] = draft.ParentKey; // the sending call turns the key into the id
     }
-    if (const std::string* assignee = DraftValue(draft, "assignee")) {
+    const std::string* const assignee = DraftValue(draft, "assignee");
+    const std::string* const names = DraftValue(draft, "labels");
+    if (!draft.ProjectKey.empty() && !ListsAreOf(draft.ProjectKey)) {
+        // The loaded people and labels are another project's: the sending call looks the names up in the draft's.
+        if (assignee != nullptr) {
+            payload["assignee"] = nlohmann::json::array({*assignee});
+        }
+        if (names != nullptr) {
+            payload["labels"] = nlohmann::json::array({*names});
+        }
+        return TrackerError::Ok();
+    }
+    if (assignee != nullptr) {
         const Result<std::vector<std::string>> people = ResolveMemberIds(FindField(catalog, "assignee"), {*assignee});
         if (!people) {
             return TrackerErrorInvalidRequest(people.error());
         }
         payload["assignee"] = JoinStrings(people.value(), ", ");
     }
-    if (const std::string* names = DraftValue(draft, "labels")) {
+    if (names != nullptr) {
         const Result<std::vector<std::string>> labels = ResolveLabelIds(FindField(catalog, "labels"), {*names});
         if (!labels) {
             return TrackerErrorInvalidRequest(labels.error());
@@ -670,6 +734,9 @@ TrackerError PlaneClient::AddDraftFields(const IssueDraft& draft, const std::vec
 Result<nlohmann::json, TrackerError> PlaneClient::BuildCreatePayload(const IssueDraft& draft,
                                                                      const std::vector<TrackerField>& catalog) {
     nlohmann::json payload = {{"name", ""}}; // required by Plane, so a missing title gets its message
+    if (!draft.ProjectKey.empty()) {
+        payload[kCreateProjectField] = draft.ProjectKey;
+    }
     const TrackerError error = AddDraftFields(draft, catalog, payload);
     return error.IsOk() ? Result<nlohmann::json, TrackerError>::Ok(std::move(payload))
                         : Result<nlohmann::json, TrackerError>::Err(error);
@@ -699,6 +766,14 @@ Result<std::vector<TrackerIssueComment>, TrackerError> PlaneClient::FetchIssueCo
     }
     const std::string commentsUrl = WorkItemUrl(cfg, target.value().ProjectId, target.value().IssueId) + "comments/";
 
+    std::vector<smatchet::plane::UserDisplayLookup> people;
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        people = KnownEntries(cachedUsers_, nullptr, [](const TrackerUser& u) {
+            return smatchet::plane::UserDisplayLookup{u.AccountId, u.DisplayName};
+        });
+    }
+
     std::vector<TrackerIssueComment> mapped;
     // The Plane cursor-pagination loop is the uniform tracker idiom; the per-page bodies differ, so a
     // shared callback helper across independent fetches is not worth the coupling.
@@ -717,7 +792,7 @@ Result<std::vector<TrackerIssueComment>, TrackerError> PlaneClient::FetchIssueCo
         if (resp.status_code != 200) {
             const std::string msg = "Plane API error: " + std::to_string(resp.status_code);
             LOG_ERROR("PlaneClient::FetchIssueComments: HTTP %ld for %s", resp.status_code, issueKey.c_str());
-            return CommentsResult::Err(ClassifyRejectedHttpStatus(resp.status_code, msg));
+            return CommentsResult::Err(ClassifyRejectedTrackerResponse(resp, msg));
         }
 
         std::string parseErr;
@@ -729,7 +804,7 @@ Result<std::vector<TrackerIssueComment>, TrackerError> PlaneClient::FetchIssueCo
         // Plane returns either a bare array or a paginated `{ "results": [...] }` envelope.
         const nlohmann::json& nodes =
             (parsedJson.is_object() && parsedJson.contains("results")) ? parsedJson["results"] : parsedJson;
-        std::vector<TrackerIssueComment> pageComments = smatchet::plane::MapPlaneIssueComments(nodes);
+        std::vector<TrackerIssueComment> pageComments = smatchet::plane::MapPlaneIssueComments(nodes, people);
         mapped.insert(mapped.end(), std::make_move_iterator(pageComments.begin()),
                       std::make_move_iterator(pageComments.end()));
         cursor = smatchet::plane::NextPaginationCursor(parsedJson);

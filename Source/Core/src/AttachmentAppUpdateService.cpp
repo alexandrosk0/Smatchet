@@ -40,6 +40,7 @@
 #include "UrlAuthorityPure.h"
 
 #include <cpr/cpr.h>
+#include <ghc/filesystem.hpp>
 
 #if defined(_WIN32)
 #include <windows.h>
@@ -321,11 +322,17 @@ std::string RunningAppSignerSubject(bool& outSigned) {
 
 // Downloads the installer to `localPath`. Stops at the size cap, on cancel, and when the download ends
 // anywhere but GitHub's release hosts. On failure the partial file is removed and the reason returned.
-VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::string& localPath,
+VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstring& localPath,
                                  const std::string& appVersion, const std::shared_ptr<std::atomic<bool>>& cancelFlag) {
-    std::ofstream ofs(localPath, std::ios::binary | std::ios::trunc);
+    ghc::filesystem::ofstream ofs(ghc::filesystem::path(localPath), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
-        return VoidResult::Err("Failed to create installer download file: " + localPath);
+        return VoidResult::Err("Failed to create installer download file: " +
+                               ghc::filesystem::path(localPath).u8string());
+    }
+    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+        ofs.close();
+        DeleteFileW(localPath.c_str());
+        return VoidResult::Err("Download cancelled.");
     }
     cpr::Header headers{{"Accept", "application/octet-stream"}, {"User-Agent", "SmatchetUpdater/" + appVersion}};
     // Follow GitHub's redirect to its file host; nothing here carries credentials to forward.
@@ -366,7 +373,7 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::stri
         failure = "Update was not applied: the download was redirected to a host that is not GitHub's.";
     }
     if (!failure.empty()) {
-        std::remove(localPath.c_str());
+        DeleteFileW(localPath.c_str());
         return VoidResult::Err(failure);
     }
     return VoidOk();
@@ -375,22 +382,12 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::stri
 // Verifies the downloaded installer and starts it. The file is held open, shared for reading only,
 // from before the verification until after the launch, so the bytes that were verified are the bytes
 // that run: nothing can rewrite or replace the file in between. A file that fails is removed.
-VoidResult VerifyAndLaunchInstaller(const std::string& localPath, const std::string& filenameForLog) {
-    // The path came from GetTempPathA, so it is in the ANSI code page.
-    const int wideLen = MultiByteToWideChar(CP_ACP, 0, localPath.c_str(), -1, nullptr, 0);
-    if (wideLen <= 1) {
-        std::remove(localPath.c_str());
-        return VoidResult::Err("Update was not applied: the installer path could not be read.");
-    }
-    std::wstring widePath(static_cast<size_t>(wideLen), L'\0');
-    MultiByteToWideChar(CP_ACP, 0, localPath.c_str(), -1, &widePath[0], wideLen);
-    widePath.resize(static_cast<size_t>(wideLen) - 1);
-
+VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog) {
     std::string refusal;
     bool launched = false;
     {
-        const ScopedFileHandle held(CreateFileW(widePath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
-                                                FILE_ATTRIBUTE_NORMAL, nullptr));
+        const ScopedFileHandle held(CreateFileW(localPath.c_str(), GENERIC_READ, FILE_SHARE_READ, nullptr,
+                                                OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr));
         if (!held.Valid()) {
             refusal = "Update was not applied: the downloaded installer could not be opened for verification.";
         } else {
@@ -399,7 +396,7 @@ VoidResult VerifyAndLaunchInstaller(const std::string& localPath, const std::str
             // not be revoked, and must be the publisher's (the signer of this running application).
             // The env override (release-pipeline validation with self-signed certificates) forgives
             // everything except a signature that does not match the file's bytes.
-            const AuthenticodeResult verified = VerifyDownloadedInstaller(widePath, held.Get());
+            const AuthenticodeResult verified = VerifyDownloadedInstaller(localPath, held.Get());
             const bool allowUnsignedOverride = IsUpdateUnsignedOverrideSet();
             if (smatchet::app_update::ShouldLaunchDownloadedInstaller(verified.Status, allowUnsignedOverride,
                                                                       refusal)) {
@@ -418,7 +415,7 @@ VoidResult VerifyAndLaunchInstaller(const std::string& localPath, const std::str
             }
             if (refusal.empty()) {
                 const HINSTANCE openResult =
-                    ShellExecuteW(nullptr, L"open", widePath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+                    ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 launched = reinterpret_cast<intptr_t>(openResult) > 32;
             } else {
                 LOG_ERROR("VerifyAndLaunchInstaller: refusing installer status=0x%08lx asset=%s",
@@ -427,7 +424,7 @@ VoidResult VerifyAndLaunchInstaller(const std::string& localPath, const std::str
         }
     } // the handle is released here, after the launch (or before the failed file is removed)
     if (!refusal.empty()) {
-        std::remove(localPath.c_str());
+        DeleteFileW(localPath.c_str());
         return VoidResult::Err(refusal);
     }
     if (!launched) {
@@ -446,7 +443,7 @@ bool IsUpdateUnsignedOverrideSet() {
 // With it, Windows SmartScreen, the "this file came from another computer" prompt and Office Protected
 // View apply to the attachment exactly as if the user had downloaded it in a browser; without it a file
 // Smatchet wrote looks locally created and none of them fire. False when the stream could not be
-// written (a FAT or network volume has no data streams), and the caller then opens nothing directly.
+// written (a FAT or network volume has no data streams).
 bool MarkDownloadedFromInternet(const std::wstring& widePath) {
     const std::wstring streamPath = widePath + L":Zone.Identifier";
     // C-ABI handle
@@ -464,18 +461,17 @@ bool MarkDownloadedFromInternet(const std::wstring& widePath) {
 }
 #endif
 
-// What "open" may do with the downloaded copy at `filePath`. The allow-list decides
-// (AttachmentOpenPolicyPure.h); on Windows a copy that cannot be marked as downloaded is never opened
-// directly either, because the OS warnings the mark switches on are part of what makes opening safe.
+// What "open" may do with the downloaded copy at `filePath`: the allow-list decides (AttachmentOpenPolicyPure.h). On
+// Windows the copy is first marked as downloaded, which is what switches on the OS warnings when it is opened.
 smatchet::attachments::AttachmentOpenVerdict DecideAttachmentOpen(const std::string& filePath) {
-    smatchet::attachments::AttachmentOpenVerdict verdict = smatchet::attachments::ClassifyAttachmentForOpen(filePath);
+    bool marked = true;
 #if defined(_WIN32)
-    if (!MarkDownloadedFromInternet(smatchet::fileio::Utf8ToWide(filePath))) {
-        LOG_WARN("DecideAttachmentOpen: could not mark the download with its origin zone; showing it in its folder.");
-        verdict = smatchet::attachments::AttachmentOpenVerdict::RevealInFolder;
+    marked = MarkDownloadedFromInternet(smatchet::fileio::Utf8ToWide(filePath));
+    if (!marked) {
+        LOG_WARN("DecideAttachmentOpen: could not mark the download with its origin zone.");
     }
 #endif
-    return verdict;
+    return smatchet::attachments::ClassifyAttachmentForOpen(filePath, marked);
 }
 
 // Show the folder that holds a downloaded attachment in the file manager. Opens a directory, never the
@@ -498,6 +494,20 @@ bool RevealAttachmentFolder(const std::string& filePath) {
 #endif
 }
 } // namespace
+
+std::string AttachmentRevealMessage(smatchet::attachments::AttachmentOpenVerdict verdict, const std::string& filename) {
+    if (verdict == smatchet::attachments::AttachmentOpenVerdict::RevealUnmarked) {
+        return SmatchetLocalization::Format("attachment.open.unmarked",
+                                            "\"%s\" could not be marked as a download, so opening it would skip the "
+                                            "usual security warnings. Its folder "
+                                            "is shown instead. Check the file before you open it.",
+                                            filename.c_str());
+    }
+    return SmatchetLocalization::Format("attachment.open.revealed",
+                                        "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. "
+                                        "Check the file before you run it.",
+                                        filename.c_str());
+}
 
 AttachmentAppUpdateService::AttachmentAppUpdateService(IAttachmentAppUpdateDeps& deps) : deps_(deps) {}
 
@@ -579,56 +589,59 @@ void AttachmentAppUpdateService::ShowAttachmentCollection(const std::vector<Atta
     }
 }
 
-void AttachmentAppUpdateService::OpenAttachment(const std::string& url, const std::string& filename,
-                                                const std::string& mimeType) {
+AttachmentOpenOutcome AttachmentAppUpdateService::OpenAttachment(const std::string& url, const std::string& filename,
+                                                                 const std::string& mimeType) {
+    const auto openUrl = [this, &url]() {
+        return deps_.OpenUrl(url) ? AttachmentOpenOutcome::OpenedInBrowser : AttachmentOpenOutcome::NotOpened;
+    };
     if (url.empty()) {
-        return;
+        return AttachmentOpenOutcome::NotOpened;
     }
 
     // If no file-based path exists, fall back to regular URL opening.
     if (!deps_.Host().AttachmentViewer && !deps_.Host().AttachmentPreview) {
         LOG_INFO("OpenAttachment: no attachment handler, opening URL directly.");
-        deps_.OpenUrl(url);
-        return;
+        return openUrl();
     }
 
     Result<smatchet::attachments::LocalAttachment> downloaded = ResolveLocalAttachment(url, filename, mimeType);
     if (!downloaded.has_value()) {
         LOG_WARN("OpenAttachment: %s; falling back to URL open.", downloaded.error().c_str());
-        deps_.OpenUrl(url);
-        return;
+        return openUrl();
     }
     const std::string& outFilePath = downloaded.value().FilePath;
     const std::string& outMime = downloaded.value().Mime;
     if (deps_.Host().AttachmentViewer) {
         // The host viewer hands the file to the OS open verb, so the same type gate applies.
-        if (DecideAttachmentOpen(outFilePath) != smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
-            LOG_INFO("OpenAttachment: not a display-only file type; showing it in its folder.");
+        const smatchet::attachments::AttachmentOpenVerdict verdict = DecideAttachmentOpen(outFilePath);
+        if (verdict != smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
+            LOG_INFO("OpenAttachment: %s.", smatchet::attachments::AttachmentOpenVerdictName(verdict));
             if (!RevealAttachmentFolder(outFilePath)) {
                 LOG_WARN("OpenAttachment: could not show the attachment folder.");
+                return AttachmentOpenOutcome::NotOpened;
             }
-            return;
+            return AttachmentOpenOutcome::ShownInFolder;
         }
         LOG_INFO("OpenAttachment: dispatching to host attachment viewer.");
         deps_.Host().AttachmentViewer(outFilePath, outMime, filename);
-        return;
+        return AttachmentOpenOutcome::OpenedInViewer;
     }
 
     if (deps_.Host().AttachmentPreview && IsSupportedImageMime(outMime)) {
         if (deps_.Host().AttachmentPreview(outFilePath, outMime, filename, url)) {
             LOG_INFO("OpenAttachment: queued in-app image preview.");
-            return;
+            return AttachmentOpenOutcome::OpenedInViewer;
         }
         LOG_WARN("OpenAttachment: in-app preview rejected; falling back to URL open.");
     }
 
     LOG_INFO("OpenAttachment: opening attachment via URL fallback.");
-    deps_.OpenUrl(url);
+    return openUrl();
 }
 
 bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename,
                                                               const std::string& mimeType, std::string* outError,
-                                                              bool* outFellBackToUrl, bool* outRevealedInFolder) {
+                                                              bool* outFellBackToUrl, std::string* outRevealMessage) {
     const auto setError = [outError](const std::string& message) {
         if (outError != nullptr) {
             *outError = message;
@@ -637,8 +650,8 @@ bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string&
     if (outFellBackToUrl != nullptr) {
         *outFellBackToUrl = false;
     }
-    if (outRevealedInFolder != nullptr) {
-        *outRevealedInFolder = false;
+    if (outRevealMessage != nullptr) {
+        outRevealMessage->clear();
     }
     if (url.empty()) {
         setError("Attachment has no URL.");
@@ -647,19 +660,24 @@ bool AttachmentAppUpdateService::OpenAttachmentInSystemViewer(const std::string&
     Result<smatchet::attachments::LocalAttachment> downloaded = ResolveLocalAttachment(url, filename, mimeType);
     if (!downloaded.has_value()) {
         LOG_WARN("OpenAttachmentInSystemViewer: %s; falling back to URL open.", downloaded.error().c_str());
-        setError(downloaded.error());
+        const bool openedUrl = deps_.OpenUrl(url);
         if (outFellBackToUrl != nullptr) {
-            *outFellBackToUrl = true;
+            *outFellBackToUrl = openedUrl;
         }
-        deps_.OpenUrl(url);
+        setError(openedUrl ? downloaded.error()
+                           : SmatchetLocalization::Format(
+                                 "attachment.open.download_failed",
+                                 "The download failed (%s), and the link could not be opened in your browser either.",
+                                 downloaded.error().c_str()));
         return false;
     }
     const std::string& outFilePath = downloaded.value().FilePath;
     // Only a display-only type reaches the open verb below; anything else is shown, not run.
-    if (DecideAttachmentOpen(outFilePath) != smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
+    const smatchet::attachments::AttachmentOpenVerdict verdict = DecideAttachmentOpen(outFilePath);
+    if (verdict != smatchet::attachments::AttachmentOpenVerdict::OpenInViewer) {
         const bool revealed = RevealAttachmentFolder(outFilePath);
-        if (outRevealedInFolder != nullptr) {
-            *outRevealedInFolder = revealed;
+        if (outRevealMessage != nullptr && revealed) {
+            *outRevealMessage = AttachmentRevealMessage(verdict, filename);
         }
         if (!revealed) {
             LOG_ERROR("OpenAttachmentInSystemViewer: could not show the folder for path=%s",
@@ -872,9 +890,11 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
                                " on github.com.");
     }
 #if defined(_WIN32)
-    char tempPathBuf[MAX_PATH] = {};
-    const DWORD tempPathLen = GetTempPathA(static_cast<DWORD>(sizeof(tempPathBuf)), tempPathBuf);
-    if (tempPathLen == 0 || tempPathLen >= sizeof(tempPathBuf)) {
+    // Wide API throughout: the temporary folder holds the user name, and the ANSI call replaces every letter the
+    // system code page lacks with '?', a path that cannot be created.
+    wchar_t tempPathBuf[MAX_PATH + 1] = {};
+    const DWORD tempPathLen = GetTempPathW(MAX_PATH + 1, tempPathBuf);
+    if (tempPathLen == 0 || tempPathLen > MAX_PATH) {
         return VoidResult::Err("Failed to resolve temp directory.");
     }
 
@@ -883,7 +903,7 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     // temp dir below. Sanitize to a bare basename so a name like "..\\..\\...\\Startup\\x-windows-
     // setup.exe" cannot escape %TEMP% and be ShellExecute-launched from an arbitrary location.
     const std::string filename = smatchet::app_update::SanitizeInstallerFilename(rawFilename);
-    const std::string localPath = std::string(tempPathBuf) + filename;
+    const std::wstring localPath = std::wstring(tempPathBuf, tempPathLen) + smatchet::fileio::Utf8ToWide(filename);
 
     const VoidResult downloaded = DownloadInstallerFile(downloadUrl, localPath, GetAppVersion(), cancelFlag);
     if (!downloaded.has_value()) {

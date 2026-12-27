@@ -412,9 +412,10 @@ void ApplyWorklogSaveResult(int gen, const std::string& issueId, const std::stri
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("worklog.toast.queued_title", "Worklog queued offline"),
             issueId + ": " +
-                SmatchetLocalization::T("worklog.toast.queued_body",
-                                        "Saved offline; it will be logged when the tracker is reachable."),
-            ToastType::Info);
+                smatchet::ui::QueuedWriteText(
+                    result, SmatchetLocalization::T("worklog.toast.queued_body",
+                                                    "Saved offline; it will be logged when the tracker is reachable.")),
+            result.HeldForAccount ? ToastType::Warning : ToastType::Info);
     }
     // The comments-modal stale-guard (#1713): the dialog closed, moved to another ticket, or a newer
     // submit superseded this one, so nothing may be written into the dialog state.
