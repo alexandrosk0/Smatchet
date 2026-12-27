@@ -102,13 +102,13 @@ TEST_CASE("FormatCompactJiraDateForDisplay — relative path yields a non-empty 
 // #3087. Each raw string is used once: the display cache is keyed on it for two seconds.
 TEST_CASE("FormatCompactJiraDateForDisplay — a date without a time keeps its day in every timezone") {
     SUBCASE("west of UTC") {
-        const ScopedTimeZone tz("EST5EDT");
+        const ScopedTimeZone tz("EST5"); // no daylight saving: the Windows runtime applied none to EST5EDT here
         CHECK(FormatCompactJiraDateForDisplay("2019-05-17", "compact", 21) == "May 17 '19");
         CHECK(FormatCompactJiraDateForDisplay("2019-05-07", "compact", 21) == "May 7 '19");
         CHECK(FormatCompactJiraDateForDisplay("2019-05-18", "absolute_iso", 21) == "2019-05-18");
         CHECK(FormatCompactJiraDateForDisplay("2019-05-19", "absolute_friendly", 21) == "May 19, 2019");
-        // A value with a time is an instant and still follows the local zone (EDT, UTC-4).
-        CHECK(FormatCompactJiraDateForDisplay("2019-05-20T01:30:00Z", "absolute_iso", 21) == "2019-05-19 21:30:00");
+        // A value with a time is an instant and still follows the local zone (UTC-5).
+        CHECK(FormatCompactJiraDateForDisplay("2019-05-20T01:30:00Z", "absolute_iso", 21) == "2019-05-19 20:30:00");
     }
     SUBCASE("east of UTC") {
         const ScopedTimeZone tz("JST-9");
