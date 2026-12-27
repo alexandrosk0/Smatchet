@@ -25,8 +25,12 @@ TEST_CASE("AiModelCatalog: OpenAi seed contains expected public IDs") {
     REQUIRE(v.size() >= 3);
     CHECK(ContainsId(v, "gpt-4o"));
     CHECK(ContainsId(v, "gpt-4o-mini"));
-    CHECK(ContainsId(v, "gpt-4-turbo"));
-    CHECK(ContainsId(v, "gpt-3.5-turbo"));
+    CHECK(ContainsId(v, "gpt-5.4-mini")); // at least one reasoning model
+    // Shut down by OpenAI (#3141).
+    CHECK_FALSE(ContainsId(v, "o1-mini"));
+    CHECK_FALSE(ContainsId(v, "o1-preview"));
+    CHECK_FALSE(ContainsId(v, "gpt-3.5-turbo"));
+    CHECK_FALSE(ContainsId(v, "gpt-4-turbo"));
     for (std::size_t i = 0; i < v.size(); ++i) {
         CHECK_FALSE(v[i].Id.empty());
         CHECK_FALSE(v[i].DisplayName.empty());
@@ -69,11 +73,8 @@ TEST_CASE("AiModelCatalog: IsKnownModel recognises DeepSeek IDs") {
     CHECK_FALSE(smatchet::ai::IsKnownModel(AiProvider::OpenAi, "deepseek-chat"));
 }
 
-TEST_CASE("AiModelCatalog: OllamaOpenAiCompat shares OpenAi convenience catalog") {
-    const auto v = smatchet::ai::KnownModels(AiProvider::OllamaOpenAiCompat);
-    // Convenience: OpenAI-shaped seed exposed for the user; actual served
-    // models are local but the dropdown is friendlier than free-form here.
-    CHECK(v.size() >= 1);
+TEST_CASE("AiModelCatalog: OllamaOpenAiCompat returns empty: a local server names its own models (#3136)") {
+    CHECK(smatchet::ai::KnownModels(AiProvider::OllamaOpenAiCompat).empty());
 }
 
 TEST_CASE("AiModelCatalog: IsKnownModel exact match true / non-match false") {

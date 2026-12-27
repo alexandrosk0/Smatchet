@@ -59,22 +59,10 @@ using builtin_detail::PString;
 
 namespace {
 
-bool ResolveProvider(const std::string& key, AiProvider& out) { return AiClientFactory::ProviderFromString(key, out); }
+// The defaults used then can name another host than the user chose.
+constexpr const char* kSettingsUnreadable = "nothing was sent, the settings file could not be read";
 
-std::string ResolveModelId(const TrackerConfig& cfg, AiProvider provider) {
-    switch (provider) {
-    case AiProvider::Anthropic:
-        return cfg.AiModelAnthropic;
-    case AiProvider::OllamaNative:
-    case AiProvider::OllamaOpenAiCompat:
-        return cfg.AiModelOllama;
-    case AiProvider::DeepSeek:
-        return cfg.AiModelDeepSeek;
-    case AiProvider::OpenAi:
-    default:
-        return cfg.AiModelOpenAi;
-    }
-}
+bool ResolveProvider(const std::string& key, AiProvider& out) { return AiClientFactory::ProviderFromString(key, out); }
 
 std::string RedactedKey(const std::string& key) {
     if (key.empty()) {
@@ -158,7 +146,10 @@ void RegisterDumpRequestCommand(CommandRegistry& reg) {
 
                 const TrackerConfig cfg = ConfigManager::Load();
                 const AiClientConfig clientCfg = smatchet::ai::BuildClientConfig(cfg, provider);
-                const std::string model = args.value("model", ResolveModelId(cfg, provider));
+                if (!clientCfg.EndpointError.empty()) {
+                    return CommandResult::Failure(ErrorCode::ValidationError, clientCfg.EndpointError);
+                }
+                const std::string model = args.value("model", smatchet::ai::ResolveChatModel(cfg, provider));
 
                 const AiChatRequest req = MakeDumpRequest(model, systemPrompt, prompt);
                 nlohmann::json body;
@@ -184,7 +175,7 @@ void RegisterDumpRequestCommand(CommandRegistry& reg) {
                 case AiProvider::OpenAi:
                 case AiProvider::OllamaOpenAiCompat:
                 default:
-                    body = smatchet::ai::OpenAiBuildChatBodyJson(req);
+                    body = smatchet::ai::OpenAiBuildChatBodyJson(clientCfg, req);
                     url = smatchet::ai::OpenAiResolveChatUrl(clientCfg);
                     headers["accept"] = "text/event-stream";
                     headers["content-type"] = "application/json";
@@ -236,6 +227,9 @@ void RegisterProbeCommand(CommandRegistry& reg) {
                                                       "'");
                 }
                 const TrackerConfig cfg = ConfigManager::Load();
+                if (cfg.FromUnreadableFile) {
+                    return CommandResult::Failure(ErrorCode::HandlerError, kSettingsUnreadable);
+                }
                 AiClientConfig clientCfg = smatchet::ai::BuildClientConfig(cfg, provider);
                 // Tight probe timeouts: don't hold the CLI on a half-open host.
                 clientCfg.ConnectTimeoutMs = 5000;
@@ -360,12 +354,15 @@ CommandResult RunSendOnce(const nlohmann::json& args) {
     }
 
     const TrackerConfig cfg = ConfigManager::Load();
+    if (cfg.FromUnreadableFile) {
+        return CommandResult::Failure(ErrorCode::HandlerError, kSettingsUnreadable);
+    }
     AiClientConfig clientCfg = smatchet::ai::BuildClientConfig(cfg, provider);
     clientCfg.ConnectTimeoutMs = 5000;
     clientCfg.TotalTimeoutMs = (timeoutMs > 0) ? timeoutMs : 30000;
 
     AiChatRequest chatReq;
-    chatReq.Model = args.value("model", ResolveModelId(cfg, provider));
+    chatReq.Model = args.value("model", smatchet::ai::ResolveChatModel(cfg, provider));
     chatReq.SystemPrompt = systemPrompt;
     AiMessage userMsg;
     userMsg.Role = "user";

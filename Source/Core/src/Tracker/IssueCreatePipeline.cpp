@@ -406,13 +406,7 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
     IssueCreateResult result;
 
     IssueDraft work = draft;
-    if (work.ExistingIssueKey.empty()) {
-        const auto kit = work.FieldValues.find("key");
-        if (kit != work.FieldValues.end() && !TrimCopy(kit->second).empty()) {
-            std::string ev = TrackerFieldPayload::ExtractIssueKey(kit->second);
-            work.ExistingIssueKey = ev.empty() ? TrimCopy(kit->second) : ev;
-        }
-    }
+    work.ExistingIssueKey = IssueDraftHelpers::UpdatedIssueKey(draft);
     if (!work.ExistingIssueKey.empty()) {
         return RunUpdateExisting(client, cache, cacheBackendKey, work, catalog, mayUpload);
     }

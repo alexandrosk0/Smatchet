@@ -46,7 +46,7 @@ class IAppFields {
     virtual std::shared_ptr<const std::vector<TrackerField>> GetAvailableFields() const = 0;
     virtual std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const = 0;
     virtual bool RefreshFieldCatalog(const TrackerConfig& cfg) = 0;
-    virtual const std::string& GetFieldCatalogError() const = 0;
+    virtual std::string GetFieldCatalogError() const = 0;
     virtual bool TryGetFieldIconMapTarget(const std::string& fieldId, const TrackerField* field,
                                           const std::string& rawValue, std::string& outPathOrUrl) const = 0;
 };

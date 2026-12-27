@@ -9,6 +9,7 @@
 
 #include <doctest/doctest.h>
 
+#include <initializer_list>
 #include <string>
 
 using smatchet::ai::BuildClientConfig;
@@ -34,11 +35,12 @@ TEST_CASE("BuildClientConfig sanitizes the per-provider API key") {
     CHECK(ollama.ApiKey.empty());
 }
 
-TEST_CASE("BuildClientConfig rejects an SSRF endpoint and falls back to empty BaseUrl") {
+TEST_CASE("BuildClientConfig rejects an SSRF endpoint and says so") {
     TrackerConfig cfg;
     cfg.AiBaseUrl = "http://169.254.169.254/latest/meta-data";
     const AiClientConfig out = BuildClientConfig(cfg, AiProvider::OpenAi);
     CHECK(out.BaseUrl.empty());
+    CHECK(out.EndpointError.find("cloud-metadata") != std::string::npos);
 }
 
 TEST_CASE("BuildClientConfig enforces the OpenAI host pin unless consent is granted") {
@@ -58,33 +60,70 @@ TEST_CASE("BuildClientConfig keeps the loopback Ollama endpoint and the DeepSeek
     CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://api.deepseek.com");
 }
 
-TEST_CASE("BuildClientConfig keeps DeepSeek and local providers on their own host unless consent is granted") {
+TEST_CASE("BuildClientConfig never leaves a local or DeepSeek prompt without its own address (#3082)") {
+    TrackerConfig cfg;
+    cfg.AiApiKey = "sk-shared-slot";
+    cfg.AiDeepSeekApiKey = "sk-deepseek";
+    // An empty BaseUrl means api.openai.com to the client these two providers share with OpenAI, so it must
+    // come with an EndpointError, which stops the client.
+    SUBCASE("refused address, which consent does not open") {
+        cfg.AiAllowCustomEndpointOllama = true;
+        cfg.AiAllowCustomEndpointDeepSeek = true;
+        cfg.AiBaseUrl = "http://192.168.1.50:1234";
+        cfg.AiDeepSeekBaseUrl = "http://10.0.0.7:8000";
+        for (const AiProvider p : {AiProvider::OllamaOpenAiCompat, AiProvider::DeepSeek}) {
+            const AiClientConfig out = BuildClientConfig(cfg, p);
+            CHECK(out.BaseUrl.empty());
+            CHECK(out.EndpointError.find("private-network") != std::string::npos);
+        }
+    }
+    SUBCASE("blank address") {
+        cfg.AiBaseUrl.clear();
+        cfg.AiOllamaBaseUrl.clear();
+        cfg.AiDeepSeekBaseUrl.clear();
+        const AiClientConfig local = BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat);
+        CHECK(local.BaseUrl == "http://127.0.0.1:1234");
+        CHECK(local.EndpointError.empty());
+        CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://api.deepseek.com");
+    }
+}
+
+TEST_CASE("BuildClientConfig sends to another host of DeepSeek or a local provider only with consent") {
+    const auto refused = [](const TrackerConfig& cfg, AiProvider provider) {
+        const AiClientConfig out = BuildClientConfig(cfg, provider);
+        return out.BaseUrl.empty() && !out.EndpointError.empty(); // not the default address either
+    };
     TrackerConfig cfg;
     cfg.AiDeepSeekBaseUrl = "https://proxy.example.test";
-    CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://api.deepseek.com");
+    CHECK(refused(cfg, AiProvider::DeepSeek));
     cfg.AiAllowCustomEndpointDeepSeek = true;
     CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://proxy.example.test");
 
     cfg.AiBaseUrl = "http://gpu-box.example.test:1234";
     cfg.AiOllamaBaseUrl = "http://gpu-box.example.test:11434";
-    // Refused falls back to the provider's own default, never to the OpenAI client's.
-    CHECK(BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat).BaseUrl == "http://127.0.0.1:1234");
-    CHECK(BuildClientConfig(cfg, AiProvider::OllamaNative).BaseUrl == "http://localhost:11434");
+    CHECK(refused(cfg, AiProvider::OllamaOpenAiCompat));
+    CHECK(refused(cfg, AiProvider::OllamaNative));
     cfg.AiAllowCustomEndpointOllama = true;
     CHECK(BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat).BaseUrl == "http://gpu-box.example.test:1234");
     CHECK(BuildClientConfig(cfg, AiProvider::OllamaNative).BaseUrl == "http://gpu-box.example.test:11434");
-    // Consent does not open private network addresses.
-    cfg.AiBaseUrl = "http://192.168.1.50:1234";
-    CHECK(BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat).BaseUrl == "http://127.0.0.1:1234");
-}
-
-TEST_CASE("BuildClientConfig never leaves the endpoint of a provider that shares the OpenAI client empty") {
-    const TrackerConfig cfg;
-    CHECK(BuildClientConfig(cfg, AiProvider::OllamaOpenAiCompat).BaseUrl == "http://127.0.0.1:1234");
-    CHECK(BuildClientConfig(cfg, AiProvider::DeepSeek).BaseUrl == "https://api.deepseek.com");
 }
 
 TEST_CASE("BuildClientConfig applies the streaming total timeout") {
     TrackerConfig cfg;
     CHECK(BuildClientConfig(cfg, AiProvider::OpenAi).TotalTimeoutMs == 600000);
+}
+
+TEST_CASE("ResolveChatModel: the override wins, else the setting the provider's Model field edits (#3090)") {
+    TrackerConfig cfg;
+    cfg.AiModelOpenAi = "o";
+    cfg.AiModelAnthropic = "a";
+    cfg.AiModelOllama = "ol";
+    cfg.AiModelDeepSeek = "d";
+    using smatchet::ai::ResolveChatModel;
+    CHECK(ResolveChatModel(cfg, AiProvider::OpenAi, "override-model") == "override-model");
+    CHECK(ResolveChatModel(cfg, AiProvider::OpenAi) == "o");
+    CHECK(ResolveChatModel(cfg, AiProvider::Anthropic) == "a");
+    CHECK(ResolveChatModel(cfg, AiProvider::OllamaNative) == "ol");
+    CHECK(ResolveChatModel(cfg, AiProvider::OllamaOpenAiCompat) == "ol");
+    CHECK(ResolveChatModel(cfg, AiProvider::DeepSeek) == "d");
 }

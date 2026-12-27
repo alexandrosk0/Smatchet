@@ -15,6 +15,7 @@
 #include <vector>
 
 using smatchet::plane::NextPaginationCursor;
+using smatchet::plane::SaysNoPageFollows;
 
 namespace {
 
@@ -44,6 +45,15 @@ TEST_CASE("DR25 NextPaginationCursor — non-final page yields its cursor, final
 
     const nlohmann::json last = MakePlanePage({"c"}, false, "");
     CHECK(NextPaginationCursor(last).empty());
+}
+
+TEST_CASE("Plane SaysNoPageFollows — only a clear answer ends a list") {
+    CHECK(SaysNoPageFollows(nlohmann::json{{"next_page_results", false}}));
+    CHECK(SaysNoPageFollows(nlohmann::json::array()));
+    CHECK_FALSE(SaysNoPageFollows(nlohmann::json{{"next_page_results", true}}));
+    CHECK_FALSE(SaysNoPageFollows(nlohmann::json{{"next_page_results", "no"}}));
+    CHECK_FALSE(SaysNoPageFollows(nlohmann::json{{"results", nlohmann::json::array()}}));
+    CHECK_FALSE(SaysNoPageFollows(nlohmann::json()));
 }
 
 TEST_CASE("DR25 pagination walk — every page's rows are gathered, not just the first") {

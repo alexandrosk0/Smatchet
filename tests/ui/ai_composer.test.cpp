@@ -15,6 +15,7 @@
 #include "DictationInsertionRouter.h"
 #include "DraftStore.h"
 #include "IAiClient.h"
+#include "Logger.h"
 #include "SmatchetLocalizedImGui.h"
 #include "Ui/SmatchetAiComposerUi.h"
 #include "Ui/SmatchetToast.h"
@@ -27,13 +28,18 @@
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include <SQLiteCpp/SQLiteCpp.h>
 
 #include <atomic>
 #include <chrono>
+#include <cmath>
+#include <exception>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -488,6 +494,115 @@ void RegisterArrowsInMultilineText(ImGuiTestEngine* engine) {
     };
 }
 
+float BoxHeight(ImGuiTestContext* ctx) { return ctx->ItemInfo(kAiInputRef).RectFull.GetHeight(); }
+
+/// Where the box ends. It stays put while the panel reserves just what the rows above the box and the box take.
+float BoxBottom(ImGuiTestContext* ctx) { return ctx->ItemInfo(kAiInputRef).RectFull.Max.y; }
+
+/// Text of `lines` lines in the message box.
+void PutLinesInBox(ImGuiTestContext* ctx, int lines) {
+    smatchet::ai::AiComposerSetText(g_ui, std::string(static_cast<std::size_t>(lines - 1), '\n') + "end");
+    ctx->Yield(3);
+}
+
+// The box is 4 lines tall while its text takes no more.
+void RegisterShortTextKeepsTheBoxSmall(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "ShortText_BoxIsFourLinesTall");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - ImGui::GetFontSize() * 4.0f), 1.0f);
+        PutLinesInBox(ctx, 3);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - ImGui::GetFontSize() * 4.0f), 1.0f);
+    };
+}
+
+// The box grows with its text up to 10 lines and shrinks again.
+void RegisterBoxGrowsWithItsText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "LongText_BoxGrowsToTenLines");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const float line = ImGui::GetFontSize();
+        const float padding = ImGui::GetStyle().FramePadding.y * 2.0f;
+        IM_CHECK(TypeIntoMessageBox(ctx, "one"));
+        for (int i = 0; i < 6; ++i) {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        }
+        ctx->Yield(3);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - (line * 7.0f + padding)), 1.0f);
+        PutLinesInBox(ctx, 1);
+        const float bottom = BoxBottom(ctx);
+        PutLinesInBox(ctx, 40);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - (line * 10.0f + padding)), 1.0f);
+        IM_CHECK_LT(std::fabs(BoxBottom(ctx) - bottom), 1.0f);
+        IM_CHECK(ClearMessageBox(ctx));
+        ctx->Yield(3);
+        IM_CHECK_LT(std::fabs(BoxHeight(ctx) - line * 4.0f), 1.0f);
+    };
+
+    // In a short panel the box takes nothing that the buttons below it need.
+    ImGuiTest* shortPanel = IM_REGISTER_TEST(engine, "AiComposer", "LongText_ShortPanelKeepsItsButtons");
+    shortPanel->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const ImGuiWindow* panel = ImGui::FindWindowByName("Smatchet Assistant");
+        IM_CHECK(panel != nullptr);
+        for (const float height : {360.0f, 420.0f, 500.0f}) {
+            ctx->WindowResize("//Smatchet Assistant", ImVec2(520.0f, height));
+            PutLinesInBox(ctx, 1);
+            IM_CHECK_EQ(panel->Size.y, height);
+            const float scrollBefore = panel->ScrollMax.y;
+            PutLinesInBox(ctx, 40);
+            IM_CHECK_LE(panel->ScrollMax.y, scrollBefore);
+        }
+    };
+
+    // The same with pinned messages above the conversation and a long error below it.
+    ImGuiTest* strips = IM_REGISTER_TEST(engine, "AiComposer", "LongText_PinsAndErrorKeepTheButtons");
+    strips->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const ImGuiWindow* panel = ImGui::FindWindowByName("Smatchet Assistant");
+        IM_CHECK(panel != nullptr);
+        AiMessage pinned;
+        pinned.Role = "user";
+        pinned.Content = "pinned";
+        pinned.Pinned = true;
+        g_ui.assistantHistory.assign(4, pinned);
+        g_ui.assistantHistoryRowIds.assign(4, -1);
+        g_ui.assistantLastError = "one\ntwo\nthree\nfour\nfive";
+        for (float height = 520.0f; height <= 660.0f; height += 20.0f) {
+            ctx->WindowResize("//Smatchet Assistant", ImVec2(520.0f, height));
+            PutLinesInBox(ctx, 1);
+            const float scrollBefore = panel->ScrollMax.y;
+            PutLinesInBox(ctx, 40);
+            IM_CHECK_LE(panel->ScrollMax.y, scrollBefore);
+        }
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+    };
+}
+
+// How full the box is shows only when it is nearly full.
+void RegisterSizeShownWhenNearlyFull(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "NearlyFullBox_ShowsItsSize");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const auto put = [ctx](std::size_t bytes) {
+            smatchet::ai::AiComposerSetText(g_ui, std::string(bytes, 'x'));
+            ctx->Yield(3);
+            return AiComposerStateForTest().SizeShown;
+        };
+        IM_CHECK(!put(6 * 1024));
+        const float bottom = BoxBottom(ctx);
+        IM_CHECK(put(7 * 1024));
+        IM_CHECK_LT(std::fabs(BoxBottom(ctx) - bottom), 1.0f); // its row is drawn, not only reserved
+        IM_CHECK(!put(10));
+    };
+}
+
 // The command list: arrows move, Enter picks, Esc closes it, and no command is
 // sent as a message.
 void RegisterSlashCommands(ImGuiTestEngine* engine) {
@@ -721,6 +836,95 @@ void RegisterClearKeepsUnreadHistory(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(third, 3);
         IM_CHECK(cleared);
         IM_CHECK_EQ(fourth, 4);
+    };
+}
+
+// Renames a column of the stored messages over a connection of its own, on a worker. Throws when that fails.
+void RenameChatColumn(const std::string& path, const std::string& from, const std::string& to) {
+    std::async(std::launch::async, [&] {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms
+        SQLite::Database db(path, SQLite::OPEN_READWRITE, /*aBusyTimeoutMs=*/5000);
+        db.exec("ALTER TABLE ai_chat_messages RENAME COLUMN " + from + " TO " + to);
+    }).get();
+}
+
+// Makes the stored messages unreadable for as long as it lives: the read asks for a column that has another name, while
+// a delete still works.
+class UnreadableChatStore {
+  public:
+    explicit UnreadableChatStore(std::string path) : path_(std::move(path)) {
+        RenameChatColumn(path_, "pinned", "pinned_away");
+    }
+    UnreadableChatStore(const UnreadableChatStore&) = delete;
+    UnreadableChatStore& operator=(const UnreadableChatStore&) = delete;
+    ~UnreadableChatStore() {
+        try {
+            RenameChatColumn(path_, "pinned_away", "pinned");
+        } catch (const std::exception& ex) {
+            LOG_ERROR("UnreadableChatStore: %s", ex.what()); // the checks that follow fail on it
+        }
+    }
+
+  private:
+    std::string path_;
+};
+
+// "Retry opening" in Preferences after a start without the file, and the read of the messages that follows it.
+bool ReopenChatStore(ImGuiTestContext* ctx, AppController& app) {
+    g_ui.assistantHistory.clear();
+    g_ui.assistantHistoryRowIds.clear();
+    smatchet::persistence::LocalCacheStatus sessionOnly = app.GetLocalCacheStatus();
+    sessionOnly.State = smatchet::persistence::LocalCacheState::SessionOnly;
+    app.SetLocalCacheStatusForTest(sessionOnly);
+    if (!app.StartReopenLocalCache().has_value()) {
+        return false;
+    }
+    g_ui.assistantHistoryHydrated = false;
+    return YieldUntil(ctx, [&] { return !app.IsLocalCacheOpening() && g_ui.assistantHistoryHydrated; }, 900);
+}
+
+// The panel's own read fails: Clear leaves the stored messages alone. Once a later read brings them, Clear deletes
+// them.
+void RegisterClearAfterAFailedRead(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "Clear_AfterAFailedReadKeepsTheStoredMessages");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        const auto opened = [&] { return !app->IsLocalCacheOpening(); };
+        if (app == nullptr || !YieldUntil(ctx, opened, 900) ||
+            app->GetLocalCacheStatus().State != smatchet::persistence::LocalCacheState::Ready) {
+            ctx->LogInfo("SKIP: no local cache file in this start");
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const smatchet::persistence::LocalCacheStatus before = app->GetLocalCacheStatus();
+        QueuePersistedChatPurge();
+        IM_CHECK_EQ(StoredTurnsAfterOneMore(ctx, *app, "saved earlier"), 1);
+
+        {
+            const UnreadableChatStore unreadable(before.Path);
+            IM_CHECK_NO_RET(ReopenChatStore(ctx, *app));
+            IM_CHECK_NO_RET(g_ui.assistantHistory.empty());
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant")); // nothing shown: no undo to wait for
+            SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
+            SmatchetToastManager::Instance().DismissAllLive(); // the undo is over
+        }
+        IM_CHECK_EQ_NO_RET(StoredTurnsAfterOneMore(ctx, *app, "after the clear"), 2);
+
+        IM_CHECK_NO_RET(ReopenChatStore(ctx, *app));
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
+        SmatchetToastManager::Instance().DismissAllLive();
+        IM_CHECK_EQ_NO_RET(StoredTurnsAfterOneMore(ctx, *app, "after the read"), 1);
+
+        if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
+            app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
+        }
+        QueuePersistedChatPurge();
+        // An opened file starts a refresh; it must not run into the cases after this one.
+        YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600);
     };
 }
 
@@ -1345,9 +1549,13 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterQueueHeldWhenBoxIsFull(engine);
     RegisterPromptRecall(engine);
     RegisterArrowsInMultilineText(engine);
+    RegisterShortTextKeepsTheBoxSmall(engine);
+    RegisterBoxGrowsWithItsText(engine);
+    RegisterSizeShownWhenNearlyFull(engine);
     RegisterSlashCommands(engine);
     RegisterClearKeepsUnreadHistory(engine);
     RegisterClearSparesAFileOpenedLater(engine);
+    RegisterClearAfterAFailedRead(engine);
     RegisterClearMeetsANewReply(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);

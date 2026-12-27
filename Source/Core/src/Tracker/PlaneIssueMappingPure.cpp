@@ -236,6 +236,14 @@ std::string NextPaginationCursor(const nlohmann::json& listPayload) {
     return std::string();
 }
 
+bool SaysNoPageFollows(const nlohmann::json& listPayload) {
+    if (!listPayload.is_object()) {
+        return listPayload.is_array();
+    }
+    const auto more = listPayload.find("next_page_results");
+    return more != listPayload.end() && more->is_boolean() && !more->get<bool>();
+}
+
 std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson) {
     if (planeQueryJson.empty()) {
         return std::string();

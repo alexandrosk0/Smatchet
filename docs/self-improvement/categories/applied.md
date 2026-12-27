@@ -2632,6 +2632,15 @@ Applied 2026-12-25. `GridPanes/SecondTracker_CreatesWithoutAnIssueType` opens a 
 
   Applied 2026-12-25. Fixed in two pull requests. The agent layer (the-unwilling-agentic-bunch#73) had 10 suites whose teardown failed after a skip, not three, and 10 that deleted a variable a skipped `setup` never sets; both are fixed there, and rule 11 of `test-shell-lint.sh` refuses both shapes in every bats suite. A `setup` that stops on an ordinary failing command was left to the next entry. That rule reads the suites of this repository too, so its 10 suites with either shape were fixed first, together with the wording of `shell-lint.yml`. With no working Python, the three named suites reported 68 failures before and 68 skips after.
 
+- 2026-12-24 · input-ux-audit · [debt] · P2 — The Assistant message box does not grow with its text yet
+
+  Details:
+  Finding #102 of `docs/audits/INPUT_UX_AUDIT.md`: the box was always 4 lines tall, so most of a long prompt was out of sight. `AiComposerSizePure.h` held the height and counter rules, but nothing called them.
+  Status: applied (2026-12-26)
+  Last-reviewed: 2026-12-26
+
+  Applied 2026-12-26. The box grows with its text from 4 to 10 lines, and to half of the room it shares with the conversation, so the buttons stay in a short panel. From 80 percent of the 8 KB limit a line above it says how full it is. Covered by `LongText_BoxGrowsToTenLines`, `LongText_ShortPanelKeepsItsButtons`, `LongText_PinsAndErrorKeepTheButtons` and `NearlyFullBox_ShowsItsSize` (`tests/ui/ai_composer.test.cpp`).
+
 - 2026-12-24 · code-review · [debt] · P3 — text dictated into the Annotate ignore list is not saved
   Details: the Annotate settings page now draws through `SmatchetLocalizedImGui`, so its ignore list
   (`DrawAnnotateAnalysisFields`, `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`) accepts dictation. Dictated text

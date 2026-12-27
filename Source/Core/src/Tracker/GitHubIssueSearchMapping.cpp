@@ -1,5 +1,6 @@
 #include "GitHubIssueSearchMapping.h"
 
+#include "GitHubClientHelpers.h" // ParseGitHubIssueKey
 #include "StringUtil.h"
 #include "TrackerLabelsPure.h"
 
@@ -22,6 +23,9 @@ namespace {
 // pathological payload. GitHub's documented max issue/PR body length is 65536
 // characters, up to four bytes each, so no real body is ever clipped.
 constexpr std::size_t kGitHubBodyMaxBytes = 65536 * 4;
+
+// GitHub allows titles of 256 characters.
+constexpr std::size_t kParentTitleMaxBytes = 256 * 4;
 
 std::string JsonString(const nlohmann::json& j, const char* key) {
     if (!j.is_object()) {
@@ -108,6 +112,26 @@ std::string ResolveTicketId(const nlohmann::json& issue, const std::string& owne
     return std::string("#") + number;
 }
 
+// The parent of an issue: `parent` of the reshaped GraphQL node, or the address of the parent in a REST answer
+// ("https://api.github.com/repos/<owner>/<repo>/issues/<n>").
+std::string ParentOf(const nlohmann::json& issue) {
+    const auto parent = issue.is_object() ? issue.find("parent") : issue.end();
+    if (issue.is_object() && parent != issue.end() && parent->is_object()) {
+        return ParentFieldValue(ResolveTicketId(*parent, std::string(), std::string()), JsonString(*parent, "title"));
+    }
+    const std::string repos = "/repos/";
+    const std::string issues = "/issues/";
+    const std::string url = JsonString(issue, "parent_issue_url");
+    const std::size_t repository = url.find(repos);
+    const std::size_t number = url.rfind(issues);
+    if (repository == std::string::npos || number == std::string::npos || number < repository + repos.size()) {
+        return std::string();
+    }
+    return ParentFieldValue(url.substr(repository + repos.size(), number - repository - repos.size()) + "#" +
+                                url.substr(number + issues.size()),
+                            std::string());
+}
+
 // Derive the status string for a PR. For PRs, status encodes the merge state
 // (open / closed / merged-PR) via the `pull_request.merged_at` sub-field.
 std::string ResolvePullRequestStatus(const nlohmann::json& issue, const std::string& state) {
@@ -159,6 +183,14 @@ std::string JoinedAssigneeLogins(const nlohmann::json& issue) {
 
 } // namespace
 
+std::string ParentFieldValue(const std::string& key, const std::string& title) {
+    ParsedIssueKey parsed;
+    if (!ParseGitHubIssueKey(key, parsed)) {
+        return std::string(); // one bad key would fail the lookup of all parents
+    }
+    return title.empty() ? key : key + " - " + TruncateUtf8WithEllipsis(title, kParentTitleMaxBytes);
+}
+
 CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue, const std::string& ownerHint,
                                                      const std::string& repoHint) {
     CachedTicket ticket;
@@ -188,6 +220,7 @@ CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue
         ticket.fieldValues[kIsPullRequestSentinel] = "1";
     } else {
         ticket.fieldValues["status"] = state;
+        ticket.fieldValues["parent"] = ParentOf(issue);
     }
 
     ticket.fieldValues["assignee"] = JoinedAssigneeLogins(issue);
@@ -381,6 +414,22 @@ void ReshapeAssignees(const nlohmann::json& node, nlohmann::json& out) {
     }
 }
 
+// repository{owner.login, name} → repository_url
+void ReshapeRepository(const nlohmann::json& node, nlohmann::json& out) {
+    if (!node.contains("repository") || !node["repository"].is_object()) {
+        return;
+    }
+    const auto& repo = node["repository"];
+    std::string ownerLogin;
+    if (repo.contains("owner") && repo["owner"].is_object()) {
+        ownerLogin = MaybeString(repo["owner"], "login");
+    }
+    const std::string repoName = MaybeString(repo, "name");
+    if (!ownerLogin.empty() && !repoName.empty()) {
+        out["repository_url"] = std::string("https://api.github.com/repos/") + ownerLogin + "/" + repoName;
+    }
+}
+
 } // namespace
 
 nlohmann::json MapGraphQlNodeToRestShape(const nlohmann::json& node) {
@@ -404,17 +453,16 @@ nlohmann::json MapGraphQlNodeToRestShape(const nlohmann::json& node) {
     // state — GraphQL uses uppercase; REST mapper expects lowercase.
     out["state"] = GraphQlStateToRest(MaybeString(node, "state"));
 
-    // repository{owner.login, name} → repository_url
-    if (node.contains("repository") && node["repository"].is_object()) {
-        const auto& repo = node["repository"];
-        std::string ownerLogin;
-        if (repo.contains("owner") && repo["owner"].is_object()) {
-            ownerLogin = MaybeString(repo["owner"], "login");
+    ReshapeRepository(node, out);
+    const auto parent = node.find("parent");
+    if (parent != node.end() && parent->is_object()) {
+        nlohmann::json reshaped = nlohmann::json::object();
+        if (parent->contains("number")) {
+            reshaped["number"] = parent->at("number");
         }
-        const std::string repoName = MaybeString(repo, "name");
-        if (!ownerLogin.empty() && !repoName.empty()) {
-            out["repository_url"] = std::string("https://api.github.com/repos/") + ownerLogin + "/" + repoName;
-        }
+        reshaped["title"] = MaybeString(*parent, "title");
+        ReshapeRepository(*parent, reshaped);
+        out["parent"] = std::move(reshaped);
     }
 
     // author{login} → user{login}

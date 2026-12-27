@@ -35,3 +35,5 @@ bool SmatchetOfflineConflictDraftRestoredForTest();
 void SmatchetOfflineConflictDraftsClearForTest();
 /// The text of the resolver's "not saved" hint, shown after an Esc around a typed resolution.
 const char* SmatchetOfflineConflictUnsavedHintTextForTest();
+/// True while a worker writes a resolution, and until its answer is shown.
+bool SmatchetOfflineConflictResolvingForTest();

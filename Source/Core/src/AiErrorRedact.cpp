@@ -1,7 +1,10 @@
 #include "AiErrorRedact.h"
 
+#include "Utf8RepairPure.h"
+
 #include <cctype>
 #include <cstring>
+#include <utility>
 
 namespace {
 
@@ -65,11 +68,11 @@ void RedactAuthSchemes(std::string& s) {
     RedactAuthScheme(s, "Basic");
 }
 
-// One JSON-style "<field>":"<value>" pass — conservative, single-level only.
+// One JSON-style "<field>":"<value>" pass — conservative, single-level only, any case of the name.
 void RedactJsonField(std::string& s, const char* field) {
     size_t i = 0;
     const std::string needle = std::string("\"") + field + "\"";
-    while ((i = s.find(needle, i)) != std::string::npos) {
+    while ((i = FindCaseInsensitive(s, needle.c_str(), i)) != std::string::npos) {
         size_t j = i + needle.size();
         while (j < s.size() && (s[j] == ' ' || s[j] == ':' || s[j] == '\t'))
             ++j;
@@ -91,13 +94,23 @@ void RedactJsonField(std::string& s, const char* field) {
     }
 }
 
+// Every copy of `secret` itself. Too short a one would match ordinary words.
+void RedactLiteral(std::string& s, const std::string& secret) {
+    if (secret.size() < 8) {
+        return;
+    }
+    std::size_t i = 0;
+    while ((i = s.find(secret, i)) != std::string::npos) {
+        s.replace(i, secret.size(), "[REDACTED]");
+        i += 10;
+    }
+}
+
 void RedactJsonSecretFields(std::string& s) {
     RedactJsonField(s, "api_key");
     RedactJsonField(s, "apiKey");
     RedactJsonField(s, "Authorization");
-    RedactJsonField(s, "authorization");
     RedactJsonField(s, "x-api-key");
-    RedactJsonField(s, "X-Api-Key");
     RedactJsonField(s, "anthropic-api-key");
     // GitHub PAT — Bundle B SH3. Cover both the snake_case config-field name and the
     // camelCase variant some error bodies echo. The header form ("X-GitHub-...") never
@@ -105,7 +118,6 @@ void RedactJsonSecretFields(std::string& s) {
     // below catches the literal token shape regardless of surrounding key.
     RedactJsonField(s, "github_pat");
     RedactJsonField(s, "githubPat");
-    RedactJsonField(s, "GitHubPat");
 }
 
 // Common id prefixes (matched case-insensitively — a proxy/upstream may echo the token
@@ -188,17 +200,35 @@ namespace pure {
 // Ordered passes — auth-scheme first (establishes the "Bearer [REDACTED]" shape that the
 // later header-line pass must not clobber), then JSON fields, id prefixes, raw api-key
 // header lines, then the length cap. See each helper for the trust-boundary rationale.
-std::string RedactProviderErrorBody(const std::string& body) {
-    std::string s = body;
+std::string RedactProviderErrorBody(const std::string& body, const std::string& secret) {
+    std::string s(body, 0, kMaxRedactInputBytes);
+    if (body.size() > kMaxRedactInputBytes) {
+        const std::size_t end = s.find_last_of(" \t\r\n,{");
+        s.resize(end == std::string::npos ? 0 : end);
+        if (s.empty()) {
+            s = "[one unbroken text, not shown]";
+        }
+    }
+    RedactLiteral(s, secret);
+    std::string escaped; // some servers write '/' as "\\/" in JSON
+    for (const char c : secret) {
+        if (c == '/') {
+            escaped.push_back('\\');
+        }
+        escaped.push_back(c);
+    }
+    RedactLiteral(s, escaped);
     RedactAuthSchemes(s);
     RedactJsonSecretFields(s);
     RedactIdPrefixes(s);
     RedactApiKeyHeaderLines(s);
     if (s.size() > kMaxProviderErrorBodyChars) {
         s.resize(kMaxProviderErrorBodyChars);
+        smatchet::utf8::TrimPartialTail(s);
         s.append("…");
     }
-    return s;
+    // The text also goes into JSON command results, which refuse invalid UTF-8.
+    return smatchet::utf8::ReplaceInvalid(std::move(s));
 }
 
 } // namespace pure

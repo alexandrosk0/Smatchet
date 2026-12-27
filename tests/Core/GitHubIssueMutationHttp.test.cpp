@@ -32,6 +32,7 @@ namespace {
 
 const std::string kIssuePath = "/repos/o/r/issues/7";
 const std::string kLabelsPath = "/repos/o/r/issues/7/labels";
+const std::string kRepoLabelsPath = "/repos/o/r/labels";
 const std::string kMilestonesPath = "/repos/o/r/milestones";
 
 // The cfg-less mutation paths read ConfigManager::Load() per request — persist the
@@ -59,6 +60,8 @@ nlohmann::json IssueWithLabels(const std::vector<std::string>& names) {
     }
     return nlohmann::json{{"number", 7}, {"labels", labels}};
 }
+
+nlohmann::json RepoLabels(const std::vector<std::string>& names) { return IssueWithLabels(names)["labels"]; }
 
 } // namespace
 
@@ -97,6 +100,7 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
 
     SUBCASE("adds the missing labels, removes the stale one, leaves the overlap alone") {
         fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "stale"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug", "stale", "p0"}));
         HttpRequestCapture capture;
         fx.ScriptHandler(
             kLabelsPath,
@@ -114,6 +118,106 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
         CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"p0"})}});
         CHECK(fx.RequestCount(kLabelsPath + "/stale") == 1);
         CHECK(fx.RequestCount(kIssuePath) == 1); // the pre-fetch GET; no PATCH for a labels-only edit
+    }
+    SUBCASE("a label with a comma in its name is kept when another one is added (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug, urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "new"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug,new,urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"new"})}});
+        CHECK(fx.RequestCount(kLabelsPath + "/bug, urgent") == 0);
+    }
+    SUBCASE("half of a label with a comma in its name is refused and nothing is written (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug, urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.Detail.find("bug, urgent") != std::string::npos);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a label with a comma in its name that the issue does not hold now is added whole (#2951)") {
+        // An undo after the label was removed, or a paste onto another issue.
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"old"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "old", "p, q"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "old", "urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"bug, urgent"})}});
+    }
+    SUBCASE("an added label that is also part of one with a comma in its name is refused (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug", "urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.Detail.find("bug, urgent") != std::string::npos);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("labels the issue already holds do not make another addition unclear (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug", "urgent", "new"}));
+        fx.ScriptJson(kLabelsPath, nlohmann::json::array(), "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "new", "urgent"}).IsOk());
+        CHECK(fx.RequestCount(kLabelsPath) == 1);
+    }
+    SUBCASE("a label is added beside one that is held, also when both are parts of a comma label (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug,", "bug", "urgent"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"bug"})}});
+    }
+    SUBCASE("a held part does not let the other part be created as a new label (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("without the repository's label list nothing is added, and the edit can be sent again (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptStatus(kRepoLabelsPath, 503);
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.IsRetryable());
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a label list that cannot be read lets a queued edit wait, as nothing was written (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kRepoLabelsPath, nlohmann::json{{"unexpected", true}});
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::Parse);
+        CHECK(err.RequestNotSent);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a single added label needs no label list") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kLabelsPath, nlohmann::json::array(), "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"}).IsOk());
+        CHECK(fx.RequestCount(kRepoLabelsPath) == 0);
     }
     SUBCASE("a stale label already removed server-side (DELETE 404) still converges") {
         fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "stale"}));
@@ -134,6 +238,34 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
         CHECK_FALSE(err.IsOk());
         CHECK(err.Kind == TrackerErrorKind::ServerError);
         CHECK(err.IsRetryable());
+        CHECK(err.RequestNotSent);
+    }
+    SUBCASE("unreadable current labels: nothing was sent, unless another field of the edit was") {
+        fx.ScriptRaw(kIssuePath, 200, "<html>Sign in</html>", "text/html");
+        const TrackerError unsent = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(unsent.Kind == TrackerErrorKind::Parse);
+        CHECK(unsent.RequestNotSent);
+        fx.ScriptJson(kIssuePath, nlohmann::json::object(), "PATCH");
+        const TrackerError partly =
+            client.UpdateIssueFields("o/r#7", nlohmann::json{{"summary", "new"}, {"labels", {"bug"}}});
+        CHECK(partly.Kind == TrackerErrorKind::Parse);
+        CHECK_FALSE(partly.RequestNotSent);
+        CHECK(fx.RequestCount(kIssuePath) == 3);
+    }
+    SUBCASE("no connection for the removal, after the new label was added: part of the edit was sent") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"stale"}));
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&fx](const httplib::Request&) {
+                fx.StopListening();
+                return nlohmann::json::array();
+            },
+            "POST");
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(err.IsTransport());
+        CHECK_FALSE(err.RequestNotSent);
+        CHECK(fx.RequestCount(kLabelsPath) == 1);
+        CHECK(fx.RequestCount(kLabelsPath + "/stale") == 0);
     }
     SUBCASE("a commit row is read-only: UpdateField refuses it before building a payload") {
         // `resolution` has no GitHub payload, so the read-only error can only win if the
@@ -182,6 +314,13 @@ TEST_CASE("GitHub UpdateIssueFields — milestone title resolves to its number b
         const std::vector<std::string> bodies = capture.Snapshot();
         REQUIRE(bodies.size() == 1);
         CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"milestone", 3}});
+    }
+    SUBCASE("an unreadable list of milestones: nothing was sent") {
+        fx.ScriptRaw(kMilestonesPath, 200, "<html>Sign in</html>", "text/html");
+        const TrackerError err = client.UpdateIssueFields("o/r#7", nlohmann::json{{"milestone", "v1.0"}});
+        CHECK(err.Kind == TrackerErrorKind::Parse);
+        CHECK(err.RequestNotSent);
+        CHECK(fx.RequestCount(kIssuePath) == 0);
     }
     SUBCASE("an unknown title is InvalidRequest and the PATCH never fires") {
         fx.ScriptJson(kMilestonesPath, nlohmann::json::array());
