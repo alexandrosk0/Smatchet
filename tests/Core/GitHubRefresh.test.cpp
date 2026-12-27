@@ -117,6 +117,22 @@ TEST_CASE("GitHub refresh: a project board that cannot be read stops the check f
     CHECK_FALSE(KeysOfView(github).has_value());
 }
 
+TEST_CASE("GitHub refresh: a load during which the list changed counts as complete") {
+    GitHubSite github;
+    github.Answer = [](const nlohmann::json& request) {
+        const bool first = request["variables"]["after"].is_null();
+        nlohmann::json page = SearchPage({Node("r", first ? 1 : 3, "An issue")}); // #1 left, so #2 is never served
+        page["data"]["search"]["issueCount"] = first ? 3 : 2;
+        page["data"]["search"]["pageInfo"]["hasNextPage"] = first;
+        page["data"]["search"]["pageInfo"]["endCursor"] = "c1";
+        return page;
+    };
+    std::string error;
+    bool complete = false;
+    CHECK(github.View(error, complete).size() == 2);
+    CHECK(complete);
+}
+
 TEST_CASE("GitHub refresh: a failed request keeps its kind") {
     GitHubSite github;
     github.Config.JqlQuery = "is:open";
