@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3411, #3429) in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13a part 3 (#3415) in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -315,6 +315,7 @@ Commits:
 - **S8c** (#3391): tests on unchanged code, then the Plane people search. Shares a PR with S8b, to use fewer CI runs.
 - **S13a, part 1** (#3398): tests on unchanged code, then parents and sub-issues on Linear.
 - **S13a, part 2** (#3411): tests on unchanged code, then the ticket monitor on Linear: changed issues only, keys only, and why an issue left.
+- **S13a, part 3** (#3415): tests on unchanged code, then a person's activity and teams on Linear in User Info.
 - **S13b, part 1** (#3425): tests on unchanged code, then parents and sub-issues on GitHub, also for a new issue.
 - **S13b, part 2** (#3429): tests on unchanged code, then the ticket monitor on GitHub: keys only, sorted views, and why an issue left. Shares a PR with S13a, part 2, to use fewer CI runs.
 
@@ -409,6 +410,10 @@ Commits:
 - **S13a, part 2**: the reason an issue left a view comes from its latest 25 history entries. For an issue that moved to another team, Linear finds nothing under the old key, so its reason stays "not visible".
 - **S13a, part 2**: the check for issues that left is skipped when the view holds more issues than the grid loads (security review). The grid then has only a part of the view, and sub-issues loaded beside it would look gone.
 - **S13a, part 2**: a list of issues that entered the view is not part of this slice (#3374); the monitor adds rows only on a tracker with a versioned roster.
+- **S13a, part 3** (#3415): "User Info..." in the menu of a cell, the only way into the window, asked for a flag that only Jira and Plane set. GitHub's activity feed was therefore out of reach. The item now goes by the family of the field too; the flag stays as it is, because it also decides how a value is written. GitHub's assignee is plain text while its people list is missing or longer than the picker takes, so that field is recognized by its id.
+- **S13a, part 3**: the person's id comes from the field's options when the tracker gives no user list. When two people have the same name nobody is guessed, and Linear says that the id is not known.
+- **S13a, part 3**: the commit feed of the window asks GitHub only for an email address, or for the account id on a GitHub pane (security review). It sent the name or id of any tracker as a login, which can be a stranger's. This also changes Jira and Plane.
+- **S13a, part 3**: the feed reads at most 100 issues, those updated last (`linear_activity_max_pages`), and the latest 25 history entries of each. On an issue changed more often than that, the older changes inside the chosen days are missing. Linear's pages name two different hourly budgets, and the cap keeps one feed well below the smaller one. As on the other trackers, only the log says when the cap was reached.
 - **S13b, part 1**: a GitHub Enterprise server without sub-issues refuses a query that names them. A view is then read without parents, and such a server has no sub-issues; neither is an error.
 - **S13b, part 1**: a parent or sub-issue the user may not see is left out. GitHub can report one as an error beside the data, and the view would have failed for it.
 - **S13b, part 1**: GitHub is first asked how many sub-issues each issue has, 100 issues per request, and only those with some are read. Asking for the lists of all issues at once would cost a view 100 times the rows.

@@ -141,7 +141,7 @@ static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* u
     if (!ImGui::MenuItem("User Info...")) {
         return;
     }
-    const TrackerUser person = smatchet::ui::UserInfoTarget(rawValue, app->GetAvailableUsers());
+    const TrackerUser person = smatchet::ui::UserInfoTarget(rawValue, *field, app->GetAvailableUsers());
     SmatchetUserInfoUi::Open(*ui, ui->pane().id, person.DisplayName, person.EmailAddress, person.AccountId);
 }
 
