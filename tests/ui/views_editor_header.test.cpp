@@ -464,6 +464,7 @@ ImGuiWindow* OpenDashboardOn(ImGuiTestContext* ctx, AppController* app, const st
     activate["id"] = viewId;
     if (!RunCommand(ctx, app, "view.activate", activate).Ok) {
         ctx->LogError("view.activate '%s' failed", viewId.c_str());
+        IM_CHECK_NO_RET(false); // LogError alone does not fail the test
         return nullptr;
     }
     g_ui.cfg.BackendHasBeenReachable = true; // the first-launch gate on drawViewsDashboardWindow
@@ -478,6 +479,7 @@ ImGuiWindow* OpenDashboardOn(ImGuiTestContext* ctx, AppController* app, const st
     });
     if (!live) {
         ctx->LogError("Views dashboard never showed view '%s'", viewId.c_str());
+        IM_CHECK_NO_RET(live);
         return nullptr;
     }
     return editor;
@@ -621,6 +623,65 @@ void CheckTitleRename(ImGuiTestContext* ctx, AppController* app, const std::vect
     ctx->Yield(2);
 }
 
+// The Name field on the Filter tab writes each keystroke to the draft.
+void CheckFilterTabName(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
+    ImGuiWindow* editor = OpenDashboardOn(ctx, app, created[0]);
+    if (editor == nullptr) {
+        return;
+    }
+    const std::string before = g_ui.viewDraft.Name;
+    ctx->SetRef(editor);
+    ctx->ItemClick("**/Filter");
+    ctx->ItemInput("**/##ViewNameInput");
+    ctx->KeyPress(ImGuiKey_End);
+    ctx->KeyChars(" two");
+    ctx->Yield();
+    IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (before + " two").c_str());
+    ImGui::ClearActiveID();
+    g_ui.viewDraftId = kReseedSentinel; // drop the unapplied name
+    ctx->Yield(2);
+}
+
+// A name of any length survives the title and the Filter tab's Name field: no edit, Esc, and typing at its end.
+void CheckLongNameIsKeptWhole(ImGuiTestContext* ctx, AppController* app) {
+    const std::string longName = "zz sidebar keys " + std::string(200, 'n') + " end";
+    nlohmann::json args;
+    args["name"] = longName;
+    const smatchet::cmd::CommandResult made = RunCommand(ctx, app, "view.create", args);
+    IM_CHECK_NO_RET(made.Ok && made.Data);
+    if (!made.Ok || !made.Data) {
+        return;
+    }
+    const std::string id = made.Data->value("id", std::string());
+    ctx->Yield(3); // the deferred create lands
+    if (ImGuiWindow* editor = OpenDashboardOn(ctx, app, id)) {
+        ctx->SetRef(editor);
+        ctx->ItemClick("Rename");
+        IM_CHECK_NO_RET(TypeIntoTitle(ctx, "x", ImGuiKey_Escape));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), longName.c_str());
+
+        ctx->ItemClick("Rename");
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.viewsTitleEditing; }, 30));
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_End);
+        IM_CHECK_NO_RET(TypeIntoTitle(ctx, "ing", ImGuiKey_Enter));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (longName + "ing").c_str());
+
+        ctx->ItemClick("**/Filter");
+        ctx->ItemInput("**/##ViewNameInput");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("s");
+        ctx->Yield();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), (longName + "ings").c_str());
+        ImGui::ClearActiveID();
+        g_ui.viewDraftId = kReseedSentinel; // drop the unapplied rename
+        ctx->Yield(2);
+    }
+    nlohmann::json del;
+    del["id"] = id;
+    RunCommand(ctx, app, "view.delete", del);
+}
+
 // 3. Rename... in a row's right-click menu takes the caret too, with no window focused beforehand.
 void CheckMenuRename(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
     if (OpenDashboardOn(ctx, app, created[0]) == nullptr) {
@@ -653,6 +714,37 @@ void CheckMenuRename(ImGuiTestContext* ctx, AppController* app, const std::vecto
     ctx->Yield(2);
 }
 
+// 4. Rename... on another row while a rename was left open without the caret is a new rename: it brings the editor to
+// the front again.
+void CheckMenuRenameOverAnOpenOne(ImGuiTestContext* ctx, AppController* app, const std::vector<std::string>& created) {
+    ImGuiWindow* editor = OpenDashboardOn(ctx, app, created[0]);
+    if (editor == nullptr) {
+        return;
+    }
+    ImGuiWindow* const list = FindLiveSidebarChild("/ViewsSidebarList_");
+    IM_CHECK_NO_RET(list != nullptr);
+    if (list == nullptr) {
+        return;
+    }
+    g_ui.requestViewsDashboardFocus = false;
+    ImGui::FocusWindow(nullptr);
+    ctx->Yield(2);
+    g_ui.viewsTitleEditing = true; // open, already drawn, and no window has the keyboard
+    g_ui.viewsTitleWasEditing = true;
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(g_ui.viewsTitleEditing);
+    IM_CHECK_NO_RET(ImGui::GetCurrentContext()->NavWindow != editor);
+
+    ctx->SetRef(list);
+    ctx->ItemClick((created[1] + "/##row").c_str(), ImGuiMouseButton_Right, ImGuiTestOpFlags_NoFocusWindow);
+    ctx->ItemClick("//$FOCUSED/Rename...");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.viewDraftId == created[1] && g_ui.viewsTitleEditing; }, 30));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ImGui::GetCurrentContext()->NavWindow == editor; }, 30));
+
+    g_ui.viewDraftId = kReseedSentinel; // ends the rename
+    ctx->Yield(2);
+}
+
 void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
     std::vector<std::string> created;
     for (const char* name : {"zz sidebar keys alpha", "zz sidebar keys kilo"}) {
@@ -671,8 +763,11 @@ void CheckSidebarSearchAndRename(ImGuiTestContext* ctx, AppController* app) {
         CheckSidebarEnterAndMarks(ctx, app, created);
         SetSidebarSearch("");
         CheckTitleRename(ctx, app, created);
+        CheckLongNameIsKeptWhole(ctx, app);
+        CheckFilterTabName(ctx, app, created);
         ctx->SetInputMode(ImGuiInputSource_Mouse);
         CheckMenuRename(ctx, app, created);
+        CheckMenuRenameOverAnOpenOne(ctx, app, created);
         g_ui.requestViewsDashboardFocus = false;
     }
     for (const std::string& id : created) {

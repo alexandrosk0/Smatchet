@@ -5,19 +5,10 @@
 #include "Logger.h"
 #include "SmatchetUiSession.h"
 
-#include <cstddef>
 #include <string>
 
 namespace smatchet {
 namespace ui {
-namespace {
-
-template <std::size_t N> void CopyToBuffer(char (&dst)[N], const std::string& text) {
-    const std::size_t n = text.copy(dst, N - 1);
-    dst[n] = '\0';
-}
-
-} // namespace
 
 void SyncSessionWithConfigKey(UiDrawSession& d, const std::string& jsonKey) {
     if (jsonKey == "show_performance_window") {
@@ -31,7 +22,7 @@ void SyncSessionWithConfigKey(UiDrawSession& d, const std::string& jsonKey) {
     } else if (jsonKey == "git_commit_repos") {
         d.gitCommitReposBuf = d.cfg.GitCommitRepos;
     } else if (jsonKey == "production_group_keyword") {
-        CopyToBuffer(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+        d.productionGroupKeywordBuf = d.cfg.ProductionGroupKeyword;
     } else if (jsonKey == "user_activity_day_window") {
         d.userActivityDayWindow = d.cfg.UserActivityDayWindow;
     } else if (jsonKey == "max_user_changes") {

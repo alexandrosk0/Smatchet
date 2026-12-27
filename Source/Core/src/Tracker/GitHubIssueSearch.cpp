@@ -5,6 +5,7 @@
 #include "GitHubClient.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubFetchPlan.h"
+#include "GitHubIssueHierarchy.h" // IsUnknownFieldAnswer, OnlyParentsHidden
 #include "GitHubIssueSearchMapping.h"
 #include "GitHubQueryFromJql.h"
 #include "Json/BoundedJsonParse.h"
@@ -70,63 +71,44 @@ std::string ResolveGraphQlEndpoint(const std::string& baseUrl) {
     return baseUrl + "/graphql";
 }
 
+std::string GitHubIssueSelection(bool withParent) {
+    const std::string fields =
+        "number title state body createdAt updatedAt author { login } assignees(first: 10) { nodes { login } } "
+        "labels(first: 50) { nodes { name } } milestone { title } comments { totalCount } "
+        "repository { name owner { login } }";
+    return withParent ? fields + " parent { number title repository { name owner { login } } }" : fields;
+}
+
 namespace {
 
 // The GraphQL document. Inline `search()` so we get both Issues and PRs in
 // one round-trip. PullRequest fragment carries the 4 PR-only fields
 // surfaced in the grid (headRefName, baseRefName, mergeable, isDraft) plus
 // mergedAt for the merged-PR status discriminator.
-const char* const kGraphQlSearchQuery = R"GQL(
-query($q: String!, $first: Int!, $after: String) {
-  search(query: $q, type: ISSUE, first: $first, after: $after) {
-    issueCount
-    pageInfo { hasNextPage endCursor }
-    nodes {
-      __typename
-      ... on Issue {
-        number
-        title
-        state
-        body
-        createdAt
-        updatedAt
-        author { login }
-        assignees(first: 10) { nodes { login } }
-        labels(first: 50) { nodes { name } }
-        milestone { title }
-        comments { totalCount }
-        repository { name owner { login } }
-      }
-      ... on PullRequest {
-        number
-        title
-        state
-        body
-        createdAt
-        updatedAt
-        mergedAt
-        headRefName
-        baseRefName
-        mergeable
-        isDraft
-        author { login }
-        assignees(first: 10) { nodes { login } }
-        labels(first: 50) { nodes { name } }
-        milestone { title }
-        comments { totalCount }
-        repository { name owner { login } }
-      }
-    }
-  }
+std::string SearchDocument(bool withParent) {
+    return "query($q: String!, $first: Int!, $after: String) {\n"
+           "  search(query: $q, type: ISSUE, first: $first, after: $after) {\n"
+           "    issueCount\n"
+           "    pageInfo { hasNextPage endCursor }\n"
+           "    nodes {\n"
+           "      __typename\n"
+           "      ... on Issue { " +
+           GitHubIssueSelection(withParent) +
+           " }\n"
+           "      ... on PullRequest { mergedAt headRefName baseRefName mergeable isDraft " +
+           GitHubIssueSelection(/*withParent=*/false) +
+           " }\n"
+           "    }\n"
+           "  }\n"
+           "}\n";
 }
-)GQL";
 
 // Build the JSON body for one GraphQL search page.
 //   - effectiveQuery is the translated JQL search string (same syntax as REST
 //     /search/issues — GraphQL `search()` accepts the same qualifiers).
 //   - afterCursor is empty on page 1; subsequent pages use the previous
 //     pageInfo.endCursor.
-std::string BuildGraphQlBody(const std::string& effectiveQuery, const std::string& afterCursor) {
+std::string BuildGraphQlBody(const std::string& effectiveQuery, const std::string& afterCursor, bool withParent) {
     nlohmann::json variables = nlohmann::json::object();
     variables["q"] = effectiveQuery;
     variables["first"] = kGitHubPerPage;
@@ -136,9 +118,26 @@ std::string BuildGraphQlBody(const std::string& effectiveQuery, const std::strin
         variables["after"] = afterCursor;
     }
     nlohmann::json body = nlohmann::json::object();
-    body["query"] = kGraphQlSearchQuery;
+    body["query"] = SearchDocument(withParent);
     body["variables"] = variables;
     return body.dump();
+}
+
+// One page of the search. A server without sub-issues refuses a query that names the parent; `withParent` then becomes
+// false and the page is asked for without it.
+cpr::Response RequestSearchPage(const std::string& endpoint, const cpr::Header& headers, const std::string& query,
+                                const std::string& cursor, bool& withParent,
+                                const std::function<bool()>& shouldCancel) {
+    cpr::Response resp = TrackerPostQueryLogged("GitHubClient", endpoint, headers,
+                                                BuildGraphQlBody(query, cursor, withParent), shouldCancel);
+    if (withParent && resp.status_code == 200 && resp.text.find("undefinedField") != std::string::npos &&
+        IsUnknownFieldAnswer(smatchet::json_safe::ParseBoundedOrDiscarded(resp.text))) {
+        LOG_INFO("GitHubIssueSearch: this GitHub server has no sub-issues");
+        withParent = false;
+        resp = TrackerPostQueryLogged("GitHubClient", endpoint, headers, BuildGraphQlBody(query, cursor, withParent),
+                                      shouldCancel);
+    }
+    return resp;
 }
 
 } // namespace
@@ -225,7 +224,7 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
     }
 
     const std::string gqlErrors = ExtractGraphQlErrors(parsed);
-    if (!gqlErrors.empty()) {
+    if (!gqlErrors.empty() && !OnlyParentsHidden(parsed)) {
         out.Fatal = true;
         out.Error = std::string("GitHub GraphQL error: ") + gqlErrors;
         return out;
@@ -353,6 +352,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
     size_t totalFetchedBytes = 0; // cumulative response size guard
     std::size_t nodesServed = 0;
     std::size_t unreadable = 0;
+    bool withParent = true;
     const int kGitHubMaxPages = smatchet::search_guards::GitHubMaxPages();
     const size_t kGitHubMaxTotalFetchBytes = smatchet::search_guards::GitHubMaxTotalFetchBytes();
     const size_t kGitHubMaxResultCount = smatchet::search_guards::GitHubMaxResultCount();
@@ -369,8 +369,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: wall-clock limit reached before page %d", page);
             break;
         }
-        const std::string body = BuildGraphQlBody(graphQlQuery, cursor);
-        const cpr::Response resp = TrackerPostLogged("GitHubClient", endpoint, headers, body, shouldCancel);
+        const cpr::Response resp = RequestSearchPage(endpoint, headers, graphQlQuery, cursor, withParent, shouldCancel);
         if (IsCancelled(shouldCancel)) {
             return false; // an incomplete walk, not a failed one
         }
@@ -489,12 +488,13 @@ std::vector<CachedTicket> MapCommitList(const nlohmann::json& commits, const std
 bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, const std::string& owner,
                     const std::string& repo, bool isFinalSource, bool isOnlySource, std::vector<CachedTicket>& accum,
                     const std::function<void(const std::vector<CachedTicket>&, bool)>& emitPage,
-                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured) {
+                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured,
+                    const std::function<bool()>& shouldCancel) {
     const std::string url = baseUrl + BuildCommitListUrlSuffix(owner, repo, kGitHubPerPage);
-    const limits::LimitsConfig lim = limits::Get();
-    const cpr::Response resp =
-        TrackerGetLogged("GitHubClient", url, headers, static_cast<long>(lim.TrackerConnectTimeoutMs),
-                         static_cast<long>(lim.TrackerOverallTimeoutMs));
+    const cpr::Response resp = TrackerGetLogged("GitHubClient", url, headers, shouldCancel);
+    if (IsCancelled(shouldCancel)) {
+        return false; // an incomplete fetch, not a failed one
+    }
 
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
@@ -756,7 +756,7 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
     } else if (willRunCommits) {
         commitsFullSync =
             RunCommitFetch(baseUrl, headers, owner, repo, /*isFinalSource=*/true, /*isOnlySource=*/!willRunIssues,
-                           results, emit, outFetchError, outWarning, outFetchErrorStructured);
+                           results, emit, outFetchError, outWarning, outFetchErrorStructured, shouldCancel);
     }
 
     // Safety net — if neither source emitted a terminal page (e.g. a
@@ -782,9 +782,11 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
 }
 
 // SMATCHET_DEVIATION(rule=duplication; reason=empty-input prologue shared with the Linear key fetch, an independent client; owner=tracker; revisit=never)
-Result<std::vector<CachedTicket>, TrackerError>
-FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
-                             const std::vector<std::string>& issueKeys) {
+Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(const std::string& baseUrl,
+                                                                             const std::string& pat,
+                                                                             const std::vector<std::string>& issueKeys,
+                                                                             const std::function<bool()>& shouldCancel,
+                                                                             TrackerError* outSkipped) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     std::vector<CachedTicket> outTickets;
     if (issueKeys.empty()) {
@@ -806,6 +808,9 @@ FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
         }
     };
     for (const std::string& key : issueKeys) {
+        if (IsCancelled(shouldCancel)) {
+            return FetchResult::Err(TrackerErrorCancelled());
+        }
         ParsedIssueKey parsed;
         if (!ParseGitHubIssueKey(key, parsed)) {
             skipKey(
@@ -814,9 +819,13 @@ FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
         }
         const std::string url =
             baseUrl + "/repos/" + parsed.Owner + "/" + parsed.Repo + "/issues/" + std::to_string(parsed.Number);
-        const cpr::Response resp =
-            TrackerGetLogged("GitHubClient", url, headers, static_cast<long>(lim.TrackerConnectTimeoutMs),
-                             static_cast<long>(lim.TrackerOverallTimeoutMs));
+        const cpr::Response resp = shouldCancel ? TrackerGetLogged("GitHubClient", url, headers, shouldCancel)
+                                                : TrackerGetLogged("GitHubClient", url, headers,
+                                                                   static_cast<long>(lim.TrackerConnectTimeoutMs),
+                                                                   static_cast<long>(lim.TrackerOverallTimeoutMs));
+        if (resp.status_code != 200 && IsCancelled(shouldCancel)) {
+            return FetchResult::Err(TrackerErrorCancelled());
+        }
         if (resp.status_code != 200) {
             const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
             const std::string outError = std::string("GitHub fetch error for ") + key + " (HTTP " +
@@ -849,7 +858,9 @@ FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
             return FetchResult::Err(TrackerErrorParse(std::string("Failed to parse issue ") + key + ": " + ex.what()));
         }
     }
-    if (outTickets.empty() && !firstSkipped.IsOk()) {
+    if (outSkipped != nullptr) {
+        *outSkipped = std::move(firstSkipped);
+    } else if (outTickets.empty() && !firstSkipped.IsOk()) {
         return FetchResult::Err(std::move(firstSkipped));
     }
     return FetchResult::Ok(std::move(outTickets));

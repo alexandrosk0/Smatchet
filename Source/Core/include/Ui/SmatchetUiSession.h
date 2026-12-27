@@ -238,6 +238,9 @@ struct FieldEditCommitResult {
     /// QueuedOffline only: a live request failed with a retryable error first (the tracker just
     /// dropped), so the UI asks for a connectivity probe now.
     bool QueuedAfterTransportFailure = false;
+    /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
+    bool Unconfirmed = false;
+    bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
 };
 
 struct FieldCatalogFetchResult {
@@ -612,7 +615,7 @@ struct UiDrawSession {
     bool showAuditTrail = false;
     /// Plan-doc viewer window. Toggled from Windows → Plan Docs and via
     /// `view.toggle.plan_doc_viewer`. Read-only markdown viewer backed by
-    /// SmatchetPlanDocViewerUi over docs/design/*.md + docs/adr/*.md, plus
+    /// SmatchetPlanDocViewerUi over docs/plans/{active,shipped}/*.md + docs/adr/*.md, plus
     /// externally opened files (drag-and-drop / "Open..." dialog).
     bool showPlanDocViewer = false;
     /// One-frame focus latch for the Plan-doc viewer. See `requestPreferencesFocus`.
@@ -746,6 +749,7 @@ struct UiDrawSession {
     std::string assistantInputBuf;
     std::string assistantStreamBuf;
     bool assistantInFlight = false;
+    bool assistantLastTurnComplete = false; // IAiAssistantUiState::AssistantLastTurnComplete
     /// Cancel atom for the in-flight turn. UI thread sets to true via
     /// `AiAssistantController::Cancel`; worker's `WriteCallback` polls and
     /// aborts. Default-null; controller allocates a fresh atom per Submit.
@@ -892,7 +896,7 @@ struct UiDrawSession {
     // User Info window / VCS commit feed (docs/plans/user-info-window.md). Edited in the
     // Tracker tab; written immediately on change (MCP-style immediate-dirty, no Save button).
     std::string gitCommitReposBuf;
-    char productionGroupKeywordBuf[128]{};
+    std::string productionGroupKeywordBuf;
     int userActivityDayWindow = 30;
     int maxUserChanges = 50;
     int vcsFeedLayoutIndex = 0; // 0=unified, 1=separate
@@ -1065,6 +1069,8 @@ struct UiDrawSession {
     bool viewsShowDiscardConfirm = false;
     std::string viewsPendingActivateId;
     bool viewsTitleEditing = false;
+    /// viewsTitleEditing as the title row last drew it: a rename starts where the two differ.
+    bool viewsTitleWasEditing = false;
     // Grid-side ONLY (paired with viewsDirty above): snapshot of the active view taken by
     // applyQueryToPaneView right before it writes the new Jql, so the unsaved-QUERY strip's
     // Discard button can restore it. Captured lazily, on the transition into dirty.
@@ -1320,8 +1326,13 @@ struct UiDrawSession {
     PendingBulkConfirm pendingBulkConfirm;
     bool hasInFlightEdit = false;
     PendingFieldEdit inFlightEdit;
-    /// Set by the in-flight edit's commit worker as it starts. A quit reads it after the workers are joined: a commit
-    /// that never started was never sent or queued, so the shutdown queues it (#2448). Null when no worker was made.
+    /// The bulk rows being saved together; null while `inFlightEdit` is a single edit's.
+    std::shared_ptr<const std::vector<PendingFieldEdit>> inFlightBatch;
+    /// By row of `inFlightBatch`: its result has been applied, so the ticket shows what became of it.
+    std::vector<char> inFlightBatchApplied;
+    /// Set by the in-flight edit's (or batch's) commit worker as it starts. A quit reads it after the workers are
+    /// joined: a commit that never started was never sent or queued, so the shutdown queues it (#2448). Null when no
+    /// worker was made.
     std::shared_ptr<std::atomic<bool>> inFlightCommitStarted;
     std::string inFlightOriginalEstimateSnapshot;
     std::string inFlightRemainingEstimateSnapshot;

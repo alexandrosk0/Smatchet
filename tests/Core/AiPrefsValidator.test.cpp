@@ -195,7 +195,7 @@ TEST_CASE("AiPrefsValidator: OllamaOpenAiCompat with EMPTY key passes (LM Studio
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 2; // OllamaOpenAiCompat
     cfg.AiApiKey.clear();   // empty - must not error for local servers
-    cfg.AiModelOpenAi = "any-local-model";
+    cfg.AiModelOllama = "any-local-model";
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
     CHECK(v.IsOk());
     CHECK(v.Errors.empty());
@@ -207,7 +207,7 @@ TEST_CASE("AiPrefsValidator: OllamaOpenAiCompat with non-sk- key produces no war
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 2;
     cfg.AiApiKey = "anything";
-    cfg.AiModelOpenAi = "local-model";
+    cfg.AiModelOllama = "local-model";
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
     CHECK(v.IsOk());
     CHECK_FALSE(ContainsSubstring(v.Warnings, "sk-"));
@@ -396,45 +396,66 @@ TEST_CASE("AiPrefsValidator: missing-model error carries the active provider's m
     CHECK(sawModelIssue);
 }
 
-TEST_CASE("AiPrefsValidator: OllamaOpenAiCompat resolves its model from the OpenAI model field") {
-    // The compat slot shares AiModelOpenAi. An empty AiModelOpenAi must yield a
-    // missing-model error keyed to the OpenAI model field, with the compat label.
+namespace {
+bool HasError(const smatchet::ai::PrefsValidation& v, const char* fieldKey) {
+    for (const auto& iss : v.Issues) {
+        if (iss.FieldKey == fieldKey && iss.Severity == smatchet::ai::PrefsSeverity::Error) {
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace
+
+TEST_CASE("AiPrefsValidator: OllamaOpenAiCompat checks the model the chat sends (#3136)") {
+    // The chat request takes AiModelOllama for both local providers (ResolveChatModel).
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 2; // OllamaOpenAiCompat
     cfg.AiApiKey.clear();   // optional for local
     cfg.AiModelOpenAi.clear();
+    cfg.AiModelOllama = "qwen2.5";
+    const auto ok = smatchet::ai::ValidateAiPrefs(cfg);
+    CHECK(ok.IsOk());
+    CHECK(ok.Warnings.empty()); // no "not in known catalog" for a local model
+
+    cfg.AiModelOllama.clear();
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
-    CHECK_FALSE(v.IsOk());
     CHECK(ContainsSubstring(v.Errors, "model ID required"));
-    bool sawCompatModelKey = false;
-    for (const auto& iss : v.Issues) {
-        if (iss.FieldKey == smatchet::ai::PrefsFieldKey::kAiModelOpenAi &&
-            iss.Severity == smatchet::ai::PrefsSeverity::Error) {
-            sawCompatModelKey = true;
-        }
-    }
-    CHECK(sawCompatModelKey);
+    CHECK(HasError(v, smatchet::ai::PrefsFieldKey::kAiModelOllama));
 }
 
-TEST_CASE("AiPrefsValidator: DeepSeek is judged by its own base URL, not by another provider's") {
+TEST_CASE("[high-risk] AiPrefsValidator: checks the address the active provider uses, and only that one (#3137)") {
+    const char* const kBad = "http://169.254.169.254/";
     TrackerConfig cfg = DefaultCfg();
-    cfg.AiProviderKind = 4; // DeepSeek
-    cfg.AiDeepSeekApiKey = "sk-fake";
-    cfg.AiModelDeepSeek = "deepseek-chat";
-    cfg.AiBaseUrl = "not-a-url"; // a leftover DeepSeek never reads; checked again once its provider is selected
-    CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
-
-    cfg.AiDeepSeekBaseUrl = "not-a-url";
-    const auto v = smatchet::ai::ValidateAiPrefs(cfg);
-    CHECK_FALSE(v.IsOk());
-    bool sawBaseIssue = false;
-    for (const auto& iss : v.Issues) {
-        if (iss.FieldKey == smatchet::ai::PrefsFieldKey::kAiDeepSeekBaseUrl &&
-            iss.Severity == smatchet::ai::PrefsSeverity::Error) {
-            sawBaseIssue = true;
-        }
+    cfg.AiModelOllama = "m";
+    SUBCASE("DeepSeek uses AiDeepSeekBaseUrl") {
+        cfg.AiProviderKind = 4;
+        cfg.AiDeepSeekApiKey = "sk-fake";
+        cfg.AiModelDeepSeek = "deepseek-chat";
+        cfg.AiBaseUrl = kBad; // another provider's
+        cfg.AiOllamaBaseUrl = kBad;
+        CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+        cfg.AiDeepSeekBaseUrl = kBad;
+        CHECK(HasError(smatchet::ai::ValidateAiPrefs(cfg), smatchet::ai::PrefsFieldKey::kAiDeepSeekBaseUrl));
+        cfg.AiDeepSeekBaseUrl = "api.deepseek.com"; // no scheme
+        CHECK(HasError(smatchet::ai::ValidateAiPrefs(cfg), smatchet::ai::PrefsFieldKey::kAiDeepSeekBaseUrl));
     }
-    CHECK(sawBaseIssue);
+    SUBCASE("native Ollama uses AiOllamaBaseUrl") {
+        cfg.AiProviderKind = 3;
+        cfg.AiBaseUrl = kBad;
+        cfg.AiOllamaBaseUrl = "http://localhost:11434";
+        CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+        cfg.AiOllamaBaseUrl = kBad;
+        CHECK(HasError(smatchet::ai::ValidateAiPrefs(cfg), smatchet::ai::PrefsFieldKey::kAiOllamaBaseUrl));
+    }
+    SUBCASE("the compatible local server uses AiBaseUrl, or AiOllamaBaseUrl when that is empty") {
+        cfg.AiProviderKind = 2;
+        cfg.AiBaseUrl = "http://127.0.0.1:1234";
+        cfg.AiOllamaBaseUrl = kBad;
+        CHECK(smatchet::ai::ValidateAiPrefs(cfg).IsOk());
+        cfg.AiBaseUrl.clear();
+        CHECK(HasError(smatchet::ai::ValidateAiPrefs(cfg), smatchet::ai::PrefsFieldKey::kAiOllamaBaseUrl));
+    }
 }
 
 TEST_CASE("AiPrefsValidator: bad AiBaseUrl issue carries FieldKey kAiBaseUrl") {
@@ -455,7 +476,7 @@ TEST_CASE("AiPrefsValidator: bad AiBaseUrl issue carries FieldKey kAiBaseUrl") {
 }
 
 // --- SSRF denylist at prefs time (security audit Item B) ---
-// CheckBaseUrls now routes every configured base URL through the shared
+// CheckBaseUrls routes the base URL in use through the shared
 // SanitizeAiEndpointUrl (EndpointPolicyForProvider), so Preferences rejects the
 // exact set of hosts the live request refuses — no looser. Previously a
 // cloud-metadata / private / alternate-encoding host saved clean here and was
@@ -467,7 +488,7 @@ TEST_CASE("AiPrefsValidator: bad AiBaseUrl issue carries FieldKey kAiBaseUrl") {
 TEST_CASE("[high-risk] AiPrefsValidator: cloud-metadata IP in AiBaseUrl is rejected at prefs time") {
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 2; // OllamaOpenAiCompat — unpinned, isolates the denylist
-    cfg.AiModelOpenAi = "local-model";
+    cfg.AiModelOllama = "local-model";
     cfg.AiBaseUrl = "http://169.254.169.254/latest/meta-data/";
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
     CHECK_FALSE(v.IsOk());
@@ -487,7 +508,7 @@ TEST_CASE("[high-risk] AiPrefsValidator: decimal-encoded metadata IP in AiBaseUr
     // encoding before the denylist compare, else the scheme-only check would pass it.
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 2;
-    cfg.AiModelOpenAi = "local-model";
+    cfg.AiModelOllama = "local-model";
     cfg.AiBaseUrl = "http://2852039166/";
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
     CHECK_FALSE(v.IsOk());
@@ -497,7 +518,7 @@ TEST_CASE("[high-risk] AiPrefsValidator: decimal-encoded metadata IP in AiBaseUr
 TEST_CASE("[high-risk] AiPrefsValidator: private-network IP in AiBaseUrl is rejected") {
     TrackerConfig cfg = DefaultCfg();
     cfg.AiProviderKind = 2;
-    cfg.AiModelOpenAi = "local-model";
+    cfg.AiModelOllama = "local-model";
     cfg.AiBaseUrl = "http://192.168.1.50:11434";
     const auto v = smatchet::ai::ValidateAiPrefs(cfg);
     CHECK_FALSE(v.IsOk());

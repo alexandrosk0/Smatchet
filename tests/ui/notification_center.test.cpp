@@ -18,6 +18,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "ToastHistoryTestHelpers.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // FindWindowByName — docked-window-by-title probe
@@ -57,8 +58,8 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
         // Seed two history entries so the row loop has work and the count text is non-zero.
         mgr.Push("Tickets", "SMAT-1 status changed", ToastType::Info, 1);
         mgr.Push("Sync", "Refresh complete", ToastType::Success, 1);
-        const std::size_t seeded = mgr.History().size();
-        IM_CHECK_NO_RET(seeded >= 2);
+        IM_CHECK_NO_RET(toast_ui_test::FindToast("SMAT-1 status changed") != nullptr);
+        IM_CHECK_NO_RET(toast_ui_test::FindToast("Refresh complete") != nullptr);
 
         // Do NOT set g_ui.showNotificationCenterWindow directly: raise the open-center request
         // the way a clicked transient toast does, and let SmatchetUI::Draw consume it.
@@ -79,10 +80,11 @@ void RegisterNotificationCenterOpenAndClear(ImGuiTestEngine* engine) {
                 ctx->ItemClick("Clear all");
                 ctx->Yield();
                 // The first click only asks; the history goes with the second.
-                IM_CHECK_NO_RET(!mgr.History().empty());
+                IM_CHECK_NO_RET(toast_ui_test::FindToast("SMAT-1 status changed") != nullptr);
                 ctx->ItemClick("Confirm clear all");
                 ctx->Yield();
-                IM_CHECK_NO_RET(mgr.History().empty());
+                IM_CHECK_NO_RET(toast_ui_test::FindToast("SMAT-1 status changed") == nullptr);
+                IM_CHECK_NO_RET(toast_ui_test::FindToast("Refresh complete") == nullptr);
             }
         }
 

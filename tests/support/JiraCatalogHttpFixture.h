@@ -94,12 +94,14 @@ class JiraCatalogHttpFixture {
     }
 
     /// Answer `status` with a Content-Length larger than `partialBody`, send only `partialBody` and close the
-    /// connection: a reply cut off inside its body. Wins over every other route kind.
+    /// connection: a reply cut off inside its body. Wins over every other route kind; after `times`
+    /// requests (0 = always) the other routes answer again.
     void ScriptCutOff(const std::string& path, int status, const std::string& partialBody,
-                      const std::string& method = "GET") {
+                      const std::string& method = "GET", int times = 0) {
         std::lock_guard<std::mutex> lock(mutex_);
         RawRoute route(status, partialBody, "application/json", httplib::Headers());
         route.CutOff = true;
+        route.TimesLeft = times;
         rawRoutes_[RouteKey(method, path)] = std::move(route);
     }
 
@@ -139,10 +141,13 @@ class JiraCatalogHttpFixture {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++requestCounts_[req.path];
-            const std::map<std::string, RawRoute>::const_iterator rIt = rawRoutes_.find(key);
+            const std::map<std::string, RawRoute>::iterator rIt = rawRoutes_.find(key);
             if (rIt != rawRoutes_.end()) {
                 raw = rIt->second;
                 haveRaw = true;
+                if (rIt->second.TimesLeft > 0 && --rIt->second.TimesLeft == 0) {
+                    rawRoutes_.erase(rIt);
+                }
             }
             const std::map<std::string, int>::const_iterator sIt = statusRoutes_.find(key);
             if (sIt != statusRoutes_.end()) {
@@ -206,6 +211,7 @@ class JiraCatalogHttpFixture {
         std::string ContentType;
         httplib::Headers Headers;
         bool CutOff = false;
+        int TimesLeft = 0; // 0 = no limit
     };
 
     httplib::Server server_;

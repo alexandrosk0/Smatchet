@@ -21,6 +21,7 @@
 #include "SmatchetPlanDocViewerUi.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Ui/SmatchetFileDrop.h"
 
 #include "imgui.h"
@@ -155,12 +156,13 @@ void RegisterDropAllRejected(ImGuiTestEngine* engine) {
         dropped.push_back("C:/x/data.csv");
         smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
 
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1);
-        if (toasts.History().size() == 1) {
-            const ToastHistoryEntry& entry = toasts.History().back();
-            IM_CHECK_NO_RET(entry.Type == ToastType::Warning);
-            IM_CHECK_NO_RET(entry.Message.find("2") != std::string::npos);
-            IM_CHECK_NO_RET(entry.Message.find(".md") != std::string::npos);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1); // whole history: same frame as ClearHistory
+        const ToastHistoryEntry* entry = toast_ui_test::FindToast("not opened");
+        IM_CHECK_NO_RET(entry != nullptr);
+        if (entry != nullptr) {
+            IM_CHECK_NO_RET(entry->Type == ToastType::Warning);
+            IM_CHECK_NO_RET(entry->Message.find("2") != std::string::npos);
+            IM_CHECK_NO_RET(entry->Message.find(".md") != std::string::npos);
         }
         IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
         toasts.DismissAllLive(); // the notice would sit over a later case's click target
@@ -187,11 +189,12 @@ void RegisterDropMixed(ImGuiTestEngine* engine) {
         smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
 
         IM_CHECK_NO_RET(g_ui.showPlanDocViewer);
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1);
-        if (toasts.History().size() == 1) {
-            const ToastHistoryEntry& entry = toasts.History().back();
-            IM_CHECK_NO_RET(entry.Type == ToastType::Info);
-            IM_CHECK_NO_RET(entry.Message.find("1 of 2") != std::string::npos);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 1); // whole history: same frame as ClearHistory
+        const ToastHistoryEntry* entry = toast_ui_test::FindToast("not opened");
+        IM_CHECK_NO_RET(entry != nullptr);
+        if (entry != nullptr) {
+            IM_CHECK_NO_RET(entry->Type == ToastType::Info);
+            IM_CHECK_NO_RET(entry->Message.find("1 of 2") != std::string::npos);
         }
         g_ui.showPlanDocViewer = false;
         toasts.DismissAllLive(); // the notice would sit over a later case's click target
@@ -217,7 +220,7 @@ void RegisterDropMarkdownOnly(ImGuiTestEngine* engine) {
         smatchet::PlanDocViewerOpenDroppedPaths(g_ui, dropped);
 
         IM_CHECK_NO_RET(g_ui.showPlanDocViewer);
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 0);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 0); // whole history: same frame as ClearHistory
         g_ui.showPlanDocViewer = false;
         ctx->Yield();
     };
@@ -329,7 +332,7 @@ void RegisterDropWhileTypingKeepsCaret(ImGuiTestEngine* engine) {
                 open = entry.RowAction;
             }
         }
-        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 2);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(toasts.History().size()), 2); // whole history: same frame as ClearHistory
         // Another file is dropped before the toast is clicked: the toast still opens its own.
         const std::string laterPath = WriteTempMarkdownFile();
         smatchet::PlanDocViewerOpenDroppedPaths(g_ui, {laterPath});

@@ -25,7 +25,8 @@ namespace bulk {
 /// Rows above this count ask for a confirm step before the job fans out.
 constexpr int kConfirmThreshold = 10;
 
-enum class BulkRowState { Pending, Saving, Saved, Queued, Failed, Skipped };
+/// Unconfirmed: sent with others in one request whose answer is missing. The tracker may have saved it, or still may.
+enum class BulkRowState { Pending, Saving, Saved, Queued, Failed, Skipped, Unconfirmed };
 
 enum class BulkMode { Replace, Add, Remove };
 
@@ -72,6 +73,7 @@ struct BulkFieldEditJob {
     bool IsUndo = false;           ///< an undo's inverse job: it records no history entry and its toast reads "Undone"
     bool IsRedo = false;           ///< a redo's job: its toast reads "Redone" and offers Undo like a first-time job
     std::uint64_t UndoEntryId = 0; ///< the grid history entry of this job (0 = none); its summary toast offers Undo
+    bool HeldForAccount = false;   ///< a queued row waits for the API key it was written with, not for the tracker
     bool Reported = false;         ///< the summary toast of this job was shown (it is shown once)
 };
 
@@ -81,6 +83,7 @@ struct BulkSummary {
     int Queued = 0;
     int Failed = 0;
     int Skipped = 0;
+    int Unconfirmed = 0;
     int Remaining = 0; ///< rows still Pending or Saving
     bool Done = false; ///< no row is Pending or Saving
 };
@@ -99,8 +102,9 @@ BulkSummary Summarize(const BulkFieldEditJob& job);
 std::string BulkSummaryText(const BulkSummary& s);
 ToastType BulkSummaryToastType(const BulkSummary& s);
 
-/// Which issues the job saved, queued and failed on: one "Saved: A-1, A-2" line per outcome that has rows, keys in
-/// row order, at most `maxKeys` per line and then "+ N more". Empty when no row ended in any of those states.
+/// Which issues the job saved, queued, failed on and could not confirm: one "Saved: A-1, A-2" line per outcome that has
+/// rows, keys in row order, at most `maxKeys` per line and then "+ N more". Empty when no row ended in any of those
+/// states.
 std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys);
 
 /// Which rows were skipped and why: a "Skipped:" heading, then one "<issue>: <reason>" line per skipped row in row
@@ -108,7 +112,7 @@ std::string BulkAffectedText(const BulkFieldEditJob& job, std::size_t maxKeys);
 std::string BulkSkippedText(const BulkFieldEditJob& job, std::size_t maxLines);
 
 /// Sets the final state of `issueId`'s row. False when the job has no such row. A row that is already final
-/// (Saved / Queued / Failed / Skipped) is left as it is, so a late duplicate report cannot flip it.
+/// (every state but Pending and Saving) is left as it is, so a late duplicate report cannot flip it.
 bool SetRowState(BulkFieldEditJob& job, const std::string& issueId, BulkRowState state, const std::string& message);
 
 /// The values to write for one row. Replace: `picked`. Add: `before` plus `picked`. Remove: `before` minus
@@ -148,6 +152,24 @@ bool AllEntriesResolve(const TrackerField& field, const std::vector<std::string>
 /// on the tracker), same single option id, same free value. `before` and `after` are the forms BeforeValuesFor /
 /// NewValuesForRow return.
 bool IsRowUnchanged(BulkFieldKind kind, const std::vector<std::string>& before, const std::vector<std::string>& after);
+
+/// Notes on each edit the account it is made with (`markOf(backendKey)`), so that a later change of the settings, while
+/// the edit still waits for its turn, does not send it to another workspace. An edit that already names one keeps it:
+/// an undo belongs to the account of the edit it takes back.
+template <class EditT, class MarkOf> void StampAccounts(std::vector<EditT>& edits, const MarkOf& markOf) {
+    std::string key;
+    std::string mark;
+    for (EditT& edit : edits) {
+        if (!edit.Target.QueuedAccount.empty()) {
+            continue;
+        }
+        if (edit.Target.BackendKey != key) {
+            key = edit.Target.BackendKey;
+            mark = markOf(key);
+        }
+        edit.Target.QueuedAccount = mark;
+    }
+}
 
 /// ADR-0016 scalar conflict base: the pre-edit DISPLAY value of the cell, recorded on the edit so an offline
 /// replay can detect a concurrent server change. Shared by the grid's single-cell QueueEdit choke point and the

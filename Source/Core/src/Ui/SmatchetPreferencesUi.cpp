@@ -137,12 +137,6 @@ const std::vector<std::string>& TrackerRestartConfigKeys() {
     return keys;
 }
 
-// A buffer holds at most N - 1 bytes of a longer setting. Compare an edit against what the buffer was given, so a
-// value longer than the buffer is written back only when the user changed the field.
-template <std::size_t N> bool BufferEdited(const char (&buf)[N], const std::string& value) {
-    return value.compare(0, N - 1, buf) != 0;
-}
-
 template <size_t N> void CopyStringToBuffer(char (&dst)[N], const std::string& str) {
     static_assert(N > 0, "CopyStringToBuffer requires a non-empty char array");
     std::memset(dst, 0, N);
@@ -408,7 +402,7 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     d.newIssueInheritFieldsGitHubBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub);
     d.newIssueInheritFieldsLinearBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear);
     d.gitCommitReposBuf = d.cfg.GitCommitRepos;
-    CopyStringToBuffer(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+    d.productionGroupKeywordBuf = d.cfg.ProductionGroupKeyword;
     d.userActivityDayWindow = d.cfg.UserActivityDayWindow;
     d.maxUserChanges = d.cfg.MaxUserChanges;
     d.vcsFeedLayoutIndex = (d.cfg.VcsFeedLayout == "separate") ? 1 : 0;
@@ -1043,8 +1037,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "tracker's own Owner/Repo. Auth reuses the GitHub PAT.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.production_keyword")) {
-        SmatchetInput::TextBuf("Production group keyword", d.productionGroupKeywordBuf,
-                               sizeof(d.productionGroupKeywordBuf), SmatchetInput::ReplaceValueOptions());
+        SmatchetInput::Text("Production group keyword", d.productionGroupKeywordBuf,
+                            SmatchetInput::ReplaceValueOptions());
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.production_group.help",
                                    "Case-insensitive substring marking a tracker user-group as \"production\" "
@@ -1068,7 +1062,7 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "section per VCS source.");
     }
     const bool reposEdited = d.gitCommitReposBuf != d.cfg.GitCommitRepos;
-    const bool prodEdited = BufferEdited(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+    const bool prodEdited = d.productionGroupKeywordBuf != d.cfg.ProductionGroupKeyword;
     const std::string layout = (d.vcsFeedLayoutIndex == 1) ? "separate" : "unified";
     const bool dirty = reposEdited || prodEdited || d.userActivityDayWindow != d.cfg.UserActivityDayWindow ||
                        d.maxUserChanges != d.cfg.MaxUserChanges || layout != d.cfg.VcsFeedLayout;

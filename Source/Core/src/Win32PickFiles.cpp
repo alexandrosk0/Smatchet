@@ -96,7 +96,8 @@ bool SmatchetWin32PickOpenFilePaths(void* hwndOwner, bool allowMultiple, const s
 
     DWORD flags = 0;
     dialog->GetOptions(&flags);
-    flags |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST;
+    // FOS_NOCHANGEDIR: browsing must not move the app's current directory into the folder the user looked at.
+    flags |= FOS_FORCEFILESYSTEM | FOS_FILEMUSTEXIST | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR;
     if (allowMultiple) {
         flags |= FOS_ALLOWMULTISELECT;
     }

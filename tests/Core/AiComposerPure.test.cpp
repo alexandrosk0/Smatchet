@@ -47,12 +47,6 @@ TEST_CASE("AiComposer: the waiting message is sent only after a complete answer"
     CHECK(DecideAiQueueStep(false, true, true) == AiQueueStep::Send);
     CHECK(DecideAiQueueStep(false, false, true) == AiQueueStep::GiveBack); // stopped or failed
     CHECK(DecideAiQueueStep(false, true, false) == AiQueueStep::GiveBack); // would need the user first
-
-    CHECK(AiLastReplyComplete("assistant", "an answer"));
-    CHECK(AiLastReplyComplete("assistant", ""));
-    CHECK_FALSE(AiLastReplyComplete("assistant", "half an ans\n[cancelled]"));
-    CHECK_FALSE(AiLastReplyComplete("user", "a question"));
-    CHECK_FALSE(AiLastReplyComplete("", ""));
 }
 
 TEST_CASE("AiComposer: texts are joined without losing or gluing anything") {

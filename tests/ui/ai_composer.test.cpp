@@ -15,6 +15,7 @@
 #include "DictationInsertionRouter.h"
 #include "DraftStore.h"
 #include "IAiClient.h"
+#include "Logger.h"
 #include "SmatchetLocalizedImGui.h"
 #include "Ui/SmatchetAiComposerUi.h"
 #include "Ui/SmatchetToast.h"
@@ -27,14 +28,18 @@
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include <SQLiteCpp/SQLiteCpp.h>
 
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <exception>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace {
 
@@ -834,6 +839,95 @@ void RegisterClearKeepsUnreadHistory(ImGuiTestEngine* engine) {
     };
 }
 
+// Renames a column of the stored messages over a connection of its own, on a worker. Throws when that fails.
+void RenameChatColumn(const std::string& path, const std::string& from, const std::string& to) {
+    std::async(std::launch::async, [&] {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms
+        SQLite::Database db(path, SQLite::OPEN_READWRITE, /*aBusyTimeoutMs=*/5000);
+        db.exec("ALTER TABLE ai_chat_messages RENAME COLUMN " + from + " TO " + to);
+    }).get();
+}
+
+// Makes the stored messages unreadable for as long as it lives: the read asks for a column that has another name, while
+// a delete still works.
+class UnreadableChatStore {
+  public:
+    explicit UnreadableChatStore(std::string path) : path_(std::move(path)) {
+        RenameChatColumn(path_, "pinned", "pinned_away");
+    }
+    UnreadableChatStore(const UnreadableChatStore&) = delete;
+    UnreadableChatStore& operator=(const UnreadableChatStore&) = delete;
+    ~UnreadableChatStore() {
+        try {
+            RenameChatColumn(path_, "pinned_away", "pinned");
+        } catch (const std::exception& ex) {
+            LOG_ERROR("UnreadableChatStore: %s", ex.what()); // the checks that follow fail on it
+        }
+    }
+
+  private:
+    std::string path_;
+};
+
+// "Retry opening" in Preferences after a start without the file, and the read of the messages that follows it.
+bool ReopenChatStore(ImGuiTestContext* ctx, AppController& app) {
+    g_ui.assistantHistory.clear();
+    g_ui.assistantHistoryRowIds.clear();
+    smatchet::persistence::LocalCacheStatus sessionOnly = app.GetLocalCacheStatus();
+    sessionOnly.State = smatchet::persistence::LocalCacheState::SessionOnly;
+    app.SetLocalCacheStatusForTest(sessionOnly);
+    if (!app.StartReopenLocalCache().has_value()) {
+        return false;
+    }
+    g_ui.assistantHistoryHydrated = false;
+    return YieldUntil(ctx, [&] { return !app.IsLocalCacheOpening() && g_ui.assistantHistoryHydrated; }, 900);
+}
+
+// The panel's own read fails: Clear leaves the stored messages alone. Once a later read brings them, Clear deletes
+// them.
+void RegisterClearAfterAFailedRead(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "Clear_AfterAFailedReadKeepsTheStoredMessages");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        const auto opened = [&] { return !app->IsLocalCacheOpening(); };
+        if (app == nullptr || !YieldUntil(ctx, opened, 900) ||
+            app->GetLocalCacheStatus().State != smatchet::persistence::LocalCacheState::Ready) {
+            ctx->LogInfo("SKIP: no local cache file in this start");
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        const smatchet::persistence::LocalCacheStatus before = app->GetLocalCacheStatus();
+        QueuePersistedChatPurge();
+        IM_CHECK_EQ(StoredTurnsAfterOneMore(ctx, *app, "saved earlier"), 1);
+
+        {
+            const UnreadableChatStore unreadable(before.Path);
+            IM_CHECK_NO_RET(ReopenChatStore(ctx, *app));
+            IM_CHECK_NO_RET(g_ui.assistantHistory.empty());
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant")); // nothing shown: no undo to wait for
+            SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
+            SmatchetToastManager::Instance().DismissAllLive(); // the undo is over
+        }
+        IM_CHECK_EQ_NO_RET(StoredTurnsAfterOneMore(ctx, *app, "after the clear"), 2);
+
+        IM_CHECK_NO_RET(ReopenChatStore(ctx, *app));
+        IM_CHECK_EQ_NO_RET(static_cast<int>(g_ui.assistantHistory.size()), 2);
+        IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
+        SmatchetToastManager::Instance().DismissAllLive();
+        IM_CHECK_EQ_NO_RET(StoredTurnsAfterOneMore(ctx, *app, "after the read"), 1);
+
+        if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
+            app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
+        }
+        QueuePersistedChatPurge();
+        // An opened file starts a refresh; it must not run into the cases after this one.
+        YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600);
+    };
+}
+
 // A clear in a session that could not open the chat file must not reach the file that "Retry opening" then opens: not
 // when the undo runs out while it opens, and not after.
 void RegisterClearSparesAFileOpenedLater(ImGuiTestEngine* engine) {
@@ -1461,6 +1555,7 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterSlashCommands(engine);
     RegisterClearKeepsUnreadHistory(engine);
     RegisterClearSparesAFileOpenedLater(engine);
+    RegisterClearAfterAFailedRead(engine);
     RegisterClearMeetsANewReply(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);

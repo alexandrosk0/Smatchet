@@ -1,7 +1,8 @@
 // An answer that cannot be read is a failure, never "no data" (Quality Pillar 6): GitHub and Jira reads that get HTTP
-// 200 with a cut-off body, a page that is not JSON, or JSON of the wrong shape must report a Parse error, must not
-// count as a completed sync, and must not replace cached data. An answer that is valid and empty stays an empty
-// success. Real GitHubClient / JiraClient over cpr HTTP at the in-process loopback (JiraCatalogHttpFixture).
+// 200 with a complete body whose JSON stops early, a page that is not JSON, or JSON of the wrong shape must report a
+// Parse error, must not count as a completed sync, and must not replace cached data. An answer that is valid and empty
+// stays an empty success. Real GitHubClient / JiraClient over cpr HTTP at the in-process loopback
+// (JiraCatalogHttpFixture).
 
 #include "FieldCatalogCache.h"
 #include "GitHubClient.h"

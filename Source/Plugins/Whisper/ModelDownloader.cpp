@@ -1,7 +1,8 @@
 // ModelDownloader — see header for design pointers. Pattern A worker:
 // `Start` dispatches via IAppThreading::LaunchBackgroundTask, the worker
-// streams bytes to disk through a cpr::WriteCallback (cancel atom polled
-// between chunks), then re-opens the completed partial for a streaming
+// streams bytes to disk through a cpr::WriteCallback (the cancel flag is polled
+// there and in a cpr::ProgressCallback, which also runs while nothing arrives),
+// then re-opens the completed partial for a streaming
 // SHA-256 pass before renaming onto the final path.
 // Resume support — write set is `<dest>/<id>.bin.partial`. On a fresh
 // invocation we stat that file; if it exists with non-zero size we send
@@ -23,6 +24,7 @@
 #include <atomic>
 #include <cstdint>
 #include <cstdio>
+#include <cstdlib>
 #include <fstream>
 #include <ios>
 #include <memory>
@@ -48,9 +50,9 @@ namespace {
 
 #if defined(_WIN32)
 // Streaming SHA-256 via Win32 BCrypt. Returns lowercase hex on success;
-// empty string on failure. Streams the file in 64 KiB chunks so a 500 MB
-// model does not balloon RSS during verification.
-std::string ComputeSha256HexBcryptStreaming(const std::string& path) {
+// empty string on failure or once `cancel` is set. Streams the file in 64 KiB chunks
+// so a 500 MB model does not balloon RSS during verification.
+std::string ComputeSha256HexBcryptStreaming(const std::string& path, const std::atomic<bool>& cancel) {
     BCRYPT_ALG_HANDLE hAlg = nullptr;
     NTSTATUS s = ::BCryptOpenAlgorithmProvider(&hAlg, BCRYPT_SHA256_ALGORITHM, nullptr, 0);
     if (s != 0 || hAlg == nullptr) {
@@ -92,6 +94,9 @@ std::string ComputeSha256HexBcryptStreaming(const std::string& path) {
     }
     std::vector<char> buf(64 * 1024);
     while (f) {
+        if (cancel.load(std::memory_order_acquire)) {
+            return std::string();
+        }
         f.read(buf.data(), static_cast<std::streamsize>(buf.size()));
         const std::streamsize got = f.gcount();
         if (got <= 0) {
@@ -122,7 +127,9 @@ std::string ComputeSha256HexBcryptStreaming(const std::string& path) {
 // (Source/Plugins/Whisper/CMakeLists.txt's WASAPI link list is `if(WIN32)`), but
 // keep the symbol so a future cross-platform port has one fewer thing to
 // stub. Returns empty so verification always fails.
-std::string ComputeSha256HexBcryptStreaming(const std::string& /*path*/) { return std::string(); }
+std::string ComputeSha256HexBcryptStreaming(const std::string& /*path*/, const std::atomic<bool>& /*cancel*/) {
+    return std::string();
+}
 #endif
 
 std::string JoinPath(const std::string& dir, const std::string& name) {
@@ -176,7 +183,8 @@ std::string BuildHttpFetchError(const cpr::Response& resp) {
 // error message, or empty when the bytes are safe to hand to SHA-256 verification. Drops
 // the partial file on any failure so a later resume cannot append onto rejected bytes.
 // Order: size-cap, then redirect host re-check (both security audit LOW), then HTTP status.
-std::string ClassifyPostFetchFailure(const cpr::Response& resp, bool sizeExceeded, const std::string& partialPath) {
+std::string ClassifyPostFetchFailure(const cpr::Response& resp, bool sizeExceeded, const std::string& partialPath,
+                                     bool (*isAllowedUrl)(const std::string&), bool resumed) {
     auto dropPartial = [&partialPath]() {
         std::error_code rmEc;
         ghc::filesystem::remove(partialPath, rmEc);
@@ -187,9 +195,14 @@ std::string ClassifyPostFetchFailure(const cpr::Response& resp, bool sizeExceede
     }
     // The effective URL libcurl landed on (after any 30x) must still be an allow-listed
     // https model host; the SHA-256 pass is the backstop, this gives an early rejection.
-    if (!resp.url.str().empty() && !smatchet::whisper::policy::IsAllowedModelUrl(resp.url.str())) {
+    if (!resp.url.str().empty() && !isAllowedUrl(resp.url.str())) {
         dropPartial();
         return "model download redirected to a non-allow-listed host";
+    }
+    if (resumed && resp.error.code == cpr::ErrorCode::OK && resp.status_code == 416) {
+        // No byte after the ones on disk: an earlier run got the whole file and stopped before the
+        // rename. Verification decides whether it is the right one.
+        return std::string();
     }
     if (resp.error.code != cpr::ErrorCode::OK ||
         (resp.status_code != 200 && resp.status_code != 206 && resp.status_code != 0)) {
@@ -199,6 +212,115 @@ std::string ClassifyPostFetchFailure(const cpr::Response& resp, bool sizeExceede
 }
 
 } // namespace
+
+namespace detail {
+
+ModelFetchResult FetchModelToPartial(const std::string& url, const std::string& partialPath, const std::string& modelId,
+                                     bool (*isAllowedUrl)(const std::string&), const std::atomic<bool>& cancel,
+                                     const std::function<void(std::uint64_t)>& onBytes) {
+    ModelFetchResult out;
+    // Resume: if the partial file exists with non-zero size, append
+    // via Range: bytes=<size>-. Else start from scratch. A 200 answer restarts the file (see writeCb).
+    const std::uint64_t resumeFrom = DetectResumeOffset(partialPath);
+
+    std::ios_base::openmode mode = std::ios::binary;
+    mode |= (resumeFrom > 0) ? std::ios::app : std::ios::trunc;
+    std::ofstream ofs(partialPath, mode);
+    if (!ofs.is_open()) {
+        out.error = "failed to open partial file for write: " + partialPath;
+        return out;
+    }
+    out.bytesWritten = resumeFrom;
+    onBytes(resumeFrom);
+
+    cpr::Header headers{{"Accept", "application/octet-stream"},
+                        {"User-Agent", std::string("SmatchetWhisper/") + modelId}};
+    if (resumeFrom > 0) {
+        headers["Range"] = "bytes=" + std::to_string(resumeFrom) + "-";
+    }
+    // Follow redirects (huggingface LFS bounces the resolve/main pointer to a CDN host) but
+    // cap the hop count (limit 5) so a redirect loop cannot spin. cont_send_cred=false: we
+    // send no credentials, but be explicit so a cross-host 30x never forwards any. The
+    // streamed-size cap below and the post-fetch effective-host re-check bound the rest.
+    const cpr::Redirect redirect(/*maximum=*/5L, /*follow=*/true, /*cont_send_cred=*/false,
+                                 cpr::PostRedirectFlags::POST_ALL);
+    bool sizeExceeded = false;
+
+    // The status of the response whose body comes next (each redirect hop has its own status line).
+    long bodyStatus = 0;
+    const cpr::HeaderCallback headerCb{[&bodyStatus](const std::string& line, intptr_t /*userdata*/) -> bool {
+        if (line.compare(0, 5, "HTTP/") == 0) {
+            const std::size_t space = line.find(' ');
+            bodyStatus = space == std::string::npos ? 0 : std::strtol(line.c_str() + space, nullptr, 10);
+        }
+        return true;
+    }};
+
+    bool atFirstByte = true;
+    const cpr::WriteCallback writeCb{[&](const std::string& data, intptr_t /*sz*/) -> bool {
+        if (cancel.load(std::memory_order_acquire)) {
+            return false;
+        }
+        if (atFirstByte && resumeFrom > 0 && bodyStatus == 200) {
+            // The server ignored the Range header and sends the file from its start.
+            ofs.close();
+            ofs.clear();
+            ofs.open(partialPath, std::ios::binary | std::ios::trunc);
+            if (!ofs.is_open()) {
+                return false;
+            }
+            out.bytesWritten = 0;
+        }
+        atFirstByte = false;
+        // Size cap (security audit LOW): abort mid-stream if the running total crosses the
+        // ceiling, so a redirect to an attacker host streaming an unbounded body cannot
+        // exhaust disk before the SHA-256 pass would reject it.
+        if (smatchet::whisper::policy::ExceedsModelSizeCap(out.bytesWritten + data.size())) {
+            sizeExceeded = true;
+            return false;
+        }
+        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
+        if (!ofs.good()) {
+            return false;
+        }
+        out.bytesWritten += data.size();
+        onBytes(out.bytesWritten);
+        return true;
+    }};
+    // libcurl calls this about once a second even when no byte moves (connecting, or a server that
+    // stalls), so a cancel does not wait for the next chunk.
+    const cpr::ProgressCallback progressCb{
+        [&cancel](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, intptr_t) -> bool {
+            return !cancel.load(std::memory_order_acquire);
+        }};
+
+    // Keep total-timeout disabled (large models legitimately run > 2 min), but
+    // add a low-speed floor so a stalled / zero-byte transfer aborts: if the
+    // average rate stays below 1 byte/s for 30 s, libcurl ends the request.
+    const cpr::Response resp = cpr::Get(cpr::Url{url}, headers, redirect, headerCb, writeCb, progressCb,
+                                        cpr::ConnectTimeout{10000}, cpr::Timeout{0}, cpr::LowSpeed{1, 30});
+    ofs.close();
+
+    if (resp.status_code != 0 && resp.status_code != 200 && resp.status_code != 206) {
+        // The bytes just written are the server's error page, not model data: take them off again, else the
+        // next start would resume behind them.
+        std::error_code ec;
+        ghc::filesystem::resize_file(partialPath, resumeFrom, ec);
+        if (ec) {
+            LOG_WARN("ModelDownloader: cannot remove an error page from the partial file: %s", ec.message().c_str());
+        }
+        out.bytesWritten = resumeFrom;
+    }
+    // A transfer that completed just before the cancel still counts as cancelled: the caller wants to stop.
+    out.cancelled = cancel.load(std::memory_order_acquire);
+    if (out.cancelled) {
+        return out;
+    }
+    out.error = ClassifyPostFetchFailure(resp, sizeExceeded, partialPath, isAllowedUrl, resumeFrom > 0);
+    return out;
+}
+
+} // namespace detail
 
 struct ModelDownloader::Impl {
     mutable std::mutex mu;
@@ -212,12 +334,9 @@ ModelDownloader::ModelDownloader() : impl_(std::make_shared<Impl>()) {
 }
 
 ModelDownloader::~ModelDownloader() {
-    // Cooperative cancel; the worker may still be alive in
-    // AppController's thread pool. Flag flip is harmless — the cpr
-    // WriteCallback observes it between chunks.
-    if (impl_ && impl_->cancelAtom) {
-        impl_->cancelAtom->store(true, std::memory_order_release);
-    }
+    // The worker co-owns Impl, so it may outlive this object; tell it to stop.
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    impl_->cancelAtom->store(true, std::memory_order_release);
 }
 
 ModelDownloader::Progress ModelDownloader::GetProgress() const {
@@ -228,10 +347,14 @@ ModelDownloader::Progress ModelDownloader::GetProgress() const {
 bool ModelDownloader::IsRunning() const { return impl_->running.load(std::memory_order_acquire); }
 
 void ModelDownloader::Cancel() {
-    if (impl_ && impl_->cancelAtom) {
+    {
+        std::lock_guard<std::mutex> lock(impl_->mu); // Start sets both of these, possibly on another thread
+        if (!impl_->running.load(std::memory_order_acquire)) {
+            return;
+        }
         impl_->cancelAtom->store(true, std::memory_order_release);
-        LOG_INFO("ModelDownloader::Cancel requested.");
     }
+    LOG_INFO("ModelDownloader::Cancel requested.");
 }
 
 bool ModelDownloader::Start(IAppThreading& app, const TrackerConfig& cfg, const std::string& modelId,
@@ -272,24 +395,26 @@ bool ModelDownloader::Start(IAppThreading& app, const TrackerConfig& cfg, const 
         return false;
     }
 
-    // Refresh progress snapshot under the lock.
+    // Refresh the progress snapshot and the cancel flag under the lock.
+    const std::shared_ptr<std::atomic<bool>> cancelAtom = std::make_shared<std::atomic<bool>>(false);
     {
         std::lock_guard<std::mutex> lock(impl_->mu);
+        if (impl_->running.exchange(true, std::memory_order_acq_rel)) {
+            outError = "model download is already running";
+            return false;
+        }
+        impl_->cancelAtom = cancelAtom;
         impl_->progress = Progress();
         impl_->progress.state = State::Downloading;
         impl_->progress.modelId = modelId;
         impl_->progress.bytesExpected = entry->SizeBytes; // pre-headers estimate
     }
-    impl_->cancelAtom = std::make_shared<std::atomic<bool>>(false);
-    impl_->running.store(true, std::memory_order_release);
-
     const std::string url = entry->Url;
     const std::string finalPath = JoinPath(destDir, entry->Id + ".bin");
     const std::string partialPath = finalPath + ".partial";
     const std::string expectedSha = entry->Sha256;
-    std::shared_ptr<std::atomic<bool>> cancelAtom = impl_->cancelAtom;
     // Co-own Impl with the worker so destructor of ModelDownloader does not
-    // invalidate mu/progress/running while the detached task is still running.
+    // invalidate mu/progress/running while the task is still running.
     std::shared_ptr<Impl> implPtr = impl_;
 
     app.LaunchBackgroundTask([implPtr, url, finalPath, partialPath, expectedSha, modelId, cancelAtom]() {
@@ -330,90 +455,37 @@ void ModelDownloader::RunDownloadWorker(std::shared_ptr<Impl> implPtr, const std
         return;
     }
 
-    // Resume: if `<final>.partial` exists with non-zero size, append
-    // via Range: bytes=<size>-. Else start from scratch.
-    const std::uint64_t resumeFrom = DetectResumeOffset(partialPath);
-
-    std::ios_base::openmode mode = std::ios::binary;
-    mode |= (resumeFrom > 0) ? std::ios::app : std::ios::trunc;
-    std::ofstream ofs(partialPath, mode);
-    if (!ofs.is_open()) {
-        finalize(State::Failed, "failed to open partial file for write: " + partialPath);
-        implPtr->running.store(false, std::memory_order_release);
-        return;
+    detail::ModelFetchResult fetch;
+    if (cancelAtom->load(std::memory_order_acquire)) {
+        fetch.cancelled = true; // cancelled before this task got a thread: no request, no file
+    } else {
+        fetch = detail::FetchModelToPartial(url, partialPath, modelId, &smatchet::whisper::policy::IsAllowedModelUrl,
+                                            *cancelAtom, [&implPtr](std::uint64_t total) {
+                                                std::lock_guard<std::mutex> lock(implPtr->mu);
+                                                implPtr->progress.bytesReceived = total;
+                                            });
     }
-
-    std::uint64_t bytesWritten = resumeFrom;
-    setProgress(State::Downloading, bytesWritten, 0, std::string());
-
-    cpr::Header headers{{"Accept", "application/octet-stream"},
-                        {"User-Agent", std::string("SmatchetWhisper/") + modelId}};
-    if (resumeFrom > 0) {
-        headers["Range"] = "bytes=" + std::to_string(resumeFrom) + "-";
-    }
-    // Follow redirects (huggingface LFS bounces the resolve/main pointer to a CDN host) but
-    // cap the hop count (limit 5) so a redirect loop cannot spin. cont_send_cred=false: we
-    // send no credentials, but be explicit so a cross-host 30x never forwards any. The
-    // streamed-size cap below and the post-fetch effective-host re-check bound the rest.
-    cpr::Redirect redirect(/*maximum=*/5L, /*follow=*/true, /*cont_send_cred=*/false, cpr::PostRedirectFlags::POST_ALL);
-    bool cancelled = false;
-    bool sizeExceeded = false;
-
-    cpr::WriteCallback writeCb{[&, implPtr](const std::string& data, intptr_t /*sz*/) -> bool {
-        if (cancelAtom && cancelAtom->load(std::memory_order_acquire)) {
-            cancelled = true;
-            return false;
-        }
-        // Size cap (security audit LOW): abort mid-stream if the running total crosses the
-        // ceiling, so a redirect to an attacker host streaming an unbounded body cannot
-        // exhaust disk before the SHA-256 pass would reject it.
-        if (smatchet::whisper::policy::ExceedsModelSizeCap(bytesWritten + data.size())) {
-            sizeExceeded = true;
-            return false;
-        }
-        ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
-        if (!ofs.good()) {
-            return false;
-        }
-        bytesWritten += data.size();
-        // Cheap snapshot — UI polls each frame, no need to lock per byte.
-        // Lock here to keep the snapshot consistent with `error` updates.
-        std::lock_guard<std::mutex> lock(implPtr->mu);
-        implPtr->progress.bytesReceived = bytesWritten;
-        return true;
-    }};
-
-    // Keep total-timeout disabled (large models legitimately run > 2 min), but
-    // add a low-speed floor so a stalled / zero-byte transfer aborts: if the
-    // average rate stays below 1 byte/s for 30 s, libcurl ends the request.
-    // Without this a connection that hangs before any byte arrives never runs
-    // WriteCallback, so the cancel atom (only polled there) can never take
-    // effect and the worker blocks indefinitely.
-    cpr::Response resp = cpr::Get(cpr::Url{url}, headers, redirect, writeCb, cpr::ConnectTimeout{10000},
-                                  cpr::Timeout{0}, cpr::LowSpeed{1, 30});
-    ofs.close();
-
-    if (cancelled) {
+    if (fetch.cancelled) {
         finalize(State::Cancelled, "download cancelled");
         implPtr->running.store(false, std::memory_order_release);
-        LOG_INFO("ModelDownloader: cancelled at %llu bytes", static_cast<unsigned long long>(bytesWritten));
+        LOG_INFO("ModelDownloader: cancelled at %llu bytes", static_cast<unsigned long long>(fetch.bytesWritten));
         return;
     }
-    const std::string fetchFailure = ClassifyPostFetchFailure(resp, sizeExceeded, partialPath);
-    if (!fetchFailure.empty()) {
-        finalize(State::Failed, fetchFailure);
+    if (!fetch.error.empty()) {
+        finalize(State::Failed, fetch.error);
         implPtr->running.store(false, std::memory_order_release);
-        LOG_WARN("ModelDownloader: fetch rejected (model=%s): %s", modelId.c_str(), fetchFailure.c_str());
+        LOG_WARN("ModelDownloader: fetch rejected (model=%s): %s", modelId.c_str(), fetch.error.c_str());
         return;
     }
 
-    setProgress(State::Verifying, bytesWritten, 0, std::string());
-    FinalizeDownload(implPtr, finalPath, partialPath, expectedSha, modelId, bytesWritten);
+    setProgress(State::Verifying, fetch.bytesWritten, 0, std::string());
+    FinalizeDownload(implPtr, finalPath, partialPath, expectedSha, modelId, fetch.bytesWritten, *cancelAtom);
 }
 
 void ModelDownloader::FinalizeDownload(std::shared_ptr<Impl> implPtr, const std::string& finalPath,
                                        const std::string& partialPath, const std::string& expectedSha,
-                                       const std::string& modelId, std::uint64_t bytesWritten) {
+                                       const std::string& modelId, std::uint64_t bytesWritten,
+                                       const std::atomic<bool>& cancel) {
     auto finalize = [&implPtr](State st, const std::string& errMsg) {
         std::lock_guard<std::mutex> lock(implPtr->mu);
         implPtr->progress.state = st;
@@ -421,7 +493,13 @@ void ModelDownloader::FinalizeDownload(std::shared_ptr<Impl> implPtr, const std:
     };
 
     // Verification pass.
-    const std::string actualSha = ComputeSha256HexBcryptStreaming(partialPath);
+    const std::string actualSha = ComputeSha256HexBcryptStreaming(partialPath, cancel);
+    if (cancel.load(std::memory_order_acquire)) {
+        finalize(State::Cancelled, "download cancelled"); // the complete partial stays: a resume only verifies it
+        implPtr->running.store(false, std::memory_order_release);
+        LOG_INFO("ModelDownloader: cancelled during verification (model=%s)", modelId.c_str());
+        return;
+    }
     if (actualSha.empty()) {
         finalize(State::Failed, "SHA-256 hashing failed (BCrypt unavailable or read error)");
         implPtr->running.store(false, std::memory_order_release);

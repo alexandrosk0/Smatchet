@@ -10,6 +10,7 @@
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
+#include "BackendAuditTrail.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "OfflineQueueReplayPolicy.h"
@@ -27,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <set>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -351,6 +353,48 @@ TEST_CASE("PendingActionQueueService replay keeps an ambiguous comment ambiguous
     CHECK(rows[0].Id == id);
     CHECK(rows[0].State == PendingActionState::kAmbiguous);
     CHECK(rows[0].Attempts == 1);
+}
+
+TEST_CASE("PendingActionQueueService a comment whose project is not known yet: refused live, kept by replay") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    TrackerError unknown = TrackerErrorInvalidRequest("Open a view that names it");
+    unknown.RequestNotSent = true;
+    unknown.WaitsForSetup = true;
+    SUBCASE("live: the user reads why, nothing is queued") {
+        rig.Tracker().EnqueueAddCommentResult(unknown);
+        const PendingActionSubmitResult r = rig.svc.SubmitOrQueue(
+            PendingActionKind::CommentAdd, rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+            CommentPayload("x"));
+        CHECK(r.K == PendingActionSubmitResult::Kind::Failed);
+        CHECK(r.Error == "Open a view that names it");
+        CHECK(rig.Cache().LoadPendingActions().empty());
+    }
+    SUBCASE("replay: no pass spends an attempt or archives it") {
+        const char* state = PendingActionState::kPending;
+        SUBCASE("pending") {}
+        SUBCASE("ambiguous") {
+            state = PendingActionState::kAmbiguous;
+            rig.Tracker().SetIssueCommentsError(unknown);
+        }
+        rig.QueueComment("x", state);
+        for (int pass = 0; pass < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++pass) {
+            rig.Tracker().EnqueueAddCommentResult(unknown);
+            rig.ReplayNow();
+        }
+        CHECK(rig.Cache().LoadDeadPendingActions().empty());
+        const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].State == state);
+        CHECK(rows[0].Attempts == 0);
+        CHECK(rows[0].LastError == "Open a view that names it");
+        BackendAuditTrail::AppendResult("audit_probe", "test", "ABC-1", "probe", true, std::string());
+        REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
+        std::ifstream in(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
+        const std::string audit((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+        REQUIRE(audit.find("audit_probe") != std::string::npos);
+        CHECK(audit.find("offline_replay_action") == std::string::npos);
+    }
 }
 
 TEST_CASE("PendingActionQueueService replay archives an ambiguous comment whose issue is gone") {
@@ -703,6 +747,38 @@ TEST_CASE("PendingActionQueueService a comment queued after a failed send belong
     rig.ReplayNow();
     CHECK(rig.Tracker().AddCommentCalls().size() == 2u);
     CHECK(rig.Cache().LoadPendingActions().empty());
+}
+
+TEST_CASE("PendingActionQueueService a comment written for another account is kept for it, not sent" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    SwitchLinearKey("lin_api_first_workspace");
+    Rig rig;
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    rig.deps.CacheBackendKeyImpl = key;
+    PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    target.BackendKey = key;
+    target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), key);
+    SwitchLinearKey("lin_api_second_workspace"); // before the worker starts
+    const PendingActionSubmitResult held =
+        rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ENG-1", CommentPayload("hello"));
+    CHECK(held.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(held.HeldForAccount); // the toast names the reason
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    SwitchLinearKey("lin_api_first_workspace");
+    rig.ReplayNow();
+    REQUIRE(rig.Tracker().AddCommentCalls().size() == 1u);
+    CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_workspace");
+
+    SwitchLinearKey("lin_api_second_workspace"); // a comment that waits for its file says so too
+    PendingAttachmentRef file;
+    file.StagedId = "staged-1";
+    file.FileName = "log.txt";
+    const PendingActionSubmitResult withFile =
+        rig.svc.SubmitOrQueueCommentWithAttachments(target, "ENG-2", "see the log", {file}, nullptr);
+    CHECK(withFile.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(withFile.HeldForAccount);
 }
 
 TEST_CASE("PendingActionQueueService an account switch during the already-posted check sends nothing" *

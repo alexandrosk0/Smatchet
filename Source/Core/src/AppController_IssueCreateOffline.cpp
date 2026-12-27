@@ -396,6 +396,10 @@ PendingActionTarget LatchTargetFrom(const GridLiveContext& pane, TrackerConnecti
     target.BackendGeneration = latched.Generation;
     target.Backend = std::move(latched.Backend); // a strong handle: alive while the write is in flight
     target.BackendKey = std::move(latched.CacheKey);
+    // Read here, when the user acts: an edit can wait behind others, and the settings may name another account by then.
+    if (smatchet::cache_keys::CacheBackendKeyKind(target.BackendKey) == "Linear") { // the others have no mark
+        target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target.BackendKey);
+    }
     target.PaneId = pane.PaneId;
     target.Connectivity = connectivity;
     return target;
