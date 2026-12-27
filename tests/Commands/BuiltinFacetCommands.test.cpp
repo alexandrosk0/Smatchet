@@ -2870,8 +2870,8 @@ TEST_CASE("config.set of the site leaves the stored token out of the next start 
     smatchet_tests::TestEnvGuard env;
     struct Backend {
         std::string Cmd;
-        std::string TrackerConfig::*Url;
-        std::string TrackerConfig::*Token;
+        std::string TrackerConfig::* Url;
+        std::string TrackerConfig::* Token;
         std::string Site;
     };
     const std::vector<Backend> backends = {

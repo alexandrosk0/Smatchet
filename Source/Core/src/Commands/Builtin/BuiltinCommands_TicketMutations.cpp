@@ -703,36 +703,37 @@ std::string ValidateBulkMode(const TrackerField& field, const BulkCommandArgs& a
 
 static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutations& app,
                                         const std::shared_ptr<BulkJobLog>& jobs) {
-    Command c = MakeCommand(
-        "ticket.set_field_bulk", "Set one field to the same value on several tickets.",
-        [&app, jobs](const nlohmann::json& args, const CommandContext& ctx) {
-            BulkCommandArgs a;
-            const std::string argError = ParseBulkArgs(args, a);
-            if (!argError.empty()) {
-                return CommandResult::Failure(ErrorCode::ValidationError, argError);
-            }
-            // Held for the whole handler: the rows below read this field across many tracker round-trips, and the
-            // handle keeps its catalog generation alive while a worker replaces the catalog.
-            const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(a.FieldId);
-            if (!fieldMeta) {
-                return FieldNotFoundResult(app, ctx, "Field '" + a.FieldId + "' not found in catalog.");
-            }
-            const std::string modeError = ValidateBulkMode(*fieldMeta, a);
-            if (!modeError.empty()) {
-                return CommandResult::Failure(ErrorCode::ValidationError, modeError);
-            }
-            // One latch for the whole call, taken right before planning (which reads the active tickets): every row
-            // is written to that pane's tracker even if focus moves while a background run is in flight.
-            const PendingActionTarget target = app.LatchPendingActionTarget();
-            if (!IsConfirmedPane(ctx, target)) {
-                return PaneChangedResult();
-            }
-            const std::vector<BulkCommandRow> rows = PlanBulkRows(app, *fieldMeta, a);
-            if (ctx.DryRun) {
-                return CommandResult::Success(BulkDryRunData(a, rows));
-            }
-            return RunBulkJob(app, ctx, target, *fieldMeta, rows, jobs);
-        });
+    Command c =
+        MakeCommand("ticket.set_field_bulk", "Set one field to the same value on several tickets.",
+                    [&app, jobs](const nlohmann::json& args, const CommandContext& ctx) {
+                        BulkCommandArgs a;
+                        const std::string argError = ParseBulkArgs(args, a);
+                        if (!argError.empty()) {
+                            return CommandResult::Failure(ErrorCode::ValidationError, argError);
+                        }
+                        // Held for the whole handler: the rows below read this field across many tracker round-trips,
+                        // and the handle keeps its catalog generation alive while a worker replaces the catalog.
+                        const std::shared_ptr<const TrackerField> fieldMeta = app.FindFieldSnapshotById(a.FieldId);
+                        if (!fieldMeta) {
+                            return FieldNotFoundResult(app, ctx, "Field '" + a.FieldId + "' not found in catalog.");
+                        }
+                        const std::string modeError = ValidateBulkMode(*fieldMeta, a);
+                        if (!modeError.empty()) {
+                            return CommandResult::Failure(ErrorCode::ValidationError, modeError);
+                        }
+                        // One latch for the whole call, taken right before planning (which reads the active tickets):
+                        // every row is written to that pane's tracker even if focus moves while a background run is in
+                        // flight.
+                        const PendingActionTarget target = app.LatchPendingActionTarget();
+                        if (!IsConfirmedPane(ctx, target)) {
+                            return PaneChangedResult();
+                        }
+                        const std::vector<BulkCommandRow> rows = PlanBulkRows(app, *fieldMeta, a);
+                        if (ctx.DryRun) {
+                            return CommandResult::Success(BulkDryRunData(a, rows));
+                        }
+                        return RunBulkJob(app, ctx, target, *fieldMeta, rows, jobs);
+                    });
     c.Destructive = true;
     c.Idempotent = false;
     c.DryRunSupported = true;
