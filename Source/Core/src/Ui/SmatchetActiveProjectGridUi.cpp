@@ -10,6 +10,7 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Config/KeybindingsConfig.h" // BoundHotkeyDisplay
 #include "IssueDraft.h"
@@ -808,6 +809,8 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         drawActiveProjectSaveAsNewModal(ctx);
     }
 
+    SmatchetOfflineQueueAccountUi::DrawAccountNotice(d.cfg, app.FocusedCacheBackendKey(),
+                                                     app.GetLastTrackerConnectivityState());
     const bool drewOfflineSection = DrawUnifiedOfflineQueuesPanel(app, d);
     if (drewOfflineSection) {
         ImGui::Spacing();

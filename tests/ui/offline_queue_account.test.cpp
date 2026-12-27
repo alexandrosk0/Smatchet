@@ -1,0 +1,522 @@
+// offline_queue_account.test.cpp - bucket-E for "Send with the current key" in the Offline Queue panel: which queued
+// Linear rows offer it, what the confirmation shows, and that nothing is sent once the key, the account or the row is
+// not the confirmed one. The host pane is the Jira fixture's, so no live pane ever replays the Linear rows: what the
+// button did stays in the queue to be read. Run by scripts/dev/test-ui-offline-conflict-modal.sh.
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+
+#include "AppController.h"
+#include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/CacheBackendKeyPure.h"
+#include "ISyncCache.h"
+#include "IssueDraft.h"
+#include "LinearAccount.h"
+#include "PendingActionPolicyPure.h"
+#include "SmatchetLocalization.h"
+#include "SmatchetToast.h"
+#include "SmatchetUiSession.h"
+#include "Sync/HeldRowSend.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
+#include "UiTestWriteScope.h"
+
+#include "imgui.h"
+#include "imgui_internal.h"
+#include "imgui_te_context.h"
+#include "imgui_te_engine.h"
+
+#include <algorithm>
+#include <cstdint>
+#include <cstdlib>
+#include <functional>
+#include <memory>
+#include <string>
+
+namespace {
+
+namespace account_ui = SmatchetOfflineQueueAccountUi;
+using smatchet::cache_keys::QueuedHold;
+
+const char* const kHost = "Smatchet - Active Project";
+const char* const kDialog = "Send this change?##heldaccount";
+const char* const kNotSent = "Not sent";
+
+bool YieldUntil(ImGuiTestContext* ctx, const std::function<bool()>& pred, int maxFrames = 300) {
+    for (int i = 0; i < maxFrames; ++i) {
+        ctx->Yield();
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool EnvSet(const char* name) {
+#ifdef _MSC_VER
+#pragma warning(push)
+#pragma warning(disable : 4996) // getenv: cross-platform; _dupenv_s is MSVC-only
+#endif
+    const bool set = std::getenv(name) != nullptr;
+#ifdef _MSC_VER
+#pragma warning(pop)
+#endif
+    return set;
+}
+
+bool WindowIsLive(const char* title) {
+    const ImGuiWindow* const window = ImGui::FindWindowByName(title);
+    return window != nullptr && window->Active;
+}
+
+bool DialogIsOpen() { return !account_ui::QuestionForTest().Subject.empty(); }
+
+smatchet::linear_account::LinearAccount Account(const std::string& key, const std::string& workspace,
+                                                const std::string& user) {
+    smatchet::linear_account::LinearAccount account;
+    account.KeyHash = smatchet::linear_account::KeyHashOf(key);
+    account.Host = "api.linear.app";
+    account.WorkspaceHash = smatchet::linear_account::IdHashOf("workspace", workspace);
+    account.UserHash = smatchet::linear_account::IdHashOf("user", user);
+    account.WorkspaceName = workspace;
+    return account;
+}
+
+/// The live host pane, with Linear settings whose key is known, saved and live, and empty queues of its own. The
+/// previous settings and the test's rows are gone again afterwards.
+class LinearQueue {
+  public:
+    explicit LinearQueue(ImGuiTestContext* ctx) : m_ctx(ctx), m_app(SmatchetActiveUiTestAppController()) {
+        if (!EnvSet("SMATCHET_TEST_JIRA_BACKEND_FIXTURE") || !EnvSet("SMATCHET_UITEST_WITH_LOCAL_CACHE")) {
+            if (EnvSet("SMATCHET_UITEST_REQUIRE_LOCAL_CACHE")) {
+                IM_ERRORF("%s", "required gate missing: this group needs the fixture and the local cache");
+            } else {
+                ctx->LogInfo("SKIP: needs SMATCHET_TEST_JIRA_BACKEND_FIXTURE and SMATCHET_UITEST_WITH_LOCAL_CACHE");
+            }
+            return;
+        }
+        IM_CHECK_NO_RET(m_app != nullptr);
+        if (m_app == nullptr) {
+            return;
+        }
+        g_ui.cfg.WhisperSetupCompleted = true; // its banner would cover the queue
+        g_ui.showNotificationCenterWindow = false;
+        m_app->SyncWithBackend();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [this] { return !m_app->IsSyncPendingOrActive(); }));
+        m_live = YieldUntil(ctx, [] {
+            g_ui.requestActiveProjectFocus = true;
+            return WindowIsLive(kHost);
+        });
+        IM_CHECK_NO_RET(m_live);
+        m_cache = m_app->SyncCacheShared();
+        IM_CHECK_NO_RET(m_cache != nullptr);
+        m_live = m_live && m_cache != nullptr;
+        m_saved = ConfigManager::Load();
+        m_uiSaved = g_ui.cfg;
+        IM_CHECK_NO_RET(ConfigManager::RememberLinearAccount(Account("uitest-key", "Acme", "user-1")));
+        IM_CHECK_NO_RET(ConfigManager::RememberLinearAccount(Account("uitest-other", "Acme", "user-2")));
+        SaveKey("uitest-key");
+        ShowKey("uitest-key");
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
+    }
+
+    ~LinearQueue() {
+        if (!m_live) {
+            return;
+        }
+        if (DialogIsOpen()) {
+            m_ctx->SetRef(kDialog);
+            m_ctx->ItemClick("Cancel");
+        }
+        for (const PendingCreate& row : m_cache->LoadPendingCreates()) {
+            m_cache->DeletePendingCreate(row.Id);
+        }
+        for (const PendingFieldEditRecord& row : m_cache->LoadPendingFieldEdits()) {
+            m_cache->DeletePendingFieldEdit(row.Id);
+        }
+        for (const PendingActionRecord& row : m_cache->LoadPendingActions()) {
+            m_cache->DeletePendingAction(row.Id);
+        }
+        m_app->RetryOfflineQueuesNow();
+        ConfigManager::Save(m_saved);
+        g_ui.cfg = m_uiSaved;
+        g_ui.requestActiveProjectFocus = false;
+        SmatchetToastManager::Instance().DismissAllLive();
+        m_ctx->Yield(2);
+    }
+    LinearQueue(const LinearQueue&) = delete;
+    LinearQueue& operator=(const LinearQueue&) = delete;
+
+    bool Ready() const { return m_live; }
+    ISyncCache& Cache() { return *m_cache; }
+
+    /// The key in the settings file, which a worker reads.
+    static void SaveKey(const std::string& key) {
+        TrackerConfig cfg = ConfigManager::Load();
+        SetKey(cfg, key);
+        ConfigManager::Save(cfg);
+    }
+    /// The key the windows use.
+    static void ShowKey(const std::string& key) {
+        g_ui.cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+        SetKey(g_ui.cfg, key);
+    }
+
+    /// Queues a title change as an older version did, with `mark` as its account, and waits until the panel lists it.
+    std::int64_t QueueEdit(const std::string& mark) {
+        const std::int64_t id = m_cache->EnqueuePendingFieldEdit(
+            OlderKey(), "ENG-7", "summary", R"({"title":"the queued title"})", "", "", false, mark);
+        Show([this, id] { return Hold(SyncQueue::FieldEdits, id) != QueuedHold::None; });
+        return id;
+    }
+
+    void Show(const std::function<bool()>& shown) {
+        m_app->RetryOfflineQueuesNow();
+        IM_CHECK_NO_RET(YieldUntil(m_ctx, shown));
+        m_ctx->SetRef(kHost);
+    }
+
+    QueuedHold Hold(SyncQueue queue, std::int64_t id) const { return account_ui::HoldOf(queue, id); }
+
+    bool ListsAction(std::int64_t id) const {
+        const std::shared_ptr<const PendingActionsSnapshot> now = m_app->GetPendingActionsSnapshot();
+        return std::any_of(now->Pending.begin(), now->Pending.end(),
+                           [id](const PendingActionRecord& row) { return row.Id == id; });
+    }
+
+    static std::string OlderKey() { return smatchet::cache_keys::UnprovenLinearCacheKey(g_ui.cfg); }
+    static std::string WorkspaceKey() { return smatchet::cache_keys::ResolvePaneCacheKey(g_ui.cfg, "Linear"); }
+
+    PendingFieldEditRecord Edit() {
+        const std::vector<PendingFieldEditRecord> rows = m_cache->LoadPendingFieldEdits();
+        IM_CHECK_NO_RET(rows.size() == 1u);
+        return rows.size() == 1u ? rows[0] : PendingFieldEditRecord();
+    }
+
+    /// Clicks the row's button and waits for the question.
+    bool Ask() {
+        m_ctx->SetRef(kHost);
+        m_ctx->ItemClick("**/Send...##held");
+        const bool open = YieldUntil(m_ctx, [] { return DialogIsOpen() && WindowIsLive(kDialog); }, 60);
+        IM_CHECK_NO_RET(open);
+        m_ctx->SetRef(kDialog);
+        return open;
+    }
+
+  private:
+    static void SetKey(TrackerConfig& cfg, const std::string& key) {
+        cfg.LinearTeamKey = "ENG";
+        cfg.LinearApiKey = key;
+    }
+
+    BucketE::UiTestWriteScope m_writable;
+    ImGuiTestContext* m_ctx;
+    AppController* m_app;
+    std::shared_ptr<ISyncCache> m_cache;
+    TrackerConfig m_saved;
+    TrackerConfig m_uiSaved;
+    bool m_live = false;
+};
+
+/// True once the toast with this text is up and the question is closed.
+bool Refused(ImGuiTestContext* ctx, const char* text) {
+    return YieldUntil(ctx, [text] {
+        return !DialogIsOpen() && !WindowIsLive(kDialog) && SmatchetToastManager::Instance().HasLive(kNotSent, text);
+    });
+}
+
+const char* const kAccountChanged = "The Linear key or account changed. Nothing was sent.";
+const char* const kRowGone = "This change was modified or removed meanwhile. Nothing was sent.";
+
+void RegisterConfirmSends(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "Edit_AsksFirstAndThenBelongsToTheCurrentAccount");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        const std::int64_t id = queue.QueueEdit("");
+        IM_CHECK_NO_RET(queue.Hold(SyncQueue::FieldEdits, id) == QueuedHold::UnknownAccount);
+        if (!queue.Ask()) {
+            return;
+        }
+        const account_ui::QuestionShown shown = account_ui::QuestionForTest();
+        IM_CHECK_STR_EQ_NO_RET(shown.Workspace.c_str(), "Acme");
+        IM_CHECK_STR_EQ_NO_RET(shown.Subject.c_str(), "ENG-7");
+        IM_CHECK_STR_EQ_NO_RET(shown.Value.c_str(), "summary: the queued title");
+
+        ctx->KeyPress(ImGuiKey_Enter); // the keyboard starts on Cancel
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !DialogIsOpen(); }, 60));
+        ctx->Yield(10);
+        IM_CHECK_STR_EQ_NO_RET(queue.Edit().BackendKey.c_str(), LinearQueue::OlderKey().c_str());
+
+        if (!queue.Ask()) {
+            return;
+        }
+        ctx->ItemClick("Send");
+        const std::string workspace = LinearQueue::WorkspaceKey();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return queue.Edit().BackendKey == workspace; }));
+        IM_CHECK_NO_RET(queue.Edit().QueuedAccount == smatchet::cache_keys::QueuedAccountMark(g_ui.cfg, workspace));
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return queue.Hold(SyncQueue::FieldEdits, id) == QueuedHold::None; }));
+        ctx->SetRef(kHost);
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
+    };
+}
+
+void RegisterChangeWhileOpen(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "KeyOrRowChangedWhileAsking_NothingIsSent");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        const std::int64_t id = queue.QueueEdit("");
+        const std::string before = LinearQueue::OlderKey();
+        // The windows know the new key: the question closes by itself.
+        if (!queue.Ask()) {
+            return;
+        }
+        LinearQueue::ShowKey("uitest-other");
+        IM_CHECK_NO_RET(Refused(ctx, kAccountChanged));
+        LinearQueue::ShowKey("uitest-key");
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
+
+        // Only the settings file does: the worker refuses.
+        if (!queue.Ask()) {
+            return;
+        }
+        LinearQueue::SaveKey("uitest-other");
+        ctx->ItemClick("Send");
+        IM_CHECK_NO_RET(Refused(ctx, kAccountChanged));
+        LinearQueue::SaveKey("uitest-key");
+        IM_CHECK_STR_EQ_NO_RET(queue.Edit().BackendKey.c_str(), before.c_str());
+        IM_CHECK_NO_RET(queue.Edit().QueuedAccount.empty());
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
+
+        // The row went while the question was open.
+        if (!queue.Ask()) {
+            return;
+        }
+        queue.Cache().DeletePendingFieldEdit(id);
+        ctx->ItemClick("Send");
+        IM_CHECK_NO_RET(Refused(ctx, kRowGone));
+        IM_CHECK_NO_RET(queue.Cache().LoadPendingFieldEdits().empty());
+    };
+}
+
+void RegisterWhichRowsOffer(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "OnlyAnUnknownAccountIsOffered");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        // Another user of the workspace wrote it: held, without a button.
+        TrackerConfig other = g_ui.cfg;
+        other.LinearApiKey = "uitest-other";
+        const std::string workspace = LinearQueue::WorkspaceKey();
+        const std::int64_t others =
+            queue.Cache().EnqueuePendingFieldEdit(workspace, "ENG-8", "summary", R"({"title":"x"})", "", "", false,
+                                                  smatchet::cache_keys::QueuedAccountMark(other, workspace));
+        queue.Show([&] { return queue.Hold(SyncQueue::FieldEdits, others) == QueuedHold::OtherUser; });
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ctx->ItemExists("**/Held"));
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
+        queue.Cache().DeletePendingFieldEdit(others);
+
+        // Nobody asked Linear about the key yet: the button is there and does nothing.
+        const std::int64_t id = queue.QueueEdit("");
+        LinearQueue::ShowKey("uitest-new");
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [&] { return queue.Hold(SyncQueue::FieldEdits, id) == QueuedHold::NotIdentifiedYet; }));
+        ctx->Yield(2);
+        const ImGuiTestItemInfo button = ctx->ItemInfo("**/Send...##held");
+        IM_CHECK_NO_RET(button.ID != 0);
+        IM_CHECK_NO_RET((button.ItemFlags & ImGuiItemFlags_Disabled) != 0);
+        IM_CHECK_NO_RET(ctx->ItemExists("**/Waiting"));
+    };
+}
+
+void RegisterCommentAndCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "CommentAndCreate_AreAskedTheSameWay");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        const std::string workspace = LinearQueue::WorkspaceKey();
+        const std::string mark = smatchet::cache_keys::QueuedAccountMark(g_ui.cfg, workspace);
+        const std::int64_t comment = queue.Cache().EnqueuePendingAction(
+            LinearQueue::OlderKey(), "comment_add", "ENG-9",
+            smatchet::pendingaction::BuildCommentActionPayload("a queued comment", 1), PendingActionState::kPending);
+        queue.Show([&] { return queue.Hold(SyncQueue::Actions, comment) == QueuedHold::UnknownAccount; });
+        if (queue.Ask()) {
+            IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Subject.c_str(), "ENG-9");
+            IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Value.c_str(), "a queued comment");
+            ctx->ItemClick("Send");
+            IM_CHECK_NO_RET(
+                YieldUntil(ctx, [&] { return queue.Hold(SyncQueue::Actions, comment) == QueuedHold::None; }));
+            const std::vector<PendingActionRecord> rows = queue.Cache().LoadPendingActions();
+            IM_CHECK_NO_RET(rows.size() == 1u && rows[0].BackendKey == workspace &&
+                            smatchet::pendingaction::QueuedAccountOf(rows[0].PayloadJson) == mark);
+        }
+
+        IssueDraft draft;
+        draft.ProjectKey = "ENG";
+        draft.FieldValues["summary"] = "a queued issue";
+        const std::int64_t create =
+            queue.Cache().EnqueuePendingCreate(LinearQueue::OlderKey(), IssueDraftHelpers::ToJson(draft));
+        queue.Show([&] { return queue.Hold(SyncQueue::Creates, create) == QueuedHold::UnknownAccount; });
+        if (queue.Ask()) {
+            IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Subject.c_str(), "ENG");
+            IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Value.c_str(), "summary: a queued issue");
+            ctx->ItemClick("Send");
+            IM_CHECK_NO_RET(
+                YieldUntil(ctx, [&] { return queue.Hold(SyncQueue::Creates, create) == QueuedHold::None; }));
+            const std::vector<PendingCreate> rows = queue.Cache().LoadPendingCreates();
+            IM_CHECK_NO_RET(rows.size() == 1u && rows[0].BackendKey == workspace &&
+                            rows[0].Payload.find(mark) != std::string::npos);
+        }
+    };
+}
+
+void RegisterNeverHalfShown(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "WhatCannotBeShownOrMayHaveArrived_IsNotSent");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        // A status known by its id only: the button is there and does nothing.
+        const std::int64_t status = queue.Cache().EnqueuePendingFieldEdit(
+            LinearQueue::OlderKey(), "ENG-7", "status", R"({"stateId":"0f0e0d0c-1111-2222-3333-444455556666"})", "", "",
+            false, "");
+        queue.Show([&] { return queue.Hold(SyncQueue::FieldEdits, status) == QueuedHold::UnknownAccount; });
+        ctx->Yield(2);
+        const ImGuiTestItemInfo button = ctx->ItemInfo("**/Send...##held");
+        IM_CHECK_NO_RET(button.ID != 0);
+        IM_CHECK_NO_RET((button.ItemFlags & ImGuiItemFlags_Disabled) != 0);
+
+        // Once it is in conflict, that is resolved first.
+        queue.Cache().MarkFieldEditConflict(status, R"({"kind":"scalar","mine":"5","theirs":"8"})");
+        queue.Show([&] { return queue.Hold(SyncQueue::FieldEdits, status) == QueuedHold::None; });
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
+
+        // A comment that may have arrived is never offered again under another account.
+        const std::int64_t comment = queue.Cache().EnqueuePendingAction(
+            LinearQueue::OlderKey(), "comment_add", "ENG-9",
+            smatchet::pendingaction::BuildCommentActionPayload("a comment", 1), PendingActionState::kAmbiguous);
+        queue.Show([&] { return queue.ListsAction(comment); });
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(queue.Hold(SyncQueue::Actions, comment) == QueuedHold::None);
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
+    };
+}
+
+void RegisterUpdateByMenu(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "QueuedUpdate_NamesItsIssue_FromTheRowMenu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        IssueDraft draft; // as the bulk import queues a row with an issue key
+        draft.ProjectKey = "ENG";
+        draft.ExistingIssueKey = "ENG-42";
+        draft.FieldValues["summary"] = "a new title";
+        draft.FieldValues["description"] = "a new text";
+        const std::int64_t id =
+            queue.Cache().EnqueuePendingCreate(LinearQueue::OlderKey(), IssueDraftHelpers::ToJson(draft));
+        queue.Show([&] { return queue.Hold(SyncQueue::Creates, id) == QueuedHold::UnknownAccount; });
+        ctx->Yield(2);
+        ctx->ItemClick("**/Held", ImGuiMouseButton_Right);
+        ctx->Yield(2);
+        ctx->SetRef("//$FOCUSED");
+        ctx->ItemClick("###sendheld");
+        const bool open = YieldUntil(ctx, [] { return DialogIsOpen() && WindowIsLive(kDialog); }, 60);
+        IM_CHECK_NO_RET(open);
+        IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Subject.c_str(), "ENG-42");
+        IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Value.c_str(),
+                               "summary: a new title\ndescription: a new text");
+    };
+}
+
+void RegisterFrench(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "French_AsksAndSends");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        const std::int64_t id = queue.QueueEdit("");
+        SmatchetLocalization::SetLanguageWithoutOverrides("fr");
+        const std::string host = SmatchetLocalization::WindowTitleFromSource(kHost);
+        const std::string dialog = SmatchetLocalization::WindowTitleFromSource(kDialog);
+        IM_CHECK_NO_RET(dialog != kDialog);
+        const bool shown = YieldUntil(ctx, [&host] {
+            g_ui.requestActiveProjectFocus = true;
+            return WindowIsLive(host.c_str());
+        });
+        IM_CHECK_NO_RET(shown);
+        if (shown) {
+            ctx->SetRef(host.c_str());
+            ctx->ItemClick("**/Envoyer...##held");
+            const bool open = YieldUntil(ctx, [&dialog] { return WindowIsLive(dialog.c_str()); }, 60);
+            IM_CHECK_NO_RET(open);
+            if (open) {
+                ctx->SetRef(dialog.c_str());
+                ctx->ItemClick("Envoyer");
+                IM_CHECK_NO_RET(
+                    YieldUntil(ctx, [&] { return queue.Hold(SyncQueue::FieldEdits, id) == QueuedHold::None; }));
+                IM_CHECK_STR_EQ_NO_RET(queue.Edit().BackendKey.c_str(), LinearQueue::WorkspaceKey().c_str());
+            }
+        }
+        SmatchetLocalization::SetLanguageWithoutOverrides("en");
+        ctx->Yield(2);
+    };
+}
+
+void RegisterNotice(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "Notice_WhileTheWorkspaceOfTheKeyIsNotKnown");
+    t->GuiFunc = [](ImGuiTestContext*) {
+        ImGui::Begin("Account notice host", nullptr, ImGuiWindowFlags_NoSavedSettings);
+        TrackerConfig cfg;
+        cfg.TrackerType = "Linear";
+        cfg.LinearTeamKey = "ENG";
+        cfg.LinearApiKey = "key";
+        const TrackerConnectivityState online = TrackerConnectivityState::AuthenticatedReachable;
+        const TrackerConnectivityState offline = TrackerConnectivityState::TransportDown;
+        const auto drawn = [&cfg](const std::string& paneKey, TrackerConnectivityState state) {
+            account_ui::DrawAccountNotice(cfg, paneKey, state);
+            return account_ui::NoticeDrawnForTest();
+        };
+        const std::string own = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+        const std::string older = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+        IM_CHECK_NO_RET(drawn(older, online)); // still the rows of before
+        IM_CHECK_NO_RET(drawn(own, offline));  // offline: changes wait
+        IM_CHECK_NO_RET(!drawn(own, online));  // Linear works and does not name the account
+        IM_CHECK_NO_RET(!drawn("Jira@a.example.com#0123456789ab", offline));
+        IM_CHECK_NO_RET(!drawn(older, TrackerConnectivityState::ReachableAuthOrConfigError)); // the key is refused
+        cfg.LinearAccounts = {Account("key", "Acme", "user-1")};
+        IM_CHECK_NO_RET(!drawn(older, offline)); // known
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) { ctx->Yield(2); };
+}
+
+} // namespace
+
+extern "C" void SmatchetRegisterOfflineQueueAccountTests(ImGuiTestEngine* engine) {
+    RegisterConfirmSends(engine);
+    RegisterChangeWhileOpen(engine);
+    RegisterWhichRowsOffer(engine);
+    RegisterCommentAndCreate(engine);
+    RegisterNeverHalfShown(engine);
+    RegisterUpdateByMenu(engine);
+    RegisterFrench(engine);
+    RegisterNotice(engine);
+}
+
+#endif // SMATCHET_BUILD_UI_TESTS

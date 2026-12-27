@@ -1303,6 +1303,8 @@ class AppController : public IAppThreading,
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
     void SendPendingActionAgain(std::int64_t id) override;
+    void SendHeldRow(const smatchet::sync::HeldRowSend& send,
+                     std::function<void(smatchet::sync::HeldRowSendResult)> onDone) override;
     void RetryOfflineQueuesNow() override;
 
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const override;

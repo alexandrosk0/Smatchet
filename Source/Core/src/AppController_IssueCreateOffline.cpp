@@ -8,6 +8,7 @@
 #include "OfflineQueueService.h"
 #include "PendingActionPolicyPure.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/HeldRowSend.h"
 #include "Sync/PendingActionQueueService.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
@@ -576,6 +577,34 @@ void AppController::SendPendingActionAgain(std::int64_t id) {
     if (pendingActions_) {
         pendingActions_->SendAgain(id);
     }
+}
+
+void AppController::SendHeldRow(const smatchet::sync::HeldRowSend& send,
+                                std::function<void(smatchet::sync::HeldRowSendResult)> onDone) {
+    LaunchBackgroundTask([this, send, onDone]() {
+        smatchet::sync::HeldRowSendResult result = smatchet::sync::HeldRowSendResult::Failed;
+        try {
+            const std::shared_ptr<ISyncCache> cache = SyncCacheShared();
+            if (cache) {
+                result = smatchet::sync::ApplyHeldRowSend(*cache, ConfigManager::Load(), send);
+                BackendAuditTrail::AppendResult("offline_queue_send_with_current_key", "ui", std::string(),
+                                                std::to_string(send.Id),
+                                                result == smatchet::sync::HeldRowSendResult::Queued, std::string());
+                impl_->RepublishQueueViews(*cache);
+            }
+        } catch (const std::exception& ex) {
+            LOG_WARN("Offline queue: row %lld may not have been handed over: %s", static_cast<long long>(send.Id),
+                     ex.what());
+        }
+        mainThreadDispatcher.PostCompletionToMainThread([this, result, onDone]() {
+            if (result == smatchet::sync::HeldRowSendResult::Queued) {
+                RetryOfflineQueuesNow();
+            }
+            if (onDone) {
+                onDone(result);
+            }
+        });
+    });
 }
 
 void AppController::RetryOfflineQueuesNow() {

@@ -1149,7 +1149,10 @@ void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(IsLeased(row.App(), id));
                 const std::size_t before = row.Fake().CreateIssueCalls().size();
                 ctx->SetRef(kRowHost);
+                g_ui.newIssueSendKey.clear();
                 ctx->ItemClick("**/Create");
+                // "Queue offline" after a failed Create keeps the account this one was sent with.
+                IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueSendKey.c_str(), row.App().FocusedCacheBackendKey().c_str());
                 IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
                 IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCalls().size(), before + 1);
                 IM_CHECK_NO_RET(g_ui.gridEditSuccess.rfind("Created ", 0) == 0);

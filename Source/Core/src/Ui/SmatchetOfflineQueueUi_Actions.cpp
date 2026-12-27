@@ -1,4 +1,5 @@
 #include "Ui/GestureKeys.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
 
 #include "AiChatTimestamp.h"
@@ -167,6 +168,9 @@ void DrawRowActions(IAppPendingActions& app, const ActionRowView& v) {
         }
         return;
     }
+    if (SmatchetOfflineQueueAccountUi::DrawSendButton(SyncQueue::Actions, v.Id)) {
+        ImGui::SameLine();
+    }
     if (v.NeedsReview) {
         if (ImGui::SmallButton("Send again")) {
             app.SendPendingActionAgain(v.Id);
@@ -190,7 +194,15 @@ void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::in
     ImGui::TableNextColumn();
     ImGui::TextUnformatted(v.IssueKey.c_str());
     ImGui::TableNextColumn();
-    if (held) {
+    const smatchet::cache_keys::QueuedHold hold = v.Dead
+                                                      ? smatchet::cache_keys::QueuedHold::None
+                                                      : SmatchetOfflineQueueAccountUi::HoldOf(SyncQueue::Actions, v.Id);
+    if (hold != smatchet::cache_keys::QueuedHold::None) {
+        ImGui::TextDisabled("%s", SmatchetOfflineQueueAccountUi::StateLabel(hold));
+        if (ImGui::IsItemHovered()) {
+            SmatchetOfflineQueueAccountUi::ShowTooltip(hold);
+        }
+    } else if (held) {
         ImGui::TextDisabled("%s", SmatchetOfflineQueueActionsUi::HeldStateLabel());
         if (ImGui::IsItemHovered()) {
             SmatchetOfflineQueueActionsUi::ShowHeldTooltip(v.BackendKey);
@@ -222,7 +234,7 @@ void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::in
 
 namespace SmatchetOfflineQueueActionsUi {
 
-const char* HeldStateLabel() { return "Held"; }
+const char* HeldStateLabel() { return SmatchetLocalization::T("offline.hold.held", "Held"); }
 
 void ShowHeldTooltip(const std::string& backendKey) {
     const std::string site = smatchet::cache_keys::DescribeCacheBackendKey(backendKey);

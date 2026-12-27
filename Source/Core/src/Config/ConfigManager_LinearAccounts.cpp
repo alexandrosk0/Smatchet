@@ -269,11 +269,15 @@ void ConfigManager::ForgetUnnamedLinearKey(const std::string& keyHash, const std
     }
     InvalidateCache();
     try {
-        (void)UpdateConfigJson([&key](nlohmann::json& j) {
+        const bool written = UpdateConfigJson([&key](nlohmann::json& j) {
             std::vector<LinearAccount> accounts = ReadAccounts(j);
             (void)DropUnnamed(accounts, {key});
             j[kAccountsKey] = AccountsToJson(accounts);
         });
+        if (!written) {
+            LOG_WARN(
+                "ConfigManager: the Linear account list could not be saved; the key is asked about again next run.");
+        }
     } catch (const std::exception& ex) {
         LOG_WARN("ConfigManager: the Linear account list could not be saved: %s", ex.what());
     }

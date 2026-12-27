@@ -563,6 +563,15 @@ TEST_CASE("Tracker account: a key of an older version that Linear does not name 
     CHECK(own == smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("key")));
     CHECK_FALSE(HoldsLiveWrite(cfg, own, QueuedAccountMark(cfg, own)));
     CHECK(TrackerCacheBackendKey(ConfigManager::Load()) == own);
+    // The file itself no longer names the key: the next start does not begin with the older cache key again.
+    std::size_t inFile = 99;
+    REQUIRE(ConfigManager::UpdateConfigJson([&inFile](nlohmann::json& j) {
+        inFile = 0;
+        for (const nlohmann::json& item : j.at("linear_accounts")) {
+            inFile += item.dump().find(account::KeyHashOf("key")) != std::string::npos ? 1u : 0u;
+        }
+    }));
+    CHECK(inFile == 0u);
     CHECK(ConfigManager::AdoptLinearAccounts(live)); // the live settings follow, once
     CHECK(TrackerCacheBackendKey(live) == own);
     CHECK_FALSE(ConfigManager::AdoptLinearAccounts(live));
