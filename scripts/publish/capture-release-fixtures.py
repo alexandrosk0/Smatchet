@@ -37,6 +37,7 @@ import time
 import urllib.error
 import urllib.request
 import zipfile
+import zlib
 
 MANIFEST_SCHEMA = 1
 INDEX_SCHEMA = 1
@@ -185,11 +186,24 @@ def withheld_if_private(value, credentials_only=False):
     return value if isinstance(value, str) else json.dumps(value)
 
 
+def scan_file_bytes(data, needles):
+    """Hits in one stored file: in its bytes, and, when the file is JSON, in each string as it reads once decoded
+    (the bytes of "Bearer\\n<token>" hold an escape where a pattern expects whitespace)."""
+    hits = set(scan_bytes(data, needles))
+    try:
+        value = json.loads(data.decode("utf-8-sig"))
+    except (ValueError, RecursionError):
+        return sorted(hits)
+    for text in strings_of(value):
+        hits.update(scan_bytes(text.encode("utf-8"), needles))
+    return sorted(hits)
+
+
 def scan_set(set_dir, names, needles):
     hits = []
     for name in names:
         with open(os.path.join(set_dir, name), "rb") as handle:
-            for kind, label in scan_bytes(handle.read(), needles):
+            for kind, label in scan_file_bytes(handle.read(), needles):
                 hits.append({"file": name, "kind": kind, "what": label})
     return hits
 
@@ -202,7 +216,14 @@ def obtain_asset(args, work):
     if args.exe:
         return None, {"name": os.path.basename(args.exe), "source": "local-exe", "sha256": sha256_file(args.exe)}
     if args.zip:
-        zip_path = args.zip
+        # Hashed and extracted from a copy in the scratch directory, so the digest recorded is of the bytes extracted
+        # whatever happens to the caller's file meanwhile.
+        # In a directory of its own: the caller chooses the file name, and the scratch directory holds the capture's
+        # own files.
+        asset_dir = os.path.join(work, "asset")
+        os.makedirs(asset_dir)
+        zip_path = os.path.join(asset_dir, os.path.basename(args.zip))
+        shutil.copyfile(args.zip, zip_path)
         source = "local-zip"
     else:
         if not REPO_RE.match(args.repo or ""):
@@ -228,6 +249,13 @@ def obtain_asset(args, work):
     }
 
 
+def log_text(text):
+    """A message as it may be printed: on a hosted runner, whose log is public, with the full check; on a person's
+    machine with credentials withheld only, because a message names local paths on purpose."""
+    hosted = os.environ.get("GITHUB_ACTIONS", "") == "true"
+    return withheld_if_private(text, credentials_only=not hosted)
+
+
 def extract_zip(zip_path, destination):
     """Extracts a release zip, refusing any member that would land outside the destination."""
     root = os.path.realpath(destination)
@@ -236,7 +264,11 @@ def extract_zip(zip_path, destination):
             target = os.path.realpath(os.path.join(root, member.filename))
             if target != root and not target.startswith(root + os.sep):
                 raise CaptureError("zip member escapes the extraction directory: %s" % withheld_if_private(member.filename))
-        archive.extractall(root)
+        try:
+            archive.extractall(root)
+        except (zipfile.BadZipFile, RuntimeError, NotImplementedError, zlib.error, EOFError) as error:
+            # An encrypted, unsupported or damaged member; the library's message quotes the member's name.
+            raise CaptureError("the release zip could not be extracted (%s)" % type(error).__name__) from None
 
 
 def find_exe(app_dir):
@@ -714,8 +746,17 @@ def capture(args):
         os.mkdir(set_dir)
     except FileExistsError:
         raise CaptureError("the set already exists and is never overwritten: %s" % set_dir)
-    for name in sorted(os.listdir(staging)):
-        shutil.move(os.path.join(staging, name), os.path.join(set_dir, name))
+    try:
+        for name in sorted(os.listdir(staging)):
+            shutil.move(os.path.join(staging, name), os.path.join(set_dir, name))
+    except BaseException:
+        # The directory is this run's own claim; a half-filled one would read as a published set and block a retry.
+        try:
+            shutil.rmtree(set_dir)
+        except OSError as cleanup_error:
+            print("capture: the half-published set could not be removed and must be deleted by hand: %s (%s)"
+                  % (log_text(set_dir), type(cleanup_error).__name__), file=sys.stderr)
+        raise
     os.rmdir(staging)
     print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
     return 0
@@ -876,13 +917,12 @@ def main(argv):
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
-    except (CaptureError, OSError, zipfile.BadZipFile) as error:
+    except (CaptureError, OSError, zipfile.BadZipFile, ValueError, sqlite3.Error) as error:
         # A file or network error takes the same path as the script's own: a traceback would print its path raw.
         # A message names local paths on purpose, so on a person's machine only credentials are withheld. A hosted
         # run's log is public: there the whole message passes the full check, as a backstop for the values the
         # raise sites already filter.
-        hosted = os.environ.get("GITHUB_ACTIONS", "") == "true"
-        print("%s: %s" % (args.mode, withheld_if_private(str(error), credentials_only=not hosted)), file=sys.stderr)
+        print("%s: %s" % (args.mode, log_text(str(error))), file=sys.stderr)
         return 1
 
 

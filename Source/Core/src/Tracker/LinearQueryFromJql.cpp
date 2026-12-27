@@ -106,12 +106,14 @@ std::vector<std::string> ParseInList(const std::string& raw, std::string& outRes
         inner.erase(inner.begin());
     }
     outClosed = !bracketed;
-    char quote = 0;
+    char quote = '\0';
     std::string::size_type start = 0;
     for (std::string::size_type i = 0; i <= inner.size(); ++i) {
         const char c = i < inner.size() ? inner[i] : ')';
         if (i < inner.size() && quote != 0) {
-            quote = c == quote ? 0 : quote;
+            if (c == quote) {
+                quote = '\0';
+            }
             continue;
         }
         if ((c == '"' || c == '\'') && TrimCopyIsspace(inner.substr(start, i - start)).empty()) {

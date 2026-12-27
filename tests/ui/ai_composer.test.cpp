@@ -519,7 +519,7 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         g_ui.assistantPerTurnModel = savedModel;
     };
 
-    ImGuiTest* clear = IM_REGISTER_TEST(engine, "AiComposer", "SlashClear_AsksFirst");
+    ImGuiTest* clear = IM_REGISTER_TEST(engine, "AiComposer", "SlashClear_ClearsAtOnceWithUndo");
     clear->TestFunc = [](ImGuiTestContext* ctx) {
         ComposerCase c(ctx);
         IM_CHECK(c.Ready());
@@ -527,14 +527,13 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         IM_CHECK(TypeIntoMessageBox(ctx, "/cl"));
         ctx->Yield(2);
         ctx->KeyPress(ImGuiKey_Enter);
-        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); }));
-        IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()),
-                    2); // nothing happens before the answer
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+        IM_CHECK_EQ(GImGui->OpenPopupStack.Size, 0); // nothing is asked
         IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "");
-        ctx->SetRef("##ConfirmClearChat");
-        ctx->ItemClick("Cancel");
-        IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); }));
-        ctx->SetRef("Smatchet Assistant");
+        ctx->KeyChars("n"); // the caret is back in the box
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantInputBuf == "n"; }, 30));
+        IM_CHECK(SmatchetToastManager::Instance().UndoNewest());
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantHistory.size() == 2; }, 30));
         IM_CHECK_EQ(c.Turns(), 0);
     };
 
@@ -551,7 +550,6 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Enter);
         ctx->Yield(3);
         IM_CHECK(AiComposerStateForTest().ClearBusyShown);
-        IM_CHECK(!WindowIsLive("##ConfirmClearChat"));
         IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "/clear");
         IM_CHECK(AiComposerStateForTest().Queued.empty());
         IM_CHECK_EQ(g_ui.assistantHistory.size(), turnsShown);
@@ -618,13 +616,10 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 0);
         ctx->KeyPress(ImGuiKey_Enter);
-        const bool asked = YieldUntil(ctx, [] { return WindowIsLive("##ConfirmClearChat"); });
+        const bool cleared = YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); });
         IM_CHECK_EQ(c.Turns(), 0); // not sent as a message
-        IM_CHECK(asked);
-        ctx->SetRef("##ConfirmClearChat");
-        ctx->ItemClick("Cancel");
-        IM_CHECK(YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); }));
-        ctx->SetRef("Smatchet Assistant");
+        IM_CHECK(cleared);
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 
     ImGuiTest* escMany = IM_REGISTER_TEST(engine, "AiComposer", "SlashList_EnterAfterEscReopensAListOfSeveral");
@@ -642,8 +637,169 @@ void RegisterSlashCommands(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_EQ(AiComposerStateForTest().SlashRows, 2); // shown again, nothing picked unseen
         IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "/");
-        IM_CHECK(!WindowIsLive("##ConfirmClearChat"));
+        IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()), 2); // and nothing cleared
         IM_CHECK_EQ(c.Turns(), 0);
+    };
+}
+
+// Stores one more turn and waits for it. The worker keeps its order, so whatever was asked of it before is done then.
+// Returns how many turns are stored, or -1 when this start has no store to write to.
+int StoredTurnsAfterOneMore(ImGuiTestContext* ctx, const AppController& app, const char* text) {
+    AiMessage msg;
+    msg.Role = "user";
+    msg.Content = text;
+    smatchet::ai::chat_persist::EnqueueAppendAndTrim(msg, /*messageIndex=*/1000, /*maxRowsCfg=*/500);
+    std::vector<AiMessage> stored;
+    const bool landed = YieldUntil(
+        ctx,
+        [&] {
+            std::vector<std::int64_t> ids;
+            app.LoadAiChatMessages(500, stored, ids);
+            return !stored.empty() && stored.back().Content == text;
+        },
+        300);
+    return landed ? static_cast<int>(stored.size()) : -1;
+}
+
+// Clear asks nothing, so it must not delete stored messages that Undo could not bring back: while they still load, and
+// after a read that failed.
+void RegisterClearKeepsUnreadHistory(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "Clear_KeepsStoredMessagesItCouldNotShow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        QueuePersistedChatPurge();
+        const int first = StoredTurnsAfterOneMore(ctx, *app, "stored one");
+        if (first < 0) {
+            ctx->LogInfo("SKIP: no writable chat store in this start");
+            return;
+        }
+        const std::string clearRef =
+            SmatchetAreFaIconsLoaded() ? std::string("**/") + ICON_FA_TRASH : std::string("**/Clear");
+
+        g_ui.assistantHistoryHydrated = false; // still loading
+        ctx->Yield(2);
+        ctx->SetRef("Smatchet Assistant");
+        const bool offered = (ctx->ItemInfo(clearRef.c_str()).ItemFlags & ImGuiItemFlags_Disabled) == 0;
+        ctx->ItemClick(clearRef.c_str());
+        const bool typed = TypeIntoMessageBox(ctx, "/clear");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        const bool said = AiComposerStateForTest().ClearBusyShown;
+        const std::string kept = g_ui.assistantInputBuf;
+        g_ui.assistantHistoryHydrated = true;
+        ctx->Yield(2);
+        const bool saidAfter = AiComposerStateForTest().ClearBusyShown;
+        const int second = StoredTurnsAfterOneMore(ctx, *app, "stored two");
+
+        g_ui.assistantHistoryLoadFailed = true;
+        ctx->SetRef("Smatchet Assistant");
+        ctx->ItemClick(clearRef.c_str()); // nothing shown
+        const std::size_t undoable = SmatchetToastManager::Instance().LiveUndoableCount();
+        const int third = StoredTurnsAfterOneMore(ctx, *app, "stored three");
+        SmatchetToastManager::Instance().DismissAllLive();
+        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+        ctx->Yield(2);
+        const bool cleared = ClickClearChat(ctx, "Smatchet Assistant"); // with new turns on screen
+        SmatchetToastManager::Instance().DismissAllLive();              // the undo is over
+        const int fourth = StoredTurnsAfterOneMore(ctx, *app, "stored four");
+        g_ui.assistantHistoryLoadFailed = false;
+
+        IM_CHECK_EQ(first, 1);
+        IM_CHECK(!offered);
+        IM_CHECK(typed);
+        IM_CHECK(said);
+        IM_CHECK_STR_EQ(kept.c_str(), "/clear");
+        IM_CHECK(!saidAfter);
+        IM_CHECK_EQ(second, 2);
+        IM_CHECK_EQ(static_cast<int>(undoable), 0);
+        IM_CHECK_EQ(third, 3);
+        IM_CHECK(cleared);
+        IM_CHECK_EQ(fourth, 4);
+    };
+}
+
+// A clear in a session that could not open the chat file must not reach the file that "Retry opening" then opens: not
+// when the undo runs out while it opens, and not after.
+void RegisterClearSparesAFileOpenedLater(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "Clear_SparesTheFileThatOpensDuringTheUndo");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        const auto opened = [&] { return !app->IsLocalCacheOpening(); };
+        if (app == nullptr || !YieldUntil(ctx, opened, 900) ||
+            app->GetLocalCacheStatus().State != smatchet::persistence::LocalCacheState::Ready) {
+            ctx->LogInfo("SKIP: no local cache file in this start");
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        QueuePersistedChatPurge();
+        int expected = StoredTurnsAfterOneMore(ctx, *app, "in the file");
+        IM_CHECK_EQ(expected, 1);
+        const smatchet::persistence::LocalCacheStatus before = app->GetLocalCacheStatus();
+        for (const bool settleWhileOpening : {true, false}) {
+            smatchet::persistence::LocalCacheStatus sessionOnly = before;
+            sessionOnly.State = smatchet::persistence::LocalCacheState::SessionOnly;
+            app->SetLocalCacheStatusForTest(sessionOnly);
+            SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
+            IM_CHECK_NO_RET(app->StartReopenLocalCache().has_value()); // "Retry opening"
+            const bool opening = app->IsLocalCacheOpening();
+            if (settleWhileOpening) {
+                IM_CHECK_NO_RET(opening);
+                SmatchetToastManager::Instance().DismissAllLive(); // the undo is over
+            }
+            IM_CHECK_NO_RET(YieldUntil(ctx, opened, 900));
+            SmatchetToastManager::Instance().DismissAllLive();
+            const int stored = StoredTurnsAfterOneMore(ctx, *app, settleWhileOpening ? "after one" : "after two");
+            ++expected;
+            IM_CHECK_EQ_NO_RET(stored, expected);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistoryHydrated; }, 300)); // read again
+        }
+        if (app->GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly) {
+            app->SetLocalCacheStatusForTest(before); // it never opened: later tests need the file
+        }
+        // An opened file starts a refresh; it must not run into the cases after this one.
+        YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }, 600);
+    };
+}
+
+bool g_replyAfterClear = false; // latched by the test: a reply starts on the frame after /clear emptied the box
+
+// A reply that starts between /clear and the frame that acts on it keeps the conversation.
+void RegisterClearMeetsANewReply(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "SlashClear_AReplyThatStartsFirstKeepsTheTurns");
+    t->GuiFunc = [](ImGuiTestContext*) {
+        if (g_replyAfterClear && g_ui.assistantInputBuf.empty()) {
+            g_replyAfterClear = false;
+            g_ui.assistantInFlight = true; // before the panel is drawn, as a turn started by a command would
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+        IM_CHECK(TypeIntoMessageBox(ctx, "/clear"));
+        g_replyAfterClear = true;
+        ctx->KeyPress(ImGuiKey_Enter);
+        const bool started = YieldUntil(ctx, [] { return g_ui.assistantInFlight; }, 30);
+        ctx->Yield(2);
+        const bool said = AiComposerStateForTest().ClearBusyShown;
+        const std::size_t turns = g_ui.assistantHistory.size();
+        g_replyAfterClear = false;
+        g_ui.assistantInFlight = false;
+        IM_CHECK(started);
+        IM_CHECK(said);
+        IM_CHECK_EQ(static_cast<int>(turns), 2);
     };
 }
 
@@ -1007,39 +1163,81 @@ void RegisterStopEndsAutoSend(ImGuiTestEngine* engine) {
     };
 }
 
-// While a dialog covers the box, neither Esc nor the wait's Cancel can be reached: the wait stands still. A reply
-// that started behind the clear question keeps the conversation.
-void RegisterClearDialogHoldsAutoSend(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "ClearQuestion_HoldsTheAutoSendWait");
+bool g_askOverTheBox = false; // latched by the test: DrawCoveringDialog opens its dialog on the next frame
+
+// A dialog over the message box, standing in for any that can come up while a dictated message waits.
+void DrawCoveringDialog(ImGuiTestContext* /*ctx*/) {
+    const char* const kId = "Covering dialog##AiComposerTest";
+    if (g_askOverTheBox) {
+        g_askOverTheBox = false;
+        ImGui::OpenPopup(kId);
+    }
+    if (ImGui::BeginPopupModal(kId, nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
+        if (ImGui::Button("Close it")) {
+            ImGui::CloseCurrentPopup();
+        }
+        ImGui::EndPopup();
+    }
+}
+
+// Speaks "Hold on." into the empty message box and waits until the message is about to be sent by itself.
+bool StartAutoSendWait(ImGuiTestContext* ctx) {
+    SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
+    ctx->ItemInput(kAiInputRef);
+    MockSpeech speech("Hold on.");
+    PressDictationKey();
+    ReleaseDictationKey();
+    return YieldUntil(ctx, [] { return AiComposerStateForTest().AutoSendWaiting; }, 2000);
+}
+
+// While a dialog covers the box, neither Esc nor the wait's Cancel can be reached: the wait stands still.
+void RegisterDialogHoldsAutoSend(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "OpenDialog_HoldsTheAutoSendWait");
+    t->GuiFunc = DrawCoveringDialog;
     t->TestFunc = [](ImGuiTestContext* ctx) {
         if (!AssistantAvailable(ctx)) {
             return;
         }
         ComposerCase c(ctx);
         IM_CHECK(c.Ready());
-        SaveDictationSettings(/*autoSend=*/true, /*tapToToggle=*/false);
-        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
-        ctx->ItemInput(kAiInputRef);
-        MockSpeech speech("Hold on.");
-        PressDictationKey();
-        ReleaseDictationKey();
-        IM_CHECK(YieldUntil(ctx, [] { return AiComposerStateForTest().AutoSendWaiting; }, 2000));
-        IM_CHECK(OpenClearConfirm(ctx, "Smatchet Assistant"));
+        IM_CHECK(StartAutoSendWait(ctx));
+        g_askOverTheBox = true;
+        IM_CHECK(YieldUntil(ctx, [] { return WindowIsLive("Covering dialog##AiComposerTest"); }));
         const bool sent = YieldForSeconds(ctx, 2.5, [&] { return c.Turns() != 0; });
         const bool waiting = AiComposerStateForTest().AutoSendWaiting;
-
-        g_ui.assistantInFlight = true; // as a turn started by a command would
-        ctx->SetRef("##ConfirmClearChat");
-        ctx->ItemClick("Clear");
-        const bool closed = YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-        const int turnsKept = static_cast<int>(g_ui.assistantHistory.size());
-        g_ui.assistantInFlight = false;
+        ctx->SetRef("Covering dialog##AiComposerTest");
+        ctx->ItemClick("Close it");
         ctx->SetRef("Smatchet Assistant");
         IM_CHECK(!sent);
         IM_CHECK(waiting);
-        IM_CHECK(closed);
-        IM_CHECK_EQ(turnsKept, 2);
         IM_CHECK(YieldForSeconds(ctx, 6.0, [&] { return c.Turns() == 1; })); // and goes on afterwards
+    };
+}
+
+// A message about to be sent would make the clear final with it. Clearing takes it back into the box, and coming back
+// from another program does not start the wait again.
+void RegisterClearStopsAutoSend(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiComposer", "Clear_StopsTheAutoSendWaitAndKeepsTheText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!AssistantAvailable(ctx)) {
+            return;
+        }
+        ComposerCase c(ctx);
+        IM_CHECK(c.Ready());
+        SeedHistory(/*turnCount=*/2, /*pinFirst=*/false);
+        IM_CHECK(StartAutoSendWait(ctx));
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Unfocused);
+        const bool cleared = ClickClearChat(ctx, "Smatchet Assistant");
+        ctx->Yield(4);
+        smatchet::ai::AiComposerSetFocusForTest(smatchet::ai::AiComposerFocusForTest::Focused);
+        const bool sent = YieldForSeconds(ctx, 4.0, [&] { return c.Turns() != 0; });
+        const bool undone = SmatchetToastManager::Instance().UndoNewest();
+        IM_CHECK(cleared);
+        IM_CHECK(!sent);
+        IM_CHECK(!AiComposerStateForTest().AutoSendWaiting);
+        IM_CHECK_STR_EQ(g_ui.assistantInputBuf.c_str(), "Hold on.");
+        IM_CHECK(undone);
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.assistantHistory.size() == 2; }, 30));
     };
 }
 
@@ -1148,6 +1346,9 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterPromptRecall(engine);
     RegisterArrowsInMultilineText(engine);
     RegisterSlashCommands(engine);
+    RegisterClearKeepsUnreadHistory(engine);
+    RegisterClearSparesAFileOpenedLater(engine);
+    RegisterClearMeetsANewReply(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterDictationWithPanelClosed(engine);
     RegisterDictationAfterAFieldVanished(engine);
@@ -1157,7 +1358,8 @@ extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine) {
     RegisterAutoSendAfterAHang(engine);
     RegisterAutoQueuedWaitsForTheWindow(engine);
     RegisterStopEndsAutoSend(engine);
-    RegisterClearDialogHoldsAutoSend(engine);
+    RegisterDialogHoldsAutoSend(engine);
+    RegisterClearStopsAutoSend(engine);
     RegisterTapToToggle(engine);
     RegisterTapClipLimit(engine);
 #endif

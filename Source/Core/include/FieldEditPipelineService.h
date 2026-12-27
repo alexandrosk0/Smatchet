@@ -55,6 +55,9 @@ struct FieldEditCommitRequest {
     bool HasReplacedValue = false;
     std::string OriginalEstimateSnapshot;
     std::string RemainingEstimateSnapshot;
+    /// True when the edited row holds the estimate this edit leaves alone, blank or not. Jira sends a row only the
+    /// fields its view asks for, so otherwise that estimate is unknown: a live edit reads it first (#3387).
+    bool OtherEstimateKnown = false;
     std::string IssueTypeKeySnapshot;
     /// The pane the user edited, latched where they acted: the edit is sent to its backend, checked against
     /// that backend's editmeta and queued under its cache key even if focus moves first. Its Connectivity (the
@@ -86,6 +89,9 @@ struct FieldEditCommitOutcome {
     std::int64_t QueueId = 0;
     /// Queued only after a network attempt failed with a retryable error (the tracker just dropped).
     bool QueuedAfterTransportFailure = false;
+    /// Queued only: the API key was changed after the edit was made, so it waits whether the tracker is reachable or
+    /// not.
+    bool HeldForAccount = false;
     std::string Error;
 };
 
@@ -181,9 +187,10 @@ class FieldEditPipelineService {
     bool SubmitSprintFieldEditNetworkOnly(const FieldEditCommitRequest& req, const std::vector<std::string>& values,
                                           ITrackerIssueMutations& mutations, FieldEditResult& outResult);
 
-    /// SubmitFieldEditNetworkOnly helper — update one Jira time-tracking estimate.
+    /// SubmitFieldEditNetworkOnly helper — update one Jira time-tracking estimate, sent with the other one. Reads
+    /// that one from `backend` when the edited row does not hold it, and sends nothing when the read fails.
     bool SubmitTimetrackingFieldEditNetworkOnly(const FieldEditCommitRequest& req,
-                                                const std::vector<std::string>& values,
+                                                const std::vector<std::string>& values, ITrackerBackend& backend,
                                                 ITrackerIssueMutations& mutations, FieldEditResult& outResult);
 
     IFieldEditDeps& deps_;

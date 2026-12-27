@@ -27,6 +27,7 @@
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
 #include "UiPerfMonitor.h"
 
@@ -662,18 +663,18 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
         // Session-level unsaved-edit state belongs to the focused pane's view only. Layout
         // (widths/order/sort/hide-parents/story-group) autosaves and carries no such state to
         // abandon here — only a not-yet-saved query-apply does (applyQueryToPaneView).
-        if (pane.focused) {
-            // Active view switched — abandon an unsaved query edit that belonged to the old
-            // view (no confirmation in the grid path; Views editor has its own modal).
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+        // A query applied to THIS view while the grid was not drawn (the mobile Views page, a tab behind another)
+        // keeps its unsaved state; any other one belonged to the view that was left.
+        const bool unsavedIsThisViews =
+            d.viewsHasOriginalSnapshot && d.viewsOriginalSnapshot.Id == activeViewForGrid->Id;
+        if (pane.focused && !unsavedIsThisViews) {
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(ctx.app, d, ViewState);
         }
     }
     if (!activeViewForGrid) {
         pane.lastGridActiveViewId.clear();
         if (pane.focused) {
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(ctx.app, d, ViewState);
         }
     }
 
@@ -799,30 +800,7 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Discard")) {
-            // Restore only the Jql this strip actually gates, from the pre-dirty snapshot
-            // taken when the query-apply first dirtied it (SnapshotActiveViewIfNeeded, in
-            // applyQueryToPaneView). A wholesale `*mutableActiveForDiscard = snapshot`
-            // clobbers any layout (column width/order, sort, hide-parents, story-group) that
-            // autosaved into this same live ViewDefinition after the snapshot was taken —
-            // the snapshot is a point-in-time full copy, but layout keeps writing after it's
-            // taken (Cursor Bugbot finding). Narrowing the restore to Jql keeps Discard
-            // meaning exactly "undo the query edit", matching what the strip displays.
-            ViewDefinition* mutableActiveForDiscard = ViewState.GetActiveViewMutable();
-            if (mutableActiveForDiscard && d.viewsHasOriginalSnapshot) {
-                mutableActiveForDiscard->Jql = d.viewsOriginalSnapshot.Jql;
-            }
-            const ViewDefinition* restoreSource = mutableActiveForDiscard ? mutableActiveForDiscard : activeViewForGrid;
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
-            ViewState.BumpRevision(); // force grid to redraw columns/rows from the restored view
-            // The query is what this strip gates, so restoring the definition must also
-            // restore the visible rows: re-adopt the saved JQL and re-run it.
-            if (d.cfg.JqlQuery != restoreSource->Jql) {
-                d.cfg.JqlQuery = restoreSource->Jql;
-                SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
-            }
-            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.reverted_layout", "Reverted query"),
-                                                  restoreSource->Name, ToastType::Info, 1500);
+            revertUnsavedQuery(app, d);
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -841,7 +819,7 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
 void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     ViewDefinition* activeViewForGrid = ctx.activeViewForGrid;
-    char* s_newViewName = activeProjectState_.newViewNameBuf; // hoisted from `static char s_newViewName[128]`
+    std::string& newViewName = activeProjectState_.newViewName;
 
     if (activeProjectState_.openSaveAsNewModal) {
         ImGui::OpenPopup("Save view as new");
@@ -854,10 +832,10 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
     if (smatchet::ui::BeginDialog(s_saveAsNewDialog, "Save view as new", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const std::string suggestedName = activeViewForGrid->Name + " (copy)";
         if (ImGui::IsWindowAppearing()) {
-            std::snprintf(s_newViewName, sizeof(activeProjectState_.newViewNameBuf), "%s", suggestedName.c_str());
+            newViewName = suggestedName;
         }
         const smatchet::ui::DialogKeys keys =
-            smatchet::ui::DialogReadKeys(s_saveAsNewDialog, suggestedName == s_newViewName);
+            smatchet::ui::DialogReadKeys(s_saveAsNewDialog, suggestedName == newViewName);
         if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
             ImGui::CloseCurrentPopup();
         }
@@ -865,9 +843,8 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
         ImGui::SetNextItemWidth(300.0f);
         smatchet::ui::DialogFocusHere(s_saveAsNewDialog);
         const bool committed =
-            ImGui::InputText("##NewViewName", s_newViewName, sizeof(activeProjectState_.newViewNameBuf),
-                             ImGuiInputTextFlags_EnterReturnsTrue);
-        const bool disabled = s_newViewName[0] == '\0';
+            SmatchetInput::Text("##NewViewName", newViewName, SmatchetInput::ReplaceValueOptions()).enterCommitted;
+        const bool disabled = newViewName.empty();
         if (disabled) {
             ImGui::BeginDisabled();
         }
@@ -890,15 +867,14 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
             // it, and a query-apply (if any) already landed its Jql there too — no separate
             // buffers to reconcile (column-view-save-simplification).
             ViewDefinition created = *activeViewForGrid;
-            created.Name = s_newViewName;
+            created.Name = newViewName;
             created.Id.clear();
             d.viewsPendingCreate = true;
             d.viewsPendingCreatePayload = std::move(created);
             d.viewsPendingCreateToastTitle = "View created";
             d.viewsPendingCreateToastMs = 1500;
-            d.viewsPendingCreateAdoptCfg = true;
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            // The query goes to the new view; this one keeps the query it was saved with.
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(ctx.app, d, ViewState);
             ImGui::CloseCurrentPopup();
         }
         smatchet::ui::EndDialog(s_saveAsNewDialog);

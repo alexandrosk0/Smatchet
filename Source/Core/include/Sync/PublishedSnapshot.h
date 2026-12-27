@@ -8,6 +8,8 @@
 //   is no longer current (the cache file was replaced meanwhile) is dropped.
 // - Requests are single-flight: a request made while a rebuild runs makes that rebuild run once more,
 //   so the last request always ends in a view read after it.
+// - An Invalidate() during a read holds: that read is published, but Loaded() stays false, so the owner
+//   reads again.
 // - Thread-safe. Lifetime: the owner must outlive every rebuild it launched (the queue services' owner
 //   joins its background tasks before destroying them).
 
@@ -15,6 +17,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstdint>
 #include <exception>
 #include <functional>
 #include <memory>
@@ -35,7 +38,7 @@ template <typename T> class PublishedSnapshot {
     /// The last published view; never null. Any thread.
     std::shared_ptr<const T> Get() const { return std::atomic_load(&view_); }
 
-    /// True once a view has been published since construction or the last Invalidate().
+    /// True once a view whose read began after construction or the last Invalidate() has been published.
     bool Loaded() const { return loaded_.load(); }
 
     /// Worker: fill a fresh T with `read(T&)` and publish it unless `isCurrent()` is false by then.
@@ -43,6 +46,11 @@ template <typename T> class PublishedSnapshot {
     /// the previous view stays. Any exception from `read` is reported, not thrown.
     template <typename ReadFn, typename IsCurrentFn> std::string Rebuild(ReadFn&& read, IsCurrentFn&& isCurrent) {
         std::lock_guard<std::mutex> lock(rebuildMutex_);
+        std::uint64_t readGeneration = 0;
+        {
+            std::lock_guard<std::mutex> scheduleLock(scheduleMutex_);
+            readGeneration = generation_;
+        }
         std::shared_ptr<T> next;
         try {
             next = std::make_shared<T>();
@@ -56,7 +64,10 @@ template <typename T> class PublishedSnapshot {
             return std::string();
         }
         std::atomic_store(&view_, std::shared_ptr<const T>(std::move(next)));
-        loaded_.store(true);
+        std::lock_guard<std::mutex> scheduleLock(scheduleMutex_);
+        if (generation_ == readGeneration) {
+            loaded_.store(true);
+        }
         return std::string();
     }
 
@@ -90,10 +101,9 @@ template <typename T> class PublishedSnapshot {
     /// The view no longer matches its source (e.g. the cache file was replaced): Loaded() reads false and
     /// the next unforced request starts at once. The old view stays readable until a rebuild replaces it.
     void Invalidate() {
-        {
-            std::lock_guard<std::mutex> lock(scheduleMutex_);
-            nextUnforcedAt_ = Clock::time_point();
-        }
+        std::lock_guard<std::mutex> lock(scheduleMutex_);
+        nextUnforcedAt_ = Clock::time_point();
+        ++generation_;
         loaded_.store(false);
     }
 
@@ -127,6 +137,7 @@ template <typename T> class PublishedSnapshot {
     std::atomic<bool> again_{false};
     std::mutex scheduleMutex_;
     Clock::time_point nextUnforcedAt_{};
+    std::uint64_t generation_ = 0; ///< counts Invalidate() calls; guarded by scheduleMutex_
 };
 
 } // namespace smatchet

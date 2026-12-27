@@ -54,6 +54,7 @@
 #include "MainThreadDispatcher.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "prefs_test_fixture.h" // DescribeLiveMcpServerInConfig
 #if defined(SMATCHET_WITH_MCP)
 #include "McpServerStatus.h"
 #include "PluginHost.h"
@@ -439,30 +440,6 @@ StagedEditTestBackup CaptureStagedEditTestBackup() {
     return StagedEditTestBackup{g_ui.cfg, g_ui.preferencesCategory, g_ui.prefsSearch};
 }
 
-// The window's save (the modal's Save & Sync button, Ctrl+S) re-applies the MCP settings to the
-// plugin host. This spawned app serves the test driver over an MCP server the command line forced
-// on, which the profile's config knows nothing about; re-applying that config as it stands would
-// stop the server the whole run is driven through. Describe the running server in the config
-// first, so the re-apply finds nothing to change. Only while the window is closed: it loads its
-// MCP buffers from cfg on open, and an open window would read the change as an unsaved MCP edit.
-void DescribeLiveMcpServerInConfig(AppController* app) {
-#if defined(SMATCHET_WITH_MCP)
-    g_ui.cfg.McpEnabled = false;
-    const PluginHost* host = app->RuntimePluginHost();
-    if (host == nullptr) {
-        return;
-    }
-    const McpServerStatus status = host->GetMcpServerStatus();
-    if (status.PluginRegistered) {
-        g_ui.cfg.McpEnabled = true;
-        g_ui.cfg.McpPort = status.ListenPort;
-        g_ui.cfg.McpAllowRemote = status.BindHost == SmatchetDefaults::Mcp::kBindAny;
-    }
-#else
-    (void)app;
-#endif
-}
-
 // The driver's MCP server as the plugin host sees it: the port it listens on (0 when this app has
 // none) and how many times the host has logged starting or stopping the plugin. The description
 // above covers the port and the bind address only; the host also restarts the server when the
@@ -526,7 +503,7 @@ bool OpenAssistantPageWithStagedEdit(ImGuiTestContext* ctx, const char* stagedEf
         return false;
     }
     if (savingApp != nullptr) {
-        DescribeLiveMcpServerInConfig(savingApp);
+        prefs_test::DescribeLiveMcpServerInConfig(savingApp);
     }
     g_ui.preferencesCategory = PreferencesCategory::AiVoice;
     g_ui.prefsSearch.clear();

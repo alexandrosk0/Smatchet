@@ -129,6 +129,10 @@ bool KeyHintButton(const char* label, const char* keyHint, const ImVec2& size) {
 
 const char* CtrlEnterKeyName() { return SmatchetLocalization::T("keys.ctrl_enter", "Ctrl+Enter"); }
 
+const char* EnterKeyName() { return SmatchetLocalization::T("keys.enter", "Enter"); }
+
+const char* EscKeyName() { return SmatchetLocalization::T("keys.esc", "Esc"); }
+
 #if defined(SMATCHET_BUILD_UI_TESTS)
 std::string KeyHintDrawnForTest(const char* buttonLabel) {
     const auto it = KeyHintsDrawn().find(buttonLabel != nullptr ? buttonLabel : "");

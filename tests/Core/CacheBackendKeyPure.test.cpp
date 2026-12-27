@@ -403,7 +403,8 @@ TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was 
     const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
     CHECK(QueuedWriteHoldReason(cfg, key, mark).empty());
     CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "").empty()); // queued before marks existed: its account is unknown
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "none").empty());
+    // Written without a key: there is none to switch back to.
+    CHECK(QueuedWriteHoldReason(cfg, key, "none") == QueuedWriteHoldReason(cfg, key, ""));
     CHECK(QueuedSiteHoldReason(cfg, key).empty());
     CHECK(QueuedWriteHoldReason(cfg, "Linear", mark).empty());
     cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";

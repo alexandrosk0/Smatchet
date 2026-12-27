@@ -14,6 +14,7 @@
 // and inside the BuildFieldPayload output, never as the catalog id.
 
 #include "SmatchetResult.h"
+#include "TrackerError.h"
 #include "TrackerFieldSchema.h"
 
 #include <nlohmann/json.hpp>
@@ -75,13 +76,17 @@ struct ProjectV2ItemsPage {
 /// built-in projections (TITLE / ASSIGNEES / LABELS / MILESTONE / REPOSITORY /
 /// LINKED_PULL_REQUESTS / REVIEWERS / TRACKS / TRACKED_BY / …) that duplicate the
 /// native catalog columns. Slugs collide → "-2"/"-3" suffixes keep ids unique.
-Result<ProjectV2Catalog, std::string> ParseProjectV2Catalog(const nlohmann::json& body);
+/// The error is InvalidRequest when GitHub says that there is no such project, and
+/// Parse when the body is not a readable answer to the query.
+Result<ProjectV2Catalog, TrackerError> ParseProjectV2Catalog(const nlohmann::json& body);
 
 /// Parse one ProjectV2ItemsQueryDocument response page. Items whose content is
 /// not an issue/PR (draft items) or lacks a resolvable repo are skipped. Values
 /// map to display strings: text verbatim, number via minimal formatting, date
 /// "YYYY-MM-DD", single-select option NAME, iteration title. `catalogFields`
 /// provides the field-node-id → "pv2.<slug>" mapping (from ParseProjectV2Catalog).
+/// Err when the items, an item's values or the paging cannot be read: a part taken
+/// for empty would clear board values that are only unread.
 Result<ProjectV2ItemsPage, std::string> ParseProjectV2ItemsPage(const nlohmann::json& body,
                                                                 const std::vector<TrackerField>& catalogFields);
 

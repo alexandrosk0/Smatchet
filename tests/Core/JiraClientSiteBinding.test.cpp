@@ -46,7 +46,8 @@ class Site {
         Http.ScriptStatus(kIssue, 204, "PUT");
         Http.ScriptJson("/rest/api/3/myself", nlohmann::json{{"accountId", "me"}});
         Http.ScriptJson("/rest/api/3/attachment/meta", nlohmann::json{{"enabled", true}, {"uploadLimit", 1000000}});
-        Http.ScriptJson(kIssue, nlohmann::json{{"fields", {{"attachment", nlohmann::json::array()}}}});
+        Http.ScriptJson(kIssue,
+                        nlohmann::json{{"key", "SMT-1"}, {"fields", {{"attachment", nlohmann::json::array()}}}});
         Http.ScriptJson(kIssue + "/editmeta", nlohmann::json{{"fields", nlohmann::json::object()}});
         Http.ScriptJson(kIssue + "/comment", nlohmann::json{{"comments", nlohmann::json::array()}, {"total", 0}});
         Http.ScriptJson(kSearch, nlohmann::json{{"issues", nlohmann::json::array()}, {"isLast", true}});
