@@ -417,6 +417,45 @@ const ToastHistoryEntry* LastToastTitled(const std::string& title) {
     return nullptr;
 }
 
+// The hit window ("//name") of the newest toast on screen that has an Undo button: the finished job's. A plain toast
+// from elsewhere can be newer. Empty when there is none.
+std::string UndoToastWindow(ImGuiTestContext* ctx) {
+    for (std::size_t i = SmatchetToastManager::Instance().LiveCount(); i > 0; --i) {
+        if (i > SmatchetToastManager::Instance().LiveCount()) {
+            continue; // a toast ended while the last one was looked up
+        }
+        const std::string window = "//" + SmatchetToastManager::Instance().HitWindowName(i - 1);
+        if (ctx->ItemInfo((window + "/**/undo").c_str(), ImGuiTestOpFlags_NoError).ID != 0) {
+            return window;
+        }
+    }
+    return std::string();
+}
+
+// Clicks `item` of that toast. A toast from elsewhere moves it, also while the mouse is on its way: then it tries
+// again.
+bool ClickUndoToast(ImGuiTestContext* ctx, const char* item) {
+    for (int attempt = 0; attempt < 10; ++attempt) {
+        const std::string window = UndoToastWindow(ctx);
+        if (window.empty()) {
+            return false;
+        }
+        const std::string target = window + item;
+        ctx->MouseMove(target.c_str(), ImGuiTestOpFlags_NoCheckHoveredId);
+        const ImGuiID id = ctx->ItemInfo(target.c_str(), ImGuiTestOpFlags_NoError).ID;
+        if (id == 0 || ImGui::GetHoveredID() != id) {
+            continue;
+        }
+        ctx->MouseDown(ImGuiMouseButton_Left);
+        const bool pressed = ImGui::GetActiveID() == id;
+        ctx->MouseUp(ImGuiMouseButton_Left);
+        if (pressed) {
+            return true;
+        }
+    }
+    return false;
+}
+
 std::string BulkToastTitle(const char* fieldName) {
     return SmatchetLocalization::Format("grid.bulk.done_title", "Bulk edit: %s", fieldName);
 }
@@ -885,16 +924,10 @@ static void RegisterConfirmStep(ImGuiTestEngine* engine) {
         }
         // A click on the toast opens the Notification Center.
         g_ui.showNotificationCenterWindow = false;
-        const std::size_t liveToasts = SmatchetToastManager::Instance().LiveCount();
-        IM_CHECK_NO_RET(liveToasts >= 1);
-        if (liveToasts >= 1) {
-            const std::string body = "//" + SmatchetToastManager::Instance().HitWindowName(liveToasts - 1) + "/body";
-            IM_CHECK_NO_RET(ctx->ItemInfo(body.c_str(), ImGuiTestOpFlags_NoError).ID != 0);
-            ctx->ItemClick(body.c_str());
-            ctx->Yield(3);
-            IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
-            g_ui.showNotificationCenterWindow = false;
-        }
+        IM_CHECK_NO_RET(ClickUndoToast(ctx, "/body"));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
+        g_ui.showNotificationCenterWindow = false;
         ctx->Yield(10);
         IM_CHECK_NO_RET(IdsAtRows(Pane().gridState.RectSel.Rows) == selectedIds);
         SelectRows({});
@@ -2557,9 +2590,7 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
 
         const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
         const std::uint64_t revertJob = g_ui.nextBulkJobId;
-        const std::size_t liveNow = SmatchetToastManager::Instance().LiveCount();
-        BULK_REQUIRE(liveNow >= 1);
-        ctx->ItemClick(("//" + SmatchetToastManager::Instance().HitWindowName(liveNow - 1) + "/**/undo").c_str());
+        BULK_REQUIRE(ClickUndoToast(ctx, "/**/undo"));
         ctx->Yield(3);
         BULK_REQUIRE(FindJob(revertJob) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, revertJob));
@@ -2573,11 +2604,11 @@ static void RegisterRevertFailedJob(ImGuiTestEngine* engine) {
         const std::uint64_t secondJob = TypeIntoBulkPopup(ctx, "Summary", 3, kSummaryKey, "Partly renamed again");
         BULK_REQUIRE(FindJob(secondJob) != nullptr);
         BULK_REQUIRE(WaitJobDone(ctx, secondJob));
-        const std::size_t live = SmatchetToastManager::Instance().LiveCount();
-        BULK_REQUIRE(live >= 1);
-        const std::function<void()> selectFailed = SmatchetToastManager::Instance().History().back().RowAction;
+        const ToastHistoryEntry* failedToast = LastToastTitled(BulkToastTitle("Summary"));
+        BULK_REQUIRE(failedToast != nullptr);
+        const std::function<void()> selectFailed = failedToast->RowAction;
         g_ui.showNotificationCenterWindow = false;
-        ctx->ItemClick(("//" + SmatchetToastManager::Instance().HitWindowName(live - 1) + "/body").c_str());
+        BULK_REQUIRE(ClickUndoToast(ctx, "/body"));
         ctx->Yield(3);
         IM_CHECK_NO_RET(g_ui.showNotificationCenterWindow);
         BULK_REQUIRE(static_cast<bool>(selectFailed));
