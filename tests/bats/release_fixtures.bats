@@ -339,6 +339,24 @@ $CODE
 PY_EOF
 }
 
+@test "privacy scan: a byte-order mark does not switch off the decoded scan of a JSON file" {
+    CODE='
+data = b"\xef\xbb\xbf" + b"{\"h\": \"Bearer\\nDDDDDDDDDDDDDDDDDDDDDDDD\"}"
+print(cap.scan_file_bytes(data, ()))
+' run with_capture_module
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"bearer"* ]]
+}
+
+@test "verify: an index that is not JSON is one filtered error, not a traceback" {
+    mkdir -p "$WORK/broken"
+    printf '{not json' > "$WORK/broken/index.json"
+    run "$PY" "$SCRIPT" verify --root "$WORK/broken"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "verify: "* ]]
+    [[ "$output" != *"Traceback"* ]]
+}
+
 @test "capture: a damaged zip member is one filtered error that does not quote the member" {
     CODE='
 import zipfile

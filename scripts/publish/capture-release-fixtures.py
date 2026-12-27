@@ -191,7 +191,7 @@ def scan_file_bytes(data, needles):
     (the bytes of "Bearer\\n<token>" hold an escape where a pattern expects whitespace)."""
     hits = set(scan_bytes(data, needles))
     try:
-        value = json.loads(data.decode("utf-8"))
+        value = json.loads(data.decode("utf-8-sig"))
     except (ValueError, RecursionError):
         return sorted(hits)
     for text in strings_of(value):
@@ -917,7 +917,7 @@ def main(argv):
     args = parser.parse_args(argv)
     try:
         return args.handler(args)
-    except (CaptureError, OSError, zipfile.BadZipFile) as error:
+    except (CaptureError, OSError, zipfile.BadZipFile, ValueError, sqlite3.Error) as error:
         # A file or network error takes the same path as the script's own: a traceback would print its path raw.
         # A message names local paths on purpose, so on a person's machine only credentials are withheld. A hosted
         # run's log is public: there the whole message passes the full check, as a backstop for the values the
