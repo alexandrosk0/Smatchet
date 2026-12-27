@@ -270,6 +270,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
 | [`release-gate-r1-r2`](shipped/release-gate-r1-r2.md) | 2026-12-25 | Plan — Release gates R1 and R2 |
 | [`release-gate-r4-release-fixtures`](shipped/release-gate-r4-release-fixtures.md) | 2026-12-26 | Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version |
+| [`linear-account-identity`](shipped/linear-account-identity.md) | 2026-12-27 | Plan — Linear writes and rows belong to their account |
 <!-- END auto-plan-index -->
 
 ### Notes

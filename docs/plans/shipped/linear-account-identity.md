@@ -1,8 +1,9 @@
 # Plan — Linear writes and rows belong to their account
+<!-- plan-date: 2026-12-27 -->
 
 > **Slug**: `linear-account-identity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the product owner chose "Remember them" on 2026-12-26; built. Covers #3421. Stress-tested before the first commit.
+> **Status**: `shipped` — the product owner chose "Remember them" on 2026-12-26. Covers #3421. Stress-tested before the first commit.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -355,8 +356,15 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 
 ## Verification (actual)
 
-- (none yet)
+Run in the Linux container (clang 18, Ninja) on the tree of `438b960d5`, after the merge with develop:
+
+- `SmatchetTests`: 6445 of 6446 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 349 of 349.
+- UI suites under `xvfb-run`, none skipped: bulk field edit 55 of 55, grid spreadsheet 46 of 46, attachment draft row 39 of 39, offline conflict and queue account 41 of 41.
+- Lint gates, the narrowing check of the strict zones and `test-docs.sh`: clean.
+- Reviews by separate contexts: a code review of every commit and of the merge, and a security review of the whole diff. Their findings are fixed or listed under § Deviations.
+
+Not run: a live Linear workspace (it needs an API key), Windows, MSVC, DX12 and the sanitizer lanes (CI only).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 
-- [ ] Move this file to `docs/plans/shipped/` and refresh `docs/plans/INDEX.md` with `archive-plan.sh`.
+- [x] Move this file to `docs/plans/shipped/` and refresh `docs/plans/INDEX.md` with `archive-plan.sh`.
