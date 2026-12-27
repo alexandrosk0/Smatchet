@@ -351,18 +351,19 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
             kItemsPath,
             nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
         const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1", "SMT-2"}, ViewsStore());
-        REQUIRE(rows.has_value());
-        CHECK(rows.value().size() >= 1); // says nothing about SMT-1
-        CHECK(fx.RequestCount("/api/v1/workspaces/ws/work-items/SMT-1/") == 0);
+        REQUIRE_FALSE(rows.has_value()); // SMT-1 may exist, and this server has no address for it
+        CHECK(rows.error().Kind == TrackerErrorKind::Unknown);
+        CHECK(fx.RequestCount("/api/v1/workspaces/ws/work-items/SMT-1/") == 1);
     }
-    SUBCASE("a cancel is not heard") {
+    SUBCASE("a cancel sends nothing") {
         fx.ScriptJson(byKey, item);
         const auto rows =
             client.FetchIssuesForKeysCancellable(PlaneConfig(fx), {"OPS-7"}, ViewsStore(), []() { return true; });
-        CHECK(rows.has_value());
-        CHECK(fx.RequestCount(byKey) == 1);
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount(byKey) == 0);
     }
-    SUBCASE("the parent is not asked for") {
+    SUBCASE("the parent is asked for") {
         std::string expand;
         fx.ScriptHandler(byKey, [&expand, item](const httplib::Request& req) {
             expand = req.get_param_value("expand");
@@ -370,7 +371,7 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
         });
         const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
         REQUIRE(rows.has_value());
-        CHECK(expand == "assignees,labels,state");
+        CHECK(expand == "assignees,labels,state,parent");
         CHECK(rows.value().front().GetFieldValue("parent").empty());
     }
     SUBCASE("any other failure keeps its kind") {

@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3411, #3429) in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13a part 3 (#3439) and S13c (#3437) in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -239,6 +239,7 @@ S1 and S4 share `LinearClient.cpp` and `LinearIssueMutation.cpp`, so S4 follows 
 - **S13b** (revision, checked against GitHub's published schemas): two parts, each with its own Issue.
   1. *Parents*: `Issue.parent` with every issue of a view; `subIssues` for the issues that have some; a new issue is created and then put under its parent (`POST .../issues/{n}/sub_issues`).
   2. *Refresh and reasons*: the sorted views (#2941) and why an issue left a view.
+- **S13c** (revision, checked against the source of Plane's open-source edition), one part: the change check asks for the issues changed last first and stops at its window; the key list asks for keys only; a list that changes while it is read is not complete; `parent` is the key alone, because Plane does not send the title; the reason an issue left comes from its activities, one request per issue and at most 20 issues.
 
 **Open PRs in the same files**: #2816 (`include/AppController.h`, `SmatchetLocalization.cpp`, `tests/support/FakeTrackerClient.h`) before S1, S5, S6, S10 and S11; #2820 owns the new-issue and quick-create pickers, so S1 is re-tested on top of it; #2835 and every slice touch `tests/CMakeLists.txt`; #2861 adds second-tracker panes to the UI tests, which S6 uses.
 
@@ -317,6 +318,7 @@ Commits:
 - **S13a, part 2** (#3411): tests on unchanged code, then the ticket monitor on Linear: changed issues only, keys only, and why an issue left.
 - **S13b, part 1** (#3425): tests on unchanged code, then parents and sub-issues on GitHub, also for a new issue.
 - **S13b, part 2** (#3429): tests on unchanged code, then the ticket monitor on GitHub: keys only, sorted views, and why an issue left. Shares a PR with S13a, part 2, to use fewer CI runs.
+- **S13c** (#3437): tests on unchanged code, then cheaper checks, parents and leaving reasons on Plane.
 
 ## Deviations from plan
 
@@ -425,6 +427,18 @@ Commits:
 - **S13b, part 2**: the reason an issue left comes from the latest 25 entries of its timeline. A move on a project board is not read: GitHub's search does not filter by it, so it is not why an issue left.
 - **S13b, part 2**: `is:open` and `label:bug` now count as naming the state and the labels, so that the list says "State: open -> closed" and not "possibly".
 - **S13b, part 2**, not checked against a live server: how a GitHub Enterprise server refuses an event it does not know. The error codes are from memory of GitHub's GraphQL library; with any other code the list compares rows, as before.
+- **S13c**: before a change check stops early it asks once more, for the issue changed longest ago. A server that ignores the order can answer with rows that look sorted (issues that were never edited), and the check would then miss an edit of an older issue. Without a clear answer it reads the whole list, as before.
+- **S13c**: the parent is always the key alone, not `KEY - Summary`. The title is known only when the parent happens to be on a page already read, so it would come and go between two loads and be reported as a change.
+- **S13c**: the row of an issue whose parent is in a project that the key's user cannot list has no parent field; an empty one would say that there is no parent. When the projects could not be read at all, the list does not count as complete.
+- **S13c**: a read by key that ends before it met every issue asks for the missing ones by their own address, at most 20, and is an error when that does not settle it. "Not found" counts only when the server knows such addresses, which an issue of the list shows. A refusal (403 or 400) of such a request settles nothing. With more than 20 the whole read fails, and that sync removes nothing. It used to answer with the issues it had met, and the sync then dropped the cached parents it did not name (code review).
+- **S13c**: reads by key can be cancelled, and all requests of one read share one time limit (security review). The parent walk of a sync starts on Plane with this slice, and it could name many projects.
+- **S13c**: no test covers that shared time limit, because the smallest one that can be set is 5 seconds.
+- **S13c**, not done: comparing the rows served with the total. A server whose total differs for another reason would never count as complete, and deleted issues would then stay.
+- **S13c**: a change that leaves an issue's own time alone (a renamed state, label or person) now waits for the next sync. The check saw it before, because it read every issue.
+- **S13c**: a server that sends no total is believed unless a row comes twice. The open-source edition always sends it.
+- **S13c**: a repeated row or a new total between two pages means that the list is not complete, as on GitHub. Two changes that cancel each other out are not seen (#3412).
+- **S13c**: an issue that is gone is left out of the history instead of failing it, because the caller then asks whether it still exists. Every other failure is an error.
+- **S13c**, not checked against a live Plane server, and Plane Cloud may differ from the open-source edition.
 - **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 

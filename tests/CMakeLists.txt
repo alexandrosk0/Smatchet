@@ -1739,6 +1739,8 @@ add_executable(SmatchetTests
     # pulls cpr). Same shape as the GitHub PR12 split above.
     Core/PlaneIssueMappingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMappingPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneListQuery.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneHistoryPure.cpp"
     # Fixture backends: the shared fixture loader's read/parse caps and the shared fixture factory.
     # The mappers they call (Linear / Plane / GitHub) are already linked above.
     Core/TrackerFixtureBackends.test.cpp
@@ -2270,6 +2272,7 @@ add_executable(SmatchetTests
     Core/PlaneIssueSearchHttp.test.cpp
     # When a refresh of a Plane view may stop early, and when its list counts as complete.
     Core/PlaneRefresh.test.cpp
+    Core/PlaneHistoryPure.test.cpp
     # The per-issue half of the Plane activity feed: which failures end the feed and which skip one issue.
     Core/PlaneActivityFeedHttp.test.cpp
     Core/LinearIssueSearchHttp.test.cpp
