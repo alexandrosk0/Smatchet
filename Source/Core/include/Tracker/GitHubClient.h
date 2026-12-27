@@ -85,14 +85,18 @@ class GitHubClient : public ITrackerBackend,
     // ---- ticket-change-monitor concrete overrides (ticket-change-monitor plan, deferred slice) ----
     // FetchIssuesChangedSince pushes a native `updated:>=<ISO>` window into the GraphQL search so an
     // idle probe is near-empty; ProbeIssueExists is a single `GET /issues/{n}` (404 → deleted).
-    // FetchIssueKeysForView is intentionally NOT overridden: GitHub's GraphQL search returns full
-    // nodes regardless, so the ITrackerIssueReader default (full fetch → project ids) is already the
-    // minimal path for GitHub — see the plan's § Deviations (deferred slice).
+    // FetchIssueKeysForView asks the search for keys only, and not for the project board.
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<std::vector<CachedTicket>, TrackerError>
     FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& views, std::chrono::seconds window,
                             const std::vector<std::string>& salientFields) override;
+    Result<std::vector<std::string>, TrackerError> FetchIssueKeysForView(const TrackerConfig& cfg,
+                                                                         const ViewsStore& views) override;
     Result<bool, TrackerError> ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) override;
+    /// From the timelines of the issues. A change on a project board is not among them.
+    Result<std::vector<TrackerFieldChange>, TrackerError>
+    FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                           const CancelCallback& shouldCancel) override;
 
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
                                                                       const std::string& projectKey) override;

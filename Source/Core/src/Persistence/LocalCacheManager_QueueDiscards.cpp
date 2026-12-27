@@ -32,7 +32,7 @@ QueueTables TablesOf(SyncQueue queue) {
     case SyncQueue::Creates:
         return {"pending_creates",
                 "pending_creates_dead",
-                "payload, backend_key, attempts, last_error, created_at",
+                "payload, backend_key, attempts, last_error, created_at, claimed_by, claimed_at",
                 "",
                 "",
                 ""};
@@ -40,7 +40,7 @@ QueueTables TablesOf(SyncQueue queue) {
         return {"pending_field_edits",
                 "pending_field_edits_dead",
                 "issue_key, field_id, fields_payload_json, original_rich_value, original_value, has_original_value, "
-                "backend_key, attempts, last_error, created_at",
+                "backend_key, queued_account, attempts, last_error, created_at",
                 " AND COALESCE(has_merge_conflict, 0) = 0",
                 "",
                 ""};
@@ -135,8 +135,8 @@ bool LocalCacheManager::ReassignPendingRow(SyncQueue queue, std::int64_t id, con
     if (edit) {
         sql += ", queued_account = ?6";
         where += " AND queued_account = ?7";
-    } else if (queue == SyncQueue::Actions) {
-        where += " AND state <> 'sending'";
+    } else {
+        where += queue == SyncQueue::Creates ? " AND claimed_at = 0" : " AND state <> 'sending'";
     }
     sql += where;
     return lcm_detail::LoggedQueueOp("ReassignPendingRow", id, [&]() {
@@ -156,12 +156,13 @@ bool LocalCacheManager::ReassignPendingRow(SyncQueue queue, std::int64_t id, con
     });
 }
 
-void LocalCacheManager::DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id) {
+bool LocalCacheManager::DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id) {
     const QueueTables t = TablesOf(queue);
-    lcm_detail::LoggedQueueOp(op, id, [&]() {
-        RunTxn_(op, [&](const ConnGuard&, SQLite::Database& db) {
-            ExecForRow(db, std::string("DELETE FROM ") + t.Live + " WHERE id = ?1", id, false);
+    return lcm_detail::LoggedQueueOp(op, id, [&]() {
+        return RunTxn_(op, [&](const ConnGuard&, SQLite::Database& db) -> bool {
+            const bool removed = ExecForRow(db, std::string("DELETE FROM ") + t.Live + " WHERE id = ?1", id, false) > 0;
             ExecForRow(db, std::string("DELETE FROM ") + t.Dead + kDiscardedCopy, id, true);
+            return removed;
         });
     });
 }

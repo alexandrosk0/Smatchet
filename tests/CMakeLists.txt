@@ -538,6 +538,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     Both are real ThreadSanitizer surfaces. All TUs cpr/ImGui/GL-free; the only new
         #     ThirdParty link is md4c (pure stateless C Markdown parser — no threads).
         Core/OfflineQueueServiceRuntime.test.cpp
+        Core/OfflineQueueRowActions.test.cpp
         Core/IssueCreatePipelineIntegration.test.cpp
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
@@ -1325,6 +1326,7 @@ add_executable(SmatchetTests
     # production .cpp beyond what TicketSyncService.test.cpp already links.
     Core/TrackerBackendFactoryConfig.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
+    Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
     Core/PendingActionPolicyPure.test.cpp
@@ -1557,6 +1559,9 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClientHelpers.cpp"
     Core/LinearIssueMappingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMappingPure.cpp"
+    # The issue history behind "why did it leave the view" (S13a).
+    Core/LinearHistoryPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearHistoryPure.cpp"
     Core/LinearQueryFromJql.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearQueryFromJql.cpp"
     # linear-tracker-backend.md Slice 3 — pure write-path builders/parsers.
@@ -2299,6 +2304,8 @@ add_executable(SmatchetTests
     Core/GitHubPeople.test.cpp
     # Parents and sub-issues (same rig).
     Core/GitHubParents.test.cpp
+    # The ticket monitor: changes, what left the view, and why (same rig).
+    Core/GitHubRefresh.test.cpp
     # github-projects-v2-fields.md — the projects-v2 GraphQL shell (catalog / items /
     # item-id / field-value mutations) GitHubClient.cpp now links against. Its pure
     # seam (GitHubProjectsV2Pure.cpp) is linked above; the loopback fixture routes
@@ -2307,6 +2314,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueHierarchy.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubHistoryPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"
@@ -2333,6 +2341,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueBatchMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerBulkEditWait.cpp"
     Core/LinearParents.test.cpp
+    Core/LinearRefresh.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
@@ -2746,6 +2755,7 @@ endif()
 set(_smatchet_pure_sync_test_files
     Core/BackendSwitchRace1081.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
+    Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
@@ -2945,6 +2955,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerBulkEditShutdown.posix.test.cpp
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
         Core/AppControllerPaneRoster.posix.test.cpp
+        # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
+        Core/AppControllerSavedIssueInPane.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).

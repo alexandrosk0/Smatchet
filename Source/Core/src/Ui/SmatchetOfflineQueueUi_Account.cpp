@@ -155,7 +155,8 @@ void AddRow(HeldRow row, const TrackerConfig& cfg) {
 void Rebuild(const TrackerConfig& cfg) {
     s_rows.clear();
     for (const PendingCreate& create : s_source.Queues->PendingCreates) {
-        if (!IsLinear(create.BackendKey)) {
+        // A claimed one is being sent, or was cut off: replay settles it, whatever the account.
+        if (!IsLinear(create.BackendKey) || create.ClaimedAtEpochSec != 0) {
             continue;
         }
         HeldRow row;

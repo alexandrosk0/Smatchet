@@ -76,6 +76,10 @@ std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& pan
 /// none to disagree with, except the bare "Linear" once the workspace of the API key is known.
 bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key);
 
+/// Whether a read with `cfg` answers for the site `key` names. A Jira client reads the site it was built for whatever
+/// `cfg` says; the other clients read the site `cfg` names, which may have changed since the key was latched.
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key);
+
 /// Whose a queued write is: "a1:<workspace>:<user>" (hashes) for a known Linear account, else the hash of the API key,
 /// "none" without an API key. Never the key or an id. Stored with the write, because issue ENG-1 can exist in two
 /// workspaces. Empty for every other tracker. Take it from the config the write was submitted with.
@@ -122,6 +126,11 @@ std::string CacheBackendKeyKind(const std::string& key);
 /// A label for showing a cache key to the user: "Jira · acme.atlassian.net", "Plane · host/workspace". The
 /// account hash is never shown. A bare kind returns the kind.
 std::string DescribeCacheBackendKey(const std::string& key);
+
+/// True when `link` (a pasted URL) points at another host than the site `key` names, so an issue key read from it is
+/// not an issue of that site; so is a link without a plain host. A key without a site (a bare kind, or empty) names
+/// none to disagree with.
+bool LinkIsOnAnotherSite(const std::string& link, const std::string& key);
 
 /// True when a queued row keyed `rowKey` matches none of the live contexts' keys: replay holds it, so it is
 /// never sent to another site. An empty key matches nothing (replay never sends such a row either).

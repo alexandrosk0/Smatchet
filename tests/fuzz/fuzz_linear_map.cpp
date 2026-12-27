@@ -1,5 +1,6 @@
 // libFuzzer driver for the Linear tracker-response mapping layer —
-// smatchet::linear::MapLinearIssueNode(s)ToCachedTicket (LinearIssueMappingPure.cpp).
+// smatchet::linear::MapLinearIssueNode(s)ToCachedTicket (LinearIssueMappingPure.cpp)
+// and FieldChangesFromLinearIssue (LinearHistoryPure.cpp).
 // These consume an ALREADY-PARSED nlohmann::json from a Linear GraphQL HTTP
 // response (`data.issues.nodes[]`) and walk each node with structural
 // assumptions: nested `state{}`, `assignee{}`|null, `labels.nodes[]`, `project{}`,
@@ -12,8 +13,9 @@
 // The raw parse is already depth/node-bounded by json_safe::ParseBounded, so this
 // driver fuzzes the *consuming* layer: it feeds fuzz bytes through ParseBounded
 // (what the production fetcher sees) and drives both the single-node and the
-// nodes-array mapper on the resulting DOM. Any OOB / UB / bad alloc from an
+// nodes-array mapper, and the history mapper, on the resulting DOM. Any OOB / UB / bad alloc from an
 // unexpected node shape surfaces via ASan+UBSan.
+#include "LinearHistoryPure.h"
 #include "LinearIssueMappingPure.h"
 
 #include "Json/BoundedJsonParse.h"
@@ -35,6 +37,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
     try {
         (void)MapLinearIssueNodeToCachedTicket(j);
         (void)MapLinearIssueNodesToTickets(j);
+        (void)FieldChangesFromLinearIssue(j);
     } catch (const std::exception&) {
         // The mapper contracts to never throw; catch defensively so a contract
         // regression still surfaces as a corpus finding rather than aborting.

@@ -7,6 +7,7 @@
 #include "LinearMentionPure.h"
 #include "ParentHierarchyPure.h"
 #include "StringUtil.h"
+#include "TrackerLabelsPure.h"
 #include "UuidPure.h"
 
 #include <algorithm>
@@ -107,9 +108,20 @@ Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& f
             input["assigneeId"] = ResolveOptionUuid(field, first);
         }
     } else if (id == "labels") {
+        std::vector<std::string> known;
+        known.reserve(field.AllowedValueOptions.size());
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            known.push_back(option.Value);
+        }
+        std::vector<std::string> wanted = values;
+        std::string unclearLabel;
+        if (!TrackerLabelsPure::RejoinKnownLabels(known, wanted, unclearLabel)) {
+            return Result<nlohmann::json, TrackerError>::Err(
+                TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel)));
+        }
         nlohmann::json labelIds = nlohmann::json::array();
-        for (std::size_t i = 0; i < values.size(); ++i) {
-            labelIds.push_back(ResolveOptionUuid(field, values[i]));
+        for (const std::string& label : wanted) {
+            labelIds.push_back(ResolveOptionUuid(field, label));
         }
         input["labelIds"] = labelIds; // set-replace: full intended set
     } else if (id == "priority") {

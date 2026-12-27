@@ -346,6 +346,8 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 8: the confirmation of a draft lists every field it writes, not only the title and team (files are left out: the Linear client sends none). The queue of new issues also holds updates of existing ones (bulk import), which are shown with their issue key.
 - Row 8: the button is offered for an action that was certainly not sent (`pending`) only, and not for an edit in conflict. A held row of another workspace does not name that workspace. No notice is shown while Linear refuses the key: the connection banner says so.
 - Row 7, known limits: while Linear does not name the account, the pane's grid is emptied when it moves to the key's own cache key, and stays empty if that first fetch fails. The replay pass started by a move can be missed when another pass is running at that moment; the next regular one sends the writes.
+- Merge with #3433: a create now records that it is being sent, so `ReassignPendingRow` refuses a claimed create as it does an action being sent, and the queue panel offers nothing for one. The claim is checked again with the account right after it is taken, as for the other trackers.
+- Row 6, after the merge with #3433: a retried cache open reads the settings on its worker, and there also decides which Linear key the rows without a site get.
 
 ## Verification (actual)
 

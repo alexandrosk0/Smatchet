@@ -165,7 +165,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::int64_t EnqueuePendingCreate(const std::string& backendKey, const std::string& payload) override;
     std::vector<PendingCreate> LoadPendingCreates() override;
     void UpdatePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override;
-    void DeletePendingCreate(std::int64_t id) override;
+    bool ClaimPendingCreate(std::int64_t id) override;
+    void ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override;
+    bool DeletePendingCreate(std::int64_t id) override;
+    bool DiscardPendingCreate(std::int64_t id) override;
     void ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                               const std::string& terminalError) override;
     /** Legacy-project sweep: replace the stored `payload` JSON for an active pending row. */
@@ -299,12 +302,12 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) override;
 
     /** Permanently remove a dead-letter row (user discard). */
-    void DeleteDeadPendingCreate(std::int64_t deadId) override;
+    bool DeleteDeadPendingCreate(std::int64_t deadId) override;
 
     std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override;
     std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override;
     void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) override;
-    void DeletePendingFieldEdit(std::int64_t id) override;
+    bool DeletePendingFieldEdit(std::int64_t id) override;
     /// Mark a pending field edit as having a 3-way merge conflict; stores the context JSON for the UI.
     void MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) override;
     /// Clear the conflict flag and replace the payload with the user-resolved version.
@@ -312,7 +315,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     void ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                  const std::string& terminalError) override;
     std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override;
-    void DeleteDeadPendingFieldEdit(std::int64_t deadId) override;
+    bool DeleteDeadPendingFieldEdit(std::int64_t deadId) override;
 
     // ILookupCache (LocalCacheManager_Lookup.cpp): offline read-side lookups, worker threads only.
     bool UpsertLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey,
@@ -388,7 +391,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                  Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
 
     /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
-    void DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
+    bool DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
     /// ArchivePending* of a row that is not live: true when it had been discarded, its copy now being an ordinary dead
     /// letter with this reason and (when not empty) this error.
     static bool ArchiveDiscardedCopy_(const ConnGuard& guard, SQLite::Database& db, SyncQueue queue, std::int64_t id,

@@ -46,13 +46,9 @@ bool RowForAccount(const HeldRowSend& send, PendingRowAccount& out) {
 
 // The issue a draft changes, found as IssueCreatePipeline::Run finds it. Empty for a new issue.
 std::string IssueChangedBy(const IssueDraft& draft) {
-    std::string asked = TrimCopy(draft.ExistingIssueKey);
-    if (asked.empty()) {
-        const auto field = draft.FieldValues.find("key");
-        asked = field == draft.FieldValues.end() ? std::string() : TrimCopy(field->second);
-    }
-    std::string key = TrackerFieldPayloadPure::ExtractIssueKey(asked);
-    return key.empty() ? asked : key;
+    const std::string asked = IssueDraftHelpers::UpdatedIssueKey(draft);
+    const std::string key = TrackerFieldPayloadPure::ExtractIssueKey(asked);
+    return key.empty() ? TrimCopy(asked) : key;
 }
 
 // Whether a draft's field never reaches the tracker as a field of the issue.

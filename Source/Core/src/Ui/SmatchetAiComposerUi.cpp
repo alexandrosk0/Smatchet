@@ -10,7 +10,9 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "StringUtil.h"
+#include "TunableLimits.h"
 #include "Ui/AiComposerPure.h"
+#include "Ui/AiComposerSizePure.h"
 #include "Ui/AiPromptRecallPure.h"
 #include "Ui/AiSlashCommandPure.h"
 #include "Ui/SmatchetToast.h"
@@ -32,6 +34,10 @@ namespace {
 
 constexpr int kSlashRowsVisible = 6;
 constexpr std::size_t kQueuedPreviewBytes = 80;
+/// What the panel always needs besides the box and a taller conversation, in rows: its checkboxes and buttons, a
+/// conversation of the smallest size and some room to spare. The box takes none of it, or the buttons would leave a
+/// short panel.
+constexpr float kPanelFixedRows = 8.0f;
 
 enum class Note { None, QueueFull, ClearBusy };
 
@@ -41,6 +47,8 @@ struct ComposerState {
     std::size_t Cap = 0;
     ImGuiID ItemId = 0;
     int CaretToEndUntilFrame = -1;
+    std::size_t UsedBytes = 0;
+    float ExtraHeight = 0.0f; // how much taller than its smallest size the text makes the box
 
     std::string Queued;
     bool QueueHeld = false;       // could not be sent and did not fit back into the box
@@ -125,6 +133,39 @@ float SlashListHeight() {
     }
     const int rows = (std::min)(kSlashRowsVisible, (std::max)(1, static_cast<int>(s_box.Slash.Rows.size())));
     return ImGui::GetTextLineHeightWithSpacing() * static_cast<float>(rows) + ImGui::GetStyle().WindowPadding.y * 2.0f;
+}
+
+bool ShowsSize() { return AiComposerShowsCounter(s_box.UsedBytes, s_box.Cap); }
+
+/// What the panel draws only at times: the pinned messages above the conversation and the error below it.
+float StripsHeight(const UiDrawSession& d) {
+    const float gap = ImGui::GetStyle().ItemSpacing.y;
+    const auto pinned = std::count_if(d.assistantHistory.begin(), d.assistantHistory.end(),
+                                      [](const AiMessage& m) { return m.Pinned; });
+    const int pinRows = AiPinStripVisibleRows(static_cast<long>(pinned), limits::Get().AiPinnedRowsVisibleMax);
+    float height = AiPinStripReservedHeight(pinRows, ImGui::GetFrameHeightWithSpacing(), gap);
+    if (!d.assistantLastError.empty()) {
+        height +=
+            ImGui::CalcTextSize(d.assistantLastError.c_str(), nullptr, false, ImGui::GetContentRegionAvail().x).y + gap;
+    }
+    return height;
+}
+
+/// Works out how far the text makes the box grow, when the panel needs `othersHeight` beside its fixed rows.
+void MeasureBox(float othersHeight) {
+    const float line = ImGui::GetTextLineHeight();
+    const float room =
+        ImGui::GetContentRegionAvail().y - ImGui::GetFrameHeightWithSpacing() * kPanelFixedRows - othersHeight;
+    const float height = AiComposerHeight(AiComposerLineCount(s_box.Buf, s_box.UsedBytes), line,
+                                          ImGui::GetStyle().FramePadding.y * 2.0f, room);
+    s_box.ExtraHeight = height - line * static_cast<float>(kAiComposerMinLines);
+}
+
+void DrawSizeRow() {
+    ImGui::AlignTextToFramePadding();
+    ImGui::TextDisabled("%s", SmatchetLocalization::Format("ai.composer.size", "%.1f of %d KB used",
+                                                           static_cast<double>(s_box.UsedBytes) / 1024.0,
+                                                           static_cast<int>(s_box.Cap / 1024)));
 }
 
 const char* NoteLabel(const UiDrawSession& d, Note note) {
@@ -333,9 +374,12 @@ float AiComposerBeginFrame(UiDrawSession& d) {
         s_box.Shown = Note::None;
     }
     RebuildSlashList(d);
-    const int rows =
-        (s_box.Queued.empty() ? 0 : 1) + (s_box.AutoSend.Active() ? 1 : 0) + (s_box.Shown == Note::None ? 0 : 1);
-    return ImGui::GetFrameHeightWithSpacing() * static_cast<float>(rows) + SlashListHeight();
+    s_box.UsedBytes = std::strlen(s_box.Buf);
+    const int rows = (s_box.Queued.empty() ? 0 : 1) + (s_box.AutoSend.Active() ? 1 : 0) +
+                     (s_box.Shown == Note::None ? 0 : 1) + (ShowsSize() ? 1 : 0);
+    const float rowsHeight = ImGui::GetFrameHeightWithSpacing() * static_cast<float>(rows) + SlashListHeight();
+    MeasureBox(rowsHeight + StripsHeight(d));
+    return rowsHeight + s_box.ExtraHeight;
 }
 
 void AiComposerDrawRows(UiDrawSession& d) {
@@ -352,9 +396,13 @@ void AiComposerDrawRows(UiDrawSession& d) {
     if (s_box.Slash.IsCommand) {
         DrawSlashList();
     }
+    if (ShowsSize()) {
+        DrawSizeRow();
+    }
 }
 
-bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, ImGuiInputTextCallback onCharFilter) {
+bool AiComposerInput(UiDrawSession& d, float minHeight, ImGuiInputTextFlags flags,
+                     ImGuiInputTextCallback onCharFilter) {
     s_box.Arrow = 0;
     if (BoxIsActive() && ImGui::GetIO().KeyMods == ImGuiMod_None) {
         const bool up = ImGui::IsKeyPressed(ImGuiKey_UpArrow);
@@ -368,9 +416,9 @@ bool AiComposerInput(UiDrawSession& d, float height, ImGuiInputTextFlags flags, 
     }
     InputCallbackContext context{&d, onCharFilter};
     const char* hint = SmatchetLocalization::T("ai.composer.hint", "Ask about your tickets. Type / for commands.");
-    const bool entered =
-        ImGui::InputTextMultilineWithHint("##AiAssistantInput", hint, s_box.Buf, s_box.Cap, ImVec2(-1.0f, height),
-                                          flags, &ComposerInputCallback, &context);
+    const bool entered = ImGui::InputTextMultilineWithHint("##AiAssistantInput", hint, s_box.Buf, s_box.Cap,
+                                                           ImVec2(-1.0f, minHeight + s_box.ExtraHeight), flags,
+                                                           &ComposerInputCallback, &context);
     s_box.ItemId = ImGui::GetItemID();
     return entered;
 }
@@ -544,6 +592,7 @@ AiComposerTestState AiComposerStateForTest() {
     state.ClearBusyShown = s_box.Shown == Note::ClearBusy;
     state.SlashRows = static_cast<int>(s_box.Slash.Rows.size());
     state.SlashSelected = s_box.SlashSelected;
+    state.SizeShown = ShowsSize();
     return state;
 }
 

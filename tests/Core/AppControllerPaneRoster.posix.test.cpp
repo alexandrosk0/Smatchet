@@ -11,10 +11,12 @@
 #include "AppController.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
+#include "GridLiveContext.h"
 #include "LocalCacheManager.h"
 #include "Persistence/ISyncCache.h"
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <memory>
@@ -163,6 +165,65 @@ TEST_CASE("pane roster: an edit of a shown row lands in the roster and in the ca
     CHECK(SortedIds(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2"}));
 }
 
+TEST_CASE("pane roster: a refresh in the middle of a sync keeps the rows the sync just loaded (#2987)") {
+    Rig rig;
+    rig.Adapter.PublishOwnedTicketIds({"A-1"}); // what the sync before this one recorded
+    SUBCASE("a pane that showed rows") {}
+    SUBCASE("a pane that came back after 30 s hidden: its recorded set is empty") {
+        rig.Adapter.PublishOwnedTicketIds({});
+    }
+    rig.App.RefreshLocalData();
+    // A batch of the running sync: A-2 is new in the view, and B-1 is a sibling's row this sync did not list.
+    rig.Adapter.ResetSyncAppliedIds();
+    rig.Adapter.NoteSyncAppliedIds({"A-2"});
+    {
+        std::lock_guard<std::mutex> lock(rig.Adapter.ActiveTicketsMutex());
+        rig.Adapter.ActiveTickets().push_back(Row("A-2", "two"));
+        rig.Adapter.SetActiveTicketsPublished(
+            std::make_shared<const std::vector<CachedTicket>>(rig.Adapter.ActiveTickets()));
+    }
+
+    rig.App.RefreshLocalData(); // an issue was created, or a queued edit was sent
+
+    const std::vector<std::string> ids = SortedIds(rig.App.GetActiveTicketsSnapshot());
+    CHECK(std::count(ids.begin(), ids.end(), "A-2") == 1);
+    CHECK(std::count(ids.begin(), ids.end(), "B-1") == 0);
+
+    // The next session starts from nothing: a row only the last one listed is not kept for ever.
+    rig.Adapter.ResetSyncAppliedIds();
+    rig.App.RefreshLocalData();
+    const std::vector<std::string> later = SortedIds(rig.App.GetActiveTicketsSnapshot());
+    CHECK(std::count(later.begin(), later.end(), "A-2") == 0);
+}
+
+TEST_CASE("field catalog: its error and warning are read off the UI thread while a worker replaces them (#2988)") {
+    Rig rig;
+    GridLiveContext& pane = *rig.App.EnsurePaneContextLive("p", "Jira");
+    rig.App.SetFocusedPane("p");
+    std::atomic<bool> stop{false};
+    std::thread writer([&]() { // a catalog fetch that keeps failing
+        for (int i = 0; !stop.load(); ++i) {
+            std::lock_guard<std::mutex> lock(pane.fieldCatalog.availableFieldsMutex_);
+            pane.fieldCatalog.LastTrackerFieldCatalogError.assign(i % 2 == 0 ? 100u : 900u, i % 2 == 0 ? 'a' : 'b');
+            pane.fieldCatalog.LastTrackerFieldCatalogWarning = pane.fieldCatalog.LastTrackerFieldCatalogError;
+        }
+    });
+    const auto whole = [](const std::string& text) {
+        return text.empty() || text == std::string(100, 'a') || text == std::string(900, 'b');
+    };
+    REQUIRE(WaitUntil([&]() { return !rig.App.GetFieldCatalogError().empty(); })); // the writer is running
+    int torn = 0;
+    for (int i = 0; i < 5000; ++i) {
+        torn += whole(rig.App.GetFieldCatalogError()) && whole(rig.App.GetFieldCatalogWarning()) &&
+                        whole(rig.Adapter.FocusedFieldCatalogWarning())
+                    ? 0
+                    : 1;
+    }
+    stop.store(true);
+    writer.join();
+    CHECK(torn == 0);
+}
+
 TEST_CASE("pane roster: a refresh of an empty roster lists the owned rows in the order the sync recorded") {
     Rig rig;
     rig.Adapter.CacheShared()->SaveTickets(kKey, {Row("A-10", "ten")});
@@ -180,4 +241,17 @@ TEST_CASE("pane roster: a refresh that lands on shown rows keeps their order and
     }
     rig.App.RefreshLocalData(); // no recorded set: the startup read of the whole namespace
     CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-1", "A-2", "A-10", "B-1"}));
+}
+
+TEST_CASE("pane roster: rows a running sync loaded keep their place in the grid over a refresh (#2987)") {
+    Rig rig;
+    rig.Adapter.PublishOwnedTicketIds({"A-1"}); // what the sync before this one recorded
+    rig.Adapter.ResetSyncAppliedIds();
+    rig.Adapter.NoteSyncAppliedIds({"A-2", "A-1"}); // the tracker lists the new issue first
+    {
+        std::lock_guard<std::mutex> lock(rig.Adapter.ActiveTicketsMutex());
+        rig.Adapter.ActiveTickets() = {Row("A-2", "two"), Row("A-1", "one")};
+    }
+    rig.App.RefreshLocalData();
+    CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-2", "A-1"}));
 }
