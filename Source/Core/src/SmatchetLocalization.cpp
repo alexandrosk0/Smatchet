@@ -1761,6 +1761,8 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
+    {"grid.bulk.skip_saving", "an earlier change is still being saved",
+     u8"une modification précédente est encore en cours d'enregistrement"},
     {"grid.bulk.skip_gone", "no longer in this view", u8"n'est plus dans cette vue"},
     {"grid.bulk.skip_not_editable", "not editable on this issue", u8"non modifiable sur ce ticket"},
     {"grid.bulk.skip_unchanged", "already has this value", u8"a déjà cette valeur"},
@@ -2222,6 +2224,11 @@ const TranslationEntry kEntries[] = {
      u8"Les arguments de \"%s\" ne sont pas un objet JSON valide. Effacez le raccourci dans Préférences, sous "
      u8"Raccourcis."},
     {"keybindings.bad_args.title", "Shortcut not run", u8"Raccourci non exécuté"},
+    {"longtext.too_long",
+     "This change does not fit, so it was not made: this editor holds up to 64 KB of text. Shorten the text first, "
+     "or edit it in the tracker.",
+     u8"Cette modification ne tient pas et n'a pas été faite : cet éditeur accepte 64 Ko de texte au plus. "
+     u8"Raccourcissez d'abord le texte, ou modifiez-le dans le tracker."},
     {"longtext.dictation_cut.title", "Dictated text cut short", u8"Texte dicté tronqué"},
     {"longtext.dictation_cut.body", "The text has reached the editor's size limit.",
      u8"Le texte a atteint la taille maximale de l'éditeur."},

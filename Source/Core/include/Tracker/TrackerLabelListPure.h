@@ -24,6 +24,9 @@ constexpr std::size_t kMaxListedLabels = 5000;
 /// is stored comma-separated).
 constexpr std::size_t kMaxLabelBytes = 1024;
 
+/// What a list is for. A list to pick from leaves out a name with a comma, a list to compare with keeps it.
+enum class CommaNames { Skip, Keep };
+
 /// One page of Jira's `GET /rest/api/3/label`: {"values": ["a", "b"], "isLast": true}. Appends the names to `out`.
 /// `last` is true when the page says so or is empty. A Parse error when the body is not that shape.
 TrackerError ReadJiraLabelPage(const nlohmann::json& page, std::vector<std::string>& out, bool& last);
@@ -31,7 +34,7 @@ TrackerError ReadJiraLabelPage(const nlohmann::json& page, std::vector<std::stri
 /// One page of GitHub's `GET /repos/{owner}/{repo}/labels`: [{"name": "bug"}, ...]. `last` is true for a page with
 /// fewer than `perPage` rows. Rows without a name are skipped.
 TrackerError ReadGitHubLabelPage(const nlohmann::json& page, std::size_t perPage, std::vector<std::string>& out,
-                                 bool& last);
+                                 bool& last, CommaNames commaNames = CommaNames::Skip);
 
 using LabelListResult = Result<std::vector<std::string>, TrackerError>;
 

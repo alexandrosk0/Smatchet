@@ -12,6 +12,7 @@
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerLabelsPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -422,7 +423,18 @@ Result<std::vector<std::string>> PlaneClient::ResolveLabelIds(const TrackerField
         known = KnownEntries(cachedLabels_, field,
                              [](const CachedLabel& l) { return smatchet::plane::UserDisplayLookup{l.Id, l.Name}; });
     }
-    return smatchet::plane::ResolvePlaneIds(values, known, "label");
+    // The value is comma-joined text, so a label with a comma in its name arrives as its parts.
+    std::vector<std::string> names;
+    names.reserve(known.size());
+    for (const smatchet::plane::UserDisplayLookup& label : known) {
+        names.push_back(label.DisplayName);
+    }
+    std::vector<std::string> wanted = values;
+    std::string unclearLabel;
+    if (!TrackerLabelsPure::RejoinKnownLabels(names, wanted, unclearLabel)) {
+        return Result<std::vector<std::string>>::Err(TrackerLabelsPure::UnclearLabelError(unclearLabel));
+    }
+    return smatchet::plane::ResolvePlaneIds(wanted, known, "label");
 }
 
 Result<nlohmann::json, TrackerError> PlaneClient::BuildFieldPayload(const TrackerField& field,

@@ -298,6 +298,10 @@ DurationParse ParseDurationTokens(const std::string& s) {
     long long lastUnit = 0;
     std::size_t pos = 0;
     SkipDurationSeparators(s, pos);
+    if (pos == s.size()) {
+        // Separators only ("," or "and"): no amount was typed, which is not the same as zero.
+        return DurationFailure(ParseMessageId::DurationUnexpectedText, s, 0, s.size());
+    }
     while (pos < s.size()) {
         Decimal value;
         if (!ReadDecimal(s, pos, value)) {
@@ -374,7 +378,8 @@ UrlParts SplitUrl(const std::string& url) {
         rest.resize(fragment);
     }
     const std::size_t scheme = rest.find("://");
-    if (scheme != std::string::npos) {
+    // One after a "/" or "?" belongs to an address inside this one ("host/login?dest=https://other/...").
+    if (scheme != std::string::npos && scheme < rest.find_first_of("/?")) {
         out.Scheme = ToLowerAsciiCopy(rest.substr(0, scheme));
         rest = rest.substr(scheme + 3);
     }
