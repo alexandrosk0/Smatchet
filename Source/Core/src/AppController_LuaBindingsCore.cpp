@@ -135,11 +135,19 @@ std::tuple<sol::object, std::string> LuaGetTicketGlue(sol::this_state L, const s
     return host->LuaGetTicketBind(sol::state_view(L), issueId);
 }
 
-std::vector<CachedTicket> LuaGetActiveTicketsGlue(sol::this_state L) {
-    ILuaBindingHost* host = ResolveHost(L);
-    if (!host)
-        return {};
-    return host->LuaGetActiveTicketsBind();
+// A table that owns one Ticket per row. A returned std::vector would become a userdata whose methods check neither
+// the type nor the place of what a script writes, and a ticket read from it would dangle once the vector grows.
+sol::table LuaGetActiveTicketsGlue(sol::this_state L) {
+    std::vector<CachedTicket> tickets;
+    if (ILuaBindingHost* host = ResolveHost(L)) {
+        tickets = host->LuaGetActiveTicketsBind();
+    }
+    sol::table list = sol::state_view(L).create_table(static_cast<int>(tickets.size()), 0);
+    int row = 1;
+    for (CachedTicket& ticket : tickets) {
+        list.raw_set(row++, std::move(ticket));
+    }
+    return list;
 }
 
 std::tuple<sol::object, std::string> LuaDecodeJsonGlue(sol::this_state L, const std::string& s) {

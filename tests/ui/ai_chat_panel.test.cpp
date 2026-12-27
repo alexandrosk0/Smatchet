@@ -4,7 +4,7 @@
 // ai_assistant_panel_dock_swap.test.cpp) over a seeded in-memory g_ui.assistantHistory via the
 // shared SeedAndOpenPanel helper. Covered so far:
 //   - ClearConversation_UndoBringsItBack / ClearConversation_DismissMakesItFinal — the header trash
-//     button's ##ConfirmClearChat modal (Cancel is a no-op), then the "Conversation cleared" toast offers
+//     button clears at once, without a question, and the "Conversation cleared" toast offers
 //     Undo: Ctrl+Z puts assistantHistory + assistantHistoryRowIds back; once the toast is dismissed the
 //     clear is final.
 //   - CopyMessage_WritesContentToClipboard — the per-turn Copy button writes the message content to
@@ -27,6 +27,7 @@
 #include "Commands/Scenarios/IScenario.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "ConfigManager.h"
+#include "SmatchetLocalizedImGui.h"    // InsertDictatedText
 #include "IconsFontAwesome6.h"         // ICON_FA_COPY, ICON_FA_THUMBTACK — mirror the production button labels
 #include "SmatchetChatPersistWorker.h" // chat_persist::EnqueueAppendAndTrim / Enqueue(ClearAll)
 #include "SmatchetImGuiFonts.h"        // SmatchetAreFaIconsLoaded
@@ -42,6 +43,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstddef>
 #include <cstring>
 #include <memory>
@@ -62,20 +64,7 @@ bool SeedAndOpenPanel(ImGuiTestContext* ctx, bool pinFirst) {
     return OpenAssistantPanel(ctx);
 }
 
-// Clears the conversation the way a user does: the trash button, then "Clear" in the confirm. The test
-// reference goes back to the panel afterwards, so the caller's next lookup is not inside the closed dialog.
-bool ClearThroughConfirm(ImGuiTestContext* ctx, const char* panelRef) {
-    if (!OpenClearConfirm(ctx, panelRef)) {
-        return false;
-    }
-    ctx->SetRef("##ConfirmClearChat");
-    ctx->ItemClick("Clear");
-    const bool closed = YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-    ctx->SetRef(panelRef);
-    return closed;
-}
-
-// Cancel in the confirm keeps the conversation. Confirming clears it at once and the toast offers Undo.
+// The trash button clears the conversation at once, without a question, and the toast offers Undo.
 // Ctrl+Z (no text field active, no modal up) puts the conversation back.
 void RegisterClearConversationUndo(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ClearConversation_UndoBringsItBack");
@@ -94,20 +83,8 @@ void RegisterClearConversationUndo(ImGuiTestEngine* engine) {
         if (panelLive) {
             IM_CHECK_NO_RET(g_ui.assistantHistory.size() == 2);
 
-            // Cancel keeps the conversation and leaves nothing to undo.
-            const bool modalOpenForCancel = OpenClearConfirm(ctx, kPanel);
-            IM_CHECK_NO_RET(modalOpenForCancel);
-            if (modalOpenForCancel) {
-                ctx->SetRef("##ConfirmClearChat");
-                ctx->ItemClick("Cancel");
-                YieldUntil(ctx, [] { return !WindowIsLive("##ConfirmClearChat"); });
-                IM_CHECK_NO_RET(g_ui.assistantHistory.size() == 2);
-                IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 0);
-            }
-
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, kPanel));
-            const bool cleared = YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); });
-            IM_CHECK_NO_RET(cleared);
+            IM_CHECK_NO_RET(ClickClearChat(ctx, kPanel));
+            IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == 0); // nothing is asked
             IM_CHECK_NO_RET(g_ui.assistantHistoryRowIds.empty());
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
@@ -146,8 +123,7 @@ void RegisterClearConversationFinal(ImGuiTestEngine* engine) {
         const bool panelLive = SeedAndOpenPanel(ctx, /*pinFirst=*/false);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive) {
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, kPanel));
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+            IM_CHECK_NO_RET(ClickClearChat(ctx, kPanel));
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
             SmatchetToastManager::Instance().DismissAllLive();
@@ -335,6 +311,45 @@ void RegisterKeyboardEnterSubmits(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER) && defined(SMATCHET_WITH_AI)
+// Text dictated into the free-form model box beside the chat input goes in like typed text. A model that is in no
+// catalog makes the row show the box instead of the list.
+void RegisterModelBoxTakesDictatedText(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "ModelBox_TakesDictatedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const bool origOpen = g_ui.assistantPanelOpen;
+        const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
+        const std::string origModel = g_ui.assistantPerTurnModel;
+        g_ui.assistantPerTurnModel = "no-such-model";
+        SmatchetToastManager::Instance().DismissAllLive(); // a toast can cover the corner that resizes the panel
+        SeedHistory(/*turnCount=*/1, /*pinFirst=*/false);
+        const bool inputReachable = OpenAssistantPanelWithInput(ctx);
+        IM_CHECK_NO_RET(inputReachable);
+        if (inputReachable) {
+            ctx->ItemInput("**/##AiTurnModel");
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->Yield(2);
+            app->mainThreadDispatcher.PostToMainThread([] { SmatchetLocalizedImGui::InsertDictatedText(" said"); });
+            ctx->Yield(3);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.assistantPerTurnModel.c_str(), "no-such-model said");
+            ImGui::ClearActiveID();
+            ctx->Yield(2);
+        }
+        g_ui.assistantPerTurnModel = origModel;
+        g_ui.assistantPanelOpen = origOpen;
+        g_ui.cfg.WhisperSetupCompleted = origWhisperSetup;
+        g_ui.assistantHistory.clear();
+        g_ui.assistantHistoryRowIds.clear();
+        ctx->Yield(2);
+    };
+}
+#endif
+
 // History persistence: appending a turn through the chat_persist worker writes it to SQLite, and
 // LoadAiChatMessages reads it back with the row's SQLite id. This drives that round-trip directly
 // (no network / no AI response needed) — the persistence layer is the system under test. It runs in
@@ -438,8 +453,7 @@ void RegisterClearConversationCtrlZInMessageBox(ImGuiTestEngine* engine) {
         const bool ready = StartMessageBoxCase(ctx, saved);
         IM_CHECK_NO_RET(ready);
         if (ready) {
-            IM_CHECK_NO_RET(ClearThroughConfirm(ctx, "Smatchet Assistant"));
-            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.assistantHistory.empty(); }));
+            IM_CHECK_NO_RET(ClickClearChat(ctx, "Smatchet Assistant"));
             IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
 
             IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, "x"));
@@ -923,6 +937,197 @@ void RegisterBenchmarkSwapsABusyChat(ImGuiTestEngine* engine) {
     };
 }
 
+// ---- A paste longer than the message box holds (GitHub Issues #3187, #3226).
+
+constexpr std::size_t kMessageBoxRoom = 8 * 1024 - 1; // text bytes the box holds
+
+// Pasting too much over a prompt keeps the start of the paste, and undo brings the prompt back. The two
+// sizes sit on both sides of ImGui's undo storage: about 300 and 12000 bytes too many.
+void RegisterOverlongPasteUndoRestoresPrompt(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_UndoBringsThePromptBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        const std::string prompt = "why does the import fail???";
+        for (const std::size_t pastedBytes : {std::size_t{8500}, std::size_t{20000}}) {
+            if (!ready) {
+                break;
+            }
+            IM_CHECK_NO_RET(ClearMessageBox(ctx));
+            IM_CHECK_NO_RET(TypeIntoMessageBox(ctx, prompt.c_str()));
+            ImGui::SetClipboardText(std::string(pastedBytes, 'p').c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == std::string(kMessageBoxRoom, 'p'));
+
+            // The paste is one undo step, the text it replaced another.
+            for (int press = 0; press < 3 && g_ui.assistantInputBuf != prompt; ++press) {
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z);
+                ctx->Yield(3);
+            }
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == prompt);
+        }
+        ImGui::SetClipboardText("");
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+std::size_t ToastCount(const char* title) {
+    const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+    return static_cast<std::size_t>(std::count_if(history.begin(), history.end(),
+                                                  [title](const ToastHistoryEntry& e) { return e.Title == title; }));
+}
+
+std::size_t PasteWarningCount() { return ToastCount("Paste truncated"); }
+
+// Typing on in a full box says so once, and again only after there was room in between.
+void RegisterTypingInFullBoxWarnsOnce(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "TypingInFullBox_WarnsOnceUntilThereIsRoom");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const char* const fullTitle = "Message box is full";
+            const std::string full(kMessageBoxRoom, 'p');
+            SmatchetToastManager::Instance().DismissAllLive();
+            SmatchetToastManager::Instance().ClearHistory();
+            ctx->ItemInput(kAiInputRef); // an empty box does not get the caret from ClearMessageBox
+            for (std::size_t round = 1; round <= 2; ++round) {
+                // A paste that fits exactly fills the box and says nothing.
+                IM_CHECK_NO_RET(ClearMessageBox(ctx));
+                ImGui::SetClipboardText(full.c_str());
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(g_ui.assistantInputBuf == full);
+                IM_CHECK_EQ_NO_RET(ToastCount(fullTitle), round - 1);
+
+                for (int key = 0; key < 3; ++key) {
+                    ctx->KeyChars("x");
+                    ctx->Yield(2);
+                    IM_CHECK_EQ_NO_RET(ToastCount(fullTitle), round);
+                }
+                IM_CHECK_NO_RET(g_ui.assistantInputBuf == full);
+            }
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(0)); // nothing was cut from a paste
+            ImGui::SetClipboardText("");
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+void RegisterOverlongPasteWarnsOnce(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPaste_WarnsOnceAndShowsWhatIsKept");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            // The box holds 8191 bytes: after one leading 'a' that cut ends a two-byte character, after two
+            // it falls inside one.
+            std::string pasted = "a";
+            while (pasted.size() < 9000) {
+                pasted += "\xC3\xA9";
+            }
+            const std::string want = pasted.substr(0, 8191);
+            const std::string shifted = "aa" + pasted.substr(1);
+            const std::string wantShifted = shifted.substr(0, 8190);
+
+            SmatchetToastManager::Instance().DismissAllLive();
+            SmatchetToastManager::Instance().ClearHistory();
+            ctx->ItemInput(kAiInputRef);
+            ImGui::SetClipboardText(shifted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(60);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), static_cast<std::size_t>(1));
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == wantShifted); // no half character at the cut
+            const ImGuiID inputId = ctx->ItemInfo(kAiInputRef).ID;
+            const ImGuiInputTextState* state = ImGui::GetInputTextState(inputId);
+            IM_CHECK_NO_RET(state != nullptr && GImGui->ActiveId == inputId);
+            if (state != nullptr) {
+                IM_CHECK_NO_RET(std::string(state->TextA.Data) == g_ui.assistantInputBuf);
+            }
+
+            // Room made at the end takes typed text again: the box and what is sent stay the same.
+            ctx->KeyPress(ImGuiKey_Backspace);
+            ctx->KeyChars("?");
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.assistantInputBuf.empty() && g_ui.assistantInputBuf.back() == '?');
+
+            // The same with a cut that falls between characters: nothing extra is dropped.
+            IM_CHECK_NO_RET(ClearMessageBox(ctx));
+            ImGui::SetClipboardText(pasted.c_str());
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+
+            // The box is full: typing changes nothing and never pushes the end out, and it does not warn per key.
+            const std::size_t warnedBeforeTyping = PasteWarningCount() + ToastCount("Message box is full");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
+            ctx->KeyChars("Explain: ");
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount() + ToastCount("Message box is full"), warnedBeforeTyping);
+
+            // A second paste adds nothing either, however short, and that is said.
+            const std::size_t warned = PasteWarningCount();
+            ImGui::SetClipboardText("tail");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == want);
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warned + 1);
+
+            // Replacing the whole text counts the room that the replaced text gives back.
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == "tail");
+            IM_CHECK_EQ_NO_RET(PasteWarningCount(), warned + 1);
+            ImGui::SetClipboardText("");
+        }
+        SmatchetToastManager::Instance().DismissAllLive();
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
+// Text put into the box from outside (a restored draft, a script) is cut to what the box holds, on a whole
+// character.
+void RegisterOverlongPrefillCutsOnCharacter(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "OverlongPrefill_CutsOnWholeCharacter");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        MessageBoxCaseState saved;
+        const bool ready = StartMessageBoxCase(ctx, saved);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const std::string fits(kMessageBoxRoom - 1, 'p');
+            g_ui.assistantInputBuf = fits + "\xC3\xA9 and more"; // the two-byte character straddles the limit
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(g_ui.assistantInputBuf == fits);
+        }
+        FinishMessageBoxCase(ctx, saved, ready);
+    };
+}
+
 #endif // SMATCHET_WITH_AI
 
 } // namespace
@@ -934,6 +1139,9 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterPinBookmarkToggle(engine);
     RegisterKeyboardEnterSubmits(engine);
     RegisterHistoryPersistRoundTrip(engine);
+#if defined(SMATCHET_WITH_WHISPER) && defined(SMATCHET_WITH_AI)
+    RegisterModelBoxTakesDictatedText(engine);
+#endif
 #if defined(SMATCHET_WITH_AI)
     RegisterClearConversationCtrlZInMessageBox(engine);
     RegisterOpenRequestPutsCaretInInput(engine);
@@ -942,6 +1150,10 @@ extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine) {
     RegisterEscIdleHandsKeyboardBack(engine);
     RegisterEscWhileReplyingStopsItKeepsCaret(engine);
     RegisterEscIdleNoCaretNoOp(engine);
+    RegisterOverlongPasteUndoRestoresPrompt(engine);
+    RegisterOverlongPasteWarnsOnce(engine);
+    RegisterTypingInFullBoxWarnsOnce(engine);
+    RegisterOverlongPrefillCutsOnCharacter(engine);
     RegisterHistoryTailFollowing(engine);
     RegisterPinJumpFromTheEndReturns(engine);
     RegisterRetryOpeningDropsTurns(engine);

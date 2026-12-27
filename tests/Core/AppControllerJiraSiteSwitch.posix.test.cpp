@@ -411,6 +411,9 @@ TEST_CASE("Issue create: a failed create belongs to the Linear account it was su
     };
     pane.First->EnqueueCreateIssueFailure(TrackerErrorRateLimited("slow down"));
 
+    // A field edit takes its account here too, when the user makes it (#2922).
+    CHECK(app->LatchPendingActionTarget().QueuedAccount == mark);
+
     SUBCASE("queued by the create itself") {
         REQUIRE(app->CreateOrQueueIssueAsync(DraftForCreate()).get().QueuedOfflineId > 0);
         const std::vector<PendingCreate> queued = GridContextDepsAdapter(*app).CacheShared()->LoadPendingCreates();

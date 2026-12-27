@@ -45,6 +45,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -77,8 +78,22 @@ class CountingBackendFactory : public ITrackerBackendFactory {
         auto client = std::unique_ptr<smatchet_tests::FakeTrackerClient>(new smatchet_tests::FakeTrackerClient());
         client->EnableCollaboration(true);
         std::lock_guard<std::mutex> lock(mu_);
+        client->BulkLimits = BulkLimits;
+        client->OnBulkUpdate = OnBulkUpdate;
         clients_.push_back(client.get());
         return std::unique_ptr<ITrackerBackend>(std::move(client));
+    }
+    /// Given to every client created after they are set.
+    TrackerBulkLimits BulkLimits;
+    std::function<std::vector<TrackerBulkRowResult>(const std::vector<std::string>&, const std::function<bool()>&)>
+        OnBulkUpdate;
+    std::size_t BulkRequestsSent() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::size_t n = 0;
+        for (const smatchet_tests::FakeTrackerClient* c : clients_) {
+            n += c->BulkUpdateCalls.size();
+        }
+        return n;
     }
     std::size_t UpdatesSent() const {
         std::lock_guard<std::mutex> lock(mu_);
@@ -94,23 +109,57 @@ class CountingBackendFactory : public ITrackerBackendFactory {
     std::vector<const smatchet_tests::FakeTrackerClient*> clients_;
 };
 
+/// Gives the focused pane a catalog with one text field.
+void SetNotesCatalog(AppController& app) {
+    TrackerField notes;
+    notes.Id = kFieldId;
+    notes.Name = "Notes";
+    notes.Family = TrackerFieldFamily::Text;
+    app.SetFieldCatalog({notes}, {}, std::string());
+    REQUIRE(app.FindFieldSnapshotById(kFieldId));
+}
+
 /// A controller initialized over a fake tracker and a temp cache file, with one text field in its catalog.
-std::unique_ptr<AppController> MakeApp(const std::string& dbPath, CountingBackendFactory*& factory,
-                                       const char* tracker = "Jira") {
+std::unique_ptr<AppController>
+MakeApp(const std::string& dbPath, CountingBackendFactory*& factory,
+        const std::function<void(CountingBackendFactory&)>& configure = std::function<void(CountingBackendFactory&)>(),
+        const char* tracker = "Jira") {
     auto app = std::unique_ptr<AppController>(new AppController());
     auto owned = std::unique_ptr<CountingBackendFactory>(new CountingBackendFactory());
+    if (configure) {
+        configure(*owned);
+    }
     factory = owned.get();
     app->SetBackendFactory(std::move(owned));
     app->SetLegacyCacheImportEnabled(false);
     app->Initialize(dbPath, tracker);
     REQUIRE(app->WaitForLocalCacheOpen(std::chrono::seconds(20)));
-    TrackerField notes;
-    notes.Id = kFieldId;
-    notes.Name = "Notes";
-    notes.Family = TrackerFieldFamily::Text;
-    app->SetFieldCatalog({notes}, {}, std::string());
-    REQUIRE(app->FindFieldSnapshotById(kFieldId));
+    SetNotesCatalog(*app);
     return app;
+}
+
+/// A second Jira pane "p" with a fake tracker and the text field, in focus.
+GridLiveContext* OpenJiraPane(AppController& app) {
+    GridLiveContext* const pane = app.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    pane->InstallBackend(std::make_shared<smatchet_tests::FakeTrackerClient>(), "Jira");
+    app.SetFocusedPane("p");
+    SetNotesCatalog(app);
+    return pane;
+}
+
+/// Makes the pane show these tickets (id, field values). A field that is not named is one the row does not hold.
+void ShowTickets(GridLiveContext& pane,
+                 const std::vector<std::pair<std::string, std::unordered_map<std::string, std::string>>>& tickets) {
+    std::lock_guard<std::mutex> lock(pane.activeTicketsMutex_);
+    pane.ActiveTickets.clear();
+    for (const std::pair<std::string, std::unordered_map<std::string, std::string>>& one : tickets) {
+        CachedTicket ticket;
+        ticket.id = one.first;
+        ticket.fieldValues = one.second;
+        pane.ActiveTickets.push_back(ticket);
+    }
+    pane.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(pane.ActiveTickets);
 }
 
 /// The queued field edits a new start would replay, oldest first.
@@ -226,6 +275,155 @@ TEST_CASE("an MCP ticket.set_field_bulk still running when the app starts closin
         CHECK(factory->UpdatesSent() == 0);
     }
     CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-1", "PROJ-2", "PROJ-3"});
+}
+
+TEST_CASE("a tracker with bulk requests: an app that is closing sends none and queues every row") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("bulk_request_closing.sqlite");
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory, [](CountingBackendFactory& f) {
+            f.BulkLimits.MinRows = 2;
+            f.BulkLimits.MaxRows = 50;
+        });
+        CommandRegistry reg;
+        smatchet::cmd::RegisterTicketMutationCommands(reg, *app);
+        McpPoolThreading pool;
+        app->BeginClosing();
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", BulkArgs(), ConfirmedCtx(pool));
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["queued"] == 3);
+        CHECK(factory->BulkRequestsSent() == 0);
+        CHECK(factory->UpdatesSent() == 0);
+    }
+    CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-1", "PROJ-2", "PROJ-3"});
+}
+
+TEST_CASE("a bulk edit queued offline keeps each ticket's own value as its conflict base") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("bulk_request_bases.sqlite");
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+        GridLiveContext* const pane = OpenJiraPane(*app);
+        // Not the order of the edit. PROJ-2's view did not ask for the field: its value is unknown, not blank.
+        ShowTickets(
+            *pane,
+            {{"PROJ-3", {{kFieldId, "before PROJ-3"}}}, {"PROJ-1", {{kFieldId, "before PROJ-1"}}}, {"PROJ-2", {}}});
+        CommandRegistry reg;
+        smatchet::cmd::RegisterTicketMutationCommands(reg, *app);
+        McpPoolThreading pool;
+        app->BeginClosing();
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", BulkArgs(), ConfirmedCtx(pool));
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["queued"] == 3);
+    }
+    LocalCacheManager reopened(db.Path);
+    const std::vector<PendingFieldEditRecord> queued = reopened.LoadPendingFieldEdits();
+    REQUIRE(queued.size() == 3);
+    for (const PendingFieldEditRecord& record : queued) {
+        const bool known = record.IssueKey != "PROJ-2";
+        CHECK(record.HasOriginalValue == known);
+        CHECK(record.OriginalValue == (known ? "before " + record.IssueKey : std::string()));
+    }
+}
+
+TEST_CASE("a bulk edit builds on an edit of the same ticket that no frame has applied yet (#2826)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("bulk_after_unapplied.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    GridLiveContext* const pane = OpenJiraPane(*app);
+    ShowTickets(*pane, {{"PROJ-1", {{kFieldId, "a"}}}});
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    app->BeginClosing(); // a batch then queues its rows
+
+    std::thread([&]() { // this thread, the UI thread, draws no frame between the two
+        CHECK(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"b"}).K ==
+              PendingActionSubmitResult::Kind::Queued);
+        app->SubmitFieldEditBatch(offline, *field, {"c"}, {"PROJ-1"},
+                                  [](std::size_t, PendingActionSubmitResult&& result) {
+                                      CHECK(result.K == PendingActionSubmitResult::Kind::Queued);
+                                  });
+    })
+        .join();
+    LocalCacheManager reopened(db.Path);
+    const std::vector<PendingFieldEditRecord> rows = reopened.LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[1].OriginalValue == "b"); // "a" would conflict with the user's own first edit on replay
+}
+
+TEST_CASE("a late row of a bulk edit takes the ticket's current estimate along, and keeps its conflict base") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("bulk_request_refresh.sqlite");
+    const auto tickets = [](const char* original, const char* remaining) {
+        return std::unordered_map<std::string, std::string>{{"timeoriginalestimate", original},
+                                                            {"timeestimate", remaining}};
+    };
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory); // no bulk request: one row after the other
+        GridLiveContext* const pane = OpenJiraPane(*app);
+        ShowTickets(
+            *pane, {{"PROJ-1", tickets("2d", "1d")}, {"PROJ-2", tickets("2d", "1d")}, {"PROJ-3", tickets("2d", "1d")}});
+        app->BeginClosing(); // queues, so that what would be sent can be read back
+        TrackerField estimate;
+        estimate.Id = "timeoriginalestimate";
+        estimate.Family = TrackerFieldFamily::Text;
+        app->SubmitFieldEditBatch(app->LatchPendingActionTarget(), estimate, {"5d"}, {"PROJ-1", "PROJ-2", "PROJ-3"},
+                                  [pane, &tickets](std::size_t i, PendingActionSubmitResult&&) {
+                                      if (i == 0) { // a sync: PROJ-2 changed, PROJ-3 left the view
+                                          ShowTickets(*pane, {{"PROJ-2", tickets("4d", "3h")}});
+                                      }
+                                  });
+    }
+    LocalCacheManager reopened(db.Path);
+    const std::vector<PendingFieldEditRecord> queued = reopened.LoadPendingFieldEdits();
+    REQUIRE(queued.size() == 3);
+    const char* const remaining[] = {"1d", "3h", "1d"};
+    for (std::size_t i = 0; i < 3; ++i) {
+        CHECK(nlohmann::json::parse(queued[i].FieldsPayloadJson)["timetracking"] ==
+              nlohmann::json{{"originalEstimate", "5d"}, {"remainingEstimate", remaining[i]}});
+        CHECK(queued[i].HasOriginalValue);
+        CHECK(queued[i].OriginalValue == "2d");
+    }
+}
+
+TEST_CASE("a quit while a bulk request is out queues only the rows without an answer, once each") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("bulk_request_quit_midway.sqlite");
+    {
+        AppController* running = nullptr;
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory, [&running](CountingBackendFactory& f) {
+            f.BulkLimits.MinRows = 2;
+            f.BulkLimits.MaxRows = 50;
+            f.OnBulkUpdate = [&running](const std::vector<std::string>& ids, const std::function<bool()>& shouldStop) {
+                running->BeginClosing(); // the request is out, and the answer covers the first issue only
+                CHECK(shouldStop());
+                std::vector<TrackerBulkRowResult> rows =
+                    MakeTrackerBulkRows(ids, TrackerBulkRowState::Unknown, TrackerErrorTransport("no answer"));
+                rows[0].State = TrackerBulkRowState::Applied;
+                rows[0].Error = TrackerError::Ok();
+                return rows;
+            };
+        });
+        running = app.get();
+        CommandRegistry reg;
+        smatchet::cmd::RegisterTicketMutationCommands(reg, *app);
+        McpPoolThreading pool;
+        const CommandResult r = reg.Dispatch("ticket.set_field_bulk", BulkArgs(), ConfirmedCtx(pool));
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["saved"] == 1);
+        CHECK((*r.Data)["queued"] == 2);
+        CHECK((*r.Data)["unconfirmed"] == 0);
+        CHECK(factory->BulkRequestsSent() == 1);
+        CHECK(factory->UpdatesSent() == 0);
+    }
+    CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-2", "PROJ-3"});
 }
 
 TEST_CASE("a palette ticket.set_field_bulk whose task a quit destroyed unrun queues every row at shutdown (#2700)") {
@@ -572,19 +770,22 @@ TEST_CASE("offline.replay_now does not count what waits for another Linear accou
     cfg.LinearTeamId.clear();
     ConfigManager::Save(cfg);
     CountingBackendFactory* factory = nullptr;
-    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, "Linear");
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "Linear");
     app->SetNoFrameLoop(true); // counts only: nothing is sent
     PendingActionTarget offline = app->LatchPendingActionTarget();
     offline.Connectivity = TrackerConnectivityState::TransportDown;
     REQUIRE(app->SubmitOrQueueComment(offline, "ENG-1", "hi").K == PendingActionSubmitResult::Kind::Queued);
     IssueDraft draft;
-    draft.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, offline.BackendKey);
+    draft.ProjectKey = "ENG";
+    draft.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, offline.BackendKey, draft.ProjectKey);
     LocalCacheManager other(db.Path);
     other.EnqueuePendingCreate(offline.BackendKey, IssueDraftHelpers::ToJson(draft));
+    other.EnqueuePendingFieldEdit(offline.BackendKey, "ENG-1", "status", "{}", "", "", false, offline.QueuedAccount);
 
     OfflineReplayStart start = app->ReplayOfflineQueuesNow(true);
     CHECK(start.Reason == "no-frame-loop"); // there is something to send
     CHECK(start.Creates == 1);
+    CHECK(start.FieldEdits == 1);
     CHECK(start.Actions == 1);
 
     cfg.LinearApiKey = "key-of-another-workspace";
@@ -592,6 +793,7 @@ TEST_CASE("offline.replay_now does not count what waits for another Linear accou
     start = app->ReplayOfflineQueuesNow(true);
     CHECK(start.Reason == "held-rows");
     CHECK(start.Creates == 0);
+    CHECK(start.FieldEdits == 0);
     CHECK(start.Actions == 0);
 }
 

@@ -3,8 +3,8 @@
 
 // Private header — cpr-bound orchestration for the GitHub Projects v2 field
 // surface (docs/plans/shipped/github-projects-v2-fields.md). Lives next to its
-// implementation like GitHubIssueSearch.h: only GitHubClient.cpp and
-// GitHubProjectsV2.cpp pick it up. The pure wire contract (documents, parsers,
+// implementation like GitHubIssueSearch.h: only the GitHub client's .cpp files
+// pick it up. The pure wire contract (documents, parsers,
 // value builders) is in the public GitHubProjectsV2Pure.h; this layer only adds
 // the GraphQL POSTs, pagination, and error classification.
 
@@ -20,11 +20,21 @@
 namespace smatchet {
 namespace github {
 
+/// One GraphQL POST, its answer parsed within the bounded-JSON limits and every failure classified. `what` names the
+/// call in errors and logs. `tolerateErrors` returns an answer that also lists errors (the dual org/user project query
+/// has one by design); the caller then judges the data. `shouldCancel` ends it with a Cancelled error. For a query
+/// only: it may be sent again after a lost reply, which a mutation must not be. Used by GitHubPeople.cpp too.
+Result<nlohmann::json, TrackerError> RunGraphQlQuery(const std::string& baseUrl, const std::string& pat,
+                                                     const char* document, const nlohmann::json& variables,
+                                                     const char* what, bool tolerateErrors,
+                                                     const std::function<bool()>& shouldCancel = nullptr);
+
 /// Fetch the configured project's identity + representable custom fields.
 /// One GraphQL round-trip. `owner` is cfg.GitHubOwner (org or user login);
-/// `projectNumber` is cfg.GitHubProjectNumber.
+/// `projectNumber` is cfg.GitHubProjectNumber. `shouldCancel` ends it with a Cancelled error.
 Result<ProjectV2Catalog, TrackerError> FetchProjectV2Catalog(const std::string& baseUrl, const std::string& pat,
-                                                             const std::string& owner, int projectNumber);
+                                                             const std::string& owner, int projectNumber,
+                                                             const std::function<bool()>& shouldCancel = nullptr);
 
 /// Fetch every item's field values for the project, keyed by ticket key
 /// ("owner/repo#N"). Paginated at 100/page with a 5-page soft cap (~500 items);

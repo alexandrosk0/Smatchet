@@ -33,6 +33,7 @@ extern "C" void SmatchetRegisterAnnotateBeforeClCueTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterToolbarAppendCacheCueTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterIconPickerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAttachmentThumbnailLoadingCueTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterSelfDumpProviderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterImageTextureCacheEvictionTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPriorityIconBadBytesTests(ImGuiTestEngine* engine);
 // nightly-monkey-tester Layer 2 — random-input UI monkey (self-gated on SMATCHET_UI_MONKEY=1).
@@ -79,6 +80,7 @@ extern "C" void SmatchetRegisterViewsEditorHeaderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDragCheckboxPaintTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterTouchGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterUserInfoWindowTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterCjkGlyphsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterWindowEscapeKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorRebindTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterKeybindingsEditorTableTests(ImGuiTestEngine* engine);
@@ -144,6 +146,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterToolbarAppendCacheCueTests(engine);
     SmatchetRegisterIconPickerTests(engine);
     SmatchetRegisterAttachmentThumbnailLoadingCueTests(engine);
+    SmatchetRegisterSelfDumpProviderTests(engine);
     SmatchetRegisterImageTextureCacheEvictionTests(engine);
     SmatchetRegisterPriorityIconBadBytesTests(engine);
     SmatchetRegisterUiMonkeyTests(engine); // self-gated on SMATCHET_UI_MONKEY=1
@@ -189,6 +192,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDragCheckboxPaintTests(engine);
     SmatchetRegisterTouchGestureTests(engine);
     SmatchetRegisterUserInfoWindowTests(engine);
+    SmatchetRegisterCjkGlyphsTests(engine);
     SmatchetRegisterWindowEscapeKeysTests(engine);
     SmatchetRegisterKeybindingsEditorRebindTests(engine);
     SmatchetRegisterKeybindingsEditorTableTests(engine);

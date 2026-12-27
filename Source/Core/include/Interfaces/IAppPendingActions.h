@@ -17,6 +17,12 @@
 #include <string>
 #include <vector>
 
+namespace smatchet {
+namespace sync {
+class QueuedRowDiscards;
+} // namespace sync
+} // namespace smatchet
+
 class IAppPendingActions {
   public:
     virtual ~IAppPendingActions() = default;
@@ -42,7 +48,10 @@ class IAppPendingActions {
     /// The queued and failed actions as last loaded; never null. No SQLite.
     virtual std::shared_ptr<const PendingActionsSnapshot> GetPendingActionsSnapshot() const = 0;
 
-    /// Queue-panel actions; each finishes on a worker and republishes the snapshot.
+    /// Discard with Undo for the rows of every offline queue. Null until the app has set up its queues.
+    virtual smatchet::sync::QueuedRowDiscards* QueueDiscards() = 0;
+
+    /// Queue-panel actions; each finishes on a worker and republishes the snapshot. DiscardPendingActions has no Undo.
     virtual void DiscardPendingActions(const std::vector<std::int64_t>& ids) = 0;
     virtual void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) = 0;
     virtual void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) = 0;

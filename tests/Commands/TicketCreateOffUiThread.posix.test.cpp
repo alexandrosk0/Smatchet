@@ -623,7 +623,7 @@ TEST_CASE("ticket.create queues with the account it was submitted for, whatever 
     cfg.LinearApiKey = "key-of-the-first-workspace";
     cfg.LinearTeamId.clear();
     ConfigManager::Save(cfg);
-    const std::string submitted = smatchet::cache_keys::QueuedCreateAccountMark(cfg, "Linear");
+    const std::string submitted = smatchet::cache_keys::QueuedCreateAccountMark(cfg, "Linear", kLiveArgs["projectKey"]);
     REQUIRE_FALSE(submitted.empty());
 
     nlohmann::json args = kLiveArgs;

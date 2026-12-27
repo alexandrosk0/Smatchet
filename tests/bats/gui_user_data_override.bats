@@ -12,6 +12,9 @@
 
 bats_require_minimum_version 1.5.0
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     DRIVER="$REPO_ROOT/scripts/dev/test-gui-user-data-override.sh"

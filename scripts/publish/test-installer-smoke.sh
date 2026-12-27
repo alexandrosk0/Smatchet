@@ -10,9 +10,17 @@
 # version resource -> launch briefly -> silent-uninstall -> assert the install dir
 # and registry key are gone. Prints a JSON summary on success.
 #
+# With --previous-installer-path it first installs the previous release, records the
+# installed file list, removes it, and later compares the candidate's installed file
+# list with it (scripts/publish/package-contents.py): a file that went missing or
+# appeared between two releases fails unless the approved-changes file lists it.
+#
 # Protocol described in scripts/publish/INSTALLER_SMOKE_TEST.md.
 
-set -euo pipefail
+set -Eeuo pipefail
+# A command that fails without a message of its own must still say where: without this, a
+# `set -e` exit leaves a red job and nothing to act on.
+trap 'echo "test-installer-smoke: unexpected failure at line $LINENO (exit $?): $BASH_COMMAND" >&2' ERR
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -23,6 +31,10 @@ LAUNCH_SECONDS=5
 CHECK_SIGNATURES=0
 CLEAR_USER_DATA_BEFORE_INSTALL=0
 KEEP_USER_DATA_AFTER_TEST=0
+REQUIRE_VALID_SIGNATURES=0
+PREVIOUS_INSTALLER_PATH=""
+PREVIOUS_TAG=""
+APPROVED_CHANGES="$SCRIPT_DIR/package-contents-approved.txt"
 
 usage() {
     cat <<'EOF'
@@ -33,6 +45,10 @@ Usage: bash scripts/publish/test-installer-smoke.sh (--installer-path <exe> | --
   --expected-version <ver> Assert the exe's FileVersion/ProductVersion
   --launch-seconds <n>     Seconds to leave the app running (default: 5)
   --check-signatures       Record Authenticode status for installer/exe/uninstaller
+  --require-valid-signatures  Fail unless all three carry a valid Authenticode signature
+  --previous-installer-path <exe>  Previous release's installer: compare installed file lists
+  --previous-tag <tag>     Tag of that release (required with --previous-installer-path)
+  --approved-changes <file>  Approved file-list changes (default: package-contents-approved.txt)
   --clear-user-data-before-install  Delete %LOCALAPPDATA%\Smatchet first
   --keep-user-data-after-test       Leave user data in place when done
   -h, --help               Show this help
@@ -56,6 +72,13 @@ while [ $# -gt 0 ]; do
         --launch-seconds)    need_value $# "$1"; LAUNCH_SECONDS="$2"; shift 2 ;;
         --launch-seconds=*)  LAUNCH_SECONDS="${1#*=}"; shift ;;
         --check-signatures)  CHECK_SIGNATURES=1; shift ;;
+        --require-valid-signatures) REQUIRE_VALID_SIGNATURES=1; CHECK_SIGNATURES=1; shift ;;
+        --previous-installer-path)   need_value $# "$1"; PREVIOUS_INSTALLER_PATH="$2"; shift 2 ;;
+        --previous-installer-path=*) PREVIOUS_INSTALLER_PATH="${1#*=}"; shift ;;
+        --previous-tag)      need_value $# "$1"; PREVIOUS_TAG="$2"; shift 2 ;;
+        --previous-tag=*)    PREVIOUS_TAG="${1#*=}"; shift ;;
+        --approved-changes)  need_value $# "$1"; APPROVED_CHANGES="$2"; shift 2 ;;
+        --approved-changes=*) APPROVED_CHANGES="${1#*=}"; shift ;;
         --clear-user-data-before-install) CLEAR_USER_DATA_BEFORE_INSTALL=1; shift ;;
         --keep-user-data-after-test)      KEEP_USER_DATA_AFTER_TEST=1; shift ;;
         -h|--help)           usage; exit 0 ;;
@@ -106,10 +129,25 @@ uninstall_key_present() {
     reg query "$UNINSTALL_KEY" >/dev/null 2>&1
 }
 
+# Inno's uninstaller re-runs itself from a temporary copy with /SECONDPHASE="<unins000.exe>".
+# The copy's file name differs between Inno versions (_iu14D2N.tmp, _unins.tmp), so look for
+# the switch. An unreadable process list counts as "still running": the caller then times out
+# with a message, which beats racing the uninstaller.
+uninstaller_copy_running() {
+    local count
+    # -ne \$PID: this PowerShell's own command line contains the pattern.
+    count="$(MSYS_NO_PATHCONV=1 powershell.exe -NoProfile -NonInteractive -Command \
+        "@(Get-CimInstance Win32_Process | Where-Object { \$_.ProcessId -ne \$PID -and \$_.CommandLine -like '*/SECONDPHASE=*' }).Count" \
+        2>/dev/null | tr -d '\r[:space:]')" || return 0
+    [ "$count" = "0" ] && return 1
+    return 0
+}
+
 invoke_silent_uninstall_if_present() {
     local uninstall_string
     uninstall_key_present || return 0
-    uninstall_string="$(reg query "$UNINSTALL_KEY" /v UninstallString 2>/dev/null \
+    # MSYS_NO_PATHCONV: Git Bash would rewrite /v into a path and reg would fail.
+    uninstall_string="$(MSYS_NO_PATHCONV=1 reg query "$UNINSTALL_KEY" /v UninstallString 2>/dev/null \
         | sed -n 's/.*UninstallString[[:space:]]*REG_[A-Z_]*[[:space:]]*//p' | head -1)"
     uninstall_string="${uninstall_string%$'\r'}"
     uninstall_string="${uninstall_string%\"}"
@@ -126,6 +164,14 @@ invoke_silent_uninstall_if_present() {
         sleep 1
         waited=$((waited + 1))
     done
+    # The key goes before the temp copy is done: it deletes unins000.exe last, and would delete
+    # the one a following install has just written. Wait until that process has ended.
+    waited=0
+    while uninstaller_copy_running && [ "$waited" -lt 60 ]; do
+        sleep 1
+        waited=$((waited + 1))
+    done
+    ! uninstaller_copy_running || die "The uninstaller was still running after 60 seconds."
 }
 
 # Authenticode summary via signtool (the bash analogue of Get-AuthenticodeSignature).
@@ -169,12 +215,55 @@ if [ "$CLEAR_USER_DATA_BEFORE_INSTALL" -eq 1 ] && [ -d "$USER_DATA_DIR" ]; then
     rm -rf "$USER_DATA_DIR"
 fi
 
+# With --require-valid-signatures anything but a verified signature fails, "Unknown" included:
+# a missing signtool must not read as a pass.
+require_valid_signature() {
+    local what="$1" summary="$2" status
+    [ "$REQUIRE_VALID_SIGNATURES" -eq 1 ] || return 0
+    status="$("$PYTHON" -c 'import json,sys; print(json.loads(sys.argv[1]).get("Status", ""))' "$summary")"
+    [ "$status" = "Valid" ] \
+        || die "$what has no valid Authenticode signature (status: ${status:-none}). A signed release must not ship it; see scripts/publish/SIGNING.md."
+}
+
+# The previous release's installed file list, taken before the candidate is installed. Its
+# uninstaller may leave Lua scripts behind (it did up to 0.6.9), so the directory is removed
+# afterwards and the candidate installs into a clean one.
+PREVIOUS_LIST=""
+if [ -n "${PREVIOUS_INSTALLER_PATH//[[:space:]]/}" ]; then
+    [ -n "${PREVIOUS_TAG//[[:space:]]/}" ] || die "--previous-installer-path needs --previous-tag."
+    PREVIOUS_INSTALLER="$(abs_path "$PREVIOUS_INSTALLER_PATH")"
+    [ -f "$PREVIOUS_INSTALLER" ] || die "Previous installer not found: $PREVIOUS_INSTALLER"
+    MSYS_NO_PATHCONV=1 "$PREVIOUS_INSTALLER" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART \
+        || die "The previous release's installer ($PREVIOUS_TAG) exited non-zero."
+    PREVIOUS_LIST="$(mktemp -d)/installed-$PREVIOUS_TAG.list"
+    "$PYTHON" "$SCRIPT_DIR/package-contents.py" list "$INSTALL_DIR" >"$PREVIOUS_LIST" \
+        || die "Could not list the previous release's installed files."
+    [ -s "$PREVIOUS_LIST" ] || die "The previous release ($PREVIOUS_TAG) installed no files into $INSTALL_DIR."
+    invoke_silent_uninstall_if_present
+    # Inno's uninstaller hands over to a temporary copy that is still deleting files when the
+    # registry key is already gone: give it a moment before insisting.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        rm -rf "$INSTALL_DIR" 2>/dev/null && break
+        sleep 1
+    done
+    [ ! -e "$INSTALL_DIR" ] || die "Could not clear $INSTALL_DIR after uninstalling $PREVIOUS_TAG (a file is still in use)."
+fi
+
 INSTALLER_SIGNATURE="null"
 if [ "$CHECK_SIGNATURES" -eq 1 ]; then
     INSTALLER_SIGNATURE="$(signature_summary_json "$INSTALLER")"
+    require_valid_signature "The installer" "$INSTALLER_SIGNATURE"
 fi
 
 MSYS_NO_PATHCONV=1 "$INSTALLER" /VERYSILENT /SUPPRESSMSGBOXES /NORESTART || die "Installer exited non-zero."
+
+# Compared right after the first install, before anything below edits or launches it.
+if [ -n "$PREVIOUS_LIST" ]; then
+    "$PYTHON" "$SCRIPT_DIR/package-contents.py" compare --package installer \
+        --candidate "$INSTALL_DIR" --previous "$PREVIOUS_LIST" \
+        --previous-tag "$PREVIOUS_TAG" --approved "$APPROVED_CHANGES" >&2 \
+        || die "The installed file list differs from $PREVIOUS_TAG (see above)."
+fi
 
 INSTALLED_EXE="$INSTALL_DIR/Smatchet.exe"
 INSTALLED_UNINSTALLER="$INSTALL_DIR/unins000.exe"
@@ -204,6 +293,8 @@ UNINSTALLER_SIGNATURE="null"
 if [ "$CHECK_SIGNATURES" -eq 1 ]; then
     EXE_SIGNATURE="$(signature_summary_json "$INSTALLED_EXE")"
     UNINSTALLER_SIGNATURE="$(signature_summary_json "$INSTALLED_UNINSTALLER")"
+    require_valid_signature "The installed exe" "$EXE_SIGNATURE"
+    require_valid_signature "The installed uninstaller" "$UNINSTALLER_SIGNATURE"
 fi
 
 "$INSTALLED_EXE" >/dev/null 2>&1 &
@@ -256,6 +347,7 @@ export SMOKE_UNINST_SIG="$UNINSTALLER_SIGNATURE"
 export SMOKE_USER_DATA_DIR="$USER_DATA_DIR"
 export SMOKE_USER_DATA_LAUNCH="$USER_DATA_AFTER_LAUNCH"
 export SMOKE_USER_DATA_UNINSTALL="$USER_DATA_AFTER_UNINSTALL"
+export SMOKE_PREVIOUS_TAG="${PREVIOUS_LIST:+$PREVIOUS_TAG}"
 
 "$PYTHON" - <<'PY'
 import json, os
@@ -274,6 +366,7 @@ summary = {
     "UserDataFilesAfterLaunch": lines(os.environ["SMOKE_USER_DATA_LAUNCH"]),
     "UserDataFilesAfterUninstall": lines(os.environ["SMOKE_USER_DATA_UNINSTALL"]),
     "OnlyLuaScriptsKeptAfterUninstall": True,
+    "FileListComparedWith": os.environ["SMOKE_PREVIOUS_TAG"] or None,
 }
 print(json.dumps(summary, indent=2))
 PY

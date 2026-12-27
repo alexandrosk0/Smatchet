@@ -54,10 +54,14 @@ using builtin_detail::RunOffUiThread;
 
 namespace {
 
+const char* const kWaitsForKeyMessage =
+    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
-// worklog whose send may have landed waits for the user to check the issue.
+// worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
+// its API key and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -65,6 +69,9 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
         data["offlineId"] = result.QueueId;
         if (result.NeedsReview) {
             data["needsReview"] = true;
+        }
+        if (result.HeldForAccount) {
+            data["message"] = kWaitsForKeyMessage;
         }
     }
     return data;
@@ -108,8 +115,16 @@ OutcomeToast TicketWriteToast(const std::string& id, const nlohmann::json& data)
                 ToastType::Warning};
     }
     if (data.value("queued", false)) {
-        return {SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
-                SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", id.c_str()), ToastType::Info};
+        std::string text = SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", id.c_str());
+        const bool waitsForKey = data.contains("message");
+        if (waitsForKey) {
+            text += '\n';
+            text += SmatchetLocalization::T("offline.waits_for_key",
+                                            "Not sent: the API key was changed after you saved this. It waits in the "
+                                            "offline queue until that key is back.");
+        }
+        return {SmatchetLocalization::T("toast.queued_offline", "Queued Offline"), std::move(text),
+                waitsForKey ? ToastType::Warning : ToastType::Info};
     }
     return {SmatchetLocalization::T("toast.tracker", "Tracker"),
             SmatchetLocalization::Format("cmdpalette.ticket_saved", "Saved: %s", id.c_str()), ToastType::Success};
@@ -394,6 +409,11 @@ OutcomeToast SetFieldsToast(const std::string& id, const nlohmann::json& data) {
     if (data.value("failed", 0) == 0) {
         nlohmann::json shown = nlohmann::json::object();
         shown["queued"] = data.value("queued", 0) > 0;
+        for (const nlohmann::json& row : data.value("results", nlohmann::json::object())) {
+            if (row.contains("message")) {
+                shown["message"] = row["message"]; // waits for its API key
+            }
+        }
         return TicketWriteToast(id, shown);
     }
     return {SmatchetLocalization::T("toast.tracker", "Tracker"),
@@ -484,8 +504,8 @@ static void RegisterSetFieldsCommand(CommandRegistry& reg, IAppTicketMutations& 
     reg.Register(std::move(c));
 }
 
-// ticket.set_field_bulk — one field, one value, N tickets (docs/plans/bulk-edit-rows.md). Each ticket is its own
-// SubmitFieldEditOrQueue, so every row is saved or queued offline and audited exactly like ticket.set_field.
+// ticket.set_field_bulk — one field, one value, N tickets (docs/plans/bulk-edit-rows.md). SubmitFieldEditBatch may
+// send tickets together, but every row is still saved or queued offline and audited exactly like ticket.set_field.
 constexpr std::size_t kMaxBulkTickets = 500;
 
 namespace bulk = smatchet::grid::bulk;
@@ -686,39 +706,128 @@ BulkJobRow WrittenRow(const BulkCommandRow& row, const PendingActionSubmitResult
     return written;
 }
 
-// One row of a job: a revert writes against the value the reverted job left, any other edit against what the ticket
-// shows. The connectivity and the quit are read as in SendFieldEdit.
-PendingActionSubmitResult SendBulkRow(IAppTicketMutations& app, PendingActionTarget target, const TrackerField& field,
-                                      const BulkCommandRow& row) {
-    if (!row.HasBase) {
-        return SendFieldEdit(app, std::move(target), row.Id, field, row.Values);
+// Writes the rows of one job and keeps their results by row index.
+class BulkRowSender {
+  public:
+    BulkRowSender(IAppTicketMutations& app, const PendingActionTarget& target, const TrackerField& field,
+                  std::vector<BulkCommandRow>& rows)
+        : app_(app), target_(target), field_(field), rows_(rows), results_(rows.size()) {}
+
+    // Plans each row again (`refresh`) and writes it. Neighbours that get the same values go out together.
+    std::vector<PendingActionSubmitResult> Run(const RefreshRowFn& refresh) {
+        for (std::size_t i = 0; i < rows_.size(); ++i) {
+            BulkCommandRow row = refresh(rows_[i]);
+            if (!group_.empty() && row.Skip.empty() && (row.HasBase || rows_[group_.front()].Values != row.Values)) {
+                Flush();
+                row = refresh(rows_[i]); // that request took a while
+            }
+            rows_[i] = std::move(row);
+            if (!rows_[i].Skip.empty()) {
+                continue; // writes nothing, so it does not split a group
+            }
+            if (rows_[i].HasBase) {
+                SendWithBase(i);
+                continue;
+            }
+            group_.push_back(i);
+            ids_.push_back(rows_[i].Id);
+            if (group_.size() >= GroupLimit()) {
+                Flush();
+            }
+        }
+        Flush();
+        return std::move(results_);
     }
-    target.Connectivity = app.GetLastTrackerConnectivityState();
-    return app.SubmitFieldEditWithBase(target, row.Id, field, row.Values, row.Base, app.IsShuttingDown());
-}
+
+  private:
+    // What one request takes, so that no row is planned long before it is sent (#3104). At most 1: no bulk request.
+    std::size_t GroupLimit() const {
+        return app_.FieldEditBulkChunkSize(target_, field_, rows_[group_.front()].Values);
+    }
+
+    void Store(std::size_t i, PendingActionSubmitResult&& result) {
+        trackerLost_ = trackerLost_ || result.QueuedAfterNetworkFailure;
+        results_[i] = std::move(result);
+    }
+
+    // After a send failed on the network the rest of the job is queued untried: every further try would wait out the
+    // HTTP retry window.
+    bool TrackerLost() const { return trackerLost_ && !app_.IsShuttingDown(); }
+
+    PendingActionTarget OfflineTarget() const {
+        PendingActionTarget offline = target_;
+        offline.Connectivity = TrackerConnectivityState::TransportDown;
+        return offline;
+    }
+
+    void Flush() {
+        if (group_.empty()) {
+            return;
+        }
+        const std::vector<std::string>& values = rows_[group_.front()].Values;
+        if (TrackerLost()) {
+            const PendingActionTarget offline = OfflineTarget();
+            for (const std::size_t i : group_) {
+                Store(i, app_.SubmitFieldEditOrQueue(offline, rows_[i].Id, field_, values));
+            }
+        } else if (GroupLimit() <= 1) {
+            for (const std::size_t i : group_) {
+                Store(i, SendFieldEdit(app_, target_, rows_[i].Id, field_, values));
+            }
+        } else {
+            app_.SubmitFieldEditBatch(
+                target_, field_, values, ids_,
+                [this](std::size_t k, PendingActionSubmitResult&& result) { Store(group_.at(k), std::move(result)); });
+        }
+        group_.clear();
+        ids_.clear();
+    }
+
+    // A revert writes against the value the reverted job left. The connectivity and the quit are read as in
+    // SendFieldEdit.
+    void SendWithBase(std::size_t i) {
+        PendingActionTarget rowTarget = TrackerLost() ? OfflineTarget() : target_;
+        if (!TrackerLost()) {
+            rowTarget.Connectivity = app_.GetLastTrackerConnectivityState();
+        }
+        const BulkCommandRow& row = rows_[i];
+        Store(i, app_.SubmitFieldEditWithBase(rowTarget, row.Id, field_, row.Values, row.Base, app_.IsShuttingDown()));
+    }
+
+    IAppTicketMutations& app_;
+    const PendingActionTarget& target_;
+    const TrackerField& field_;
+    std::vector<BulkCommandRow>& rows_;
+    std::vector<PendingActionSubmitResult> results_; ///< by row index
+    std::vector<std::size_t> group_;                 ///< the rows that go out next, together
+    std::vector<std::string> ids_;                   ///< their issues
+    bool trackerLost_ = false;                       ///< a send of this job failed on the network
+};
 
 BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& target, const TrackerField& field,
-                          const std::vector<BulkCommandRow>& rows, const RefreshRowFn& refresh) {
+                          std::vector<BulkCommandRow> rows, const RefreshRowFn& refresh) {
     BulkRunTotals t;
-    for (const BulkCommandRow& planned : rows) {
-        const BulkCommandRow row = refresh(planned);
+    const std::vector<PendingActionSubmitResult> results = BulkRowSender(app, target, field, rows).Run(refresh);
+    for (std::size_t i = 0; i < rows.size(); ++i) {
+        const BulkCommandRow& row = rows[i];
+        const PendingActionSubmitResult& r = results[i];
         nlohmann::json entry = {{"id", row.Id}};
         if (!row.Skip.empty()) {
             entry["state"] = "skipped";
             entry["message"] = row.Skip;
             ++t.Summary.Skipped;
+        } else if (r.K == PendingActionSubmitResult::Kind::Failed) {
+            entry["state"] = r.Unconfirmed ? "unconfirmed" : "failed";
+            entry["message"] = PendingActionError(r);
+            ++(r.Unconfirmed ? t.Summary.Unconfirmed : t.Summary.Failed);
         } else {
-            const PendingActionSubmitResult r = SendBulkRow(app, target, field, row);
-            if (r.K != PendingActionSubmitResult::Kind::Failed) {
-                t.Written.push_back(WrittenRow(row, r));
-            }
-            if (r.K == PendingActionSubmitResult::Kind::Failed) {
-                entry["state"] = "failed";
-                entry["message"] = PendingActionError(r);
-                ++t.Summary.Failed;
-            } else if (r.K == PendingActionSubmitResult::Kind::Queued) {
+            t.Written.push_back(WrittenRow(row, r));
+            if (r.K == PendingActionSubmitResult::Kind::Queued) {
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
+                if (r.HeldForAccount) {
+                    entry["message"] = kWaitsForKeyMessage;
+                }
                 ++t.Summary.Queued;
             } else {
                 entry["state"] = "saved";
@@ -727,8 +836,8 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
         }
         t.Rows.push_back(std::move(entry));
     }
-    LOG_INFO("ticket bulk edit: field=%s saved=%d queued=%d failed=%d skipped=%d", field.Id.c_str(), t.Summary.Saved,
-             t.Summary.Queued, t.Summary.Failed, t.Summary.Skipped);
+    LOG_INFO("ticket bulk edit: field=%s saved=%d queued=%d failed=%d unconfirmed=%d skipped=%d", field.Id.c_str(),
+             t.Summary.Saved, t.Summary.Queued, t.Summary.Failed, t.Summary.Unconfirmed, t.Summary.Skipped);
     return t;
 }
 
@@ -737,6 +846,7 @@ nlohmann::json BulkResultData(const BulkRunTotals& t) {
             {"saved", t.Summary.Saved},
             {"queued", t.Summary.Queued},
             {"failed", t.Summary.Failed},
+            {"unconfirmed", t.Summary.Unconfirmed},
             {"skipped", t.Summary.Skipped}};
 }
 
@@ -745,6 +855,7 @@ bulk::BulkSummary BulkSummaryFromData(const nlohmann::json& data) {
     summary.Saved = data.value("saved", 0);
     summary.Queued = data.value("queued", 0);
     summary.Failed = data.value("failed", 0);
+    summary.Unconfirmed = data.value("unconfirmed", 0);
     summary.Skipped = data.value("skipped", 0);
     return summary;
 }
@@ -816,7 +927,7 @@ CommandResult StartBulk(IAppTicketMutations& app, const CommandContext& ctx, con
     }
     IAppTicketMutations* const appPtr = &app;
     const auto run = std::make_shared<const BulkRun>(std::move(planned));
-    const std::uint64_t jobId = run->Jobs->Open(run->Target.BackendKey, run->Field->Id);
+    const std::uint64_t jobId = run->Jobs->Open(run->Target.BackendKey, run->Target.QueuedAccount, run->Field->Id);
     BlockingCommand command;
     command.Name = run->Name;
     command.Title =
@@ -923,11 +1034,14 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
     c.Idempotent = false;
     c.DryRunSupported = true;
     c.Description =
-        "Writes `field` on every ticket in `ids`, one tracker update per ticket (each is saved, or queued offline, "
-        "and audited like ticket.set_field). `mode` add / remove merges `values` into the current set of a "
+        "Writes `field` on every ticket in `ids` (each is saved, or queued offline, and audited like ticket.set_field; "
+        "on Linear, up to 50 tickets go out in one request). `mode` add / remove merges `values` into the current set "
+        "of a "
         "multi-value field (labels, components, multi-select); replace (default) writes `value` / `values` as is. "
-        "Returns {rows:[{id, state: saved|queued|failed|skipped, message?, offlineId?}], saved, queued, failed, "
-        "skipped, jobId (when a row was written)}; when dispatched on the UI thread (the command palette, a Lua "
+        "Returns {rows:[{id, state: saved|queued|failed|unconfirmed|skipped, message?, offlineId?}], saved, "
+        "queued, failed, unconfirmed, skipped, jobId (when a row was written)}; an unconfirmed ticket was sent but the "
+        "tracker's answer is missing: check it after the next sync (ticket.revert_bulk does not cover it); when "
+        "dispatched on the UI thread (the command palette, a Lua "
         "ticket action) it returns "
         "{started:true, rowCount:N, jobId} at once, saves in the background and shows the totals as a toast. If the "
         "app "
@@ -1060,6 +1174,11 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit ran on another tracker than the focused pane shows.",
                                               "Focus a pane on that tracker, then run it again.");
+            }
+            if (target.QueuedAccount != job.Account) { // two Linear workspaces can have the same issue keys
+                return CommandResult::Failure(ErrorCode::ValidationError,
+                                              "That bulk edit was made with another account of this tracker.",
+                                              "Switch back to that account in Preferences, then run it again.");
             }
             if (ctx.DryRun) {
                 BulkCommandArgs a;
@@ -1237,7 +1356,7 @@ CommandResult StartCreate(IAppTicketMutations& app, const CommandContext& ctx, I
     IAppTicketMutations* const appPtr = &app;
     const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
     // The account too: a draft queued later replays only for the account it was submitted with.
-    draft.QueuedAccount = cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), backendKey);
+    draft.QueuedAccount = cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), backendKey, draft.ProjectKey);
     BlockingCommand command;
     command.Name = offline ? "ticket.create --offline" : "ticket.create";
     command.Title = SmatchetLocalization::T("toast.new_issue", "New issue");

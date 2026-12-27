@@ -1,0 +1,246 @@
+{
+ "check_runs": [],
+ "jobs": {
+  "51805791445": [
+   {
+    "conclusion": "success",
+    "name": "High-integrity baseline (develop drift)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "High-integrity narrowing (clang)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Detect code changes",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Windows-on-ARM native build + ctest (atomics gate, runner-gated)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Windows + MSVC (Smatchet light \u2014 AI/Whisper/MCP off)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Windows + MSVC",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Packaging graph smoke (SmatchetPackageUnrealLibs_DX12)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Windows-on-ARM ARM64 installer smoke (runner-gated)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Windows + MSVC (ARM64 cross-compile)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Mobile \u2014 Android NDK arm64-v8a (.so configure+link)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Comment-noise + high-integrity gate",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "C++ lint (catch-all + cppcheck)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Mobile \u2014 POSIX core compile gate (Linux clang)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Windows x64 installer smoke",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Mobile \u2014 Android APK (Gradle assembleDebug arm64-v8a)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Bucket-C screenshot diff (Mesa headless GL)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Bucket-E Jira fixture-backend (Mesa GL, hard)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Mobile texture-guard smoke (Mesa headless GL, advisory)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Bucket launch-smoke (Mesa GL)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Sanitizer (ASAN via MSVC)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Bucket-E UI tests (Mesa headless GL)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
+    "name": "Sanitizer (UBSan via Clang)",
+    "status": "completed"
+   },
+   {
+    "conclusion": "skipped",
+    "name": "Bucket-C golden bootstrap (CI-native, manual)",
+    "status": "completed"
+   }
+  ]
+ },
+ "runs": [
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791397",
+   "id": 51805791397,
+   "path": ".github/workflows/agentic-selftests.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791356",
+   "id": 51805791356,
+   "path": ".github/workflows/mobile-emulator-smoke.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791399",
+   "id": 51805791399,
+   "path": ".github/workflows/pillar2-scan.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791392",
+   "id": 51805791392,
+   "path": ".github/workflows/mobile-security.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791435",
+   "id": 51805791435,
+   "path": ".github/workflows/android-gradle-cache-warm.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791417",
+   "id": 51805791417,
+   "path": ".github/workflows/dep-cve-sbom.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791421",
+   "id": 51805791421,
+   "path": ".github/workflows/dup-scan.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791495",
+   "id": 51805791495,
+   "path": ".github/workflows/lua-mirror-smoke.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791394",
+   "id": 51805791394,
+   "path": ".github/workflows/scorecard.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791357",
+   "id": 51805791357,
+   "path": ".github/workflows/doc-validation.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791376",
+   "id": 51805791376,
+   "path": ".github/workflows/shell-lint.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  },
+  {
+   "conclusion": "success",
+   "event": "push",
+   "head_sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+   "html_url": "https://github.com/alexandrosk0/Smatchet/actions/runs/51805791445",
+   "id": 51805791445,
+   "path": ".github/workflows/build-and-test.yml",
+   "run_attempt": 1,
+   "status": "completed"
+  }
+ ],
+ "sha": "6d471bd9da3f803b969308d8735f41657b63d194",
+ "statuses": []
+}

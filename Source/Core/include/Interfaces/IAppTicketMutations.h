@@ -20,6 +20,7 @@
 #include "CancelToken.h"        // smatchet::ui::CancelToken (rank-0) — defaulted by-value on CreateIssueAsync
 #include "PendingActionTypes.h" // PendingActionTarget / PendingActionSubmitResult (rank-0) — every write
 
+#include <cstddef>
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -108,6 +109,31 @@ class IAppTicketMutations {
         (void)base;
         return queueOnly ? QueueFieldEditWithoutSending(target, issueId, field, values)
                          : SubmitFieldEditOrQueue(target, issueId, field, values);
+    }
+    /// SubmitFieldEditOrQueue for many issues that get the same values, in one request where the tracker has one. Calls
+    /// `onRow` once per index of `issueIds`, on this thread, in any order. Reads the connectivity again as it goes and
+    /// queues the rest once the app is quitting. Default: one write per issue.
+    virtual void SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                                      const std::vector<std::string>& values, const std::vector<std::string>& issueIds,
+                                      const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) {
+        for (std::size_t i = 0; i < issueIds.size(); ++i) {
+            // Read now: the tracker may have dropped mid-run, and a stale "online" would make every remaining row wait
+            // out the HTTP retry window before it queues.
+            PendingActionTarget rowTarget = target;
+            rowTarget.Connectivity = GetLastTrackerConnectivityState();
+            // Quitting joins this worker: what was not sent yet is queued with no network request (#2697).
+            onRow(i, IsShuttingDown() ? QueueFieldEditWithoutSending(rowTarget, issueIds[i], field, values)
+                                      : SubmitFieldEditOrQueue(rowTarget, issueIds[i], field, values));
+        }
+    }
+    /// How many issues one request of SubmitFieldEditBatch takes for this field and value on `target`'s tracker; 0 = it
+    /// writes them one by one. Memory only.
+    virtual std::size_t FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
+                                               const std::vector<std::string>& values) const {
+        (void)target;
+        (void)field;
+        (void)values;
+        return 0;
     }
     /// Keep `job`'s rows for the shutdown, which queues them offline with no network request after every background
     /// worker is joined. For a job whose task a quit destroyed unrun: call it from the release of the task's

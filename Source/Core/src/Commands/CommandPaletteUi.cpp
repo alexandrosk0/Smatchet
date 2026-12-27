@@ -10,6 +10,7 @@
 #include "DictationInsertionRouter.h"
 #include "Logger.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetLocalizedImGui.h" // HookDictationOnLastItem
 #include "SmatchetTheme.h"
 #include "TextMatchPure.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -111,11 +112,9 @@ void CommandPaletteUi::Open() {
     filtered_.clear();
     recentCount_ = 0;
     listStale_ = true;
-    // Register the filter buffer with the dictation router for the duration
-    // of the palette being open. The palette's ::ImGui::InputText call below
-    // bypasses the SmatchetLocalizedImGui wrapper (raw ImGui by design — the
-    // palette label is its own translation surface), so this explicit
-    // register / unregister is the only path that wires dictation up here.
+    // Register the filter buffer with the dictation router for as long as the palette is open.
+    // Draw() draws the field with raw ImGui (the palette label is its own translation surface), so
+    // no wrapper registers it; Draw() renews the entry with the field's item id, and its caret while it has one.
     g_dictationRouter.RegisterInputText(filterBuf_, sizeof(filterBuf_), nullptr);
 }
 
@@ -396,14 +395,13 @@ void CommandPaletteUi::dispatchSelected() {
             argFormBufs_.clear();
             argFormSeeds_.clear();
             for (size_t i = 0; i < cmd.Params.size(); ++i) {
-                // Seed from default if present.
-                std::string def;
+                std::string def; // the field starts with the parameter's default, if it has one
                 if (cmd.Params[i].Default && !cmd.Params[i].Default->is_null()) {
                     const nlohmann::json& d = *cmd.Params[i].Default;
                     def = d.is_string() ? d.get<std::string>() : d.dump();
                 }
                 argFormBufs_.push_back(def);
-                argFormSeeds_.push_back(std::move(def));
+                argFormSeeds_.push_back(def);
             }
             return;
         }
@@ -492,7 +490,7 @@ void CommandPaletteUi::drawDispatchError() const {
 // text fields whose hint is the parameter's description.
 bool CommandPaletteUi::drawArgInput(std::size_t i) {
     const ParamSpec& p = argFormCmd_.Params[i];
-    std::string& value = argFormBufs_[i];
+    std::string& buf = argFormBufs_[i];
     const std::string label = "##arg" + std::to_string(i);
     std::vector<std::string> choices = p.Enum;
     if (choices.empty() && p.Type == ParamType::Bool) {
@@ -500,25 +498,22 @@ bool CommandPaletteUi::drawArgInput(std::size_t i) {
         choices.emplace_back("false");
     }
     if (choices.empty()) {
-        // The field grows with its text: a long comment or description is never cut (#3107).
-        SmatchetInput::TextOptions options;
-        options.hint = p.Description.c_str();
-        return SmatchetInput::Text(label.c_str(), value, options).edited;
+        return SmatchetInput::GrowingText(label.c_str(), buf, 0, nullptr, nullptr, p.Description.c_str());
     }
-    const char* preview = !value.empty()           ? value.c_str()
+    const char* preview = !buf.empty()             ? buf.c_str()
                           : !p.Description.empty() ? p.Description.c_str()
                                                    : SmatchetLocalization::T("cmdpalette.arg_pick", "Pick a value");
     bool changed = false;
     if (ImGui::BeginCombo(label.c_str(), preview)) {
         // An optional argument can be left out again after a value was picked.
-        if (!p.Required && ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), value.empty())) {
-            value.clear();
+        if (!p.Required && ImGui::Selectable(SmatchetLocalization::T("cmdpalette.arg_none", "(none)"), buf.empty())) {
+            buf.clear();
             changed = true;
         }
         for (const std::string& choice : choices) {
-            const bool current = value == choice;
+            const bool current = buf == choice;
             if (ImGui::Selectable(choice.c_str(), current)) {
-                value = choice;
+                buf = choice;
                 changed = true;
             }
             if (current) {
@@ -728,14 +723,21 @@ void CommandPaletteUi::Draw(AppController& app) {
         (std::max)(1.0f, (std::min)(ImGui::CalcItemWidth(), rowWidth - cancelWidth - style.ItemSpacing.x)));
     const char* filterHint = viewSwitcher_ ? SmatchetLocalization::T("cmdpalette.hint_view", "Type a view name...")
                                            : SmatchetLocalization::T("cmdpalette.hint", "Type a command or search...");
-    const bool filterChanged =
-        ImGui::InputTextWithHint("##cmdq", filterHint, filterBuf_, sizeof(filterBuf_),
-                                 ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
+    bool filterChanged = ImGui::InputTextWithHint("##cmdq", filterHint, filterBuf_, sizeof(filterBuf_),
+                                                  ImGuiInputTextFlags_CallbackHistory, KeepArrowKeysInFilterInput);
     if (ImGui::IsItemActive()) {
         // A one-line input leaves PageUp/PageDown unowned, and ImGui's page navigation would then move
         // the keyboard off the query. Claimed here, they only page the highlight (moveSelectionByKeys).
         ImGui::SetKeyOwner(ImGuiKey_PageUp, ImGui::GetItemID());
         ImGui::SetKeyOwner(ImGuiKey_PageDown, ImGui::GetItemID());
+        filterChanged |= SmatchetLocalizedImGui::HookDictationOnLastItem(filterBuf_, sizeof(filterBuf_));
+    } else {
+        // Not the whole hook: it would unregister a field without the caret, and the palette takes dictated text while
+        // it is open. Enter in the draw that is the first to show such text takes the caret out, and the list has to
+        // re-rank before Enter picks from it.
+        g_dictationRouter.RegisterInputTextWithItemId(filterBuf_, sizeof(filterBuf_), nullptr, ImGui::GetItemID(),
+                                                      ImGui::GetFrameCount());
+        filterChanged |= SmatchetLocalizedImGui::TakeDictatedEditOfLastItem();
     }
     if (filterChanged) {
         // A new query re-ranks the list, so the old index now names an unrelated row:

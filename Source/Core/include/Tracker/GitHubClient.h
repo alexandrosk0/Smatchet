@@ -123,12 +123,19 @@ class GitHubClient : public ITrackerBackend,
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override;
+    /// The people who can be assigned in the configured repository, matched by login or name. Defined in
+    /// GitHubPeople.cpp.
+    Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQuery(const TrackerConfig& cfg,
+                                                                      const std::string& query) override;
+    /// A mention token is sent as `@login` (MentionTokensToLogins).
+    bool SupportsMentions() const override { return true; }
 
     /**
      * Repo issue-events scan (GitHubActivityFeed) — one entry per event authored by
      * `accountId` inside the day window. Scope = cfg Owner/Repo, overridable by an
      * `owner/repo`-shaped projectScope.
      */
+    // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                       const std::string& dayTo, const std::string& projectScope,
@@ -183,7 +190,7 @@ class GitHubClient : public ITrackerBackend,
     /// read paths degrade with a warning; the write path surfaces the error.
     Result<smatchet::github::ProjectV2Catalog, TrackerError>
     EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner, int projectNumber,
-                           bool refresh) const;
+                           bool refresh, const CancelCallback& shouldCancel = nullptr) const;
 
     /// Fetch the configured board's per-item field values (catalog + paginated items walk). `refreshCatalog`
     /// re-reads the board's field list first, so new fields and options appear without a restart. With

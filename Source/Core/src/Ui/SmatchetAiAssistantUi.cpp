@@ -3,6 +3,7 @@
 
 #if defined(SMATCHET_WITH_AI)
 
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetAiAssistantUi_detail.h"
 
 #include "AiAssistantController.h"
@@ -59,7 +60,9 @@
 #include <atomic>
 #include <chrono>
 #include <cmath>
+#include <cstddef>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -86,12 +89,11 @@ const char* const kOutboundConsentPopupId = "##AiOutboundConsent";
 std::array<char, kInputBufCap> s_inputCharBuf{};
 bool s_inputCharBufSeeded = false;
 
-// Bytes the most recent InputText frame had to drop because a paste / splice
-// would have pushed the text past the fixed `s_inputCharBuf` cap. Set inside
-// InputBufferResizeCallback (ImGui's CallbackResize path), consumed + cleared
-// by DrawInputAndButtons after the InputText call to raise the user-facing
-// truncation toast. Single-threaded UI-thread access — no atomic needed.
-std::size_t s_inputTruncatedDroppedBytes = 0;
+// Bytes ImGui accepted for the message box in the current frame, typed or pasted, before its own cut to the
+// room left in `s_inputCharBuf`. Counted by CountAcceptedInputBytes, UI thread only.
+int s_inputAcceptedBytes = 0;
+// The user was told that the box is full; typing on in a full box is not worth another toast per key.
+bool s_inputFullAnnounced = false;
 
 // Frame on which the user last asked for the panel (shortcut, Windows menu, side-bar reveal); -1 when
 // there is no request. The caret goes into the message box once from it. A panel that is merely
@@ -110,39 +112,65 @@ int s_panelOwnedKeyboardFrame = -1;
 // Esc presses that stopped a reply (read by the UI tests).
 int s_escStopCount = 0;
 
-// CallbackResize handler for the chat input. ImGui invokes this when a paste (or
-// the dictation splice-reload) would grow the text past the buffer capacity. The
-// stdlib pattern would resize a std::string here, but we keep a hard fixed cap
-// on purpose (the buffer is process-static and dictation-spliced). So instead of
-// growing we measure the would-be overflow via the pure
-// AiTruncatedPasteDroppedBytes helper, stash it for the draw code to toast, and
-// leave Buf and BufTextLen untouched — ImGui then clamps the insert to the
-// existing capacity exactly as it did before this callback existed
-// (behaviour-preserving for the non-overflow path).
-int InputBufferResizeCallback(ImGuiInputTextCallbackData* data) {
-    if (data != nullptr && data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        // data->BufSize is the requested new capacity (capacity+1); BufTextLen is
-        // the desired text length in bytes (excludes the NUL). Both already exceed
-        // our fixed cap here, hence the callback firing.
-        const std::size_t dropped = smatchet::ai::AiTruncatedPasteDroppedBytes(data->BufTextLen, kInputBufCap);
-        if (dropped > 0) {
-            s_inputTruncatedDroppedBytes = dropped;
-        }
-        // #1699 — clamp the reported capacity back to our real fixed cap. We do NOT
-        // resize Buf (it is the process-static s_inputCharBuf). Passing CallbackResize
-        // sets is_resizable inside ImGui, which DISABLES the insert-time capacity clamp
-        // and lets ImGui grow its internal edit state to hold the full over-cap paste.
-        // At apply time (InputTextEx, imgui_widgets.cpp) ImGui reads this callback's
-        // BufSize back as its working capacity, clamps the applied length to that
-        // capacity minus one, and ImStrncpy's that many bytes into Buf. If we left
-        // BufSize enlarged (needed+1), that copy would write the full over-cap paste
-        // into the fixed 8 KiB buffer — a static-buffer overflow. Resetting it to the
-        // real cap makes the applied length clamp to kInputBufCap-1 and the copy fit
-        // exactly; Buf and BufTextLen stay untouched.
-        data->BufSize = kInputBufCap;
+// CallbackCharFilter handler of the message box: counts what goes in and filters nothing. ImGui itself cuts
+// an insert to the room left, on a whole character, so the buffer, its edit state and its undo steps agree.
+// CallbackResize must stay off: it disables that cut, and the text past the fixed buffer then has to be
+// removed again behind the back of the undo steps (#1699, #3187, #3226).
+int CountAcceptedInputBytes(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter) {
+        char utf8[5];
+        s_inputAcceptedBytes += ImTextCharToUtf8(utf8, data->EventChar);
     }
-    // Return 0: we did NOT resize Buf. ImGui copies at most kInputBufCap bytes.
-    return 0;
+    return 0; // keep the character
+}
+
+// Bytes selected in the message box, which the next insert replaces. 0 while it is not being edited, and when
+// ImGui is about to reload it (after dictation), which drops the selection.
+int SelectedInputBytes() {
+    const ImGuiInputTextState* const state = ImGui::GetInputTextState(s_inputItemId);
+    if (state == nullptr || ImGui::GetActiveID() != s_inputItemId || state->WantReloadUserBuf) {
+        return 0;
+    }
+    return std::abs(state->GetSelectionEnd() - state->GetSelectionStart());
+}
+
+// Whether a paste key was pressed for the message box in this frame. With ImGuiInputFlags_Repeat a held key counts
+// each time it repeats, as the box itself does.
+bool PasteKeyPressed(ImGuiInputFlags flags) {
+    return ImGui::GetActiveID() == s_inputItemId && (ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_V, flags) ||
+                                                     ImGui::IsKeyChordPressed(ImGuiMod_Shift | ImGuiKey_Insert, flags));
+}
+
+// Tells the user about text that did not fit. Each press of a paste key is reported; typing on in a full box, or
+// holding the paste key down, once.
+void AnnounceDroppedInput(int bytesBefore, int bytesSelected, bool pasted, bool pasteRepeats) {
+    if (bytesBefore + 4 < kInputBufCap) { // room for any character again
+        s_inputFullAnnounced = false;
+    }
+    if (s_inputAcceptedBytes == 0) {
+        return;
+    }
+    const std::size_t dropped =
+        smatchet::ai::AiTruncatedPasteDroppedBytes(bytesBefore - bytesSelected + s_inputAcceptedBytes, kInputBufCap);
+    if (dropped == 0 || (s_inputFullAnnounced && !pasted)) {
+        return;
+    }
+    s_inputFullAnnounced = true;
+    if (!pasted && !pasteRepeats) {
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("ai.input_full.title", "Message box is full"),
+                                              SmatchetLocalization::Format("ai.input_full.body",
+                                                                           "New text is not added (input limit %d KB)",
+                                                                           kInputBufCap / 1024),
+                                              ToastType::Warning, 5000);
+        return;
+    }
+    const int droppedKb = static_cast<int>((dropped + 1023u) / 1024u); // round up, min 1 KB
+    SmatchetToastManager::Instance().Push(SmatchetLocalization::T("ai.paste_truncated.title", "Paste truncated"),
+                                          SmatchetLocalization::Format("ai.paste_truncated.body",
+                                                                       "%d KB dropped (input limit %d KB)", droppedKb,
+                                                                       kInputBufCap / 1024),
+                                          ToastType::Warning, 5000);
+    LOG_WARN("AiAssistantUi: paste truncated — about %zu bytes dropped (input cap %d bytes).", dropped, kInputBufCap);
 }
 
 // Phase F — auto-send-on-punctuation hand-off slot. The dictation router calls
@@ -211,16 +239,20 @@ void HydrateFromConfigOnce(AppController& app, UiDrawSession& d) {
         try {
             std::vector<AiMessage> loaded;
             std::vector<std::int64_t> ids;
-            appPtr->LoadAiChatMessages(cap, loaded, ids);
-            appPtr->PostCompletionToMainThread([loaded = std::move(loaded), ids = std::move(ids)]() mutable {
-                g_ui.assistantHistory = std::move(loaded);
-                g_ui.assistantHistoryRowIds = std::move(ids);
+            const bool readFailed = !appPtr->LoadAiChatMessages(cap, loaded, ids);
+            appPtr->PostCompletionToMainThread(
+                [loaded = std::move(loaded), ids = std::move(ids), readFailed]() mutable {
+                    g_ui.assistantHistory = std::move(loaded);
+                    g_ui.assistantHistoryRowIds = std::move(ids);
+                    g_ui.assistantHistoryLoadFailed = readFailed;
+                    g_ui.assistantHistoryHydrated = true;
+                });
+        } catch (...) {
+            // The panel stays usable without the saved turns, and a clear leaves them alone.
+            appPtr->PostCompletionToMainThread([]() {
+                g_ui.assistantHistoryLoadFailed = true;
                 g_ui.assistantHistoryHydrated = true;
             });
-        } catch (...) {
-            // Graceful degradation — leave hydrated false so further dispatches no-op
-            // until the next session retries. The LCM already logged the LOG_WARN.
-            appPtr->PostCompletionToMainThread([]() { g_ui.assistantHistoryHydrated = true; });
         }
     });
 }
@@ -933,11 +965,22 @@ void SettleChatClearUndo() {
     SmatchetToastManager::Instance().CommitUndo(id);
 }
 
-// Deletes every stored row. The worker no-ops if chat_persist isn't running.
-void EnqueueClearStoredChat() {
+// Deletes every stored row. The worker no-ops if chat_persist isn't running. Not when the store may hold messages this
+// session never showed: after a failed read, or while the cache file opens (the delete could reach the file once it is
+// open).
+void EnqueueClearStoredChat(const AppController& app, const UiDrawSession& d) {
+    if (d.assistantHistoryLoadFailed || app.IsLocalCacheOpening()) {
+        LOG_WARN("AiAssistantUi: the stored conversation was kept, it was not read before the clear");
+        return;
+    }
     smatchet::ai::chat_persist::Op clearOp;
     clearOp.kind = smatchet::ai::chat_persist::OpKind::ClearAll;
     smatchet::ai::chat_persist::Enqueue(std::move(clearOp));
+}
+
+const char* UnreadChatKeptText() {
+    return SmatchetLocalization::T("assistant.chat_unread_kept",
+                                   "Saved messages are kept, because they could not all be read.");
 }
 
 // What a clear shows besides the turns: the partial reply, the last error and the render caches.
@@ -950,15 +993,20 @@ void ResetChatPanelState(UiDrawSession& d) {
     ClearAiRenderCaches();
 }
 
-// Only called while no reply is coming in (the Clear button is disabled then): a reply that lands inside
-// the undo window would be stored after the turns held here, and the delayed delete would take it too.
-// Every other writer of the history is a send, and SendAiTurn settles the clear first.
-void ClearConversationWithUndo(UiDrawSession& d) {
+// Only called while AiComposerClearRefusal is null, so no reply is coming in and the saved turns are in memory: a reply
+// that lands inside the undo window would be stored after the turns held here, and the delayed delete would take it
+// too. Every other writer of the history is a send, and SendAiTurn settles the clear first.
+void ClearConversationWithUndo(const AppController& app, UiDrawSession& d) {
     SettleChatClearUndo(); // an earlier clear is final before this one starts
     if (d.assistantHistory.empty()) {
         // Nothing in memory to hold (and so nothing to undo): clear the panel and what is stored, now.
         ResetChatPanelState(d);
-        EnqueueClearStoredChat();
+        EnqueueClearStoredChat(app, d);
+        if (d.assistantHistoryLoadFailed) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("assistant.chat_cleared", "Conversation cleared"), UnreadChatKeptText(),
+                ToastType::Warning);
+        }
         return;
     }
     struct HeldChat {
@@ -972,9 +1020,14 @@ void ClearConversationWithUndo(UiDrawSession& d) {
     d.assistantHistoryRowIds.clear();
     ResetChatPanelState(d);
     UiDrawSession* const dp = &d;
+    const AppController* const appPtr = &app;
+    const unsigned opened = app.LocalCacheOpenGeneration();
+    std::string body = SmatchetLocalization::T("assistant.chat_cleared_body", "Undo brings it back.");
+    if (d.assistantHistoryLoadFailed) {
+        body += std::string(" ") + UnreadChatKeptText();
+    }
     s_chatClearUndoId = SmatchetToastManager::Instance().PushUndoable(
-        SmatchetLocalization::T("assistant.chat_cleared", "Conversation cleared"),
-        SmatchetLocalization::T("assistant.chat_cleared_body", "Undo brings it back."), 8000,
+        SmatchetLocalization::T("assistant.chat_cleared", "Conversation cleared"), body, 8000,
         [dp, held]() {
             s_chatClearUndoId = 0;
             if (!dp->assistantHistory.empty()) {
@@ -992,9 +1045,15 @@ void ClearConversationWithUndo(UiDrawSession& d) {
             dp->assistantHistoryRowIds = std::move(held->RowIds);
             dp->assistantScrollToMessageIndex = static_cast<int>(dp->assistantHistory.size()) - 1;
         },
-        []() {
+        [dp, appPtr, opened]() {
             s_chatClearUndoId = 0;
-            EnqueueClearStoredChat();
+            if (appPtr->LocalCacheOpenGeneration() != opened) {
+                // Another store opened meanwhile (Retry opening in Preferences after a session-only start): what it
+                // holds is not what was cleared.
+                LOG_INFO("AiAssistantUi: the stored conversation was kept, its file was opened after the clear");
+                return;
+            }
+            EnqueueClearStoredChat(*appPtr, *dp);
         });
 }
 
@@ -1042,7 +1101,7 @@ void SeedInputBufferFromModel(UiDrawSession& d) {
                                                                           d.assistantInputBuf.size(), bytesDiffer);
     if (willSeed) {
         s_inputCharBufSeeded = true;
-        const size_t copy = (std::min)(d.assistantInputBuf.size(), s_inputCharBuf.size() - 1);
+        const size_t copy = smatchet::ai::AiWholeCharBytes(d.assistantInputBuf, s_inputCharBuf.size() - 1);
         std::memcpy(s_inputCharBuf.data(), d.assistantInputBuf.data(), copy);
         s_inputCharBuf[copy] = '\0';
     }
@@ -1392,16 +1451,20 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
     // ImGuiInputTextFlags_CtrlEnterForNewLine inverts the default multiline Enter
     // semantics so a bare Enter submits and Ctrl+Enter inserts a line break — see
     // imgui.h flag docs. EnterReturnsTrue makes the call return true on submit.
-    // CallbackResize lets us DETECT (not honour) an over-cap paste: a paste
-    // bigger than the fixed buffer was previously clamped silently, losing the
-    // dropped suffix with no feedback. The callback records the dropped byte
-    // count; we toast it below. (aiassistant-silent-8kib-paste-truncation)
+    // CallbackCharFilter only counts the text going in, so that what ImGui cuts from an over-long paste is
+    // reported below instead of being lost silently.
     const ImGuiInputTextFlags inputFlags = ImGuiInputTextFlags_EnterReturnsTrue |
-                                           ImGuiInputTextFlags_CtrlEnterForNewLine | ImGuiInputTextFlags_CallbackResize;
+                                           ImGuiInputTextFlags_CtrlEnterForNewLine |
+                                           ImGuiInputTextFlags_CallbackCharFilter;
     if (TakeAssistantCaretRequest()) {
         ImGui::SetKeyboardFocusHere(); // the next item: the message box
     }
-    const bool enterSubmitted = smatchet::ai::AiComposerInput(d, inputH, inputFlags, &InputBufferResizeCallback);
+    const int bytesBefore = static_cast<int>(std::strlen(s_inputCharBuf.data()));
+    const int bytesSelected = SelectedInputBytes();
+    const bool pasted = PasteKeyPressed(ImGuiInputFlags_None);
+    const bool pasteRepeats = PasteKeyPressed(ImGuiInputFlags_Repeat);
+    s_inputAcceptedBytes = 0;
+    const bool enterSubmitted = smatchet::ai::AiComposerInput(d, inputH, inputFlags, &CountAcceptedInputBytes);
     s_inputItemId = ImGui::GetItemID();
     if (esc == smatchet::ai::AiEscAction::LeaveInput) {
         LeaveAssistantInput();
@@ -1418,22 +1481,7 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
         smatchet::ai::AiComposerStoreDraft(d);
     }
 
-    // Surface any paste/splice truncation the resize callback flagged this frame.
-    // Naming the dropped length restores visibility (UX Pillar) — the input has a
-    // hard 8 KB cap and the over-cap suffix is gone. Rounded to whole KB for the
-    // message; the title is a plain translated string.
-    if (s_inputTruncatedDroppedBytes > 0) {
-        const int droppedKb = static_cast<int>((s_inputTruncatedDroppedBytes + 1023u) / 1024u); // round up, min 1 KB
-        const int limitKb = kInputBufCap / 1024;
-        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("ai.paste_truncated.title", "Paste truncated"),
-                                              SmatchetLocalization::Format("ai.paste_truncated.body",
-                                                                           "%d KB dropped (input limit %d KB)",
-                                                                           droppedKb, limitKb),
-                                              ToastType::Warning, 5000);
-        LOG_WARN("AiAssistantUi: paste truncated — %zu bytes dropped (input cap %d bytes).",
-                 s_inputTruncatedDroppedBytes, kInputBufCap);
-        s_inputTruncatedDroppedBytes = 0;
-    }
+    AnnounceDroppedInput(bytesBefore, bytesSelected, pasted, pasteRepeats);
 
     // Defense-in-depth recovery: if a prior turn left `assistantInFlight = true`
     // but the controller has since gone away (mid-shutdown, controller torn
@@ -1457,9 +1505,8 @@ bool DrawInputAndButtons(AppController& app, UiDrawSession& d, const ViewDefinit
 
     bool submittedByKey = false;
     if (smatchet::ai::AiComposerRunSlashCommand(d, enterSubmitted)) {
-        // Enter or a click took the caret out of the box. Not for /clear: a caret taken back would close the question
-        // it asks.
-        if (ImGui::GetActiveID() != s_inputItemId && !smatchet::ai::AiComposerClearPending()) {
+        // Enter or a click took the caret out of the box.
+        if (ImGui::GetActiveID() != s_inputItemId) {
             ImGui::SetKeyboardFocusHere(-1);
         }
     } else if (enterSubmitted && submitAction() != smatchet::ai::AiSubmitAction::Ignore) {
@@ -1556,42 +1603,29 @@ void DrawAssistantHeaderRow(AppController& app, UiDrawSession& d) {
     ImGui::SameLine();
     {
         // Phase 7 of ai-chat-claude-desktop-parity. Clear-chat header button — FA trash glyph when the icon
-        // font is loaded, short text fallback otherwise. It asks first; the confirmed clear can then be
-        // undone from its toast for a few seconds (ClearConversationWithUndo).
+        // font is loaded, short text fallback otherwise. It asks nothing: the clear can be undone from its
+        // toast for a few seconds (ClearConversationWithUndo).
         const bool faLoaded = SmatchetAreFaIconsLoaded();
         const char* clearLabel = faLoaded ? ICON_FA_TRASH : "Clear";
-        // Not while a reply is coming in: it would be stored after the cleared turns (see
-        // ClearConversationWithUndo). Stop the reply first (Esc), or wait for it.
-        ImGui::BeginDisabled(d.assistantInFlight);
+        const char* const refusal = smatchet::ai::AiComposerClearRefusal(d);
+        ImGui::BeginDisabled(refusal != nullptr);
         const bool clearPressed = ImGui::SmallButton(clearLabel);
         ImGui::EndDisabled();
         if (clearPressed || smatchet::ai::AiComposerTakeClearRequest()) { // the button, or /clear in the box
-            ImGui::OpenPopup("##ConfirmClearChat");
+            if (refusal != nullptr) {                                     // a reply started since /clear was typed
+                smatchet::ai::AiComposerNoteClearBusy(d);
+            } else {
+                // A dictated message about to go out would end the undo with it: it stays in the box instead.
+                smatchet::ai::AiComposerStopAutoSend();
+                ClearConversationWithUndo(app, d);
+            }
         }
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", d.assistantInFlight
-                                        ? "A reply is coming in. Stop it (Esc) or wait for it before clearing."
-                                        : "Clear conversation history (asks for confirmation).");
-        }
-        // Keys: smatchet::ui::ConfirmFooter. Destructive, so Cancel takes the keyboard on open and Enter cancels.
-        static smatchet::ui::DialogScopeState s_clearChatDialog;
-        if (smatchet::ui::BeginDialog(s_clearChatDialog, "##ConfirmClearChat", nullptr,
-                                      ImGuiWindowFlags_AlwaysAutoResize | ImGuiWindowFlags_NoSavedSettings)) {
-            ImGui::TextUnformatted("Clear the entire conversation?");
-            ImGui::TextDisabled("Undo (or Ctrl+Z) brings it back for a few seconds; after that the stored history is "
-                                "deleted.");
-            ImGui::Spacing();
-            smatchet::ui::ConfirmFooterSpec spec = smatchet::ui::DestructiveFooter("Clear");
-            spec.ButtonSize = ImVec2(120, 0);
-            if (smatchet::ui::ConfirmFooter(s_clearChatDialog, spec) == smatchet::dialogkeys::ConfirmPick::Primary) {
-                if (d.assistantInFlight) { // a reply started behind the question
-                    smatchet::ai::AiComposerNoteClearBusy(d);
-                } else {
-                    ClearConversationWithUndo(d);
-                }
-                ImGui::CloseCurrentPopup();
-            }
-            smatchet::ui::EndDialog(s_clearChatDialog);
+            ImGui::SetTooltip("%s", refusal != nullptr
+                                        ? refusal
+                                        : SmatchetLocalization::T("assistant.clear_tip",
+                                                                  "Clear the conversation. The notification's Undo "
+                                                                  "brings it back."));
         }
     }
 }
@@ -1634,11 +1668,9 @@ void DrawPerTurnModelEffortRow(UiDrawSession& d) {
     if (modelRes.useFreeformInput) {
         // Provider has no published catalog (Ollama variants). Free-form
         // InputText sized to look like the Combo above.
-        char modelBuf[256] = {};
-        std::snprintf(modelBuf, sizeof(modelBuf), "%s", d.assistantPerTurnModel.c_str());
-        if (ImGui::InputTextWithHint("##AiTurnModel", "<default model>", modelBuf, sizeof(modelBuf))) {
-            d.assistantPerTurnModel = modelBuf;
-        }
+        SmatchetInput::TextOptions model;
+        model.hint = "<default model>";
+        SmatchetInput::Text("##AiTurnModel", d.assistantPerTurnModel, model);
         ImGui::SetItemTooltip("Per-turn model override. Leave blank to use the Preferences-saved value for this "
                               "provider.");
     } else {
@@ -1707,7 +1739,8 @@ void RegisterAssistantDictationInput() {
 }
 
 // Dictated text that no text field took: show the panel and put the text in the message box, where the user can see
-// it, rather than lose it. It is never sent on its own.
+// it, rather than lose it. It is never sent on its own. While a dialog or a menu is open the panel stays as it is:
+// focusing it would close them, with anything in them that is not kept as a draft. A notice says where the text went.
 void RegisterUnclaimedDictation(UiDrawSession& d) {
     static bool s_registered = false;
     if (s_registered) {
@@ -1718,6 +1751,14 @@ void RegisterUnclaimedDictation(UiDrawSession& d) {
     g_dictationRouter.SetUnclaimedTextCallback([dp](const std::string& text) {
         SeedInputBufferFromModel(*dp); // a draft of an earlier run comes first
         smatchet::ai::AiComposerSetText(*dp, smatchet::ai::AiAppendDictated(s_inputCharBuf.data(), text));
+        if (ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopup)) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("ai.dictation_kept.title", "Dictated text kept"),
+                SmatchetLocalization::T("ai.dictation_kept.body",
+                                        "No field took the dictated text. It is in the Assistant's message box."),
+                ToastType::Info, 6000);
+            return;
+        }
         dp->assistantPanelOpen = true;
         dp->requestAssistantFocus = true;
     });

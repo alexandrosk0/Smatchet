@@ -6,6 +6,7 @@
 #include "IssueTransitionsCacheService.h"
 #include "LabelListCacheService.h"
 #include "PendingActionPolicyPure.h" // QueuedAccountOf
+#include "Tracker/IssueDraft.h"
 #include "ProjectComponentsCacheService.h"
 
 #include <chrono>
@@ -105,27 +106,32 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
     const LatchedBackend latched = focusedContext().LatchBackend();
     const TrackerConfig cfg = ConfigManager::Load();
     // The replay leaves a row of another site or account queued (Sync/AGENTS.md), so it is not one to send.
-    const auto mayGo = [&cfg](const std::string& rowKey, const std::string& payload) {
-        namespace keys = smatchet::cache_keys;
-        const std::string mark = keys::QueuedAccountMark(cfg, rowKey).empty()
+    namespace keys = smatchet::cache_keys;
+    const auto createMayGo = [&cfg](const PendingCreate& row) {
+        IssueDraft draft;
+        std::string error;
+        return !IssueDraftHelpers::FromJson(row.Payload, draft, error) || // the pass takes it out of the queue
+               keys::QueuedCreateHoldReason(cfg, row.BackendKey, draft.QueuedAccount, draft.ProjectKey).empty();
+    };
+    const auto actionMayGo = [&cfg](const PendingActionRecord& row) {
+        const std::string mark = keys::QueuedAccountMark(cfg, row.BackendKey).empty()
                                      ? std::string()
-                                     : smatchet::pendingaction::QueuedAccountOf(payload);
-        return keys::QueuedWriteHoldReason(cfg, rowKey, mark).empty();
+                                     : smatchet::pendingaction::QueuedAccountOf(row.PayloadJson);
+        return keys::QueuedWriteHoldReason(cfg, row.BackendKey, mark).empty();
     };
     int held = 0;
     const auto count = [&latched, &held](const std::string& rowKey, bool replayable, int& mine) {
         ++(rowKey == latched.CacheKey && replayable ? mine : held);
     };
     for (const PendingCreate& row : cache->LoadPendingCreates()) {
-        count(row.BackendKey, mayGo(row.BackendKey, row.Payload), start.Creates);
+        count(row.BackendKey, createMayGo(row), start.Creates);
     }
     for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
-        const bool here = smatchet::cache_keys::QueuedSiteHoldReason(cfg, row.BackendKey).empty();
+        const bool here = keys::QueuedWriteHoldReason(cfg, row.BackendKey, row.QueuedAccount).empty();
         count(row.BackendKey, !row.HasMergeConflict && here, start.FieldEdits);
     }
     for (const PendingActionRecord& row : cache->LoadPendingActions()) {
-        count(row.BackendKey, row.State != PendingActionState::kNeedsReview && mayGo(row.BackendKey, row.PayloadJson),
-              start.Actions);
+        count(row.BackendKey, row.State != PendingActionState::kNeedsReview && actionMayGo(row), start.Actions);
     }
     if (!latched.Backend || latched.CacheKey.empty()) {
         return refuse("no-tracker", "No tracker is connected.");

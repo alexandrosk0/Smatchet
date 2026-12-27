@@ -18,7 +18,7 @@
 // class that draws it can have several instances, see Ui/DialogScopeState.h), call BeginDialog where the
 // BeginPopupModal was, draw the message, then call ConfirmFooter with a spec (DestructiveFooter,
 // ConsentFooter or UnsavedChangesFooter cover most dialogs) and act on the pick it returns. EndDialog
-// closes the body. "Delete view?" in SmatchetViewsDashboardUi.cpp is a short example.
+// closes the body. "Discard changes?" in SmatchetViewsDashboardUi.cpp is a short example.
 // Cancel (button or Esc) closes the popup inside ConfirmFooter; Primary and Alternate leave closing to the
 // caller, since some actions keep the dialog open when they are refused.
 //
@@ -76,7 +76,7 @@ struct ConfirmFooterSpec {
     bool PrimaryEnabled = true;           ///< drawn disabled when false; Enter never runs it then
     const char* AlternateLabel = nullptr; ///< optional second action
     bool AlternateDestructive = false;    ///< red
-    const char* CancelLabel = nullptr;    ///< nullptr: "Cancel"
+    const char* CancelLabel = nullptr;    ///< nullptr: "Cancel"; "Keep editing" when the action drops typed text
     bool SafeByDefault = false;           ///< the safe button takes the keyboard even for a non-destructive action
     ImVec2 ButtonSize = ImVec2(0.0f, 0.0f);
 };
@@ -110,8 +110,9 @@ inline ConfirmFooterSpec UnsavedChangesFooter(const char* saveLabel, const char*
     return spec;
 }
 
-/// Draws the row, places the opening focus on the default button, and maps Enter and Esc. Returns the
-/// button the user ran this frame. Cancel closes the popup; Primary and Alternate do not.
+/// Draws the row, places the opening focus on the default button, maps Enter and Esc and names both keys, dim, on
+/// the buttons they run. Returns the button the user ran this frame. Cancel closes the popup; Primary and Alternate do
+/// not.
 dialogkeys::ConfirmPick ConfirmFooter(DialogScopeState& s, const ConfirmFooterSpec& spec);
 
 /// "Discard your changes?" asked over the dialog that holds them: `body`, then [discardLabel] (red) and

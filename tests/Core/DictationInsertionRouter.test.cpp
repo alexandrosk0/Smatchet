@@ -894,6 +894,47 @@ TEST_CASE("DictationInsertionRouter: a field its owner registered stays while it
     CHECK(std::string(buf) == "kept");
 }
 
+TEST_CASE("DictationInsertionRouter: a text editor that is no longer drawn gives up the keyboard") {
+    DictationInsertionRouter router;
+    char ai[32] = {0};
+    router.RegisterAiAssistantInputText(ai, sizeof(ai), nullptr);
+    router.RegisterStringTarget(7u, true, 10);
+    router.RegisterStringTarget(7u, true, 11); // drawn again
+    router.DropFieldsNotDrawnSince(11);
+    router.InsertIntoFocusedInputText("kept", 0u);
+    router.DropFieldsNotDrawnSince(12); // text still waits for it: it stays until the text is taken
+    CHECK(router.TakeStringTargetText(7u) == "kept");
+
+    router.DropFieldsNotDrawnSince(12);
+    router.InsertIntoFocusedInputText("ai", 0u);
+    CHECK(router.TakeStringTargetText(7u).empty());
+    CHECK(std::string(ai) == "ai");
+}
+
+TEST_CASE("DictationInsertionRouter: a text editor that owns the keyboard takes the text no field matches") {
+    DictationInsertionRouter router;
+    char ai[32] = {0};
+    char field[32] = {0};
+    router.RegisterAiAssistantInputText(ai, sizeof(ai), nullptr); // a hidden panel, registered first
+    router.RegisterInputTextWithItemId(ai, sizeof(ai), nullptr, 9u);
+    router.RegisterStringTarget(7u, true);
+    router.InsertIntoFocusedInputText("one.", 0u);  // ImGui names no active item for such an editor
+    router.InsertIntoFocusedInputText("two.", 55u); // or one the router does not know
+    CHECK(router.TakeStringTargetText(7u) == "one.two.");
+    CHECK(std::string(ai).empty());
+    CHECK_FALSE(router.IsFocusedTargetAiAssistant());
+    CHECK_FALSE(router.SendIfDictationEndedTheMessage("two.", true));
+
+    router.RegisterInputTextWithItemId(field, sizeof(field), nullptr, 8u);
+    router.InsertIntoFocusedInputText("own", 8u); // a field with the caret still wins
+    CHECK(std::string(field) == "own");
+    CHECK(router.TakeStringTargetText(7u).empty());
+
+    router.UnregisterStringTarget(7u);
+    router.InsertIntoFocusedInputText("ai", 0u);
+    CHECK(std::string(ai) == "ai");
+}
+
 TEST_CASE("DictationInsertionRouter: a discard request stops the indicator and is taken once") {
     DictationInsertionRouter router;
     CHECK_FALSE(router.TakeDiscardRequest()); // nothing asked
@@ -951,6 +992,8 @@ TEST_CASE("DictationInsertionRouter stubs: every method is a no-op") {
     router.RegisterStringTarget(7u);
     router.InsertIntoFocusedInputText("ignored", 7u);
     CHECK(router.TakeStringTargetText(7u).empty());
+    router.RegisterStringTarget(7u, true);
+    CHECK_FALSE(router.IsFocusedTargetAiAssistant());
     router.UnregisterStringTarget(7u);
     CHECK(router.RegisteredCountForTest() == 0u);
 
