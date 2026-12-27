@@ -41,6 +41,7 @@ class EditMetaCacheService;
 class IssueTransitionsCacheService;
 class ITrackerBackend;
 class ITrackerIssueMutations;
+struct TrackerConfig;
 
 /// The part of a field edit that belongs to one issue, captured where the user acted.
 struct FieldEditRowRequest {
@@ -147,6 +148,8 @@ class FieldEditPipelineService {
     /// `captureBase`, the conflict base (ADR-0016): the rich value of an ADF / HTML field, else the display. A
     /// field that a Jira row does not hold gives no base; `req.Target` must be set for that.
     static void CaptureTicketSnapshots(const CachedTicket& ticket, bool captureBase, FieldEditCommitRequest& req);
+    /// Takes the estimates and the issue type of a waiting row of a batch from its ticket again, not its base.
+    static void RefreshSnapshots(const CachedTicket& ticket, const std::string& fieldId, FieldEditRowRequest& row);
 
     /// Worker-safe commit-or-queue seam (Quality Pillar 6). While the tracker is known to be offline
     /// (per `req.Target.Connectivity`) a queueable edit goes straight to the offline queue with no
@@ -190,6 +193,11 @@ class FieldEditPipelineService {
     /// CommitOrQueue / QueueWithoutSending: bind the target once, then run the body between the audit begin/result.
     FieldEditCommitOutcome RunAudited(const FieldEditCommitRequest& req, bool queueOnly);
 
+    /// Fills in the account of a target that names none: the one the settings name now.
+    static void StampAccount(PendingActionTarget& target);
+    /// `cfg` names another account than the target's. Its issues can have the same keys, so nothing may be sent.
+    static bool AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
+
     /// The audit pair of one edit: AuditBegin returns the operation id that AuditEnd takes.
     static std::string AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey);
     static void AuditEnd(const FieldEditCommitRequest& req, const std::string& auditOp,
@@ -222,6 +230,9 @@ class FieldEditPipelineService {
     /// `target`'s cache key through IFieldEditDeps::EnqueueOfflineFieldEdit.
     FieldEditCommitOutcome QueuePreparedEdit(const FieldEditCommitRequest& req, const PendingActionTarget& target,
                                              bool afterTransportFailure);
+
+    /// An edit whose account the settings no longer name: queued for that account, or refused with the reason.
+    FieldEditCommitOutcome HoldForAccount(const FieldEditCommitRequest& req, const PendingActionTarget& target);
 
     /// SubmitFieldEditNetworkOnly helper — push the built payload, retrying once after a 400 with
     /// a refreshed editmeta + edit-permission re-check. Returns true on a successful update.

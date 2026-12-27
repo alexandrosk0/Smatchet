@@ -335,6 +335,46 @@ TEST_CASE("CommitBatchOrQueue sends nothing to another Linear account than the o
     }
 }
 
+TEST_CASE("CommitBatchOrQueue: the later batches of one bulk edit keep the account it was made with (#2922)") {
+    BatchRig rig(2);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const std::string account = smatchet::cache_keys::QueuedAccountMark(cfg, rig.Batch.Target.BackendKey);
+    rig.Batch.Target.QueuedAccount = account; // latched when the user picked the value
+    rig.Run();
+    CHECK(rig.Count(Kind::SavedOnline) == 2);
+
+    // The grid sends the next rows as a batch of its own, by now with another key in the settings.
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    std::size_t reported = 0;
+    Kind expected = Kind::QueuedOffline;
+    SUBCASE("they are queued") {}
+    SUBCASE("a field that cannot be queued fails and says why") {
+        rig.Batch.Field = TrackerField();
+        rig.Batch.Field.Id = "attachment";
+        REQUIRE_FALSE(FieldEditPipelineService::FieldEditSupportsOfflineQueue(rig.Batch.Field));
+        expected = Kind::Failed;
+    }
+    rig.Svc.CommitBatchOrQueue(rig.Batch, nullptr, [&](std::size_t, FieldEditCommitOutcome&& outcome) {
+        ++reported;
+        CHECK(outcome.Kind == expected);
+        CHECK(outcome.HeldForAccount == (expected == Kind::QueuedOffline)); // the summary says why it waits
+        CHECK((expected == Kind::QueuedOffline) == (outcome.Error.find("API key") == std::string::npos));
+    });
+    CHECK(reported == 2);
+    CHECK(rig.BulkCalls() == 1);
+    CHECK(rig.SingleCalls() == 0);
+    CHECK(rig.Deps.Enqueued.size() == (expected == Kind::QueuedOffline ? 2u : 0u));
+    for (const PendingFieldEditRecord& edit : rig.Deps.Enqueued) {
+        CHECK(edit.QueuedAccount == account);
+    }
+}
+
 TEST_CASE("CommitBatchOrQueue queues what the tracker cannot take now") {
     BatchRig rig(100);
     SUBCASE("throttled") { rig.Answer(State::NotApplied, TrackerErrorRateLimited("slow down")); }
@@ -351,6 +391,58 @@ TEST_CASE("CommitBatchOrQueue queues what the tracker cannot take now") {
     CHECK(rig.SingleCalls() == 0);
 }
 
+TEST_CASE("CommitBatchOrQueue: a cell that is held back does not stop the other rows") {
+    TrackerError busy = TrackerErrorTransport("an earlier bulk edit may still be running");
+    busy.RequestNotSent = true;
+    busy.WaitsForSetup = true;
+    BatchRig rig(4, 2);
+    SUBCASE("in the bulk request") {
+        rig.Deps.Fake()->OnBulkUpdate = [busy](const std::vector<std::string>& ids, const std::function<bool()>&) {
+            std::vector<TrackerBulkRowResult> rows = MakeTrackerBulkRows(ids, State::Applied, TrackerError::Ok());
+            if (ids[0] == Key(1)) {
+                rows[0].State = State::NotApplied;
+                rows[0].Error = busy;
+            }
+            return rows;
+        };
+        rig.Run();
+        CHECK(rig.BulkCalls() == 2);
+    }
+    SUBCASE("in a row that is sent alone") {
+        rig.Deps.Fake()->BulkLimits.MaxRows = 0;
+        rig.Deps.Fake()->EnqueueUpdateIssueFieldsError(busy);
+        rig.Run();
+        CHECK(rig.SingleCalls() == 4);
+    }
+    CHECK(rig.Out[0].Kind == Kind::QueuedOffline);
+    CHECK_FALSE(rig.Out[0].QueuedAfterTransportFailure); // the tracker was not out of reach
+    CHECK(rig.Count(Kind::SavedOnline) == 3);
+}
+
+TEST_CASE("CommitBatchOrQueue reads the edit rules of a refused row again") {
+    BatchRig rig(3);
+    rig.EditMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"status", true}});
+    const auto loadRules = [&rig]() {
+        for (std::size_t n = 1; n <= 3; ++n) {
+            CHECK(rig.EditMeta
+                      .EnsureIssueEditMetaLoadedFor(rig.EditMetaDeps.BackendImpl, rig.Batch.Target.BackendKey, Key(n),
+                                                    std::string())
+                      .has_value());
+        }
+        return rig.EditMetaDeps.Fake()->FetchIssueEditMetaCallCount();
+    };
+    const std::size_t before = loadRules();
+    CHECK(loadRules() == before); // kept
+    rig.Deps.Fake()->OnBulkUpdate = [](const std::vector<std::string>& ids, const std::function<bool()>&) {
+        std::vector<TrackerBulkRowResult> rows = MakeTrackerBulkRows(ids, State::Applied, TrackerError::Ok());
+        rows[1].State = State::Rejected;
+        rows[1].Error = TrackerErrorInvalidRequest("status is not on the screen");
+        return rows;
+    };
+    rig.Run();
+    CHECK(loadRules() == before + 1);
+}
+
 TEST_CASE("CommitBatchOrQueue refreshes a row right before it is sent alone") {
     BatchRig rig(3, 0); // no bulk request
     rig.Batch.Field = TrackerField();
@@ -358,7 +450,11 @@ TEST_CASE("CommitBatchOrQueue refreshes a row right before it is sent alone") {
     rig.Batch.Field.Family = TrackerFieldFamily::Text;
     rig.Batch.Values = {"3d"};
     std::string shown = "1d";
-    rig.Batch.Refresh = [&shown](FieldEditRowRequest& row) { row.RemainingEstimateSnapshot = shown; };
+    rig.Batch.Refresh = [&shown](FieldEditRowRequest& row) {
+        CachedTicket ticket;
+        ticket.fieldValues["timeestimate"] = shown;
+        FieldEditPipelineService::RefreshSnapshots(ticket, "timeoriginalestimate", row);
+    };
     rig.Svc.CommitBatchOrQueue(rig.Batch, nullptr, [&shown](std::size_t i, FieldEditCommitOutcome&& outcome) {
         CHECK(outcome.Kind == Kind::SavedOnline);
         shown = i == 0 ? "2d" : "4h"; // a sync that lands while the job runs
@@ -368,6 +464,17 @@ TEST_CASE("CommitBatchOrQueue refreshes a row right before it is sent alone") {
     for (std::size_t i = 0; i < 3; ++i) {
         CHECK(rig.Deps.Fake()->UpdateIssueFieldsCalls()[i].Fields["timetracking"]["remainingEstimate"] == expected[i]);
     }
+}
+
+TEST_CASE("RefreshSnapshots: a view that no longer loads the other estimate makes it unknown (#3387)") {
+    CachedTicket ticket;
+    ticket.fieldValues["timeestimate"] = ""; // loaded, and blank
+    FieldEditRowRequest row;
+    FieldEditPipelineService::RefreshSnapshots(ticket, "timeoriginalestimate", row);
+    CHECK(row.OtherEstimateKnown);
+    ticket.fieldValues.erase("timeestimate");
+    FieldEditPipelineService::RefreshSnapshots(ticket, "timeoriginalestimate", row);
+    CHECK_FALSE(row.OtherEstimateKnown); // so the issue is read before it is written
 }
 
 TEST_CASE("CommitBatchOrQueue and a refused sign-in: one row is tried, then the rest fails with its message") {

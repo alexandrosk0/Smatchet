@@ -1,11 +1,11 @@
 #include "FieldEditPipelineService.h"
 
+#include "EditMetaCacheService.h"
 #include "FieldEditBulkPure.h"
 #include "IFieldEditDeps.h"
 #include "ITrackerBackend.h"
 #include "ITrackerIssueMutations.h"
 
-#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "OfflineFirstPure.h" // RouteWrite
@@ -32,8 +32,7 @@ class FieldEditPipelineService::BatchRun {
           queueable_(FieldEditSupportsOfflineQueue(batch.Field)), requests_(batch.Rows), rows_(batch.Rows.size()) {
         req_.Field = batch.Field;
         req_.Values = batch.Values;
-        // Before req_ takes the target: a row queued later must name the account the batch began with.
-        target_.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target_.BackendKey);
+        StampAccount(target_); // before req_ takes the target: a row queued later must name this account
         req_.Target = target_;
         limits_ = svc.BulkLimits(target_, batch.Field, batch.Values);
     }
@@ -65,21 +64,14 @@ class FieldEditPipelineService::BatchRun {
 
     bool Stopping() const { return shouldStop_ && shouldStop_(); }
 
+    // Not for a row that the client itself holds back: the others can still be sent.
+    static bool TrackerIsUnavailable(const TrackerError& error) { return error.IsRetryable() && !error.WaitsForSetup; }
+
     void Load(std::size_t i) { static_cast<FieldEditRowRequest&>(req_) = requests_[i]; }
 
     // The tracker may have dropped since the batch began, and an old "online" would make every remaining row wait out
     // the HTTP retries before it is queued.
     void RefreshConnectivity() { target_.Connectivity = svc_.deps_.LatchFocusedPaneTarget().Connectivity; }
-
-    // Why no more rows may be sent: the settings name another account than the one the batch began with, whose issues
-    // can have the same keys. Empty while it is still the same one.
-    std::string OtherAccountReason() const {
-        const TrackerConfig cfg = ConfigManager::Load();
-        if (smatchet::cache_keys::QueuedAccountMark(cfg, target_.BackendKey) == target_.QueuedAccount) {
-            return std::string();
-        }
-        return smatchet::cache_keys::QueuedWriteHoldReason(cfg, target_.BackendKey, target_.QueuedAccount);
-    }
 
     void OpenAudit(std::size_t i) {
         if (rows_[i].AuditOp.empty()) {
@@ -157,9 +149,10 @@ class FieldEditPipelineService::BatchRun {
     }
 
     bool MaySendTogether() const {
+        const TrackerConfig cfg = ConfigManager::Load();
         return limits_.MaxRows != 0 && !Stopping() && !trackerUnavailable_ && signInError_.empty() &&
-               OtherAccountReason().empty() &&
-               smatchet::offline::RouteWrite(target_.Connectivity, queueable_, ConfigManager::Load().ReadOnlyMode) ==
+               !AccountChanged(cfg, target_) &&
+               smatchet::offline::RouteWrite(target_.Connectivity, queueable_, cfg.ReadOnlyMode) ==
                    smatchet::offline::WriteRoute::NetworkFirst;
     }
 
@@ -222,7 +215,7 @@ class FieldEditPipelineService::BatchRun {
     void SettleRow(std::size_t i, const TrackerBulkRowResult& row,
                    const std::unordered_map<std::string, std::string>& displays, std::vector<std::size_t>& alone) {
         rows_[i].MayHaveLanded = row.State == TrackerBulkRowState::Unknown;
-        trackerUnavailable_ = trackerUnavailable_ || row.Error.IsRetryable();
+        trackerUnavailable_ = trackerUnavailable_ || TrackerIsUnavailable(row.Error);
         switch (smatchet::fieldedit::RouteBulkRow(row, Stopping())) {
         case BulkRowRoute::Saved: {
             FieldEditCommitOutcome out;
@@ -233,6 +226,7 @@ class FieldEditPipelineService::BatchRun {
             return;
         }
         case BulkRowRoute::Failed:
+            svc_.editMeta_.InvalidateIssueEditMeta(target_.BackendKey, row.IssueId); // it may no longer be editable
             Finish(i, FailedWith(row.Error.Detail));
             return;
         case BulkRowRoute::Unconfirmed:
@@ -255,8 +249,8 @@ class FieldEditPipelineService::BatchRun {
 
     void QueueRow(std::size_t i, const TrackerBulkRowResult& row) {
         Load(i);
-        FieldEditCommitOutcome out =
-            queueable_ ? svc_.QueuePreparedEdit(req_, target_, row.Error.IsRetryable()) : FailedWith(row.Error.Detail);
+        FieldEditCommitOutcome out = queueable_ ? svc_.QueuePreparedEdit(req_, target_, TrackerIsUnavailable(row.Error))
+                                                : FailedWith(row.Error.Detail);
         if (out.Kind == FieldEditCommitKind::Failed) {
             out.Unconfirmed = row.State == TrackerBulkRowState::Unknown; // not saved offline, but it may have landed
             if (out.Error.empty()) {
@@ -274,12 +268,11 @@ class FieldEditPipelineService::BatchRun {
             }
             Load(i);
             OpenAudit(i);
-            const std::string otherAccount = OtherAccountReason();
-            if (!otherAccount.empty() && !queueable_) {
-                out = FailedWith(otherAccount);
-            } else if (!signInError_.empty() && otherAccount.empty()) {
+            const bool otherAccount =
+                AccountChanged(ConfigManager::Load(), target_); // CommitOrQueueBound holds the row
+            if (!signInError_.empty() && !otherAccount) {
                 out = FailedWith(signInError_);
-            } else if (!otherAccount.empty() || Stopping() || (trackerUnavailable_ && queueable_)) {
+            } else if (Stopping() || (trackerUnavailable_ && queueable_ && !otherAccount)) {
                 out = svc_.QueueBound(req_, target_);
             } else {
                 RefreshConnectivity();

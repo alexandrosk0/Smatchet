@@ -6,6 +6,7 @@
 #include "Ui/PendingActionSubmitAsync.h"
 
 #include <doctest/doctest.h>
+#include <string>
 
 #include <functional>
 #include <stdexcept>
@@ -64,6 +65,14 @@ PendingActionSubmitResult QueuedResult() {
 }
 
 } // namespace
+
+TEST_CASE("QueuedWriteText names the API key when a write waits for it, and the tracker otherwise") {
+    PendingActionSubmitResult result;
+    result.K = PendingActionSubmitResult::Kind::Queued;
+    CHECK(std::string(smatchet::ui::QueuedWriteText(result, "until reachable")) == "until reachable");
+    result.HeldForAccount = true;
+    CHECK(std::string(smatchet::ui::QueuedWriteText(result, "until reachable")).find("API key") != std::string::npos);
+}
 
 TEST_CASE("SubmitPendingActionAsync posts the submit's result to the UI thread once") {
     InlineThreading threading;

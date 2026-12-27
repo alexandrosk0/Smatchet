@@ -19,10 +19,15 @@ struct FieldEditResult {
     /// pipeline flattens the mutation's TrackerError (N12 item 13b). Local-validation errors
     /// keep the default false — they are never offline-queueable.
     bool ErrorTransient = false;
+    /// The client holds this one edit back (TrackerError::WaitsForSetup), which says nothing about whether the tracker
+    /// can be reached: queued without a probe, and other edits go on.
+    bool ErrorWaits = false;
     /// The mutation was cancelled (TrackerErrorKind::Cancelled: the app-lifetime shutdown token stops a request, or its
     /// retry, before it is sent). Queued like a transient failure: a field edit replaces the value and replay checks
     /// the conflict base, so sending it again is safe even when an earlier, failed attempt may have landed.
     bool ErrorCancelled = false;
+    /// The account changed between a refused send and its retry, so the retry was not sent.
+    bool ErrorOtherAccount = false;
     /// The tracker refused the sign-in or the permission (TrackerErrorKind::Auth).
     bool ErrorAuth = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;

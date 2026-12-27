@@ -1142,6 +1142,10 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.waits_for_key",
+     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
+     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
+     u8"retour de cette clé."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 

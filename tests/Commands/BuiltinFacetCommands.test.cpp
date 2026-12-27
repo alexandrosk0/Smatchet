@@ -286,6 +286,7 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionSubmitResult::Kind EditOutcome = PendingActionSubmitResult::Kind::Sent;
     PendingActionSubmitResult::Kind CommentOutcome = PendingActionSubmitResult::Kind::Sent;
     PendingActionSubmitResult::Kind WorklogOutcome = PendingActionSubmitResult::Kind::Sent;
+    bool HeldForAccount = false; ///< a queued edit waits for its API key
     std::int64_t QueuedId = 77;
     bool CreateOk = true;
     std::string LastEditIssue;
@@ -307,6 +308,7 @@ struct FakeMutations : IAppTicketMutations {
     std::string QueueOnlyRefusal;                  ///< non-empty: QueueFieldEditWithoutSending refuses with it
     std::vector<std::string> RevertBases;          ///< SubmitFieldEditWithBase conflict bases, in order
     std::string PaneBackendKey;                    ///< the focused pane's tracker
+    std::string PaneAccount;                       ///< the mark of its account
     bool IsShuttingDown() const override {
         return ShutdownAfterSends >= 0 && static_cast<int>(SentIds.size()) >= ShutdownAfterSends;
     }
@@ -327,6 +329,7 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionTarget LatchPendingActionTarget() const override {
         PendingActionTarget target;
         target.BackendKey = PaneBackendKey;
+        target.QueuedAccount = PaneAccount;
         return target;
     }
     PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override {
@@ -341,6 +344,7 @@ struct FakeMutations : IAppTicketMutations {
         LastEditValues = values;
         SentIds.push_back(issueId);
         PendingActionSubmitResult r = Outcome(EditOutcome, "edit rejected");
+        r.HeldForAccount = HeldForAccount;
         for (const std::string& value : values) {
             r.AppliedDisplay += (r.AppliedDisplay.empty() ? "" : ", ") + value;
         }
@@ -1408,6 +1412,12 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         CHECK((*m.Data)["results"]["status"]["ok"] == true);
         CHECK((*m.Data)["results"]["status"]["queued"] == true);
         CHECK((*m.Data)["results"]["status"]["error"] == "");
+        CHECK_FALSE(s.Data->contains("message"));
+        mut.HeldForAccount = true; // the tracker is reachable, but the API key was changed: say so
+        const CommandResult held = reg.Dispatch("ticket.set_field", args, yes);
+        REQUIRE(held.Ok);
+        CHECK((*held.Data)["message"].get<std::string>().find("API key") != std::string::npos);
+        mut.HeldForAccount = false;
         mut.EditOutcome = PendingActionSubmitResult::Kind::Sent;
     }
     {
@@ -1660,6 +1670,23 @@ TEST_CASE("ticket.set_field_bulk — tickets that get one value go out together,
     CHECK((*r.Data)["failed"] == 0);
 }
 
+TEST_CASE("ticket.set_field_bulk — a queued row says when it waits for its API key") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    mut.EditOutcome = PendingActionSubmitResult::Kind::Queued;
+    mut.HeldForAccount = true;
+    const CommandResult r =
+        reg.Dispatch("ticket.set_field_bulk",
+                     {{"ids", nlohmann::json::array({"PROJ-1"})}, {"field", "status"}, {"value", "Done"}}, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["rows"][0]["state"] == "queued");
+    CHECK((*r.Data)["rows"][0]["message"].get<std::string>().find("API key") != std::string::npos);
+}
+
 TEST_CASE("ticket.set_field_bulk — add mode sends only neighbours with the same resulting set together") {
     BatchRecordingMutations mut;
     CommandRegistry reg;
@@ -1835,6 +1862,18 @@ TEST_CASE("ticket.revert_bulk — dry run, a changed row, another tracker and a 
         rig.Mut.PaneBackendKey = "jira-a";
         CHECK(rig.Revert(1).Ok);
     }
+    SUBCASE("another account of the same tracker is refused and the job is kept") {
+        rig.Mut.PaneAccount = "first workspace";
+        REQUIRE(rig.Set("Blocked").Ok); // job 2 names its account
+        rig.Mut.SentIds.clear();
+        rig.Mut.PaneAccount = "second workspace";
+        const CommandResult r = rig.Revert(2);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+        CHECK(rig.Mut.SentIds.empty());
+        rig.Mut.PaneAccount = "first workspace";
+        CHECK(rig.Revert(2).Ok);
+    }
     SUBCASE("once the app is closing the rows are queued without a request") {
         rig.Mut.ShutdownAfterSends = 0;
         const CommandResult r = rig.Revert(1);
@@ -1948,26 +1987,26 @@ TEST_CASE("BulkJobLog — the oldest finished job goes past the job limit, a run
         row.Wrote.assign(bytes, 'x');
         return std::vector<smatchet::cmd::BulkJobRow>{row};
     };
-    const std::uint64_t running = log.Open("jira", "summary");
-    const std::uint64_t oldest = log.Open("jira", "summary");
+    const std::uint64_t running = log.Open("jira", "", "summary");
+    const std::uint64_t oldest = log.Open("jira", "", "summary");
     log.Finish(oldest, rows(1));
     std::uint64_t newest = 0;
     for (std::size_t i = 1; i < smatchet::cmd::kMaxBulkJobs; ++i) {
-        newest = log.Open("jira", "summary");
+        newest = log.Open("jira", "", "summary");
         log.Finish(newest, rows(1));
     }
     smatchet::cmd::BulkJobRecord out;
     CHECK(log.Read(oldest, out) == smatchet::cmd::BulkJobLog::Lookup::Unknown);
     CHECK(log.Read(running, out) == smatchet::cmd::BulkJobLog::Lookup::Running);
 
-    const std::uint64_t huge = log.Open("jira", "summary");
+    const std::uint64_t huge = log.Open("jira", "", "summary");
     log.Finish(huge, rows(smatchet::cmd::kMaxBulkJobBytes));
     CHECK(log.Read(huge, out) == smatchet::cmd::BulkJobLog::Lookup::Unknown);
     CHECK(log.Read(newest, out) == smatchet::cmd::BulkJobLog::Lookup::Found);
 
     // An older job that finishes last and takes the log over its bytes is the one dropped: Finish says so.
-    const std::uint64_t slow = log.Open("jira", "summary");
-    const std::uint64_t quick = log.Open("jira", "summary");
+    const std::uint64_t slow = log.Open("jira", "", "summary");
+    const std::uint64_t quick = log.Open("jira", "", "summary");
     CHECK(log.Finish(quick, rows(smatchet::cmd::kMaxBulkJobBytes / 3 * 2)));
     CHECK_FALSE(log.Finish(slow, rows(smatchet::cmd::kMaxBulkJobBytes / 3 * 2)));
     CHECK(log.Read(quick, out) == smatchet::cmd::BulkJobLog::Lookup::Found);

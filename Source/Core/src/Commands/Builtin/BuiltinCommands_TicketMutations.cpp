@@ -46,10 +46,14 @@ using builtin_detail::PString;
 
 namespace {
 
+const char* const kWaitsForKeyMessage =
+    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
-// worklog whose send may have landed waits for the user to check the issue.
+// worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
+// its API key and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -57,6 +61,9 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
         data["offlineId"] = result.QueueId;
         if (result.NeedsReview) {
             data["needsReview"] = true;
+        }
+        if (result.HeldForAccount) {
+            data["message"] = kWaitsForKeyMessage;
         }
     }
     return data;
@@ -489,6 +496,9 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
             if (r.K == PendingActionSubmitResult::Kind::Queued) {
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
+                if (r.HeldForAccount) {
+                    entry["message"] = kWaitsForKeyMessage;
+                }
                 ++t.Summary.Queued;
             } else {
                 entry["state"] = "saved";
@@ -606,7 +616,7 @@ CommandResult RunBulkJob(IAppTicketMutations& app, const CommandContext& ctx, co
         return CommandResult::Failure(ErrorCode::HandlerError,
                                       "A bulk edit needs a threading context (palette, CLI, MCP or Lua).");
     }
-    const std::uint64_t jobId = jobs->Open(target.BackendKey, field.Id);
+    const std::uint64_t jobId = jobs->Open(target.BackendKey, target.QueuedAccount, field.Id);
     if (ctx.Threading->IsOnUiThread() && ctx.Threading->HasFrameLoop()) {
         return StartBulkInBackground(app, *ctx.Threading, target, field, rows, jobs, jobId, onWritten);
     }
@@ -802,6 +812,11 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit ran on another tracker than the focused pane shows.",
                                               "Focus a pane on that tracker, then run it again.");
+            }
+            if (target.QueuedAccount != job.Account) { // two Linear workspaces can have the same issue keys
+                return CommandResult::Failure(ErrorCode::ValidationError,
+                                              "That bulk edit was made with another account of this tracker.",
+                                              "Switch back to that account in Preferences, then run it again.");
             }
             if (ctx.DryRun) {
                 BulkCommandArgs a;

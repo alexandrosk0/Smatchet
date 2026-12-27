@@ -1611,11 +1611,7 @@ void AppController::SubmitFieldEditBatch(const PendingActionTarget& target, cons
         }
         for (const CachedTicket& ticket : *shown) {
             if (ticket.id == stale.IssueId) {
-                FieldEditCommitRequest now;
-                FieldEditPipelineService::CaptureTicketSnapshots(ticket, false, now);
-                stale.OriginalEstimateSnapshot = now.OriginalEstimateSnapshot;
-                stale.RemainingEstimateSnapshot = now.RemainingEstimateSnapshot;
-                stale.IssueTypeKeySnapshot = now.IssueTypeKeySnapshot;
+                FieldEditPipelineService::RefreshSnapshots(ticket, batch.Field.Id, stale);
                 return;
             }
         }
@@ -1633,6 +1629,7 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
     result.QueuedAfterNetworkFailure = outcome.QueuedAfterTransportFailure;
     result.Error = outcome.Error;
     result.Unconfirmed = outcome.Unconfirmed;
+    result.HeldForAccount = outcome.HeldForAccount;
     if (outcome.Kind == FieldEditCommitKind::Failed) {
         return result;
     }

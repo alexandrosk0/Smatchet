@@ -1593,10 +1593,8 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         edit.Values = {"1"};
         edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
         edit.Target.QueuedAccount = "uitest-earlier-key";
-        const auto sendAndTakeBack = [&] {
-            EnqueueGridFieldEdits(g_ui, std::vector<PendingFieldEdit>{edit}, false);
-            const bool done = StepUntil(ctx, 600, idle);
-            // Never leak the row into a replay or a later test.
+        // Never leak the row into a replay or a later test.
+        const auto takeBack = [&] {
             std::vector<std::int64_t> rows;
             for (const PendingFieldEditRecord& rec : env.App->GetPendingFieldEdits()) {
                 rows.push_back(rec.Id);
@@ -1604,8 +1602,12 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
             if (!rows.empty()) {
                 env.App->DeletePendingFieldEdits(rows);
             }
-            IM_CHECK_NO_RET(done);
             IM_CHECK_NO_RET(rows.size() == 1);
+        };
+        const auto sendAndTakeBack = [&] {
+            EnqueueGridFieldEdits(g_ui, std::vector<PendingFieldEdit>{edit}, false);
+            IM_CHECK_NO_RET(StepUntil(ctx, 600, idle));
+            takeBack();
         };
         const std::string reason = SmatchetLocalization::T(
             "toast.field_edit_waits_for_key",
@@ -1615,6 +1617,12 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         const ToastHistoryEntry* one =
             LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
         IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
+
+        // Annotate and the commands go through the app instead of the grid; it passes the reason on to them.
+        const PendingActionSubmitResult direct =
+            env.App->SubmitFieldEditOrQueue(edit.Target, edit.IssueId, edit.Field, edit.Values);
+        IM_CHECK_NO_RET(direct.K == PendingActionSubmitResult::Kind::Queued && direct.HeldForAccount);
+        takeBack();
 
         smatchet::grid::bulk::BulkFieldEditJob job;
         job.Id = g_ui.nextBulkJobId++;

@@ -122,8 +122,8 @@ class PendingActionQueueService {
         bool OffSite = false;       ///< an upload was held because another site or account is active
     };
 
-    /// `cfg` is the config the action was submitted with: it names the account the row belongs to.
-    SubmitOutcome Enqueue(const TrackerConfig& cfg, PendingActionKind kind, const std::string& backendKey,
+    /// `account` is the mark of the account the row belongs to (cache_keys::QueuedAccountMark).
+    SubmitOutcome Enqueue(const std::string& account, PendingActionKind kind, const std::string& backendKey,
                           const std::string& issueKey, const std::string& payloadJson, const char* state);
     /// One replay pass over this context's rows (worker). Returns the delay before the next pass.
     std::chrono::seconds RunReplayPass(ISyncCache& cache, const SendInterfaces& send, const std::string& backendKey);
