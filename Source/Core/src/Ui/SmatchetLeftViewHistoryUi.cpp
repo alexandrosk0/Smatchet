@@ -6,6 +6,7 @@
 #include "DataFreshnessCue.h"
 #include "LeftViewHistoryPure.h"
 #include "LeftViewHistoryService.h"
+#include "SmatchetDestructiveButton.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -235,12 +236,12 @@ void DrawToolbar(WindowState& state, smatchet::LeftViewHistoryService& history, 
         }
         ::ImGui::EndDisabled();
     } else {
-        if (ImGui::Button("Confirm clear all")) {
+        if (SmatchetDestructiveButton("Confirm clear all")) {
             history.ClearAll();
             state.clearArmed = false;
         }
         ImGui::SameLine();
-        if (ImGui::Button("Keep")) {
+        if (ImGui::Button("Cancel")) {
             state.clearArmed = false;
         }
     }

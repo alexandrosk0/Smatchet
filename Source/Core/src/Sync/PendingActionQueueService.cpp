@@ -8,6 +8,7 @@
 #include "ConfigManager.h"
 #include "IOfflineQueueDeps.h"
 #include "ISyncCache.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "ITrackerBackend.h"
 #include "ITrackerCollaboration.h"
 #include "ITrackerIssueMutations.h"
@@ -240,9 +241,13 @@ void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,
 } // namespace smatchet
 
 PendingActionQueueService::PendingActionQueueService(IOfflineQueueDeps& deps)
-    : deps_(deps), snapshot_("PendingActionQueueService", deps, [](ISyncCache& cache, PendingActionsSnapshot& next) {
+    : deps_(deps),
+      snapshot_("PendingActionQueueService", deps, [&deps](ISyncCache& cache, PendingActionsSnapshot& next) {
           next.Pending = cache.LoadPendingActions();
           next.Dead = cache.LoadDeadPendingActions();
+          if (const smatchet::sync::QueuedRowDiscards* const discards = deps.QueuedDiscards()) {
+              discards->DropHeldRows(SyncQueue::Actions, next.Pending, next.Dead);
+          }
       }) {}
 
 std::shared_ptr<const PendingActionsSnapshot> PendingActionQueueService::Snapshot() const { return snapshot_.Get(); }
@@ -281,7 +286,8 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
         deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
         return out;
     }
-    const char* state = pendingaction::StateAfterFailedSend(kind, err);
+    // The tracker is reachable and the user can act on `WaitsForSetup` now; only a replayed action waits for it.
+    const char* state = err.WaitsForSetup ? "" : pendingaction::StateAfterFailedSend(kind, err);
     if (state[0] == '\0') {
         LOG_WARN("PendingActionQueueService: %s on %s rejected: %s", PendingActionKindWire(kind), issueKey.c_str(),
                  err.Detail.c_str());
@@ -578,7 +584,8 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
               backendKey.c_str(), static_cast<long long>(leases.ActionSec),
               static_cast<long long>(leases.AttachmentSec));
     for (const PendingActionRecord& row : rows) {
-        if (!IsReplayable(row, backendKey, nowSec, leases)) {
+        if (!IsReplayable(row, backendKey, nowSec, leases) ||
+            !smatchet::sync::IsStillQueued(cache, deps_.QueuedDiscards(), SyncQueue::Actions, row.Id)) {
             continue;
         }
         LOG_TRACE("cache.queue: action replay id=%lld kind=%s issue=%s state=%s attempts=%d",
@@ -660,8 +667,10 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
     const TrackerError err =
         Dispatch(send.Collab, send.Mutations, deps_, cfg, kind, row.BackendKey, row.IssueKey, row.PayloadJson);
     LOG_TRACE("cache.queue: action id=%lld send %s", static_cast<long long>(row.Id), err.IsOk() ? "ok" : "failed");
-    BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
-                                    std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
+    if (!err.WaitsForSetup) { // nothing was sent, and a waiting row would add a line on every pass
+        BackendAuditTrail::AppendResult("offline_replay_action", "offline_action_replay", row.IssueKey,
+                                        std::to_string(row.Id), err.IsOk(), err.Detail, AuditExtra(row));
+    }
     if (!err.IsOk()) {
         RecordFailure(cache, row, err, pendingaction::StateAfterFailedSend(kind, err), tally);
         return;
@@ -796,7 +805,20 @@ bool PendingActionQueueService::WaitsForAttachments(ISyncCache& cache, const Pen
     }
     try {
         // Read again, not the list the pass started with: an earlier row of this pass may have been the file.
-        return pendingaction::CommentWaitsForAttachments(awaited, cache.LoadPendingActions(), row.BackendKey);
+        std::vector<PendingActionRecord> uploads = cache.LoadPendingActions();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            // A discarded file whose Undo is still on offer may come back, and the comment must not go out without it.
+            for (const DeadPendingAction& dead : cache.LoadDeadPendingActions()) {
+                if (dead.TerminalReason == kDiscardedByUserReason &&
+                    discards->IsHeld(SyncQueue::Actions, dead.Row.Id)) {
+                    uploads.push_back(dead.Row);
+                }
+            }
+            // And once more: an Undo between the two reads puts a file back that neither of them saw.
+            const std::vector<PendingActionRecord> again = cache.LoadPendingActions();
+            uploads.insert(uploads.end(), again.begin(), again.end());
+        }
+        return pendingaction::CommentWaitsForAttachments(awaited, uploads, row.BackendKey);
     } catch (const std::exception& ex) {
         LOG_ERROR("PendingActionQueueService: checking the attachments of id=%lld failed: %s",
                   static_cast<long long>(row.Id), ex.what());
@@ -940,7 +962,7 @@ void PendingActionQueueService::RecordFailure(ISyncCache& cache, const PendingAc
         Archive(cache, row, "replay_rejected", error.Detail);
         return;
     }
-    const int attempts = cancelled ? row.Attempts : row.Attempts + 1;
+    const int attempts = cancelled || error.WaitsForSetup ? row.Attempts : row.Attempts + 1;
     try {
         cache.UpdatePendingAction(row.Id, retryState, attempts, error.Detail);
     } catch (const std::exception& ex) {

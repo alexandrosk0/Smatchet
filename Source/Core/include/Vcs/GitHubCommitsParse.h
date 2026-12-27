@@ -1,6 +1,7 @@
 #ifndef SMATCHET_VCS_GITHUB_COMMITS_PARSE_H
 #define SMATCHET_VCS_GITHUB_COMMITS_PARSE_H
 
+#include "SmatchetResult.h"
 #include "Vcs/VcsSubmission.h"
 
 #include <string>
@@ -20,11 +21,12 @@ namespace Vcs {
  * Id = sha, Url = html_url, Timestamp = commit.author.date (ISO-8601, leading
  * 10 chars YYYY-MM-DD), Author = commit.author.name falling back to
  * author.login, FirstLine = first line of commit.message. Rows without a sha
- * and malformed entries are skipped; an invalid / non-array body yields an
- * empty vector. No network — bucket-A test surface
+ * and malformed entries are skipped. Err when the body cannot be read (not JSON,
+ * not an array, or entries of which none is a commit), so the caller does not
+ * take it for "no commits"; `[]` is Ok and empty. No network — bucket-A test surface
  * (tests/Core/VcsSubmission.test.cpp).
  */
-std::vector<VcsSubmission> ParseGitHubCommitListJson(const std::string& body);
+Result<std::vector<VcsSubmission>, std::string> ParseGitHubCommitListJson(const std::string& body);
 
 } // namespace Vcs
 

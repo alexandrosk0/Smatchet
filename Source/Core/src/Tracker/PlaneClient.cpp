@@ -217,6 +217,14 @@ TrackerError PlaneClient::CheckSite(const TrackerConfig& cfg) const {
     return other;
 }
 
+TrackerError PlaneClient::ProjectNotKnownYet(const std::string& issueKey) {
+    TrackerError error = TrackerErrorInvalidRequest("Plane issue " + issueKey +
+                                                    " has no key that names its project. Open a view that names it.");
+    error.RequestNotSent = true;
+    error.WaitsForSetup = true;
+    return error;
+}
+
 Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const TrackerConfig& cfg,
                                                                           const std::string& projectKey) {
     using ProjectResult = Result<ProjectRef, TrackerError>;
@@ -256,9 +264,7 @@ bool PlaneClient::ListsAreOf(const std::string& projectKey) const {
     if (projectKey.empty() || listsProject_.Id.empty()) {
         return false;
     }
-    const auto asked = projectRefs_.find(projectKey); // a display name
-    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier ||
-           (asked != projectRefs_.end() && asked->second.Id == listsProject_.Id);
+    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier || projectKey == listsAskedFor_;
 }
 
 std::unordered_map<std::string, std::string> PlaneClient::BuildPlaneHeaders(const TrackerConfig& cfg) {

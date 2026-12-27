@@ -52,6 +52,25 @@ TEST_CASE("PublishedSnapshot publishes a rebuilt view and keeps the old one when
     CHECK(snap.Get()->Value == 7); // the old view stays readable until a rebuild replaces it
 }
 
+TEST_CASE("PublishedSnapshot invalidated during a read does not call that read current") {
+    PublishedSnapshot<View> snap;
+    // The source changes after the read took its rows: the view is older than the invalidation, so the owner
+    // must read once more instead of keeping it for good.
+    CHECK(snap.Rebuild(
+                  [&snap](View& v) {
+                      v.Value = 1;
+                      snap.Invalidate();
+                  },
+                  kAlwaysCurrent)
+              .empty());
+    CHECK(snap.Get()->Value == 1); // still newer than what was there
+    CHECK_FALSE(snap.Loaded());
+
+    CHECK(snap.Rebuild([](View& v) { v.Value = 2; }, kAlwaysCurrent).empty());
+    CHECK(snap.Loaded());
+    CHECK(snap.Get()->Value == 2);
+}
+
 TEST_CASE("PublishedSnapshot paces unforced requests and never forced ones") {
     PublishedSnapshot<View> snap;
     int runs = 0;
