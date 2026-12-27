@@ -103,6 +103,8 @@ struct ActivityQuery {
 /// One person's changes, newest first. Linear has no such list, so it is read from the latest history entries of the
 /// issues updated since the first day, most recently updated first, up to limits::LinearActivityMaxPages pages. Any
 /// failure is an Err: a part would pass for all of it.
+/// An issue that is edited while the pages are read can move to one already read; its changes then show at the next
+/// load.
 Result<std::vector<TrackerActivityEntry>, TrackerError> FetchActivityViaGraphQl(const LinearRequestAuth& auth,
                                                                                 const ActivityQuery& wanted,
                                                                                 TrackerActivityProgress& progress,
