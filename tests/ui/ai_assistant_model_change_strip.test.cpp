@@ -1,32 +1,21 @@
-// ai_assistant_model_change_strip.test.cpp — bucket-E coverage for the F2
-// "model change auto-clears chat history" rule and the resulting warning strip.
-//
-// The shipped behaviour: when the active AI provider (or effective model)
-// changes between two Assistant turns, AiAssistantController::ResolveModelAndEffort
-// (Source/Core/src/AiAssistantController.cpp:337-351) posts a UI-thread task that
-//   * clears g_ui.assistantHistory + g_ui.assistantStreamBuf, and
-//   * sets g_ui.assistantLastError = "[model changed - chat cleared]"
-// The chat window renders that string as an orange warning strip
-// (the DeepSeek "[model changed - chat cleared]" strip).
+// ai_assistant_model_change_strip.test.cpp — bucket-E coverage for a change of AI provider or model between two
+// Assistant turns: the conversation stays, the strip says that its earlier messages are not sent to the new model
+// (AiAssistantController::ContinueConversation). What is sent is covered in
+// tests/Core/AiAssistantStreamHandoff.test.cpp.
 //
 // Oracle choice — STATE, not pixels. The canonical signal is the
-// g_ui.assistantLastError string set at AiAssistantController.cpp:348, plus the
-// cleared history vector. We assert that state directly: it is deterministic and
+// g_ui.assistantLastError string set by Submit, plus the
+// kept history vector. We assert that state directly: it is deterministic and
 // robust. We deliberately do NOT scrape the rendered strip text out of the ImGui
 // DrawList — ImGui 1.92.8's ImDrawCmd carries no source text, so a pixel/draw
 // oracle would be brittle and is the wrong tool here (same constraint the L3
 // callstack-tooltip work hit).
 //
 // Determinism — we drive the controller's own worker thread, then advance the
-// MainThreadDispatcher with Drain() (FIFO-until-budget) so the posted clear +
+// MainThreadDispatcher with Drain() (FIFO-until-budget) so the posted
 // final-delta tasks land before we read g_ui. State transitions are observed via
 // AiAssistantController::CurrentState(); the dispatcher post is consumed by an
 // explicit Drain() rather than a fixed yield-count poll (no 240-yield flake).
-//
-// Drift warning — IF YOU CHANGE the model-change-clear block in
-// AiAssistantController::ResolveModelAndEffort (the DetectModelChange call + the
-// PostToMainThread body that sets assistantLastError to
-// "[model changed - chat cleared]"), UPDATE the expected string below.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_AI)
 
@@ -79,27 +68,21 @@ std::unique_ptr<IAiClient> MakeModelChangeStub(AiProvider /*provider*/) {
     return std::unique_ptr<IAiClient>(new ModelChangeStubAiClient());
 }
 
-// Persist a config snapshot with the requested provider kind + matching model
-// ids so RefreshProviderForTurn() / ResolveModelAndEffort() — both of which read
-// ConfigManager::Load() off disk, NOT g_ui.cfg — observe the provider change.
+// Chooses the provider as Preferences does: a turn uses the settings the panel shows.
 // providerKind: 1 = Anthropic, 4 = DeepSeek (AiTypes.h AiProvider enum).
-void PersistProvider(int providerKind) {
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.AiProviderKind = providerKind;
-    // Per-provider model ids — distinct so the "provider|model" signature
-    // differs between the two turns even on the provider axis alone.
-    cfg.AiModelAnthropic = "claude-sonnet-4-6";
-    cfg.AiModelDeepSeek = "deepseek-chat";
-    // Stub serves every provider, so keys/URLs are irrelevant to streaming, but
-    // populate them so BuildClientConfig has no empty-field surprises.
-    cfg.AiAnthropicApiKey = "stub-key";
-    cfg.AiDeepSeekApiKey = "stub-key";
-    ConfigManager::Save(cfg);
+void ChooseProvider(int providerKind) {
+    g_ui.cfg.AiProviderKind = providerKind;
+    g_ui.cfg.AiBaseUrl.clear(); // an earlier test may have left an address that this provider refuses
+    g_ui.cfg.AiDeepSeekBaseUrl.clear();
+    g_ui.cfg.AiModelAnthropic = "claude-sonnet-4-6";
+    g_ui.cfg.AiModelDeepSeek = "deepseek-chat";
+    g_ui.cfg.AiAnthropicApiKey = "stub-key";
+    g_ui.cfg.AiDeepSeekApiKey = "stub-key";
 }
 
 // Drive one turn through the controller's worker thread and settle the
 // dispatcher. Returns once the worker has left InFlight and the dispatcher has
-// drained the worker-posted tasks (model-change clear + final-delta commit).
+// drained the worker-posted tasks (the final-delta commit).
 void DriveTurnAndSettle(ImGuiTestContext* ctx, AppController& app, AiAssistantController& ctrl,
                         const std::string& prompt) {
     // Mirror dispatchSend's UI-side turn-gen bump: the controller forwards this
@@ -110,7 +93,8 @@ void DriveTurnAndSettle(ImGuiTestContext* ctx, AppController& app, AiAssistantCo
     const std::uint64_t turnGen = g_ui.assistantTurnGen;
     g_ui.assistantInFlight = true;
 
-    const bool accepted = ctrl.Submit(turnGen, prompt, std::vector<AiContextBlock>());
+    const bool accepted =
+        ctrl.Submit(turnGen, prompt, std::vector<AiContextBlock>(), std::string(), std::string(), true);
     IM_CHECK(accepted);
 
     // Deterministic settle: yield the engine frame loop (which advances the app,
@@ -137,8 +121,8 @@ void DriveTurnAndSettle(ImGuiTestContext* ctx, AppController& app, AiAssistantCo
     IM_CHECK(settled);
 }
 
-void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiAssistant", "AssistantModelChange_ClearsHistoryAndSetsStrip");
+void RegisterModelChangeKeepsHistory(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiAssistant", "AssistantModelChange_KeepsHistoryAndSetsStrip");
 
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
@@ -154,19 +138,20 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
 
         // --- Arrange ------------------------------------------------------
         AiClientFactory::SetTestOverride(&MakeModelChangeStub);
+        const TrackerConfig savedCfg = g_ui.cfg;
 
         // assistantHistoryHydrated stays false so the final-delta commit does
         // NOT enqueue SQLite persist ops (keeps the test off the cache layer).
         g_ui.assistantHistoryHydrated = false;
 
         // The controller remembers the last turn's model for the whole session, and a test that ran before this
-        // one may have left any. A turn under Anthropic makes that the previous model.
-        PersistProvider(1 /* Anthropic */);
-        DriveTurnAndSettle(ctx, *app, ctrl, "warm-up turn under anthropic");
+        // one may have left any. A turn under DeepSeek makes the first one below a change.
+        ChooseProvider(4 /* DeepSeek */);
+        DriveTurnAndSettle(ctx, *app, ctrl, "warm-up turn under deepseek");
 
         // Reset the assistant session to a known baseline, then seed one stub
         // assistant message so there is prior history for the model change to
-        // clear.
+        // keep.
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
         g_ui.assistantStreamBuf.clear();
@@ -180,35 +165,27 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()), 1);
 
         // --- Turn 1: Anthropic --------------------------------------------
-        // Same model as the turn before it, so the seeded message must survive.
+        ChooseProvider(1 /* Anthropic */);
         DriveTurnAndSettle(ctx, *app, ctrl, "first turn under anthropic");
 
-        IM_CHECK_STR_EQ(g_ui.assistantLastError.c_str(), "");
-        // Seeded message + the turn-1 assistant reply both present (no clear).
+        // The seeded message was never sent to this provider, and the strip says so.
+        IM_CHECK_STR_EQ(g_ui.assistantLastError.c_str(), smatchet::ai::pure::kEarlierTurnsNotSentNotice);
         IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()), 2);
         IM_CHECK_STR_EQ(g_ui.assistantHistory[0].Content.c_str(), "seeded-prior-turn");
 
         // --- Turn 2: DeepSeek (model changed) -----------------------------
-        // Provider flips to DeepSeek → "deepseek|deepseek-chat" signature differs
-        // → ResolveModelAndEffort posts the clear + the warning-strip string.
-        PersistProvider(4 /* DeepSeek */);
+        g_ui.assistantLastError.clear();
+        ChooseProvider(4 /* DeepSeek */);
         DriveTurnAndSettle(ctx, *app, ctrl, "second turn under deepseek");
 
-        // PRIMARY oracle — the warning-strip string set at
-        // AiAssistantController.cpp:348.
-        IM_CHECK_STR_EQ(g_ui.assistantLastError.c_str(), "[model changed - chat cleared]");
-
-        // SECONDARY oracle — prior history was cleared. The clear task runs
-        // before the turn-2 final-delta commit (FIFO dispatcher: clear posted in
-        // ResolveModelAndEffort, commit posted later during streaming), so after
-        // settling, history holds ONLY the turn-2 assistant reply and the seeded
-        // message is gone.
-        IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()), 1);
-        IM_CHECK_STR_EQ(g_ui.assistantHistory[0].Role.c_str(), "assistant");
-        IM_CHECK_STR_EQ(g_ui.assistantHistory[0].Content.c_str(), "ack");
+        IM_CHECK_STR_EQ(g_ui.assistantLastError.c_str(), smatchet::ai::pure::kEarlierTurnsNotSentNotice);
+        IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()), 3);
+        IM_CHECK_STR_EQ(g_ui.assistantHistory[0].Content.c_str(), "seeded-prior-turn");
+        IM_CHECK_STR_EQ(g_ui.assistantHistory[2].Content.c_str(), "ack");
 
         // --- Cleanup ------------------------------------------------------
         AiClientFactory::SetTestOverride(nullptr);
+        g_ui.cfg = savedCfg;
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
         g_ui.assistantStreamBuf.clear();
@@ -220,7 +197,7 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
 } // namespace
 
 extern "C" void SmatchetRegisterAiAssistantModelChangeStripTests(ImGuiTestEngine* engine) {
-    RegisterModelChangeClearsHistoryVariant(engine);
+    RegisterModelChangeKeepsHistory(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_AI

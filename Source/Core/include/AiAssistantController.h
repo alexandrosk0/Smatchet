@@ -18,7 +18,11 @@
 #include <deque>
 #include <memory>
 #include <mutex>
+#include <cstddef>
+#include <cstring>
+#include <initializer_list>
 #include <string>
+#include <utility>
 #include <thread>
 #include <vector>
 
@@ -98,41 +102,110 @@ inline std::string ComposeSystemPrompt(const std::string& agentsMd,
     return systemPrompt;
 }
 
-/// Resolve the effective chat model for a turn. Pure switch over the provider enum +
-/// the per-provider configured model ids; a non-empty `modelOverride` (chat-window Combo)
-/// always wins. Mirrors the model-selection block in `RunRequest`. `inline` for the same
-/// link-without-the-controller-TU reason as `ComposeSystemPrompt`.
-inline std::string ResolveChatModel(AiProvider provider, const std::string& modelOverride,
-                                    const std::string& modelOpenAi, const std::string& modelAnthropic,
-                                    const std::string& modelOllama, const std::string& modelDeepSeek) {
-    if (!modelOverride.empty()) {
-        return modelOverride;
-    }
-    switch (provider) {
-    case AiProvider::Anthropic:
-        return modelAnthropic;
-    case AiProvider::OllamaNative:
-    case AiProvider::OllamaOpenAiCompat:
-        return modelOllama;
-    case AiProvider::DeepSeek:
-        return modelDeepSeek;
-    case AiProvider::OpenAi:
-    default:
-        return modelOpenAi;
-    }
-}
-
 /// Decide whether the worker-thread agents.md cache is still valid for a turn.
 /// Pure + `inline` (no I/O, no AppController coupling) so the test rig links it.
 /// Cache is reusable only when already populated AND every `LoadLayered` input is
-/// unchanged — both paths AND the auto-discover flag (omitting the flag served a
+/// unchanged — both paths, the auto-discover flag and the files' stamp (omitting the flag served a
 /// stale blob on auto-discovery toggle — the CodeRabbit finding fixed here).
 inline bool AgentsMdCacheStillValid(bool cacheValid, const std::string& cachedGlobalPath,
                                     const std::string& cachedProjectPath, bool cachedAutoDiscover,
                                     const std::string& cfgGlobalPath, const std::string& cfgProjectPath,
-                                    bool cfgAutoDiscover) {
+                                    bool cfgAutoDiscover, const std::string& cachedStamp,
+                                    const std::string& currentStamp) {
     return cacheValid && cachedGlobalPath == cfgGlobalPath && cachedProjectPath == cfgProjectPath &&
-           cachedAutoDiscover == cfgAutoDiscover;
+           cachedAutoDiscover == cfgAutoDiscover && cachedStamp == currentStamp;
+}
+
+/// Why a reply that ended with `finishReason` is not complete, or empty when it is. The reason strings are the
+/// ones OpenAI, Anthropic and Ollama send, plus "eof", which the clients use for a stream that just stopped.
+inline std::string ReplyCutOffNotice(const std::string& finishReason) {
+    if (finishReason == "length" || finishReason == "max_tokens" || finishReason == "model_context_window_exceeded") {
+        return "cut off: the length limit was reached";
+    }
+    if (finishReason == "content_filter" || finishReason == "refusal") {
+        return "stopped by the provider's content filter";
+    }
+    if (finishReason == "eof") {
+        return "the connection closed without an end-of-reply mark; this may be incomplete";
+    }
+    return std::string();
+}
+
+/// `reply` without the "\n[cancelled]"-style note the panel added at its end, which the model never wrote.
+inline std::string WithoutReplyNote(const std::string& reply) {
+    const std::size_t at = reply.rfind("\n[");
+    if (at == std::string::npos || reply.back() != ']') {
+        return reply;
+    }
+    const std::string note = reply.substr(at + 2);
+    for (const char* const known : {"cancelled]", "interrupted]", "cut off: ", "stopped by the provider's ",
+                                    "the connection closed without ", "truncated \xE2\x80\x94 "}) {
+        if (note.compare(0, std::strlen(known), known) == 0) {
+            return reply.substr(0, at);
+        }
+    }
+    return reply;
+}
+
+/// Shown when a prompt goes to another destination than the one before. Coming back to an earlier destination, its own
+/// turns go along again, hence the wording.
+constexpr const char* kEarlierTurnsNotSentNotice =
+    "[new provider, model or session - of the earlier messages, only those already meant for it are sent]";
+
+/// Bounds of the earlier turns sent with a prompt; the oldest are left out first.
+constexpr std::size_t kMaxPriorMessages = 40;
+constexpr std::size_t kMaxPriorBytes = 64u * 1024u;
+
+/// The earlier turns of the conversation to send with the next prompt, oldest first: those held with `destination`
+/// (AiMessage::SentTo), within the bounds above. Questions and replies alternate, as some local chat templates demand:
+/// should a question without a reply be left (AiAssistantController forgets those), it is joined to the next one. The
+/// result starts with a question; it ends with one when the last question got no reply.
+inline std::vector<AiMessage> BuildPriorTurns(const std::vector<AiMessage>& history, const std::string& destination) {
+    std::vector<const AiMessage*> newestFirst;
+    std::size_t bytes = 0;
+    for (auto it = history.rbegin(); it != history.rend() && newestFirst.size() < kMaxPriorMessages; ++it) {
+        if (it->SentTo.empty() || it->SentTo != destination) {
+            continue;
+        }
+        if (it->Content.size() > kMaxPriorBytes - bytes) {
+            break;
+        }
+        bytes += it->Content.size();
+        newestFirst.push_back(&*it);
+    }
+    std::vector<AiMessage> out;
+    out.reserve(newestFirst.size());
+    for (auto it = newestFirst.rbegin(); it != newestFirst.rend(); ++it) {
+        const AiMessage& from = **it;
+        const bool lastIsQuestion = !out.empty() && out.back().Role == "user";
+        if (from.Role == "user" && lastIsQuestion) {
+            out.back().Content.append("\n\n").append(from.Content);
+            continue;
+        }
+        AiMessage turn;
+        turn.Role = from.Role;
+        if (from.Role == "user") {
+            turn.Content = from.Content;
+        } else if (from.Role == "assistant" && lastIsQuestion) {
+            turn.Content = WithoutReplyNote(from.Content);
+        }
+        if (!turn.Content.empty()) {
+            out.push_back(std::move(turn));
+        }
+    }
+    return out;
+}
+
+/// Adds the new prompt after `BuildPriorTurns`' result, joined to a question that is still open.
+inline void AppendPrompt(std::vector<AiMessage>& turns, const std::string& prompt) {
+    if (!turns.empty() && turns.back().Role == "user") {
+        turns.back().Content.append("\n\n").append(prompt);
+        return;
+    }
+    AiMessage question;
+    question.Role = "user";
+    question.Content = prompt;
+    turns.push_back(std::move(question));
 }
 
 } // namespace pure
@@ -190,8 +263,19 @@ class AiAssistantController {
     /// window header Combos. Empty strings mean "use the saved Preferences value for
     /// the active provider". `effortOverride` accepts the same enum as
     /// `TrackerConfig::AiReasoningEffort` ("auto" | "low" | "medium" | "high").
+    /// The turn uses the settings the panel shows at this moment, not the file, which can lag or be unreadable.
+    /// An accepted turn clears the error strip.
+    /// `continueConversation` is for the panel's own Send: the earlier turns with the same destination go along (see
+    /// pure::BuildPriorTurns). When the destination is not the one of the previous such turn (another provider, model
+    /// or address, or the first turn of this run), the turns shown stay where they are and the strip says that
+    /// those of other destinations are not sent. The caller then adds its question, stamped with Destination(). A
+    /// script's prompt stands alone.
     bool Submit(uint64_t turnGen, std::string prompt, std::vector<AiContextBlock> context,
-                std::string modelOverride = std::string(), std::string effortOverride = std::string());
+                std::string modelOverride = std::string(), std::string effortOverride = std::string(),
+                bool continueConversation = false);
+
+    /// UI-thread only. Where the last panel turn went; for AiMessage::SentTo of its question.
+    const std::string& Destination() const { return destination_; }
 
     /// UI-thread only. Sets the in-flight turn's cancel atom to `true` — cpr's
     /// `WriteCallback` polls it every chunk and returns `false`, which aborts the HTTP
@@ -200,23 +284,11 @@ class AiAssistantController {
     /// This is necessary, not just thorough: a turn Submit() just enqueued may not have
     /// been popped by WorkerLoop yet, so it has no representation in `currentCancel_` —
     /// without also flipping `pending_` tokens here, a Cancel() that lands in that window
-    /// would silently fail to stop it. The one caller that can have more than one turn
-    /// queued at once is the ungated `AppController::PromptAi` (Lua/automation) path — a
-    /// panel Cancel() click while a Lua-submitted turn is queued behind the visible one
-    /// will also cancel that queued turn, not just the visible one. Accepted: there is no
-    /// per-turn Cancel UI, and `PromptAi` turns are already dropped by the UI's stale-turn
-    /// gate regardless (CPP_CODE_AUDIT.md #33) — cancelling one changes what silently
-    /// discards it, not whether it was ever visible to the user.
+    /// would silently fail to stop it.
     void Cancel();
 
     /// UI-thread only. Returns the current state. Reads an atomic — cheap.
     State CurrentState() const { return state_.load(std::memory_order_acquire); }
-
-    /// Provider name from the cached client; empty if no provider is wired yet.
-    /// UI-thread safe — returns a snapshot copy under `providerStateMutex_` because the
-    /// worker thread rewrites `cachedProviderName_` whenever the user picks a different
-    /// provider in Preferences between turns.
-    std::string GetActiveProviderName() const;
 
     // --- Stable signature stubs for Phase E Lua glue. Always present so
     // AppController_LuaBindings.cpp can call them unconditionally regardless
@@ -249,12 +321,26 @@ class AiAssistantController {
         /// Submit() doc-comment for semantics.
         std::string ModelOverride;
         std::string EffortOverride;
+        std::shared_ptr<const TrackerConfig> Config; // the settings at Submit
+        std::vector<AiMessage> PriorTurns;           // sent before Prompt
+        std::string Destination;                     // AiMessage::SentTo of the reply; empty for a script's prompt
         /// This request's own cancel token, created at Submit() time. Each queued
         /// turn owns its token independently of whichever turn is currently
         /// in-flight — see `currentCancel_` (CPP_CODE_AUDIT.md #4: a later Submit
         /// used to rebind the single shared `currentCancel_` while an earlier turn
         /// was still streaming, so Cancel()/the destructor flipped the wrong atom).
         AiCancelToken Cancel;
+    };
+
+    /// One turn's text that arrived but is not posted to the UI yet. Worker thread only; shared by the
+    /// turn's delta and error callbacks.
+    struct TurnStream {
+        TurnStream(uint64_t turnGen, std::string destination) : TurnGen(turnGen), Destination(std::move(destination)) {}
+        const uint64_t TurnGen;
+        const std::string Destination; // as in Request
+        std::string Pending;
+        bool Continued = false; // earlier turns were sent along
+        std::chrono::steady_clock::time_point LastPostAt = std::chrono::steady_clock::now();
     };
 
     void WorkerLoop();
@@ -275,10 +361,8 @@ class AiAssistantController {
     /// reads config once per turn instead of three times).
     bool RefreshProviderForTurn(const TrackerConfig& cfg);
 
-    /// Resolve the per-turn model + reasoning effort into `chatReq`, then run the
-    /// F2 model-change auto-clear (posts a UI-side history clear when the
-    /// "provider|model" signature changed since the previous turn). `cfg` is the
-    /// shared per-turn snapshot (see `RefreshProviderForTurn`).
+    /// Resolve the per-turn model + reasoning effort into `chatReq`. `cfg` is the shared per-turn snapshot (see
+    /// `RefreshProviderForTurn`).
     void ResolveModelAndEffort(const TrackerConfig& cfg, const Request& req, AiChatRequest& chatReq);
 
     /// Resolve deferred context blocks (the worker-side audit-trail fetch) into a
@@ -294,7 +378,7 @@ class AiAssistantController {
     /// Stream the request and dispatch deltas/errors back to the UI thread.
     /// Owns the onDelta/onError callbacks + the SendStreaming try/catch + the
     /// terminal Idle state transition.
-    void StreamAndDispatch(const AiChatRequest& chatReq, const AiCancelToken& cancel, uint64_t turnGen);
+    void StreamAndDispatch(const AiChatRequest& chatReq, const AiCancelToken& cancel, const Request& req);
 
     // --- StreamAndDispatch callback factories (worker-thread only) ----------
     // Each returns the worker-thread streaming callback for a turn. The bodies
@@ -305,12 +389,15 @@ class AiAssistantController {
     /// Build the per-delta callback: coalesces streamed chunks on the worker
     /// (flushing per 4 KB / 80 ms window or on the final delta), appends them to
     /// the UI stream buffer (4 MiB hard cap) and, on the final delta, commits
-    /// the assistant message to history + the persist queue.
-    IAiClient::DeltaCallback MakeOnDelta(uint64_t turnGen);
+    /// the assistant message to history + the persist queue, marked when the
+    /// provider says it was cut off. A final without any text is not stored; the
+    /// error strip says so.
+    IAiClient::DeltaCallback MakeOnDelta(const std::shared_ptr<TurnStream>& stream);
 
     /// Build the error/cancel callback: records the terminal state, then on the
-    /// UI thread either retains partial cancelled text or surfaces the API error.
-    IAiClient::ErrorCallback MakeOnError(uint64_t turnGen);
+    /// UI thread keeps the text that arrived as a "[cancelled]" / "[interrupted]"
+    /// reply and, for an error, sets the error strip.
+    IAiClient::ErrorCallback MakeOnError(const std::shared_ptr<TurnStream>& stream);
 
     /// Run `SendStreaming` inside the worker-thread try/catch, funnelling any
     /// thrown client exception through `onError` so UI state always recovers.
@@ -323,12 +410,11 @@ class AiAssistantController {
     // Provider state. Constructed at controller init and rebuilt by the worker thread
     // at the top of every `RunRequest` when `ProviderFromConfig(cfg)` returns a value
     // different from `cachedProvider_`, OR unconditionally when only the URL / key
-    // changed. The mutex guards reads from the UI thread (`GetActiveProviderName`,
-    // `Submit`'s log line) against writes from the worker (`RunRequest`'s swap).
+    // changed. The mutex guards reads from the UI thread (`Submit`) against writes from the worker (`RunRequest`'s
+    // swap).
     mutable std::mutex providerStateMutex_;
     std::unique_ptr<IAiClient> client_;
     AiProvider cachedProvider_ = AiProvider::OpenAi;
-    std::string cachedProviderName_;
     AiClientConfig clientConfig_;
 
     std::thread worker_;
@@ -370,14 +456,13 @@ class AiAssistantController {
     // Part of the cache key — toggling auto-discovery with paths unchanged must
     // invalidate the cache (LoadLayered's output depends on this flag).
     bool agentsMdCachedAutoDiscover_{false};
+    std::string agentsMdCachedStamp_; // AgentsMdLoader::LayerStamp at the time of the read
     std::atomic<bool> agentsMdCacheValid_{false};
 
-    // F2 — model-change auto-clear. The worker thread caches the previous
-    // turn's "provider|model" signature; on the next turn it compares against
-    // the freshly resolved signature and posts a UI-side clear of the chat
-    // history when the signature changes. Empty on first turn so the very
-    // first send never triggers a clear. Touched only from the worker.
-    std::string lastModelSignature_;
+    /// Submit's part on the UI thread for a panel turn: fills Destination and PriorTurns.
+    void ContinueConversation(Request& req);
+
+    std::string destination_; // see Destination(). UI thread only.
 };
 
 #endif // SMATCHET_WITH_AI

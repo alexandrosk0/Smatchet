@@ -37,7 +37,7 @@ namespace AiPrefsTestConnection {
 void TriggerProbe(UiDrawSession& d, IAppThreading& app, AiProvider provider);
 
 // Worker-thread probe body: reachability check on the cheap model-listing endpoint,
-// then a 1-token "ping" chat handshake against the configured model so
+// then a short "ping" chat handshake against the configured model and effort so
 // model-not-found / chat-disabled / missing-loaded-model errors surface BEFORE the
 // user types their first real prompt (a healthy model-list endpoint does not imply a
 // healthy chat endpoint against a loaded model). Returns an empty string on success,
@@ -53,7 +53,8 @@ void TriggerProbe(UiDrawSession& d, IAppThreading& app, AiProvider provider);
 // writes cfg; the Preferences Assistant tab writes its working copy behind a
 // generation guard), which is why only the probe body is shared.
 std::string RunProbe(AiProvider provider, const AiClientConfig& clientCfg, const std::string& modelId,
-                     const std::shared_ptr<std::atomic<bool>>& cancel, const char* logTag);
+                     const std::string& reasoningEffort, const std::shared_ptr<std::atomic<bool>>& cancel,
+                     const char* logTag);
 
 } // namespace AiPrefsTestConnection
 

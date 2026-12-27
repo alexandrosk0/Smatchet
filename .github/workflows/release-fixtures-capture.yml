@@ -1,0 +1,133 @@
+name: Release fixtures capture
+
+# Release gate R4 (docs/audits/TESTING_INFRA_AUDIT.md § 6.3): the fixture sets under
+# tests/fixtures/releases/<version>/ are written by the PUBLISHED build of that
+# version, never by current code imitating an old format. A release is a Windows
+# executable, so this job downloads the published portable zip on a Windows runner,
+# runs it against a user-data directory holding only a seed config, with the Linear fixture backend that
+# ships in release builds (one hidden instance, driven through its local command endpoint), and uploads what the build wrote (plus a manifest) as an
+# artifact. A person or an agent session then commits the artifact unchanged;
+# this job never pushes.
+#
+# scripts/publish/capture-release-fixtures.py does the work; this file only gives
+# it a Windows runner. Layout, manifest and the commit procedure:
+# tests/fixtures/releases/README.md.
+#
+# Triggers:
+#   - workflow_dispatch: capture the versions named in the input (a new release,
+#     or a back-fill).
+#   - pull_request touching the script, this workflow or the capture input: the
+#     capture path is run against real published releases before it merges, so a
+#     broken script is found at review time and not at the next release.
+#
+# On a pull request that touches those paths this run counts like any other check:
+# all-checks-green.yml lists this workflow by name, so a red or unfinished run holds
+# the aggregate. It depends on github.com release downloads and on a GUI process
+# starting on a hosted runner; a failure there is re-run once, not waived.
+
+on:
+  workflow_dispatch:
+    inputs:
+      versions:
+        description: "Release tags to capture, space-separated (each must be a published release with a windows-portable zip)"
+        required: false
+        default: "v0.6.9 v0.7.0"
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/publish/capture-release-fixtures.py'
+      - '.github/workflows/release-fixtures-capture.yml'
+      - 'tests/fixtures/releases/_capture-input/**'
+
+concurrency:
+  # The versions are part of the group, so two dispatches for different releases do not cancel each other.
+  group: release-fixtures-capture-${{ github.ref }}-${{ github.event.inputs.versions || 'default' }}
+  cancel-in-progress: true
+
+env:
+  # Force JS actions onto Node 24 (Node 20 deprecated 2026-06-16).
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# Least privilege: read the checkout; the release zips are public downloads.
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    name: Capture release fixtures (published Windows builds)
+    runs-on: windows-2022
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No history, no submodule and no token: the job reads one script and one JSON file.
+          persist-credentials: false
+
+      - name: Capture each version with its published build
+        shell: bash
+        env:
+          # Untrusted on workflow_dispatch: passed through the environment, validated by the script (vN.N.N).
+          VERSIONS: ${{ github.event.inputs.versions || 'v0.6.9 v0.7.0' }}
+          CAPTURED_BY: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          # A short scratch root that names nobody: the released build keeps its data and its profile
+          # here, and records paths under it in the set. The script fails the capture if the runner's
+          # account or machine name appears in a captured file.
+          scratch="/c/smatchet-fixture"
+          rm -rf "${scratch:?}"
+          mkdir -p "$scratch/out"
+          status=0
+          for version in $VERSIONS; do
+            echo "::group::capture $version"
+            python scripts/publish/capture-release-fixtures.py capture \
+              --version "$version" \
+              --out "$scratch/out" \
+              --work "$scratch/work-$version" \
+              --input tests/fixtures/releases/_capture-input/linear-backend.json \
+              --captured-by "$CAPTURED_BY" \
+              --runner "${ImageOS:-unknown} ${ImageVersion:-unknown}" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
+
+      - name: Verify the captured sets against their manifests
+        shell: bash
+        env:
+          VERSIONS: ${{ github.event.inputs.versions || 'v0.6.9 v0.7.0' }}
+        run: |
+          set -euo pipefail
+          # The index names the versions asked for, not what is on disk: a version whose capture
+          # failed is then a listed set with no directory, which verify reports by name.
+          # shellcheck disable=SC2086 # one word per version, split on purpose
+          sets="$(printf '"%s"\n' $VERSIONS | sort | paste -sd, -)"
+          printf '{"schema": 1, "sets": [%s]}\n' "$sets" > /c/smatchet-fixture/out/index.json
+          cat /c/smatchet-fixture/out/index.json
+          # shellcheck disable=SC2086 # one --require per version, split on purpose
+          python scripts/publish/capture-release-fixtures.py verify --root /c/smatchet-fixture/out $(printf -- '--require %s ' $VERSIONS)
+
+      - name: Upload the fixture sets
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fixtures-${{ github.run_id }}
+          path: C:\smatchet-fixture\out
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Upload the capture diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fixtures-diagnostics-${{ github.run_id }}
+          # Only the script's own reports: the steps with their results and the directory listings,
+          # and the scan report, which names the file and the kind of match, never the matched text.
+          # The profile the build wrote and its process output are NOT uploaded: when the scan refuses
+          # a set, those are exactly the bytes it refused.
+          path: |
+            C:\smatchet-fixture\work-*\diagnostics.json
+            C:\smatchet-fixture\work-*\privacy-scan.json
+          if-no-files-found: warn
+          retention-days: 7
