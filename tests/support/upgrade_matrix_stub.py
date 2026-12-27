@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -346,6 +346,11 @@ class App:
             self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
             self.delivered = getattr(self, "delivered", []) + [payload]
         self.db.commit()
+        if self.current and (FAULT == "replay-also-edits" and rows or FAULT == "edit-at-second-start" and not rows):
+            try:  # a write nobody queued; the stand-in answers 404, a real tracker might not
+                self.http("PUT", "/rest/api/3/issue/UM-1", {"fields": {"summary": "changed by the new build"}})
+            except (OSError, ValueError):
+                pass
 
     def opened(self, looks=2):
         """Ends the opening window (see __init__) once it has been looked at often enough; True when it is over."""

@@ -858,6 +858,7 @@ def replay_session(row, machine, label, backend, renderer, control, summaries):
             current.close()
             time.sleep(SETTLE)
             _check_replayed_creates(row, label, backend.creates_since(mark), control, summaries)
+            _check_no_other_writes(row, label + ": the replay", backend.other_writes_since(mark))
 
 
 def second_start(row, machine, label, backend, renderer):
@@ -876,6 +877,15 @@ def second_start(row, machine, label, backend, renderer):
     again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
     row.check("%s: a second start sends no create again" % label, not again,
               "%d create request(s) received: %s" % (len(again), _short(again)))
+    _check_no_other_writes(row, label + ": a second start", backend.other_writes_since(mark))
+
+
+def _check_no_other_writes(row, label, writes):
+    """The queue holds creates and nothing else, so nothing else may be written: an edit, a delete or a refused
+    create against the stand-in would be a change to the user's tracker against the real one."""
+    row.check("%s writes nothing to the tracker but the queued creates" % label, not writes,
+              "%d other request(s): %s" % (len(writes), _short(
+                  ["%s %s -> %s" % (request["method"], request["path"], request["status"]) for request in writes])))
 
 
 def _rest_of_replay_session(row, label, current, backend):

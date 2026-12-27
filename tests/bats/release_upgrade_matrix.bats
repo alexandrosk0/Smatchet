@@ -361,6 +361,14 @@ PY
     [[ "$output" != *"upgrade-matrix: OK"* ]]
 }
 
+@test "a candidate that writes something else to the tracker while it replays fails" {
+    _fails_with replay-also-edits "the replay writes nothing to the tracker but the queued creates -- 1 other request(s): [\"PUT /rest/api/3/issue/UM-1 -> 404\"]"
+}
+
+@test "a candidate that writes to the tracker on a later start, with nothing queued, fails" {
+    _fails_with edit-at-second-start "a second start writes nothing to the tracker but the queued creates -- "
+}
+
 @test "a candidate installer that an older installer changed on disk fails: the rows are not about that file" {
     # shellcheck disable=SC2016
     printf '#!/bin/sh\n"%s" "%s" install --version 0.6.9 "$@" || exit $?\nprintf "# touched\\n" >> "%s"\n' "$PY" "$STUB" "$CANDIDATE" \

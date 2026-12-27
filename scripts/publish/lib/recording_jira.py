@@ -29,6 +29,7 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 
 PROJECT_KEY = "UPG"
 CREATE_PATH = "/rest/api/3/issue"
+READ_METHODS = ("GET", "HEAD", "OPTIONS")
 SEARCH_PATH = "/rest/api/3/search/jql"
 SEED_ISSUES = (
     ("Upgrade matrix issue one", "To Do"),
@@ -120,6 +121,14 @@ class RecordingJira:
         with self._lock:
             return [request for request in self._requests[mark:]
                     if request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201]
+
+    def other_writes_since(self, mark):
+        """Every request since `mark` that could change the tracker and is not an accepted create: any method
+        but a read, whatever the stand-in answered. A real Jira the user is signed in to might accept it."""
+        with self._lock:
+            return [request for request in self._requests[mark:]
+                    if request["method"] not in READ_METHODS
+                    and not (request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201)]
 
     def issue_keys(self):
         with self._lock:
@@ -248,5 +257,8 @@ class RecordingJira:
 
             def do_DELETE(self):
                 self._serve("DELETE")
+
+            def do_PATCH(self):  # no client sends it today; unrecorded, it would pass as "no write"
+                self._serve("PATCH")
 
         return Handler
