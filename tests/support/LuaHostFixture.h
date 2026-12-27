@@ -35,6 +35,7 @@
 #include <sol/sol.hpp>
 
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaMemoryLimit.h"
 #include "Lua/LuaSandboxEnv.h"
 
 #include <memory>
@@ -60,6 +61,7 @@ class LuaHostFixture {
         // `package`, `debug`. `require`, `dofile`, `loadfile` come from `base` but production
         // expects scripts not to use them; we leave the assertion to LuaSandbox.test.cpp.
         state_.open_libraries(sol::lib::base);
+        smatchet::lua::InstallLimitedXpcall(state_);
         state_.open_libraries(sol::lib::string);
         state_.open_libraries(sol::lib::table);
         state_.open_libraries(sol::lib::math);
@@ -71,8 +73,8 @@ class LuaHostFixture {
         // and DOES NOT open sol::lib::os. Mirror that here so the sandbox test's "os.execute
         // is nil" assertion holds.
         sol::table osSafe = state_.create_table();
-        osSafe.set_function("time",     []() -> std::time_t { return std::time(nullptr); });
-        osSafe.set_function("clock",    []() -> double { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; });
+        osSafe.set_function("time", []() -> std::time_t { return std::time(nullptr); });
+        osSafe.set_function("clock", []() -> double { return static_cast<double>(std::clock()) / CLOCKS_PER_SEC; });
         osSafe.set_function("difftime", [](std::time_t a, std::time_t b) -> double { return std::difftime(a, b); });
         state_["os"] = osSafe;
     }
@@ -98,7 +100,7 @@ class LuaHostFixture {
     void ClearInstructionCountTimeout() { hook_.reset(); }
 
   private:
-    sol::state state_;
+    smatchet::lua::LimitedLuaState state_; // the type production runs scripts on
     // Declared after state_ so the guard is torn down before the lua_State closes.
     std::unique_ptr<smatchet::lua::LuaHookGuard> hook_;
 };

@@ -10,10 +10,11 @@
 #include "Commands/MainThreadDispatch.h"
 #include "Commands/PaletteOpenLatch.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "SmatchetUiSession.h"
 #include "Sync/SyncMode.h"
-#include "Ui/SmatchetGridUiSupport.h"           // SyncWithCurrentView
-#include "Ui/SmatchetViewsDashboardUi_detail.h" // SwitchToView, DropUnsavedQuery
+#include "Ui/SmatchetGridUiSupport.h" // SyncWithCurrentView
+#include "Ui/SmatchetUnsavedQuery.h"
 #include "ViewColumnsPure.h"
 #include "ViewCyclePure.h"
 #include "Views.h"
@@ -33,6 +34,11 @@ namespace smatchet {
 namespace cmd {
 
 namespace {
+
+using SmatchetViewsDashboardUiDetail::DropUnsavedQuery;
+using SmatchetViewsDashboardUiDetail::RestoreSavedQuery;
+using SmatchetViewsDashboardUiDetail::SavedQueryDuringWrite;
+using SmatchetViewsDashboardUiDetail::SyncOtherPanesOffQuery;
 
 // nlohmann::json field-by-field builder idiom (j["k"]=v repeated), shared with the
 // serializers in ConfigManager_Save.cpp / ConfigManager_Views.cpp — the readable way to
@@ -177,16 +183,38 @@ void RegisterViewCurrentCommand(AppController& app, Views& views, CommandRegistr
     reg.Register(std::move(c));
 }
 
-// The view.activate effect, shared by view.next / view.previous: switch, persist, sync. UI thread only
-// (the callers hop there first).
+// Puts the session on the active view's query and columns after a command changed the view or which one is active, as
+// a click in the views list does: the next sync, whoever starts it, asks for them. `sync` runs the query now. UI
+// thread only.
+void AdoptActiveView(AppController& app, Views& views, bool sync) {
+    const ViewDefinition* const active = views.GetActiveView();
+    if (active == nullptr) {
+        return;
+    }
+    g_ui.cfg.JqlQuery = active->Jql;
+    g_ui.cfg.SelectedFields = active->Fields;
+    if (sync) {
+        SyncWithCurrentView(app, g_ui, views.GetStore(), true);
+    } else {
+        smatchet::config_save::EnqueueTrackerConfig(g_ui.cfg);
+    }
+}
+
+// The view.activate effect, shared by view.next / view.previous: switch, persist, sync. The view that is active
+// already stays as it is, an unsaved query included. UI thread only (the callers hop there first).
 CommandResult ActivateViewAndSync(AppController& app, Views& views, const std::string& id) {
-    if (!SmatchetViewsDashboardUiDetail::SwitchToView(g_ui, views, id)) {
+    if (views.Find(id) == nullptr) {
         return CommandResult::Failure(ErrorCode::NotFound, "View '" + id + "' not found.");
     }
-    views.Save();
-    app.SyncWithBackend(nullptr, &views.GetStore());
     nlohmann::json out;
     out["activated"] = id;
+    if (views.GetStore().ActiveViewId == id) {
+        out["unchanged"] = true;
+        return CommandResult::Success(std::move(out));
+    }
+    DropUnsavedQuery(app, g_ui, views);
+    views.Activate(id);
+    AdoptActiveView(app, views, true);
     return CommandResult::Success(std::move(out));
 }
 
@@ -232,7 +260,8 @@ void RegisterViewActivateCommand(AppController& app, Views& views, CommandRegist
     c.Name = "view.activate";
     c.Category = "view";
     c.Summary = "Switch the active view by id.";
-    c.Description = "Returns {activated: <view id>}. When the Views editor holds edits to the active view that "
+    c.Description = "Returns {activated: <view id>}, plus unchanged: true when that view is already active. "
+                    "When the Views editor holds edits to the active view that "
                     "were not applied, nothing is switched: the 'Discard changes?' question is raised instead and "
                     "the result is {activated: null, pendingConfirm: <view id>}. Fails with NotFound for an "
                     "unknown id. The palette's 'Switch to View...' (view.switcher) picks the view by name and "
@@ -296,13 +325,6 @@ void RegisterViewStepCommand(AppController& app, Views& views, CommandRegistry& 
             CommandResult pending;
             if (AskBeforeLosingViewDraft(store, activeIndex, id, &pending)) {
                 return pending;
-            }
-            if (target == activeIndex) {
-                // The only view: already active, so nothing to save or re-sync.
-                nlohmann::json out;
-                out["activated"] = id;
-                out["unchanged"] = true;
-                return CommandResult::Success(std::move(out));
             }
             return ActivateViewAndSync(app, views, id);
         });
@@ -374,6 +396,11 @@ void RegisterViewRefreshActiveCommand(AppController& app, Views& views, CommandR
     reg.Register(std::move(c));
 }
 
+// The Views editor reads both values every frame. In bytes, so for text beyond ASCII stricter than its own fields,
+// which hold 32,767 characters each.
+constexpr std::size_t kMaxQueryBytes = 32767;
+constexpr std::size_t kMaxViewNameBytes = 1024;
+
 // Create a new view from a prototype. After Create() the new view becomes
 // active automatically — the Views layer sets ActiveViewId to the new id, so
 // the next sync will fetch tickets matching the new JQL.
@@ -386,6 +413,7 @@ std::vector<ParamSpec> ViewCreateParams() {
             p.Name = "name";
             p.Type = ParamType::String;
             p.Required = true;
+            p.MaxLen = kMaxViewNameBytes;
             p.Description = "Human-readable view name (also used to derive id).";
             return p;
         }(),
@@ -393,6 +421,7 @@ std::vector<ParamSpec> ViewCreateParams() {
             ParamSpec p;
             p.Name = "jql";
             p.Type = ParamType::String;
+            p.MaxLen = kMaxQueryBytes;
             p.Description = "JQL filter (default: assignee=currentUser()).";
             return p;
         }(),
@@ -481,10 +510,7 @@ void RegisterViewCreateCommand(AppController& app, Views& views, CommandRegistry
                 return CommandResult::Success(std::move(wdOut));
             }
 
-            // The new view becomes the active one: an unsaved query must not be saved over the view it leaves.
-            if (SmatchetViewsDashboardUiDetail::DropUnsavedQuery(g_ui, views)) {
-                SmatchetViewsDashboardUiDetail::NotifyUnsavedQueryDropped();
-            }
+            const bool dropped = DropUnsavedQuery(app, g_ui, views); // Create leaves the active view, and saves it
             if (!views.Create(proto)) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "Views::Create() failed.");
             }
@@ -499,8 +525,8 @@ void RegisterViewCreateCommand(AppController& app, Views& views, CommandRegistry
             if (bothGiven) {
                 out["warning"] = "Both 'fields' and 'columns' were given; 'columns' took precedence.";
             }
+            AdoptActiveView(app, views, triggerSync || dropped); // the grid still shows a dropped query's rows
             if (triggerSync) {
-                app.SyncWithBackend(nullptr, &views.GetStore());
                 out["syncTriggered"] = true;
             }
             return CommandResult::Success(std::move(out));
@@ -519,6 +545,7 @@ std::vector<ParamSpec> ViewUpdateParams() {
             ParamSpec p;
             p.Name = "name";
             p.Type = ParamType::String;
+            p.MaxLen = kMaxViewNameBytes;
             p.Description = "New display name (id is preserved).";
             return p;
         }(),
@@ -526,6 +553,7 @@ std::vector<ParamSpec> ViewUpdateParams() {
             ParamSpec p;
             p.Name = "jql";
             p.Type = ParamType::String;
+            p.MaxLen = kMaxQueryBytes;
             p.Description = "New JQL filter.";
             return p;
         }(),
@@ -567,7 +595,12 @@ void RegisterViewUpdateCommand(AppController& app, Views& views, CommandRegistry
     // view.update reads + writes the active ViewDefinition; UI thread only.
     c.Handler = [&app, &views](const nlohmann::json& args, const CommandContext& ctx) {
         const bool dryRun = ctx.DryRun;
-        return RunOnUiThreadAsCommandResult(app, [&views, args, dryRun]() {
+        return RunOnUiThreadAsCommandResult(app, [&app, &views, args, dryRun]() {
+            const bool hasJql = args.contains("jql") && args["jql"].is_string();
+            // The caller's query replaces an unsaved one.
+            std::string droppedQuery;
+            const bool dropped = hasJql && !dryRun && RestoreSavedQuery(g_ui, views, droppedQuery);
+            const SavedQueryDuringWrite savedQuery(g_ui, views); // read below too: only what is named changes
             const ViewDefinition* active = views.GetActiveView();
             if (!active) {
                 return CommandResult::Failure(ErrorCode::NotFound, "No active view to update.");
@@ -576,7 +609,7 @@ void RegisterViewUpdateCommand(AppController& app, Views& views, CommandRegistry
             if (args.contains("name") && args["name"].is_string()) {
                 updated.Name = args["name"].get<std::string>();
             }
-            if (args.contains("jql") && args["jql"].is_string()) {
+            if (hasJql) {
                 updated.Jql = args["jql"].get<std::string>();
             }
             const bool hasFields = args.contains("fields") && args["fields"].is_array();
@@ -635,11 +668,12 @@ void RegisterViewUpdateCommand(AppController& app, Views& views, CommandRegistry
             if (!views.UpdateActive(updated)) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "Views::UpdateActive() failed.");
             }
-            if (args.contains("jql") && args["jql"].is_string()) {
-                g_ui.viewsDirty = false; // the query it was given is saved: there is no unsaved one to keep or discard
-                g_ui.viewsHasOriginalSnapshot = false;
+            if (hasJql) {
+                AdoptActiveView(app, views, dropped); // the grid still shows a dropped query's rows
+                if (dropped) {
+                    SyncOtherPanesOffQuery(app, g_ui, views, updated.Id, droppedQuery);
+                }
             }
-            SmatchetViewsDashboardUiDetail::KeepUnsavedQueryOutOfFile(g_ui, views);
             const ViewDefinition* saved = views.GetActiveView();
             nlohmann::json out = {
                 {"updated", true},
@@ -709,6 +743,7 @@ void RegisterViewSetColumnOrderCommand(AppController& app, Views& views, Command
                 if (key.is_string())
                     order.push_back(key.get<std::string>());
             }
+            const SavedQueryDuringWrite savedQuery(g_ui, views);
             ViewDefinition updated = *target;
             const std::vector<std::string> ignored = ReorderViewColumns(order, updated);
 
@@ -723,7 +758,6 @@ void RegisterViewSetColumnOrderCommand(AppController& app, Views& views, Command
             if (!views.Update(target->Id, updated)) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "Views::Update() failed.");
             }
-            SmatchetViewsDashboardUiDetail::KeepUnsavedQueryOutOfFile(g_ui, views);
             return CommandResult::Success({{"updated", true}, {"id", target->Id}, {"ignored", ignored}});
         });
     };
@@ -791,6 +825,7 @@ void RegisterViewSetColumnWidthCommand(AppController& app, Views& views, Command
             }
             const float width = requested > 0.0 ? static_cast<float>(requested) : 0.0f;
 
+            const SavedQueryDuringWrite savedQuery(g_ui, views);
             ViewDefinition updated = *target;
             auto it = std::find_if(updated.Columns.begin(), updated.Columns.end(),
                                    [&](const ViewColumn& c) { return c.Key == key; });
@@ -808,7 +843,6 @@ void RegisterViewSetColumnWidthCommand(AppController& app, Views& views, Command
             if (!views.Update(target->Id, updated)) {
                 return CommandResult::Failure(ErrorCode::HandlerError, "Views::Update() failed.");
             }
-            SmatchetViewsDashboardUiDetail::KeepUnsavedQueryOutOfFile(g_ui, views);
             return CommandResult::Success(
                 {{"updated", true}, {"id", target->Id}, {"key", key}, {"width", EffectiveColumnWidth(updated, key)}});
         });
@@ -816,8 +850,8 @@ void RegisterViewSetColumnWidthCommand(AppController& app, Views& views, Command
     reg.Register(std::move(c));
 }
 
-// Delete a view by id. Internally we activate it first (since Views only
-// exposes DeleteActive). Refuses to delete the last remaining view.
+// Delete a view by id. The user stays on the active view unless that is the one deleted. Refuses to delete the last
+// remaining view.
 void RegisterViewDeleteCommand(AppController& app, Views& views, CommandRegistry& reg) {
     Command c;
     c.Name = "view.delete";
@@ -839,7 +873,7 @@ void RegisterViewDeleteCommand(AppController& app, Views& views, CommandRegistry
     // view.delete reads + mutates Slice_; runs on UI thread.
     c.Handler = [&app, &views](const nlohmann::json& args, const CommandContext& ctx) {
         const bool dryRun = ctx.DryRun;
-        return RunOnUiThreadAsCommandResult(app, [&views, args, dryRun]() {
+        return RunOnUiThreadAsCommandResult(app, [&app, &views, args, dryRun]() {
             const std::string id = args.value("id", std::string());
             const ViewsStore& store = views.GetStore();
             const ViewDefinition* target = nullptr;
@@ -861,13 +895,16 @@ void RegisterViewDeleteCommand(AppController& app, Views& views, CommandRegistry
                     {{"wouldDo", {{"id", target->Id}, {"name", target->Name}, {"jql", target->Jql}}}});
             }
 
-            // Activate the target first (Views only exposes DeleteActive).
-            if (!SmatchetViewsDashboardUiDetail::SwitchToView(g_ui, views, id)) {
-                return CommandResult::Failure(ErrorCode::HandlerError,
-                                              "Could not activate view '" + id + "' for deletion.");
+            const bool wasActive = id == store.ActiveViewId;
+            if (wasActive) {
+                DropUnsavedQuery(app, g_ui, views);
             }
-            if (!views.DeleteActive()) {
-                return CommandResult::Failure(ErrorCode::HandlerError, "Views::DeleteActive() failed.");
+            const SavedQueryDuringWrite savedQuery(g_ui, views);
+            if (!views.Delete(id)) {
+                return CommandResult::Failure(ErrorCode::HandlerError, "Views::Delete() failed.");
+            }
+            if (wasActive) {
+                AdoptActiveView(app, views, true); // the grid moves to the neighbouring view
             }
             return CommandResult::Success({{"deleted", id}});
         });

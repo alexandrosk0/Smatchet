@@ -4,3 +4,5 @@
   Update (2026-07-04): the documentation half is done — `docs/agent-rules/ship-loops.md` § Escalate, don't assume now has a "When the escalation call itself fails" paragraph specifying retry-once, then pick the most conservative/reversible option and document the reasoning explicitly at the decision site (plan-doc Deviations and/or a code comment), rather than stalling or silently guessing. The root-cause investigation (why the transport call failed — client timeout, payload shape, environment-specific) is outside this repo's code/docs and remains open; this entry stays open until that's actually looked into (or someone with harness-level access confirms it's a known/transient issue).
   Status: open (fallback pattern documented 2026-07-04; root-cause investigation still open, needs harness-level access this repo doesn't have)
   Last-reviewed: 2026-07-04
+
+  Last-reviewed: 2026-12-22 — a harness transport failure; nothing in this repository can fix it.

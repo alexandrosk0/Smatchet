@@ -108,6 +108,15 @@ TEST_CASE("RedactProviderErrorBody strips id-prefix tokens (sk-/org-/proj_/asst_
     }
 }
 
+TEST_CASE("RedactProviderErrorBody strips Linear and Plane keys sent without a scheme") {
+    for (const char* prefix : {"lin_api_", "lin_oauth_", "plane_api_"}) {
+        const std::string out =
+            RedactProviderErrorBody(std::string("invalid header Authorization: ") + prefix + "abcdefghij1234567890");
+        CHECK(out.find("abcdefghij") == std::string::npos);
+        CHECK(out.find(std::string(prefix) + "[REDACTED]") != std::string::npos);
+    }
+}
+
 // Bundle B SH3 — GitHub PAT prefixes must redact alongside OpenAI id prefixes.
 // A 401 from GitHub that echoes the supplied token verbatim (rare but
 // observed in some validation error paths) must not surface to LOG_WARN or
@@ -318,4 +327,9 @@ TEST_CASE("RedactProviderErrorBody strips Basic-auth and raw api-key header line
         CHECK(out.find("tok-not-prefixed-99887766xy") == std::string::npos);
         CHECK(out.find("BEARER [REDACTED]") != std::string::npos);
     }
+}
+
+TEST_CASE("RedactProviderErrorBody knows keys by their shape only" * doctest::test_suite("[high-risk]")) {
+    // Pinned gap: a gateway's key without a known prefix or field name goes through.
+    CHECK(RedactProviderErrorBody("<td>zz99-opaque-gateway-key</td>") == "<td>zz99-opaque-gateway-key</td>");
 }

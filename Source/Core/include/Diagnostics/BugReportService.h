@@ -74,8 +74,13 @@ struct SubmitResult {
 /// tracker GitHub PAT (cfg.GitHubPat) is intentionally NEVER used. baseUrl order:
 /// BugReportGitHubBaseUrl -> GitHubBaseUrl -> https://api.github.com, then
 /// validated with IsValidGitHubBaseUrl. Relay mode (BugReportRelayUrl set) needs
-/// no client token. Missing owner/repo, no PAT, or invalid baseUrl -> Ok=false.
+/// no client token, but its URL must be https (http only to this machine) with an
+/// unambiguous host. Missing owner/repo, no PAT, or an invalid URL -> Ok=false.
 ResolvedBugTarget ResolveBugReportTarget(const TrackerConfig& cfg, const std::string& envToken);
+
+/// Where a crash dump and the GitHub token may be uploaded: `uploadUrl` (from the release answer) must be on
+/// GitHub's own upload host over https, or, for GitHub Enterprise, on the server of the configured base URL. Pure.
+bool IsTrustedUploadUrl(const std::string& baseUrl, const std::string& uploadUrl);
 
 /// Build the GitHub-flavored markdown issue body from a gathered bundle. Pure;
 /// applies log redaction; emits a header table + <details> log/audit/env blocks;

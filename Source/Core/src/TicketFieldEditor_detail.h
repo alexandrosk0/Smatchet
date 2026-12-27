@@ -1,7 +1,8 @@
 #pragma once
 
 // Private header for TicketFieldEditor split TUs. Not installed — included only by
-// TicketFieldEditor.cpp, TicketFieldEditor_Modal.cpp and TicketFieldEditor_Worklog.cpp.
+// TicketFieldEditor.cpp, TicketFieldEditor_InlineText.cpp, TicketFieldEditor_Modal.cpp and
+// TicketFieldEditor_Worklog.cpp.
 
 #include "TrackerFieldSchema.h"
 #include "Ui/DurationFieldInput.h"
@@ -19,6 +20,16 @@ struct PendingActionTarget;
 // DrawDurationFieldWithSuggestions (inline grid cells, the worklog dialog and the bulk-edit popup) is declared in
 // Ui/DurationFieldInput.h.
 
+// Defined in TicketFieldEditor.cpp: queues one cell's edit for the pipeline, with the value it started from as the
+// conflict base.
+void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+               std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue);
+
+// Defined in TicketFieldEditor_InlineText.cpp: draws the editor of the text or duration cell being edited, and commits,
+// cancels or ends the edit.
+void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,
+                          std::vector<PendingFieldEdit>& pendingEdits);
+
 // Defined in TicketFieldEditor_Modal.cpp with external linkage.
 // `owner` is the pane this open acts for (LatchDrawingPaneTarget), latched once here: the kept draft is
 // scoped by its tracker site and Save is sent to it, whichever pane hosts the modal (#2504). `liveSiteKeys`
@@ -32,10 +43,16 @@ void CloseLongTextEditor();
 /// The pane whose cell is drawing (g_ui.activePaneForDraw), else the focused pane: the pane a cell's editor acts for
 /// (the long-text modal's owner, the status combo's tracker). UI thread.
 PendingActionTarget LatchDrawingPaneTarget(const IAppTicketMutations& mutations);
+/// The text a cell shows for a stored value, asked of the tracker of the pane that draws it: two panes can be on two
+/// trackers, and only a value's own tracker knows the names of its users, states and cycles. A status or sprint id left
+/// unnamed (that client fetched no lists, or the pane has no tracker yet) is named from `field`'s options, else the
+/// value is shown as stored. A description over 4 KB is shown as stored too. Called for every cell of every frame. UI
+/// thread.
+std::string ResolveDrawingPaneDisplayValue(const IAppTicketMutations& mutations, const std::string& fieldId,
+                                           const TrackerField* field, const std::string& value);
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
-// Test-only seam: external-linkage forwarder onto the anonymous-namespace RenderTextInlineEdit in
-// TicketFieldEditor.cpp. Lets the bucket-E ImGui Test Engine test
+// Test-only seam onto RenderTextInlineEdit. Lets the bucket-E ImGui Test Engine test
 // (tests/ui/duration_inline_edit_commit.test.cpp) drive the REAL inline-cell editor (duration path
 // = DrawDurationFieldWithSuggestions, dirty-check + IsItemDeactivated + Escape glue) and observe the
 // queued PendingFieldEdit. Compiled only under the ninja-ui-test build.

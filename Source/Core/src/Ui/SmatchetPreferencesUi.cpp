@@ -31,6 +31,7 @@
 #include "EmailMaskForLog.h"
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "SecureRandom.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 #include "Tracker/TrackerBackendKind.h"
@@ -41,8 +42,8 @@
 #include "SmatchetHelpMarker.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
-#include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetTheme.h"
+#include "Ui/McpServerInfoTextPure.h" // LanTokenTooShort
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetPrefsSearchFocus.h"
 #include "Ui/SmatchetSecretInput.h"
@@ -54,6 +55,7 @@
 #include "imgui.h"
 #include "imgui_internal.h" // ClearActiveID, GImGui->LastItemData
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -133,12 +135,6 @@ const std::vector<std::string>& TrackerRestartConfigKeys() {
     static const std::vector<std::string> keys = {"domain", "email", "tracker_type", "plane_url",
                                                   "plane_workspace_slug"};
     return keys;
-}
-
-// A buffer holds at most N - 1 bytes of a longer setting. Compare an edit against what the buffer was given, so a
-// value longer than the buffer is written back only when the user changed the field.
-template <std::size_t N> bool BufferEdited(const char (&buf)[N], const std::string& value) {
-    return value.compare(0, N - 1, buf) != 0;
 }
 
 template <size_t N> void CopyStringToBuffer(char (&dst)[N], const std::string& str) {
@@ -247,7 +243,7 @@ void OpenShortcutEditor(UiDrawSession& d) {
     d.requestPreferencesFocus = true;
     d.preferencesCategory = PreferencesCategory::Shortcuts;
     // A settings search hides the page's filter box and narrows its table. F1 can come from inside that box.
-    SmatchetInput::ClearSearch(s_prefsSearchInputId, d.prefsSearchBuf);
+    SmatchetInput::ClearSearch(s_prefsSearchInputId, d.prefsSearch);
     s_shortcutFilterFocusRequestFrame = ::ImGui::GetFrameCount();
     // Not in the mobile shell: focusing a text field there raises the on-screen keyboard.
     s_shortcutFilterWantsCaret = d.effectiveUiMode != EffectiveUiMode::Mobile;
@@ -276,7 +272,7 @@ void SmatchetUI::resetPreferencesWindowState(UiDrawSession& d) {
     d.preferencesBuffersLoaded = false;
     s_prefsOpenFocus = PrefsOpenFocus{};
     // A query is about one visit: the next open starts on the full settings, not a stale filtered pane.
-    d.prefsSearchBuf[0] = '\0';
+    d.prefsSearch.clear();
     s_prefsSearchFocusRequestFrame = -1;
     s_shortcutFilterFocusRequestFrame = -1;
     d.mcpPrefsSavedHintUntil = {};
@@ -401,12 +397,12 @@ void SmatchetUI::loadPreferencesBuffers(UiDrawSession& d) {
     CopyStringToBuffer(d.linearTeamKeyBuf, d.cfg.LinearTeamKey);
     CopyStringToBuffer(d.linearTeamIdBuf, d.cfg.LinearTeamId);
     CopyStringToBuffer(d.linearWorkspaceUrlBuf, d.cfg.LinearWorkspaceUrl);
-    CopyStringToBuffer(d.newIssueInheritFieldsBuf, JoinCsv(d.cfg.NewIssueInheritFieldIds));
-    CopyStringToBuffer(d.newIssueInheritFieldsPlaneBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane));
-    CopyStringToBuffer(d.newIssueInheritFieldsGitHubBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub));
-    CopyStringToBuffer(d.newIssueInheritFieldsLinearBuf, JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear));
-    CopyStringToBuffer(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
-    CopyStringToBuffer(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+    d.newIssueInheritFieldsBuf = JoinCsv(d.cfg.NewIssueInheritFieldIds);
+    d.newIssueInheritFieldsPlaneBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsPlane);
+    d.newIssueInheritFieldsGitHubBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsGitHub);
+    d.newIssueInheritFieldsLinearBuf = JoinCsv(d.cfg.NewIssueInheritFieldIdsLinear);
+    d.gitCommitReposBuf = d.cfg.GitCommitRepos;
+    d.productionGroupKeywordBuf = d.cfg.ProductionGroupKeyword;
     d.userActivityDayWindow = d.cfg.UserActivityDayWindow;
     d.maxUserChanges = d.cfg.MaxUserChanges;
     d.vcsFeedLayoutIndex = (d.cfg.VcsFeedLayout == "separate") ? 1 : 0;
@@ -506,8 +502,7 @@ void UpdatePrefsOpenFocus(const UiDrawSession& d, bool openEdge) {
     // The credential rows only draw on the Tracker page, with no search query narrowing the pane
     // and the section expanded. Anywhere else, or once nothing is blank, the search box is the
     // useful place to start typing.
-    const bool credentialRowsDrawn = d.preferencesCategory == PreferencesCategory::Tracker &&
-                                     d.prefsSearchBuf[0] == '\0' &&
+    const bool credentialRowsDrawn = d.preferencesCategory == PreferencesCategory::Tracker && d.prefsSearch.empty() &&
                                      d.prefsCollapsedSections.count("tracker.backend") == 0;
     s_prefsOpenFocus.credentialBuf =
         credentialRowsDrawn && TrackerSetupPure::NeedsSetup(d.cfg) ? FirstBlankCredentialBuf(d) : nullptr;
@@ -675,11 +670,11 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             if (ConsumePreferencesRevealRow(d, row.domain)) {
                 ImGui::SetScrollHereY(0.25f);
             }
-            ImGui::InputText("Domain", row.domain, sizeof(row.domain), ImGuiInputTextFlags_CharsNoBlank);
-            ImGui::InputTextWithHint(
-                "Email",
-                SmatchetLocalization::T("prefs.tracker.jira_extras.email_hint", "optional — defaults to first site"),
-                row.email, sizeof(row.email));
+            SmatchetInput::TextBuf("Domain", row.domain, sizeof(row.domain),
+                                   SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
+            SmatchetInput::TextBuf("Email", row.email, sizeof(row.email),
+                                   SmatchetInput::ReplaceValueOptions(SmatchetLocalization::T(
+                                       "prefs.tracker.jira_extras.email_hint", "optional — defaults to first site")));
             SmatchetSecretInputText("API Token", row.token, sizeof(row.token));
             ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.tracker.jira_extras.token_hint",
                                                                 "optional — defaults to first site"));
@@ -755,8 +750,7 @@ bool DrawTrackerJiraConfig(UiDrawSession& d, bool chrome) {
     // projects for visibility / Forget.
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf,
-                         sizeof(d.newIssueInheritFieldsBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Jira)", d.newIssueInheritFieldsBuf);
         ImGui::SetItemTooltip("Comma-separated Jira field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_jira.help",
@@ -790,8 +784,7 @@ bool DrawTrackerPlaneConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.plane_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf,
-                         sizeof(d.newIssueInheritFieldsPlaneBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Plane)", d.newIssueInheritFieldsPlaneBuf);
         ImGui::SetItemTooltip("Comma-separated Plane field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_plane.help",
@@ -857,8 +850,7 @@ bool DrawTrackerGitHubConfig(UiDrawSession& d, bool chrome) {
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.gh_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf,
-                         sizeof(d.newIssueInheritFieldsGitHubBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (GitHub)", d.newIssueInheritFieldsGitHubBuf);
         ImGui::SetItemTooltip("Comma-separated GitHub field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_github.help",
@@ -897,14 +889,13 @@ bool DrawTrackerLinearConfig(UiDrawSession& d, bool chrome) {
                        enterPressed;
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_workspace_url")) {
-        ImGui::InputText("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
-                         ImGuiInputTextFlags_CharsNoBlank);
+        SmatchetInput::TextBuf("Workspace URL", d.linearWorkspaceUrlBuf, sizeof(d.linearWorkspaceUrlBuf),
+                               SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
         ImGui::SetItemTooltip("Optional workspace URL / display hint.");
     }
     if (d.prefsFilter.ShowSetting("tracker.backend.linear_inherit")) {
         ImGui::Spacing();
-        ImGui::InputText("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf,
-                         sizeof(d.newIssueInheritFieldsLinearBuf));
+        SmatchetInput::Text("New issue: inherit fields from last row (Linear)", d.newIssueInheritFieldsLinearBuf);
         ImGui::SetItemTooltip("Comma-separated Linear field ids.");
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.tracker.inherit_linear.help",
@@ -1038,7 +1029,7 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
     // Each row below writes a session buffer; the dirty-compare at the end reads those
     // buffers, so a filtered-out row simply keeps its current value — no desync.
     if (d.prefsFilter.ShowSetting("connections.activity.git_repos")) {
-        ImGui::InputText("Git commit repos", d.gitCommitReposBuf, sizeof(d.gitCommitReposBuf));
+        SmatchetInput::Text("Git commit repos", d.gitCommitReposBuf);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.git_commit_repos.help",
                                    "Comma-separated owner/repo list the GitHub commit feed queries in the User "
@@ -1046,7 +1037,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "tracker's own Owner/Repo. Auth reuses the GitHub PAT.");
     }
     if (d.prefsFilter.ShowSetting("connections.activity.production_keyword")) {
-        ImGui::InputText("Production group keyword", d.productionGroupKeywordBuf, sizeof(d.productionGroupKeywordBuf));
+        SmatchetInput::Text("Production group keyword", d.productionGroupKeywordBuf,
+                            SmatchetInput::ReplaceValueOptions());
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.userinfo.production_group.help",
                                    "Case-insensitive substring marking a tracker user-group as \"production\" "
@@ -1069,8 +1061,8 @@ void DrawUserInfoFeedSettings(UiDrawSession& d) {
                                    "unified: commits from all sources merged newest-first. separate: one "
                                    "section per VCS source.");
     }
-    const bool reposEdited = BufferEdited(d.gitCommitReposBuf, d.cfg.GitCommitRepos);
-    const bool prodEdited = BufferEdited(d.productionGroupKeywordBuf, d.cfg.ProductionGroupKeyword);
+    const bool reposEdited = d.gitCommitReposBuf != d.cfg.GitCommitRepos;
+    const bool prodEdited = d.productionGroupKeywordBuf != d.cfg.ProductionGroupKeyword;
     const std::string layout = (d.vcsFeedLayoutIndex == 1) ? "separate" : "unified";
     const bool dirty = reposEdited || prodEdited || d.userActivityDayWindow != d.cfg.UserActivityDayWindow ||
                        d.maxUserChanges != d.cfg.MaxUserChanges || layout != d.cfg.VcsFeedLayout;
@@ -1587,6 +1579,20 @@ void SmatchetUI::drawPreferencesUserInfoTab(UiDrawSession& d) {
 #if defined(SMATCHET_WITH_MCP)
 namespace {
 
+// Offers a random token while the field is empty, and says when the typed one does not open the LAN bind.
+void DrawMcpTokenAdvice(UiDrawSession& d, bool tokenEditing) {
+    if (d.mcpAuthTokenBuf[0] == '\0') {
+        if (ImGui::Button("Generate")) {
+            std::snprintf(d.mcpAuthTokenBuf, sizeof(d.mcpAuthTokenBuf), "%s", smatchet::SecureRandomHex(32).c_str());
+        }
+        ImGui::SetItemTooltip(
+            "Fills in a random token that cannot be guessed. Use Show to read it for your MCP client.");
+    } else if (!tokenEditing && smatchet::mcp_ui::LanTokenTooShort(d.mcpAllowRemote, d.mcpAuthTokenBuf)) {
+        ImGui::TextWrapped("This token is too short for the LAN: other machines are refused. Clear the field to "
+                           "generate one.");
+    }
+}
+
 // MCP-server section body (immediate-save semantics — the dirty-diff block below writes cfg +
 // syncs the plugin host as soon as a checkbox changes; the two typed fields wait until they are
 // no longer being edited, #2110). Split out of the old Integrations tab so the PrefsSection
@@ -1632,8 +1638,10 @@ void DrawMcpSectionBody(AppController& app, UiDrawSession& d) {
                                 &tokenEditing);
         ImGui::SameLine();
         SmatchetHelpMarker::Render("prefs.integrations.mcp_token.help",
-                                   "If set, clients must send header X-Smatchet-Token with this value. If empty "
-                                   "and bind is localhost-only, only loopback clients may connect.");
+                                   "Clients must send this value in the X-Smatchet-Token header. Without a token the "
+                                   "server answers nobody, unless mcp_require_token_on_loopback is off. Other machines "
+                                   "need a token of at least 16 characters.");
+        DrawMcpTokenAdvice(d, tokenEditing);
     }
     if (d.prefsFilter.ShowSetting("connections.mcp.allow_lua")) {
         ImGui::Checkbox("Allow MCP run_lua tool (dangerous)", &d.mcpAllowLuaExecution);
@@ -1711,8 +1719,8 @@ namespace {
 // the implicit "summary"), fall back to the default set when empty, and canonicalize the buffer
 // back to the joined form. Collapses the three identical Jira/Plane/GitHub blocks that previously
 // inlined this in onPreferencesSaveAndSync (over-100-line decomposition); behaviour-identical.
-template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<std::string>& out) {
-    std::vector<std::string> parsedInherit = ParseCsv(std::string(buf));
+void ApplyInheritFieldsBuf(std::string& buf, std::vector<std::string>& out) {
+    std::vector<std::string> parsedInherit = ParseCsv(buf);
     out.clear();
     for (const auto& s : parsedInherit) {
         if (!s.empty() && s != "summary") {
@@ -1722,7 +1730,7 @@ template <std::size_t N> void ApplyInheritFieldsBuf(char (&buf)[N], std::vector<
     if (out.empty()) {
         out = IssueDraftHelpers::DefaultNewIssueInheritFieldIds();
     }
-    CopyStringToBuffer(buf, JoinCsv(out));
+    buf = JoinCsv(out);
 }
 
 } // namespace
@@ -1833,12 +1841,11 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     }
     d.triggerCatalogRefetch = true;
     const std::string oldBackend = d.lastViewsBackendKey; // session-level (review HIGH-4)
-    const std::string newBackend = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
-    if (oldBackend != newBackend) {
-        // Before the other tracker's views load: they copy these back as they are, an unsaved query included.
-        SmatchetViewsDashboardUiDetail::DropUnsavedQuery(d, ViewState);
+    if (oldBackend != ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType)) {
+        SmatchetViewsDashboardUiDetail::DropUnsavedQuery(app, d, ViewState); // before the store moves to that backend
     }
     ViewState.EnsureLoaded(d.cfg);
+    const std::string newBackend = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
     if (oldBackend != newBackend) {
         // In memory only: an empty SetFieldCatalog would also overwrite the offline snapshot. An in-flight
         // catalog fetch is left to finish (its result fails the backend-key guard and re-triggers the
@@ -1904,7 +1911,7 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
         ImGui::SetKeyboardFocusHere();
         s_prefsOpenFocus.searchBox = false;
     }
-    SmatchetInput::ClearSearchOnEscape(s_prefsSearchInputId, d.prefsSearchBuf);
+    SmatchetInput::ClearSearchOnEscape(s_prefsSearchInputId, d.prefsSearch);
     // The placeholder names the bound key, read live so a rebind shows on the next frame.
     std::string hint = SmatchetLocalization::T("prefs.search.hint", "Search settings...");
     const std::string boundKey = BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, "preferences.search.focus");
@@ -1912,17 +1919,17 @@ bool DrawPrefsSearchBoxInput(UiDrawSession& d) {
         hint += " (" + boundKey + ")";
     }
     ImGui::SetNextItemWidth(280.0f);
-    const bool enter = ImGui::InputTextWithHint("##PrefsSearch", hint.c_str(), d.prefsSearchBuf,
-                                                sizeof(d.prefsSearchBuf), ImGuiInputTextFlags_EnterReturnsTrue);
+    const bool enter = SmatchetInput::GrowingTextWithHint("##PrefsSearch", hint.c_str(), d.prefsSearch,
+                                                          ImGuiInputTextFlags_EnterReturnsTrue);
     s_prefsSearchInputId = ImGui::GetItemID();
-    const bool hasQuery = d.prefsSearchBuf[0] != '\0';
+    const bool hasQuery = !d.prefsSearch.empty();
     if (hasQuery) {
         // Clear button, drawn before the caller's Update() so the cleared buffer
         // takes effect this same frame rather than leaving one stale filtered
         // frame behind.
         ImGui::SameLine();
         if (ImGui::SmallButton("x###PrefsSearchClear")) {
-            d.prefsSearchBuf[0] = '\0';
+            d.prefsSearch.clear();
         }
         if (ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%s", SmatchetLocalization::T("prefs.search.clear", "Clear search"));
@@ -2087,7 +2094,7 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     UpdatePrefsOpenFocus(d, openEdge);
 
     const bool searchEnter = DrawPrefsSearchBoxInput(d);
-    d.prefsFilter.Update(d.prefsSearchBuf, d.cfg.UiLanguage);
+    d.prefsFilter.Update(d.prefsSearch.c_str(), d.cfg.UiLanguage);
     if (searchEnter) {
         // Enter in the search box: the caret goes to the first setting the query matches, drawn below.
         d.prefsFilter.RequestFocusOnFirstMatch(&FocusNextPrefsItem);

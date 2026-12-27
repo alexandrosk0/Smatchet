@@ -139,6 +139,39 @@ TEST_CASE("IssueCreatePipeline: Run reports missing required field ids and does 
     CHECK(client.BuildCreatePayloadCallCount() == 0);
 }
 
+TEST_CASE("IssueCreatePipeline: a missing issue type stops a create only on a tracker that needs one") {
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.EnqueueCreateIssueSuccess("o/r#1");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.IssueTypeId.clear();
+    draft.IssueTypeName.clear();
+    RequiredFieldSet required = EmptyRequired();
+    std::size_t expectedCreates = 1;
+
+    SUBCASE("the tracker needs one") { expectedCreates = 0; }
+    SUBCASE("the tracker does not") { client.SetRequiresIssueType(false); }
+    SUBCASE("the caller already waived it") { required.RequiresIssueType = false; }
+
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "x", draft, required, BasicCatalog());
+    CHECK(result.Ok == (expectedCreates == 1));
+    CHECK(client.CreateIssueCallCount() == expectedCreates);
+}
+
+TEST_CASE("IssueCreatePipeline: a status the tracker cannot build leaves the created issue without it") {
+    FakeTrackerClient client;
+    client.SetBuildCreatePayloadResult(true, nlohmann::json::object());
+    client.SetBuildFieldPayloadResult(false, "no status here");
+    client.EnqueueCreateIssueSuccess("PROJ-51");
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.FieldValues["status"] = "Done";
+
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "x", draft, EmptyRequired(), BasicCatalog());
+    CHECK(result.Ok);
+    CHECK(client.UpdateIssueFieldsCallCount() == 0);
+    CHECK(result.SeededTicket.fieldValues.count("status") == 0);
+}
+
 TEST_CASE("IssueCreatePipeline: Run propagates CreateIssue failure as result.Error") {
     FakeTrackerClient client;
     client.SetBuildCreatePayloadResult(true, nlohmann::json::object());

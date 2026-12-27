@@ -130,11 +130,14 @@ void TriggerProbe(UiDrawSession& d, IAppThreading& app, AiProvider provider) {
     const AiClientConfig clientCfg = plan.ClientCfg;
     const std::string modelId = plan.ModelId;
     const std::string defaultedBaseUrl = plan.DefaultedBaseUrl;
+    const std::string refusedReason = plan.RefusedReason;
 
     // Joined background-task pool, not a raw detached thread — the no-detach lint forbids that.
     // Joined at shutdown, so the &app capture stays valid for the task's whole life.
-    app.LaunchBackgroundTask([provider, clientCfg, cancel, defaultedBaseUrl, modelId, &app]() {
-        const std::string errMsg = RunProbe(provider, clientCfg, modelId, cancel, "AiPrefsTestConnection");
+    app.LaunchBackgroundTask([provider, clientCfg, cancel, defaultedBaseUrl, refusedReason, modelId, &app]() {
+        const std::string errMsg = refusedReason.empty()
+                                       ? RunProbe(provider, clientCfg, modelId, cancel, "AiPrefsTestConnection")
+                                       : refusedReason;
         app.PostToMainThread([errMsg, cancel, provider, defaultedBaseUrl]() {
             PublishProbeResult(errMsg, provider, defaultedBaseUrl, cancel);
         });

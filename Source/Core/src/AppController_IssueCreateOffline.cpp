@@ -1,6 +1,7 @@
 // Queue delegators plus the live create launcher (LaunchIssueCreate_); new queue logic goes in the
 // services. Rules: Source/Core/src/Sync/AGENTS.md (Before you edit).
 #include "AppController.h"
+#include "AppControllerImpl.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
 #include "MarkdownConvert.h"
@@ -28,6 +29,7 @@
 #include <nlohmann/json.hpp>
 
 #include "BackendAuditTrail.h"
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
@@ -37,6 +39,7 @@
 #include "TrackerHttpUtils.h"
 #include "Logger.h"
 #include "LocalCacheManager.h"
+#include "LuaAutomationHost.h" // AppControllerImpl.h holds a unique_ptr<LuaAutomationHost>
 #include "StringUtil.h"
 #include "Views.h"
 
@@ -88,10 +91,10 @@ RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKe
             }
         }
     }
-    const auto cfg = ConfigManager::Load();
-    if (smatchet::tracker::IsPlaneBackendType(cfg.TrackerType)) {
-        result.RequiresIssueType = false;
-    }
+    // The pane's own tracker decides. With no tracker yet, keep asking for a type.
+    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
+    ITrackerIssueMutations* const mutations = backend ? backend->Mutations() : nullptr;
+    result.RequiresIssueType = !mutations || mutations->RequiresIssueType();
     return result; // empty -> hard minimum only
 }
 
@@ -143,7 +146,6 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // DR6: take the catalog snapshot under its guard — SetFieldCatalog swaps in a new immutable
     // generation on a background worker, so the worker below keeps reading the one captured here.
     const std::shared_ptr<const std::vector<TrackerField>> catalogCopy = GetAvailableFields();
-    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
     std::shared_ptr<std::promise<IssueCreateResult>> promise = std::make_shared<std::promise<IssueCreateResult>>();
     std::future<IssueCreateResult> future = promise->get_future();
 
@@ -155,7 +157,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return std::move(future);
     };
 
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const TrackerConfig submitCfg = ConfigManager::Load();
+    if (submitCfg.ReadOnlyMode) {
         return refuse("Read-only mode is enabled in Preferences.");
     }
 
@@ -169,11 +172,16 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     if (!backend) {
         return refuse("Tracker backend is not initialized.");
     }
+    // After the latch: this asks the pane's tracker, and a switch from here on no longer changes who gets the issue.
+    const RequiredFieldSet required = GetRequiredFieldSet(draft.ProjectKey, draft.IssueTypeId, draft.IssueTypeName);
 
     // Latched: the worker keeps the cache alive across the create even if a cache recreate withdraws it meanwhile.
     const std::shared_ptr<LocalCacheManager> cacheOwner = std::atomic_load(&Cache);
     LocalCacheManager* cache = cacheOwner.get();
     IssueDraft draftCopy = draft;
+    // The account at submit: the settings can change before a failed create is queued.
+    draftCopy.QueuedAccount =
+        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, cacheBackendKey, draft.ProjectKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
@@ -207,6 +215,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             offlineQueue_
                 ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
                 : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+        result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,
             // under the namespace latched at submit.
@@ -387,6 +396,10 @@ PendingActionTarget LatchTargetFrom(const GridLiveContext& pane, TrackerConnecti
     target.BackendGeneration = latched.Generation;
     target.Backend = std::move(latched.Backend); // a strong handle: alive while the write is in flight
     target.BackendKey = std::move(latched.CacheKey);
+    // Read here, when the user acts: an edit can wait behind others, and the settings may name another account by then.
+    if (smatchet::cache_keys::CacheBackendKeyKind(target.BackendKey) == "Linear") { // the others have no mark
+        target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target.BackendKey);
+    }
     target.PaneId = pane.PaneId;
     target.Connectivity = connectivity;
     return target;
@@ -509,6 +522,29 @@ std::int64_t AppController::FindQueuedPendingActionId(PendingActionKind kind, co
 }
 
 std::string AppController::FocusedCacheBackendKey() const { return focusedContext().CacheBackendKeyCopy(); }
+
+void AppController::Impl::InitQueuedDiscards() {
+    if (queuedDiscards_) {
+        return;
+    }
+    smatchet::sync::QueuedRowDiscards::Deps deps;
+    deps.CacheNow = [this]() { return app_.SyncCacheShared(); };
+    deps.Launch = [this](std::function<void()> task) { app_.LaunchBackgroundTask(std::move(task)); };
+    deps.Republish = [this](ISyncCache& cache) {
+        if (app_.offlineQueue_) {
+            app_.offlineQueue_->PublishSnapshot(cache);
+        }
+        if (app_.pendingActions_) {
+            app_.pendingActions_->PublishSnapshot(cache);
+        }
+    };
+    deps.PostToUi = [this](std::function<void()> task) {
+        app_.mainThreadDispatcher.PostCompletionToMainThread(std::move(task));
+    };
+    queuedDiscards_ = std::make_unique<smatchet::sync::QueuedRowDiscards>(std::move(deps));
+}
+
+smatchet::sync::QueuedRowDiscards* AppController::QueueDiscards() { return impl_->queuedDiscards_.get(); }
 
 void AppController::DiscardPendingActions(const std::vector<std::int64_t>& ids) {
     if (pendingActions_) {

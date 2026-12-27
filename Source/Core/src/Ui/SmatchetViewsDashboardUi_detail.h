@@ -2,7 +2,9 @@
 
 #include "Views.h"
 #include "Tracker/TrackerBackendKind.h"
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldSchema.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 
 #include <algorithm>
 #include <cctype>
@@ -277,37 +279,9 @@ bool RebindPanesToRestoredView(Panes& panes, const std::string& focusedPaneId, c
     return changed;
 }
 
-/// DR13b — resolve a view's display name by id from the store, for the delete-confirm prompt +
-/// toast (the target may not be the active view). Returns `fallback` when the id is absent. Pure —
-/// bucket-A testable.
-inline std::string FindViewName(const ViewsStore& store, const std::string& id, const std::string& fallback) {
-    for (const auto& view : store.Views) {
-        if (view.Id == id) {
-            return view.Name;
-        }
-    }
-    return fallback;
-}
-
+/// ::SyncWithCurrentView (SmatchetGridUiSupport.h) for changed tickets only.
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
 
-/// True when the pre-edit snapshot was taken of `view`, a view of the loaded tracker. Ids repeat across trackers.
-bool QuerySnapshotIsOf(const UiDrawSession& d, const ViewDefinition* view);
-/// Ends an unsaved query edit: the edited view gets its confirmed query back, in whichever tracker's bucket it is, and
-/// the strip goes. Called before another view or tracker takes over. True when a query was put back; the rows of the
-/// pane it was applied in then still answer the dropped one.
-bool DropUnsavedQuery(UiDrawSession& d, Views& views);
-/// Writes the views file with the saved query of a view whose shown one is not saved. False, and nothing is written,
-/// when the pre-edit snapshot is not of the active view.
-bool SaveViewsKeepingConfirmedQuery(UiDrawSession& d, Views& views);
-/// After a Views mutation that leaves an unsaved query on screen (it wrote the whole store, that query included):
-/// writes the file again with the saved one. Nothing to do when no query is unsaved.
-void KeepUnsavedQueryOutOfFile(UiDrawSession& d, Views& views);
-/// Makes view `id` the active one, ending an unsaved query first (with a notice). Every switch goes through here:
-/// Views::Activate alone saves every view as it stands, an unsaved query included. False when there is no such view.
-bool SwitchToView(UiDrawSession& d, Views& views, const std::string& id);
-/// The notice that a view shows its saved query again.
-void NotifyUnsavedQueryDropped();
 /// Every pane that shows `view` of the loaded tracker applies its sort rules on its next draw.
 void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view);
 
@@ -317,6 +291,9 @@ void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view);
 /// Brings the draft in line with the active view before anything reads it (a view switch reloads it, else it is
 /// rebased), keeping what the user edited.
 void SyncViewsEditorDraft(UiDrawSession& d, const ViewDefinition& active);
+
+/// What is wrong with the query in the Views editor's box, checked against the focused tracker's dialect and catalog.
+TrackerParseExplain::ParseMessage ViewsEditorQueryProblem(const AppController& app, const UiDrawSession& d);
 
 /// Snapshot the active view's full ViewDefinition into UiDrawSession on the first transition
 /// into dirty state. GRID-side only now (column-view-save-simplification): layout
@@ -373,7 +350,7 @@ struct ViewsDashboardDrawCtx {
     const ViewDefinition* activeView;
     // Sidebar layout, computed once in the orchestrator and consumed by drawViewsSidebar.
     float sidebarWidth;
-    std::function<void()> applyAndSync;
+    std::function<bool()> applyAndSync; ///< false when nothing was saved
     std::function<void()> discardChanges;
     std::function<void()> createNewView;
     std::function<void(const std::string&)> requestActivate;

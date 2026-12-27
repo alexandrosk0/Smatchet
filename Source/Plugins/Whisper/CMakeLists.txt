@@ -57,10 +57,8 @@ target_link_libraries(SmatchetPlugin_Whisper PRIVATE
     ghc_filesystem
 )
 
-# ImGui include path for WhisperPlugin.cpp — the post-transcription splice
-# now snapshots `ImGui::GetActiveID()` so the router can pick the focused
-# entry instead of the front of the list. Header-only consume; ImGuiLib's
-# PUBLIC includes propagate via this link.
+# ImGui include path for the setup banner, the preferences page and SmatchetLocalizedImGui.h.
+# Header-only consume; ImGuiLib's PUBLIC includes propagate via this link.
 target_link_libraries(SmatchetPlugin_Whisper PRIVATE
     ImGuiLib
 )

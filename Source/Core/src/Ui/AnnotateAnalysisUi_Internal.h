@@ -82,6 +82,9 @@ struct AnnotateAnalysisUi::AnnotateState {
     WorkerState worker;
 
     char callstackBuf[65536]{};
+    // The callstack text last counted, and the frames Process would find in it (DrawRecognisedFrameCount).
+    std::string countedCallstack;
+    std::size_t recognisedFrames = 0;
     std::vector<char> ignoreBuf = std::vector<char>(4096, '\0');
     char atClBuf[64]{};
     std::string beforeDateIso;
@@ -108,6 +111,10 @@ struct AnnotateAnalysisUi::AnnotateState {
     std::vector<AnnotateRow> displayRows;
     std::vector<std::shared_future<DetailPack>> detailFuts;
     std::vector<std::shared_future<DetailPack>> detachedDetailFuts;
+    /// Shared by the loads in `detailFuts`, and by the day lookup below: set when they are abandoned, so their p4
+    /// ends then instead of running on beside its replacement and holding up the exit.
+    P4CancelFlag detailCancel = std::make_shared<std::atomic<bool>>(false);
+    P4CancelFlag beforeClCancel = std::make_shared<std::atomic<bool>>(false);
     std::vector<int> detailPhase;
     std::vector<DetailPack> detailData;
     std::vector<bool> detailScrolled;
@@ -164,8 +171,10 @@ struct AnnotateAnalysisUi::AnnotateState {
     std::string lastCallstackIssueKey;
     bool annotateCfgDiskHydrated = false;
 
-    // Signal cancel + join the worker before any other member is destroyed.
+    // Signal cancel + join the worker before any other member is destroyed (the futures wait for theirs).
     ~AnnotateState() {
+        detailCancel->store(true);
+        beforeClCancel->store(true);
         worker.Cancel.store(true, std::memory_order_release);
         if (worker.Thread.joinable()) {
             worker.Thread.join();
@@ -222,6 +231,14 @@ void StartWorker(std::vector<AnnotateRow> rows, AnnotateAnalysisConfig cfg, std:
 void RunAnnotateProcessFromBuffers();
 void EnsureDetailLoading(size_t idx, const AnnotateAnalysisConfig& cfg, const std::string& atCl);
 void PollDetails();
+/// Empties `detailFuts` without waiting for a file that is still loading (it moves to `detachedDetailFuts`).
+/// Every clear or resize of `detailFuts` goes through this. The caller holds `displayMutex`.
+void DetachDetailLoadsLocked();
+/// Forgets a running day-to-changelist lookup, so its answer is never applied. Called when what it was asked
+/// for no longer holds: another issue, a closed panel, a hand-typed changelist, or a new day (#3200).
+void AbandonBeforeClResolve();
+/// Status line while a day-to-changelist lookup runs; AbandonBeforeClResolve takes it down again.
+extern const char* const kBeforeClResolvingStatus;
 
 // --- Modal / themed-button helpers (AnnotateAnalysisUi_Modals.cpp) ---
 ImVec4 ThCol(const float* c);
@@ -284,7 +301,7 @@ void DrawAnnotateCallstackTab(AnnotateDrawCtx& ctx);
 void DrawAnnotateEntryTab(AnnotateDrawCtx& ctx, size_t ti);
 /// The "annotate_assign" assign/comment popup modal.
 void DrawAnnotateAssignModal(AnnotateDrawCtx& ctx);
-/// The "Jira user profile" popup modal.
+/// The "User profile" popup modal.
 void DrawAnnotateProfileModal(AnnotateDrawCtx& ctx);
 
 } // namespace AnnotateInternal

@@ -182,7 +182,7 @@ void LatchFacetApply(UiDrawSession& d, const GridPane& pane, const std::string& 
     d.paneDeferredSearchText = newQuery;
     d.paneDeferredFacetSource = source;
     d.paneDeferredFacetViewId = viewId;
-    d.paneDeferredFacetWaitFrames = 0;
+    d.paneDeferredWaitFrames = 0;
 }
 
 const TrackerField* FindCatalogField(const std::vector<TrackerField>* fields, const std::string& fieldId) {

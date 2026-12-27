@@ -93,6 +93,18 @@ class JiraCatalogHttpFixture {
         rawRoutes_[RouteKey(method, path)] = RawRoute{status, body, contentType, headers};
     }
 
+    /// Answer `status` with a Content-Length larger than `partialBody`, send only `partialBody` and close the
+    /// connection: a reply cut off inside its body. Wins over every other route kind; after `times`
+    /// requests (0 = always) the other routes answer again.
+    void ScriptCutOff(const std::string& path, int status, const std::string& partialBody,
+                      const std::string& method = "GET", int times = 0) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        RawRoute route(status, partialBody, "application/json", httplib::Headers());
+        route.CutOff = true;
+        route.TimesLeft = times;
+        rawRoutes_[RouteKey(method, path)] = std::move(route);
+    }
+
     /// Number of requests whose path matched exactly, summed across all verbs.
     /// Counts every hit, scripted or not.
     int RequestCount(const std::string& path) const {
@@ -129,10 +141,13 @@ class JiraCatalogHttpFixture {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++requestCounts_[req.path];
-            const std::map<std::string, RawRoute>::const_iterator rIt = rawRoutes_.find(key);
+            const std::map<std::string, RawRoute>::iterator rIt = rawRoutes_.find(key);
             if (rIt != rawRoutes_.end()) {
                 raw = rIt->second;
                 haveRaw = true;
+                if (rIt->second.TimesLeft > 0 && --rIt->second.TimesLeft == 0) {
+                    rawRoutes_.erase(rIt);
+                }
             }
             const std::map<std::string, int>::const_iterator sIt = statusRoutes_.find(key);
             if (sIt != statusRoutes_.end()) {
@@ -150,6 +165,18 @@ class JiraCatalogHttpFixture {
         }
         if (haveRaw) {
             res.status = raw.Status;
+            if (raw.CutOff) {
+                const std::string part = raw.Body;
+                res.set_content_provider(part.size() + 1000, raw.ContentType.c_str(),
+                                         [part](std::size_t offset, std::size_t, httplib::DataSink& sink) {
+                                             if (offset == 0) {
+                                                 sink.write(part.data(), part.size());
+                                                 return true;
+                                             }
+                                             return false; // httplib closes the connection
+                                         });
+                return;
+            }
             res.set_content(raw.Body, raw.ContentType);
             for (const auto& header : raw.Headers) {
                 res.set_header(header.first, header.second);
@@ -183,6 +210,8 @@ class JiraCatalogHttpFixture {
         std::string Body;
         std::string ContentType;
         httplib::Headers Headers;
+        bool CutOff = false;
+        int TimesLeft = 0; // 0 = no limit
     };
 
     httplib::Server server_;

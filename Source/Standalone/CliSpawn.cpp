@@ -11,6 +11,7 @@
 #include "Commands/Scenarios/SpawnOutLogBasename.h"
 #include "ConfigManager.h"
 #include "Json/BoundedJsonParse.h"
+#include "SecureRandom.h"
 #include "SmatchetDefaults.h"
 
 #include <nlohmann/json.hpp>
@@ -24,8 +25,6 @@
 #define NOMINMAX
 #endif
 #include <winsock2.h>
-#include <bcrypt.h> // BCryptGenRandom — spawn-token CSPRNG (backlog 2026-06-28)
-#pragma comment(lib, "bcrypt")
 #endif
 
 #include <httplib.h>
@@ -38,7 +37,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <random>
 #include <string>
 #include <thread>
 #include <vector>
@@ -48,10 +46,6 @@
 #include <unistd.h>
 #if defined(__APPLE__)
 #include <mach-o/dyld.h> // _NSGetExecutablePath (CPP_CODE_AUDIT.md #33g — was only transitively included)
-#endif
-#if defined(__linux__)
-#include <cerrno>
-#include <sys/random.h> // getrandom — spawn-token CSPRNG (backlog 2026-06-28)
 #endif
 #endif
 
@@ -67,64 +61,6 @@ using namespace detail;
 #if defined(SMATCHET_WITH_MCP)
 
 namespace {
-
-/// Fill `buf` with `n` bytes from the explicit OS CSPRNG — BCryptGenRandom
-/// (Windows CNG), arc4random_buf (macOS/BSD), getrandom (Linux). Returns false only when the
-/// platform call failed or no platform branch applies; the caller then falls back
-/// to std::random_device, which the C++ standard does not guarantee to be
-/// crypto-secure or even non-deterministic (backlog 2026-06-28 — the shipped hosts
-/// all take an explicit branch, so the fallback never runs there).
-bool FillOsCsprng(unsigned char* buf, size_t n) {
-#if defined(_WIN32)
-    const NTSTATUS status = BCryptGenRandom(nullptr, buf, static_cast<ULONG>(n), BCRYPT_USE_SYSTEM_PREFERRED_RNG);
-    return BCRYPT_SUCCESS(status);
-#elif defined(__APPLE__) || defined(__FreeBSD__) || defined(__OpenBSD__) || defined(__NetBSD__)
-    arc4random_buf(buf, n);
-    return true;
-#elif defined(__linux__)
-    size_t off = 0;
-    while (off < n) {
-        const ssize_t got = getrandom(buf + off, n - off, 0);
-        if (got < 0) {
-            if (errno == EINTR) {
-                continue;
-            }
-            return false;
-        }
-        off += static_cast<size_t>(got);
-    }
-    return true;
-#else
-    (void)buf;
-    (void)n;
-    return false;
-#endif
-}
-
-/// `draws * 8` lowercase hex chars (`draws * 32` bits) from the OS CSPRNG, with a
-/// std::random_device fallback only if the platform call fails — never weaker than
-/// the previous random_device-only draw. Shared by the spawn-log filename suffix
-/// and the per-spawn MCP auth token so the two don't duplicate the RNG /
-/// hex-formatting pattern (DRY — single chokepoint).
-std::string RandomHexToken(int draws) {
-    const size_t byteCount = static_cast<size_t>(draws) * 4u;
-    std::vector<unsigned char> bytes(byteCount, 0);
-    if (!FillOsCsprng(bytes.data(), byteCount)) {
-        std::random_device rd;
-        for (size_t i = 0; i < byteCount; i += 4) {
-            const unsigned int v = static_cast<unsigned int>(rd());
-            std::memcpy(&bytes[i], &v, 4);
-        }
-    }
-    std::string out;
-    out.reserve(byteCount * 2);
-    char buf[3];
-    for (size_t i = 0; i < byteCount; ++i) {
-        std::snprintf(buf, sizeof(buf), "%02x", static_cast<unsigned int>(bytes[i]));
-        out += buf;
-    }
-    return out;
-}
 
 /// Compute a per-spawn log file path so child stdout/stderr survive the
 /// parent's --spawn redirection. Format:
@@ -209,7 +145,7 @@ int FindFreePort() {
 /// 16 hex chars (64 bits) of randomness for the spawn-log filename. A predictable
 /// `<pid>-<port>` name let any same-user-or-not process pre-plant a file or
 /// symlink at the known path that the spawn redirect then wrote through (audit #19).
-std::string SpawnLogRandomToken() { return RandomHexToken(2); }
+std::string SpawnLogRandomToken() { return SecureRandomHex(8); }
 
 /// 32 hex chars (128 bits) of per-spawn entropy for the ephemeral MCP auth token.
 /// The --spawn parent hands this to its child via SMATCHET_MCP_SPAWN_TOKEN so the
@@ -217,7 +153,7 @@ std::string SpawnLogRandomToken() { return RandomHexToken(2); }
 /// token under the secure McpRequireTokenOnLoopback default — every other local
 /// caller is still denied. Ephemeral, never persisted, cleared from the parent
 /// env right after the child is spawned.
-std::string SpawnAuthToken() { return RandomHexToken(4); }
+std::string SpawnAuthToken() { return SecureRandomHex(16); }
 
 SpawnedChild::~SpawnedChild() {
 #if defined(_WIN32)

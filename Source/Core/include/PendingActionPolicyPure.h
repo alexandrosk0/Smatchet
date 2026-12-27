@@ -39,7 +39,8 @@ bool IsForeignLiveClaim(const PendingActionRecord& record, std::int64_t nowSec, 
 /// The state a failed send leaves the action in. "" when the failure is final (the tracker
 /// rejected it). kPending when the tracker certainly did not act on it
 /// (TrackerError::ProvablyNotApplied: never sent, or rate limited), and for a watch in any retryable
-/// case (watching twice is harmless). kAmbiguous when it may have acted: a timeout or 5xx after the
+/// case (watching twice is harmless), and when the client does not know yet where to send it
+/// (TrackerError::WaitsForSetup). kAmbiguous when it may have acted: a timeout or 5xx after the
 /// request went out.
 const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& error);
 
@@ -47,7 +48,7 @@ const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& err
 /// check is never the tracker refusing the comment, so it stays kAmbiguous (checked again next pass,
 /// until the attempt cap) for any failure — transport, 5xx, 429, an unreadable page. "" (final) only
 /// when the check proves the comment can never be resolved: no access (Auth), the issue is gone
-/// (NotFound), or the request itself is invalid.
+/// (NotFound), or the request itself is invalid (unless TrackerError::WaitsForSetup: that check was never made).
 const char* StateAfterFailedDedupeCheck(const TrackerError& error);
 
 /// Comment text reduced to what survives a Markdown → tracker format → Markdown round trip: ASCII
@@ -56,7 +57,8 @@ const char* StateAfterFailedDedupeCheck(const TrackerError& error);
 std::string NormalizeCommentForDedupe(const std::string& text);
 
 /// True when `fetched` holds a comment created no earlier than kCommentDedupeWindowSec before
-/// `queuedAtSec` whose text matches `body` (NormalizeCommentForDedupe; a body with no letters or
+/// `queuedAtSec` whose text matches `body` (NormalizeCommentForDedupe, each mention token read as the person's name
+/// or as their id, and a Linear profile address read as `@name`; a body with no letters or
 /// digits compares its trimmed, CRLF-normalized text) — an ambiguous send that did land.
 bool CommentAlreadyPosted(const std::vector<TrackerIssueComment>& fetched, const std::string& body,
                           std::int64_t queuedAtSec);
@@ -68,6 +70,11 @@ std::string BuildCommentActionPayload(const std::string& body, std::int64_t crea
 
 /// Inverse of BuildCommentActionPayload (bounded parse). False when malformed or the body is empty.
 bool ParseCommentActionPayload(const std::string& json, std::string& outBody, std::int64_t& outCreatedAtSec);
+
+/// `payloadJson` (any kind's payload) with the account it was queued for (cache_keys::QueuedAccountMark) added, and
+/// that mark read back: empty when there is none. An empty mark or a malformed payload is returned unchanged.
+std::string WithQueuedAccount(const std::string& payloadJson, const std::string& mark);
+std::string QueuedAccountOf(const std::string& payloadJson);
 
 /// The WorklogAdd payload: the ITrackerCollaboration::AddWorklog arguments.
 struct WorklogActionPayload {

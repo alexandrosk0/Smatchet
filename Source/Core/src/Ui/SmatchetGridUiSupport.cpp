@@ -194,10 +194,9 @@ std::vector<KeyTarget> KeyMenuTargets(const std::string& issueKey, const CachedT
 }
 
 // The browse URL of one key. The row's own cached url (only Linear writes fieldValues["url"]; its BuildBrowseUrl
-// returns
-// "" by design) wins first: it is bound to that row. BuildIssueBrowseUrl uses the focused pane's backend and the
-// session config, which describe a different tracker when this row is in another pane of a split view, so it is used
-// only for the focused pane's rows: a link to the wrong tracker is worse than none.
+// needs the workspace address from the settings) wins first: it is bound to that row. BuildIssueBrowseUrl uses the
+// focused pane's backend and the session config, which describe a different tracker when this row is in another pane of
+// a split view, so it is used only for the focused pane's rows: a link to the wrong tracker is worse than none.
 std::string KeyTargetUrl(AppController* app, UiDrawSession* ui, const KeyTarget& target) {
     std::string url = target.Row ? target.Row->GetFieldValue("url") : std::string();
     if (url.empty() && app && ui && ui->pane().focused && !target.Id.empty()) {
@@ -358,6 +357,27 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
     }
 }
 
+// Data-cell item "Revert last bulk edit (N rows)": takes back this pane's newest bulk job even under newer single
+// edits, through the same history entry Ctrl+Z and the toast's Undo use. Disabled while the job is still saving.
+void DrawRevertBulkMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) {
+    if (!app || !ui || readOnlyMode) {
+        return;
+    }
+    const smatchet::grid::undo::Entry* bulk = ui->gridUndo.PeekNewestBulk(ui->pane().id);
+    if (bulk == nullptr) {
+        return;
+    }
+    const std::uint64_t entryId = bulk->Id;
+    const int rows = static_cast<int>(ui->gridUndo.StepIssueCount(entryId));
+    const std::string label =
+        rows == 1
+            ? std::string(SmatchetLocalization::T("grid.undo.menu_last_bulk_one", "Revert last bulk edit (1 row)"))
+            : SmatchetLocalization::Format("grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)", rows);
+    if (ImGui::MenuItem(label.c_str(), nullptr, false, !ui->gridUndo.StepPending(entryId))) {
+        UndoGridEntryById(*app, *ui, entryId);
+    }
+}
+
 // Data-cell items "Paste (Ctrl+V)" and "Fill down (Ctrl+D)" (input UX Wave 3, S4). Each leaves the request its key
 // leaves, and the pane's key handler runs it on its next draw. Paste names the clicked cell, so it lands there when
 // that cell is outside the cell range.
@@ -466,6 +486,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
             DrawPasteMenuItems(ui, issueKey, fieldId, readOnlyMode, keyMenu);
             DrawBulkEditMenuItem(ui, issueKey, readOnlyMode, keyMenu);
             DrawUndoMenuItem(app, ui, readOnlyMode);
+            DrawRevertBulkMenuItem(app, ui, readOnlyMode);
         }
         DrawAnnotateFromCallstackMenuIfAny(app, ui, rowForAnnotateMenu, issueKey);
         DrawUserInfoMenuItemIfUserField(app, ui, fieldId, rawValue);
@@ -903,5 +924,11 @@ void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore&
     smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     if (pushHistory)
         d.navHistory.Push(NavigationEntry{d.cfg.JqlQuery});
+    if (app.IsPaneSyncLive(d.focusedPaneId) || app.GetPaneLastSyncSessionStats(d.focusedPaneId).RequestId != 0) {
+        // The pane's rows answer this query from now on: a focus switch back compares it with the view's. After a
+        // failed sync this also stops the timed retry, which would run the saved query over it. A pane that never ran
+        // a sync is left to its first one, which also loads its saved rows.
+        app.RecordPaneSyncKick(d.focusedPaneId, d.cfg.JqlQuery);
+    }
     app.SyncWithBackendMode(&d.cfg, &store, mode);
 }

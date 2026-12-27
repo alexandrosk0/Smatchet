@@ -8,10 +8,15 @@
 // the thresholds and decisions here lets tests/Core pin the gesture contract without an
 // ImGui context.
 
+#include <cstddef>
+#include <string>
+
 namespace SmatchetBottomPanelDragPure {
 
 // Height of the reveal grip at the bottom of the work area when the panel is collapsed.
 const float kRevealGripHeightPx = 7.0f;
+// The dim line that marks a hidden panel at rest, on the outer edge of that strip.
+const float kRevealCuePx = 2.0f;
 
 // Minimum upward travel from the reveal grip before the panel opens, so a plain click
 // or a 1-2 px wiggle on the grip never pops the panel open.
@@ -119,6 +124,37 @@ inline bool SideStripReachable(bool modalOpen, bool windowMoving, bool overDockC
     return !modalOpen && !windowMoving && overDockContent && !dragDropActive;
 }
 
+// A stretch along an edge, in px.
+struct EdgeSpan {
+    float from;
+    float to;
+};
+
+// The next stretch of `line` that no cover lies over, searched from `line.from`; false when none is left. To walk
+// every stretch, call it again with `line.from` set to the end of the last one. `covers` may overlap, in any order.
+inline bool NextUncoveredSpan(EdgeSpan line, const EdgeSpan* covers, std::size_t count, EdgeSpan& out) {
+    bool moved = true;
+    while (moved) {
+        moved = false;
+        for (std::size_t i = 0; i < count; ++i) {
+            if (covers[i].from <= line.from && covers[i].to > line.from) {
+                line.from = covers[i].to;
+                moved = true;
+            }
+        }
+    }
+    if (line.from >= line.to) {
+        return false;
+    }
+    out = line;
+    for (std::size_t i = 0; i < count; ++i) {
+        if (covers[i].from > out.from && covers[i].from < out.to && covers[i].to > covers[i].from) {
+            out.to = covers[i].from;
+        }
+    }
+    return true;
+}
+
 // View menu side-bar "show": reopen what the hidden columns remembered; when nothing
 // is remembered, fall back to the Views dashboard (Primary only) so the toggle always shows
 // something, else do nothing (Secondary has no fallback).
@@ -138,5 +174,10 @@ inline bool ShouldKeepRestoreKey(bool windowAlreadyOpen) { return !windowAlready
 // A side-bar config flag mirrors "anything visible afterwards": leftover tabs that survived
 // the collapse in ANY column of the group keep it true.
 inline bool SideBarFlagAfterCollapse(bool anyColumnHadLeftovers) { return anyColumnHadLeftovers; }
+
+// The hover tip of a hidden panel's strip: the gesture, and the key that does the same when one is bound.
+inline std::string RevealTipText(const std::string& gesture, const std::string& key) {
+    return key.empty() ? gesture : gesture + " (" + key + ")";
+}
 
 } // namespace SmatchetBottomPanelDragPure

@@ -34,6 +34,6 @@ Keep the list in `project.config.json` (for example `plan_locks.generated_paths:
 - a lock claiming `INDEX.md` does not redden a PR that only regenerates it;
 - a real overlap elsewhere in the same PR still does.
 
-**Still to do:** `docs/plans/INDEX.md` is left out of `plan_locks.generated_paths` for now, so its overlaps still block. Four plan-lock cases in the layer's `tests/bats/merge_gates.bats` use it as their locked file while reading this repository's config, and fail when it is listed. Restore it together with a layer pin whose tests ignore the host config (`LTC_GENERATED_OVERRIDE`).
+**Listed:** `docs/plans/INDEX.md` is back in `plan_locks.generated_paths`. The layer's `merge_gates.bats` and `safe_admin_merge.bats` now set `LTC_GENERATED_OVERRIDE` (layer PR #64), so their plan-lock cases no longer read this repository's list.
 
 Replayed on #2309, the gate is green and no override is needed. Replayed on #2213, it is green too, independent of that entry's stale-lock re-check.

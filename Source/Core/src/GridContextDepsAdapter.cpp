@@ -21,12 +21,14 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -181,6 +183,10 @@ void GridContextDepsAdapter::RemoveStagedAttachment(const std::string& stagedId)
 }
 
 smatchet::staging::StagedCopyLeases& GridContextDepsAdapter::StagedLeases() { return app_.impl_->stagedLeases_; }
+
+const smatchet::sync::QueuedRowDiscards* GridContextDepsAdapter::QueuedDiscards() const {
+    return app_.impl_->queuedDiscards_.get();
+}
 
 CreateLeftoverOutcome GridContextDepsAdapter::QueueCreateLeftovers(const std::string& backendKey,
                                                                    const std::string& issueKey,
@@ -465,18 +471,40 @@ void GridContextDepsAdapter::UpdateTicketFor(const PendingActionTarget& target, 
 
 // Called on the field-edit worker (CommitOrQueue); QueueFieldEditOffline latches the cache once. The
 // row is stamped with the edit's latched namespace, so it goes straight to the queue service.
-std::int64_t GridContextDepsAdapter::EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                                             const std::string& fieldId,
-                                                             const std::string& fieldsPayloadJson,
-                                                             const std::string& originalRichValue,
-                                                             const std::string& originalValue, bool hasOriginalValue,
+std::int64_t GridContextDepsAdapter::EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit,
                                                              std::string& outError) {
     if (!app_.offlineQueue_) {
         outError = "Offline queue not initialized.";
         return 0;
     }
-    return app_.offlineQueue_->QueueFieldEditOffline(issueKey, fieldId, fieldsPayloadJson, outError, originalRichValue,
-                                                     originalValue, hasOriginalValue, backendKey);
+    return app_.offlineQueue_->QueueFieldEditOffline(edit.IssueKey, edit.FieldId, edit.FieldsPayloadJson, outError,
+                                                     edit.OriginalRichValue, edit.OriginalValue, edit.HasOriginalValue,
+                                                     edit.BackendKey, edit.QueuedAccount);
+}
+
+bool GridContextDepsAdapter::HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                                const std::string& fieldId) const {
+    if (!app_.offlineQueue_) {
+        return false;
+    }
+    const std::vector<PendingFieldEditRecord> rows = app_.offlineQueue_->GetPendingFieldEdits();
+    return std::any_of(rows.begin(), rows.end(), [&](const PendingFieldEditRecord& row) {
+        return row.BackendKey == backendKey && row.IssueKey == issueKey && row.FieldId == fieldId;
+    });
+}
+
+std::unordered_set<std::string> GridContextDepsAdapter::IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                                                  const std::string& fieldId) const {
+    std::unordered_set<std::string> issues;
+    if (!app_.offlineQueue_) {
+        return issues;
+    }
+    for (const PendingFieldEditRecord& row : app_.offlineQueue_->GetPendingFieldEdits()) {
+        if (row.BackendKey == backendKey && row.FieldId == fieldId) {
+            issues.insert(row.IssueKey);
+        }
+    }
+    return issues;
 }
 
 // ---- IConnectivityDeps ----------------------------------------------------------------
@@ -535,7 +563,7 @@ void GridContextDepsAdapter::RestartReplayTimers(std::chrono::steady_clock::time
 // (scheme-allowlist + null-handler guard live inside them).
 const HostCallbacks& GridContextDepsAdapter::Host() const { return app_.hostCallbacks_; }
 
-void GridContextDepsAdapter::OpenUrl(const std::string& url) const { app_.OpenUrl(url); }
+bool GridContextDepsAdapter::OpenUrl(const std::string& url) const { return app_.TryOpenUrl(url); }
 
 void GridContextDepsAdapter::RequestAppQuit() const { app_.RequestAppQuit(); }
 

@@ -93,6 +93,12 @@ struct ActiveProjectDrawCtx {
 // inside a cell's draw. Defined in SmatchetActiveProjectGridKeys.cpp.
 void ScrollGridCellIntoView(float minY, float maxY, int colIdx);
 
+// True while ImGui's keyboard cursor shows on a control of the grid window outside the table (Tab from the search box
+// reaches the toolbar): Enter and Space then press that control, as its focus ring says, and do nothing in the grid. An
+// Esc in the grid does not count: ImGui then puts the cursor on the table's own child window, which is still the grid.
+// Call it with the grid window current. Defined in SmatchetActiveProjectGridKeys.cpp.
+bool GridToolbarHasKeyboardCursor();
+
 // Whether the cell at (shown row, drawn column) opens an editor for this user: the same test the cell draw makes. Used
 // by the keys that start an edit and by commit-and-move, which skips cells that fail it. Defined in
 // SmatchetActiveProjectGridCells.cpp (it needs the tracker permission check).

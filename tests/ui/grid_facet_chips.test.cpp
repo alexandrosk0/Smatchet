@@ -34,6 +34,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h" // UiDrawSession, focusedPane(), the deferred-action latch
+#include "ToastHistoryTestHelpers.h"
 #include "Tracker/QueryFacetClausesPure.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
@@ -222,10 +223,7 @@ void RegisterAddAndRemoveStatusChip(ImGuiTestEngine* engine) {
 
 // Whether the grid tried to empty cells: summary is required, so Delete on it leaves this notice and writes nothing.
 bool GridClearWasTried() {
-    const std::vector<ToastHistoryEntry>& all = SmatchetToastManager::Instance().History();
-    return std::any_of(all.begin(), all.end(), [](const ToastHistoryEntry& entry) {
-        return entry.Title == SmatchetLocalization::T("grid.clear.title", "Clear cells");
-    });
+    return toast_ui_test::FindToast(SmatchetLocalization::T("grid.clear.title", "Clear cells")) != nullptr;
 }
 
 // Delete on a chip hands the focus to the next one, then to "+ Filter": the Delete after the last chip never clears the
@@ -433,7 +431,6 @@ void RegisterCreateAndDeleteKeepSavedQuery(ImGuiTestEngine* engine) {
         g_ui.viewsPendingCreatePayload = ViewDefinition();
         g_ui.viewsPendingCreatePayload.Name = "zz leaving 4";
         g_ui.viewsPendingCreatePayload.Jql = kUnsaved;
-        g_ui.viewsPendingCreateAdoptCfg = true;
         g_ui.viewsPendingCreate = true;
         v.CheckLeft("a new view with the query");
         const std::string copyId = g_ui.focusedPane().viewId;

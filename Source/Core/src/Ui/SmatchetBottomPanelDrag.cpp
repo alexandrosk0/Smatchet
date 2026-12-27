@@ -1,5 +1,6 @@
 #include "SmatchetBottomPanelDrag.h"
 
+#include "Config/KeybindingsConfig.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "SmatchetBottomPanelDragPure.h"
@@ -12,12 +13,21 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <map>
 #include <string>
 #include <vector>
 
 namespace pure = SmatchetBottomPanelDragPure;
 
 namespace {
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+struct CueSeen {
+    int frame = 0;
+    std::vector<ImRect> parts;
+};
+std::map<std::string, CueSeen> s_cueSeen; // panel log name -> its resting cue, as last drawn
+#endif
 
 // One row per closable dockable window (mirrors the layout-key table of
 // SmatchetDockNodeIds). ONE registry serves every edge panel: collapsing a panel closes
@@ -80,7 +90,8 @@ struct EdgePanelSpec {
     const char* hideHintFallback;
     const char* revealTipKey;
     const char* revealTipFallback;
-    const char* gripWindowName; // bottom panel only (side strips are draw-list overlays)
+    const char* toggleCommandId; // the command that shows this panel by key; named in the reveal tip
+    const char* gripWindowName;  // bottom panel only (side strips are draw-list overlays)
     const char* logName;
     bool TrackerConfig::* cfgFlag; // persisted visibility flag kept in step (null: none)
     EdgePanelDragState UiDrawSession::* state;
@@ -93,6 +104,7 @@ const EdgePanelSpec kBottomSpec = {SmatchetDockNodeIds::kBottomPanel,
                                    "Release to hide the panel",
                                    "panel.drag_to_open",
                                    "Drag up to open the panel",
+                                   "view.panel.bottom",
                                    "##BottomPanelRevealGrip",
                                    "BottomPanel",
                                    &TrackerConfig::ShowPanel,
@@ -108,6 +120,7 @@ const EdgePanelSpec kViewsSpec = {SmatchetDockNodeIds::kViewsColumn,
                                   "Release to hide the side panel",
                                   "panel.drag_to_open_side",
                                   "Drag left to open the side panel",
+                                  "view.sidebar.primary",
                                   nullptr,
                                   "ViewsColumn",
                                   &TrackerConfig::ShowPrimarySideBar,
@@ -120,6 +133,7 @@ const EdgePanelSpec kPrimarySideSpec = {SmatchetDockNodeIds::kPrimarySideBar,
                                         "Release to hide the side panel",
                                         "panel.drag_to_open_side",
                                         "Drag left to open the side panel",
+                                        "view.sidebar.primary",
                                         nullptr,
                                         "PrimarySideBar",
                                         &TrackerConfig::ShowPrimarySideBar,
@@ -132,6 +146,7 @@ const EdgePanelSpec kSecondarySideSpec = {SmatchetDockNodeIds::kSecondarySideBar
                                           "Release to hide the side panel",
                                           "panel.drag_to_open_side",
                                           "Drag left to open the side panel",
+                                          "view.sidebar.secondary",
                                           nullptr,
                                           "SecondarySideBar",
                                           &TrackerConfig::ShowSecondarySideBar,
@@ -357,6 +372,52 @@ bool ActiveItemIsProtected(ImGuiContext& g) {
                                          g.MovingWindow != nullptr, ActiveItemIsTableColumnDrag(g), bottomGrip);
 }
 
+void DrawRevealTip(const UiDrawSession& d, const EdgePanelSpec& spec) {
+    const std::string gesture = SmatchetLocalization::T(spec.revealTipKey, spec.revealTipFallback);
+    const std::string tip = SmatchetBottomPanelDragPure::RevealTipText(
+        gesture, BoundHotkeyDisplay(d.cfg.Keybindings.Bindings, spec.toggleCommandId));
+    ::ImGui::SetTooltip("%s", tip.c_str());
+}
+
+// The resting cue of a hidden panel (INPUT_UX_AUDIT.md #140): a dim line on the edge it comes back from, so the
+// strip can be found without already knowing about it.
+void DrawRevealCue(const EdgePanelSpec& spec, ImDrawList* list, const ImRect& line) {
+    list->AddRectFilled(line.Min, line.Max, ::ImGui::GetColorU32(ImGuiCol_TextDisabled, 0.6f));
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    CueSeen& seen = s_cueSeen[spec.logName];
+    if (seen.frame != ::ImGui::GetFrameCount()) {
+        seen.frame = ::ImGui::GetFrameCount();
+        seen.parts.clear();
+    }
+    seen.parts.push_back(line);
+#else
+    (void)spec;
+#endif
+}
+
+// The side strips are painted on the foreground list, so their resting cue leaves out the parts that a floating
+// window, a menu, a banner or a dialog lies over.
+void DrawSideRevealCue(const EdgePanelSpec& spec, const ImRect& line, const ImGuiWindow* host) {
+    static ImVector<pure::EdgeSpan> s_covers; // UI thread only; keeps its capacity between frames
+    s_covers.resize(0);
+    for (const ImGuiWindow* w : ::ImGui::GetCurrentContext()->Windows) {
+        // WasActive: a window drawn later in this frame has not begun yet.
+        const bool floating = (w->Active || w->WasActive) && !w->Hidden && w->RootWindow == w && !w->DockIsActive &&
+                              w != host && (host == nullptr || w != host->RootWindow) &&
+                              (w->Flags & ImGuiWindowFlags_Tooltip) == 0;
+        if (floating && w->OuterRectClipped.Overlaps(line)) {
+            s_covers.push_back(pure::EdgeSpan{w->OuterRectClipped.Min.y, w->OuterRectClipped.Max.y});
+        }
+    }
+    pure::EdgeSpan rest{line.Min.y, line.Max.y};
+    pure::EdgeSpan part{0.0f, 0.0f};
+    while (pure::NextUncoveredSpan(rest, s_covers.Data, static_cast<std::size_t>(s_covers.Size), part)) {
+        DrawRevealCue(spec, ::ImGui::GetForegroundDrawList(),
+                      ImRect(ImVec2(line.Min.x, part.from), ImVec2(line.Max.x, part.to)));
+        rest.from = part.to;
+    }
+}
+
 // Side-column reveal strip along the parent split's right edge. It overlaps the neighbour's
 // vertical scrollbar, grid cells and the splitter's grab zone, so it owns NO input up front:
 // it is a draw-list overlay that highlights while nothing is active, and a press inside it
@@ -410,8 +471,11 @@ void DrawSideRevealStrip(UiDrawSession& d, const EdgePanelSpec& spec, const ImGu
             ::ImGui::GetColorU32(st.revealArmed ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered));
         // Don't replace a hovered grid cell's own tooltip.
         if (!st.revealArmed && g.HoveredId == 0) {
-            ::ImGui::SetTooltip("%s", SmatchetLocalization::T(spec.revealTipKey, spec.revealTipFallback));
+            DrawRevealTip(d, spec);
         }
+    } else {
+        DrawSideRevealCue(spec, ImRect(ImVec2(farEdge - pure::kRevealCuePx, pos.y), ImVec2(farEdge, pos.y + size.y)),
+                          host);
     }
 }
 
@@ -456,9 +520,12 @@ void DrawRevealGrip(UiDrawSession& d, const EdgePanelSpec& spec, const ImGuiDock
             ::ImGui::GetWindowDrawList()->AddRectFilled(
                 pos, ImVec2(pos.x + size.x, pos.y + size.y),
                 ::ImGui::GetColorU32(active ? ImGuiCol_SeparatorActive : ImGuiCol_SeparatorHovered));
+        } else {
+            DrawRevealCue(spec, ::ImGui::GetWindowDrawList(),
+                          ImRect(ImVec2(pos.x, farEdge - pure::kRevealCuePx), ImVec2(pos.x + size.x, farEdge)));
         }
         if (hovered && !active) {
-            ::ImGui::SetTooltip("%s", SmatchetLocalization::T(spec.revealTipKey, spec.revealTipFallback));
+            DrawRevealTip(d, spec);
         }
         const float mouse = ::ImGui::GetIO().MousePos[spec.axis];
         if (::ImGui::IsItemActivated()) {
@@ -887,5 +954,20 @@ void Tick(UiDrawSession& d) {
         TickEdgePanel(d, *side);
     }
 }
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+bool RevealCueShownForTest(const char* panel) {
+    const auto it = s_cueSeen.find(panel != nullptr ? panel : "");
+    return it != s_cueSeen.end() && ::ImGui::GetFrameCount() - it->second.frame <= 1;
+}
+
+bool RevealCueShownAtForTest(const char* panel, float y) {
+    if (!RevealCueShownForTest(panel)) {
+        return false;
+    }
+    const std::vector<ImRect>& parts = s_cueSeen[panel].parts;
+    return std::any_of(parts.begin(), parts.end(), [y](const ImRect& r) { return y >= r.Min.y && y < r.Max.y; });
+}
+#endif
 
 } // namespace SmatchetBottomPanelDrag

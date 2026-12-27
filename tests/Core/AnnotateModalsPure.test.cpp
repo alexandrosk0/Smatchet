@@ -143,7 +143,37 @@ TEST_CASE("PickJiraAccountForP4User — email local-part beats first-result fall
     {
         REQUIRE_FALSE(PickJiraAccountForP4User({}, "jdoe", accountId, err));
         CHECK(accountId.empty());
-        CHECK(err == "No Jira user match.");
+        CHECK(err == "No tracker user match.");
+    }
+    {
+        // A login equal to the Perforce user beats an earlier result that only begins with it.
+        TrackerUser longer;
+        longer.AccountId = "jdoe-bot";
+        TrackerUser login;
+        login.AccountId = "JDoe";
+        REQUIRE(PickJiraAccountForP4User({longer, login}, "jdoe", accountId, err));
+        CHECK(accountId == "JDoe");
+    }
+    {
+        // Only a login is known of the one found, and it is another: the match was on a name anybody can choose.
+        TrackerUser stranger;
+        stranger.AccountId = "mallory";
+        stranger.DisplayName = "mallory";
+        REQUIRE_FALSE(PickJiraAccountForP4User({stranger}, "jdoe", accountId, err));
+        CHECK(accountId.empty());
+        CHECK(err == "No tracker user match.");
+    }
+    {
+        // Likewise a plain UUID (Linear): the email is somebody else's, so only the chosen name matched.
+        TrackerUser stranger;
+        stranger.AccountId = "11111111-aaaa-bbbb-cccc-000000000001";
+        stranger.DisplayName = "jdoe";
+        stranger.EmailAddress = "mallory@example.com";
+        REQUIRE_FALSE(PickJiraAccountForP4User({stranger}, "jdoe", accountId, err));
+        CHECK(accountId.empty());
+        stranger.EmailAddress = "jdoe@example.com";
+        REQUIRE(PickJiraAccountForP4User({stranger}, "jdoe", accountId, err));
+        CHECK(accountId == stranger.AccountId);
     }
     {
         // A user with an email that has no '@' matches on the whole address.
@@ -183,6 +213,18 @@ TEST_CASE("ClassifyUserLookupOutcome — an unreachable tracker is never read as
     // unknown, with the error — never "Past Employee".
     CHECK(ClassifyUserLookupOutcome(false, false, false, false) == UserLookupOutcome::LookupFailed);
     CHECK(ClassifyUserLookupOutcome(false, true, false, false) == UserLookupOutcome::LookupFailed);
+}
+
+TEST_CASE("ClassifyFoundUsers — people found but none surely this one is neither a match nor \"Past Employee\"") {
+    TrackerUser login;
+    login.AccountId = login.DisplayName = "mallory";
+    TrackerUser account;
+    account.AccountId = "acc-1";
+    account.DisplayName = "J Doe";
+    CHECK(ClassifyFoundUsers({}, "jdoe") == UserLookupOutcome::NotFound);
+    CHECK(ClassifyFoundUsers({login}, "jdoe") == UserLookupOutcome::Unsure);
+    CHECK(ClassifyFoundUsers({login}, "mallory") == UserLookupOutcome::Found);
+    CHECK(ClassifyFoundUsers({account}, "jdoe") == UserLookupOutcome::Found);
 }
 
 TEST_CASE("FindRosterUserForP4User — exact email local part, then display name; never a guess") {

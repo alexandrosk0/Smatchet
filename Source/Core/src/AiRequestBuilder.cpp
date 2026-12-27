@@ -58,19 +58,17 @@ AiClientConfig BuildClientConfig(const TrackerConfig& cfg, AiProvider provider) 
         break;
     case AiProvider::DeepSeek:
         out.ApiKey = SanitizeHeaderValue(cfg.AiDeepSeekApiKey);
-        // DeepSeek default endpoint when the user leaves the URL blank. Pass
-        // the literal default through the sanitiser too — never bypass the
-        // SanitizeAiEndpointUrl gate so a future redirect-block / scheme-pin
-        // rule applies uniformly.
-        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiDeepSeekBaseUrl.empty() ? std::string("https://api.deepseek.com")
-                                                                         : cfg.AiDeepSeekBaseUrl,
-                                           "deepseek", policy);
+        out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiDeepSeekBaseUrl, "deepseek", policy);
         break;
     case AiProvider::OpenAi:
     default:
         out.ApiKey = SanitizeHeaderValue(cfg.AiApiKey);
         out.BaseUrl = SanitizeBaseUrlOrLog(cfg.AiBaseUrl, "openai", policy);
         break;
+    }
+    // Never empty for a provider that shares the OpenAI client: that client's own default is OpenAI's host.
+    if (out.BaseUrl.empty()) {
+        out.BaseUrl = DefaultBaseUrlFor(provider);
     }
     // Streaming chat replies from reasoning-tuned models routinely exceed the
     // AiClientConfig default of 120s. cpr's `cpr::Timeout` is a total-envelope cap

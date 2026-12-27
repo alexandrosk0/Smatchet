@@ -20,10 +20,13 @@
 
 #pragma once
 
+#include <chrono>
+#include <cstddef>
 #include <exception>
 #include <future>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace async_load {
@@ -107,6 +110,39 @@ template <typename T> bool TakeFromSlot(std::future<T>& slot, bool& inFlight, T&
         return false;
     }
     return true;
+}
+
+/// Lets go of `slot` without waiting for its task. The last reference to a `std::async` shared state blocks in
+/// its destructor until the task ends, so a future that is not ready moves to `parked` (which the caller reaps
+/// with `ReapReady` once per frame) and only a finished one is dropped. `slot` is invalid afterwards.
+template <typename T> void DetachSlot(std::shared_future<T>& slot, std::vector<std::shared_future<T>>& parked) {
+    if (slot.valid() && slot.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+        parked.push_back(slot);
+    }
+    slot = std::shared_future<T>();
+}
+
+/// `DetachSlot` for every element, then empties `slots`: the non-blocking form of `slots.clear()`.
+template <typename T>
+void DetachAllAndClear(std::vector<std::shared_future<T>>& slots, std::vector<std::shared_future<T>>& parked) {
+    for (std::shared_future<T>& slot : slots) {
+        DetachSlot(slot, parked);
+    }
+    slots.clear();
+}
+
+/// Drops the parked futures whose task has finished; never waits for one that has not.
+template <typename T> void ReapReady(std::vector<std::shared_future<T>>& parked) {
+    for (std::size_t i = 0; i < parked.size();) {
+        if (!parked[i].valid() || parked[i].wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
+            if (i + 1 != parked.size()) {
+                parked[i] = std::move(parked.back());
+            }
+            parked.pop_back();
+        } else {
+            ++i;
+        }
+    }
 }
 
 } // namespace async_load

@@ -1,6 +1,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetActiveProjectGridIds.h"
 #include "SmatchetActiveProjectGridUi_Internal.h"
+#include "SmatchetGridReadOnlyCue.h"
 #include "SmatchetGridColumnInteraction_detail.h"
 #include "SmatchetGridPaneWindows.h" // detail::PaneViewSelfRepairAllowed (HIGH-1) + ChoosePaneColumnsSource
 #include "SmatchetGridUiSupport.h"
@@ -1065,8 +1066,9 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
         // Match ImGui::TableHeadersRow(): TableHeader IDs must be unique even when labels repeat.
         ImGui::PushID(hci);
         ImGui::TableHeader(hcol.Label.c_str());
-        ImGui::SetItemTooltip(
-            "%s", SmatchetLocalization::T("grid.header.sort_tip", "Click to sort. Shift+click adds a sort key."));
+        const ImVec2 headerMin = ImGui::GetItemRectMin();
+        const ImVec2 headerMax = ImGui::GetItemRectMax();
+        DrawGridHeaderTooltip(hcol);
         // The same test TableHeader just used to open its context menu on this column.
         if (ImGui::IsPopupOpenRequestForItem(ImGuiPopupFlags_None, ImGui::GetItemID())) {
             ctx.pane.headerMenuColumnKey = hcol.Key;
@@ -1077,6 +1079,7 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
         const TrackerField* hdrMeta =
             (hcol.ColumnKind == TicketGridColumn::Kind::Id) ? nullptr : catalogIndex.Find(hcol.FieldId);
         DrawTicketGridHeaderContextMenu(hcol, hdrMeta);
+        DrawGridHeaderLock(hcol, headerMin.x, headerMin.y, headerMax.x, headerMax.y);
         ImGui::PopID();
     }
 

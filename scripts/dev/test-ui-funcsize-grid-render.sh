@@ -47,9 +47,10 @@ ui_test_isolate_home
 echo "[test-ui-funcsize-grid-render] launching ephemeral Smatchet (port $TEST_PORT)..."
 echo "  fixture: $FIXTURE"
 
-RAW_OUTPUT="$(SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" \
-    "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" \
+    ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT" || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

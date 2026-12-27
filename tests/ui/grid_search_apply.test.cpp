@@ -53,7 +53,9 @@
 #include "SmatchetUiSession.h"      // UiDrawSession, focusedPane(), cfg
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetInlineError.h" // InlineErrorTextForTests: the line under the box
-#include "two_tracker_panes.h"      // a GitHub pane beside the Jira one
+#include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetToast.h"
+#include "two_tracker_panes.h" // a GitHub pane beside the Jira one
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName
@@ -244,14 +246,14 @@ void RegisterJqlReplacesViewQuery(ImGuiTestEngine* engine) {
         // can pass vacuously on a same-process suite re-run (symmetric with the sibling tests,
         // which zero their observed field first) — only the production apply can restore kQuery.
         g_ui.cfg.JqlQuery.clear();
-        g_ui.viewJqlEditor.buf[0] = '\0';
+        g_ui.viewJqlEditor.buf.clear();
 
         ctx->KeyPress(ImGuiKey_Enter);
         // applyQueryToPaneView (Ok path) mirrors the query into BOTH cfg.JqlQuery and the
         // dashboard editor buffer — assert both so the apply can't pass on a partial write.
         const bool appliedToCfg = YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; });
-        IM_CHECK(appliedToCfg);                          // Jql Enter replaced the pane view's query
-        IM_CHECK_STR_EQ(g_ui.viewJqlEditor.buf, kQuery); // shared-core lock-step with the dashboard editor
+        IM_CHECK(appliedToCfg);                                  // Jql Enter replaced the pane view's query
+        IM_CHECK_STR_EQ(g_ui.viewJqlEditor.buf.c_str(), kQuery); // shared-core lock-step with the dashboard editor
 
         g_ui.focusedPane().gridSearchBuf[0] = '\0';
     };
@@ -810,6 +812,11 @@ void RegisterClickPicksRow(ImGuiTestEngine* engine) {
         g_ui.cfg.JqlQuery.clear(); // only the pick can put a query there
         ImVec2 at;
         if (SuggestionRowCentre(ctx, kQuery, at)) {
+            // Something raised the grid's window over the list: the list comes back on top, or the click misses it.
+            ImGuiWindow* const grid = ImGui::FindWindowByName(kPrimaryWindow);
+            IM_CHECK(grid != nullptr);
+            ImGui::BringWindowToDisplayFront(grid->RootWindowDockTree);
+            ctx->Yield(2);
             ctx->MouseMoveToPos(at);
             ctx->MouseClick(ImGuiMouseButton_Left);
             IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == kQuery; }));
@@ -899,9 +906,9 @@ void DrawEscListHarness(ImGuiTestContext*) {
     cb.runEngine = false;
     cb.presetBuild = &g_escList.Preset;
     if (ImGui::Begin("SmatchetTest::EscList", nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
-        ImGui::InputText("##q", g_escList.Editor.buf, sizeof(g_escList.Editor.buf),
-                         ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory,
-                         &TrackerQueryAcp_InputTextCallback, &cb);
+        SmatchetInput::GrowingText("##q", g_escList.Editor.buf,
+                                   ImGuiInputTextFlags_CallbackAlways | ImGuiInputTextFlags_CallbackHistory,
+                                   &TrackerQueryAcp_InputTextCallback, &cb);
     }
     ImGui::End();
 }
@@ -934,7 +941,7 @@ void RegisterEscDropsTheHighlightedRow(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Enter);
         ctx->Yield(2);
         IM_CHECK_NO_RET(!g_escList.Editor.jqlAcpApplyReplace);
-        IM_CHECK_NO_RET(std::strstr(g_escList.Editor.buf, "status") == nullptr);
+        IM_CHECK_NO_RET(g_escList.Editor.buf.find("status") == std::string::npos);
         IM_CHECK_NO_RET(g_escList.Editor.jqlWantsApplyFromEnter);
         g_escList.Shown = false;
         ctx->Yield();
@@ -1067,6 +1074,34 @@ void RegisterGitHubPaneEnterAppliesAndRecents(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
         smatchet::recents::EndSharedTestScope();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), jiraQuery.c_str()); // the Jira view kept its query
+    };
+}
+
+// User Info's "Add to view query" writes the query of the pane's own tracker, and an issue that tracker cannot name
+// leaves the view's query alone: an empty query would list every issue.
+void RegisterGitHubPaneUserInfoAddToQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "GitHubPane_UserInfoAddToViewQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = PrepareGridSearch(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        IM_CHECK(YieldUntil(ctx, [] { return static_cast<bool>(g_ui.onUserInfoAddToQuery); }));
+        const std::string jiraQuery = g_ui.cfg.JqlQuery;
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            const std::string wanted = "key = \"ui-test-owner/ui-test-repo#7\"";
+            g_ui.onUserInfoAddToQuery(gitHub.Id(), "ui-test-owner/ui-test-repo#7");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == wanted; }));
+
+            g_ui.onUserInfoAddToQuery(gitHub.Id(), "ui-test-owner/ui-test-repo@a1b2c3d4"); // a commit row
+            ctx->Yield(10);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), wanted.c_str());
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
         IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), jiraQuery.c_str()); // the Jira view kept its query
     };
 }
@@ -1216,7 +1251,7 @@ void RegisterAccountIdLookupLatchesPane(ImGuiTestEngine* engine) {
         FakePaneSearchApp app;
         JqlEditorState box; // after `app`: its running lookup is joined before the app goes
         const std::string id = "712020:0a1b2c3d-1111-2222-3333-444455556666";
-        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\"", id.c_str());
+        box.buf = "assignee = \"" + id + "\"";
         const std::vector<TrackerUser> noCatalog;
         const auto tick = [&] { TrackerQueryAcp_TickPaneAccountIdResolve(app, "Jira@one", noCatalog, box); };
 
@@ -1249,7 +1284,7 @@ void RegisterAccountIdLookupLatchesPane(ImGuiTestEngine* engine) {
 
         // A refusal with the pane focused all along is a failure: retried later, not every frame.
         app.Set("Jira@one", false, true);
-        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\"", "712020:9f8e7d6c-1111-2222-3333-444455556666");
+        box.buf = "assignee = \"712020:9f8e7d6c-1111-2222-3333-444455556666\"";
         IM_CHECK(YieldUntil(ctx, [&] {
             tick();
             return box.jqlIdResolveFailures == 1;
@@ -1301,7 +1336,7 @@ void RegisterAccountIdLookupRetries(ImGuiTestEngine* engine) {
         FakePaneSearchApp app;
         JqlEditorState box; // after `app`: its running lookup is joined before the app goes
         const std::string id = "712020:0a1b2c3d-1111-2222-3333-444455556666";
-        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\"", id.c_str());
+        box.buf = "assignee = \"" + id + "\"";
         const std::vector<TrackerUser> noCatalog;
         const auto tick = [&] { TrackerQueryAcp_TickPaneAccountIdResolve(app, "Jira@one", noCatalog, box); };
         const auto asked = [&] { return static_cast<int>(app.AskedKeys().size()); };
@@ -1343,9 +1378,9 @@ void RegisterAccountIdLookupRetries(ImGuiTestEngine* engine) {
 
         app.NoSuchId = true;
         const char* unknown = "712020:9f8e7d6c-1111-2222-3333-444455556666";
-        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\"", unknown);
+        box.buf = std::string("assignee = \"") + unknown + "\"";
         IM_CHECK(tickUntilAnswered(5));
-        std::snprintf(box.buf, sizeof(box.buf), "assignee = \"%s\" ", unknown); // edited: scanned again
+        box.buf += " "; // edited: scanned again
         for (int i = 0; i < 5; ++i) {
             tick();
             ctx->Yield();
@@ -1354,11 +1389,84 @@ void RegisterAccountIdLookupRetries(ImGuiTestEngine* engine) {
     };
 }
 
+// Clear on a box that only filters rows empties it and touches nothing else: no view query was applied from it.
+void RegisterClearOnTitleSearchKeepsViewQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Clear_TitleSearchKeepsViewQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareGridSearch(ctx) == nullptr) {
+            return;
+        }
+        ReplaceGridSearch(ctx, "deterministic");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        // A sentinel that putting any query back, the view's saved one included, would overwrite.
+        const std::string queryBefore = g_ui.cfg.JqlQuery;
+        g_ui.cfg.JqlQuery = "zqx-sentinel-query";
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("Clear");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "zqx-sentinel-query");
+        g_ui.cfg.JqlQuery = queryBefore;
+    };
+}
+
+// Types `query` into the box, applies it with Enter and waits until the view runs it.
+bool ApplyFromBox(ImGuiTestContext* ctx, const char* query) {
+    ReplaceGridSearch(ctx, query);
+    ctx->KeyPress(ImGuiKey_Enter);
+    return YieldUntil(ctx, [query] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == query; });
+}
+
+// Clear and Esc empty the box AND take back the query its Enter applied: the view runs its saved query again and the
+// Save / Discard strip goes (INPUT_UX_AUDIT.md #70).
+void RegisterClearTakesBackAppliedQuery(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSearch", "Clear_AndEsc_TakeBackTheAppliedQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (PrepareGridSearch(ctx) == nullptr) {
+            return;
+        }
+        g_ui.viewsDirty = false; // an unsaved query a sibling test left is not this test's saved query
+        g_ui.viewsHasOriginalSnapshot = false;
+        const std::string saved = g_ui.cfg.JqlQuery;
+        const auto back = [&saved] {
+            return !g_ui.viewsDirty && g_ui.cfg.JqlQuery == saved && g_ui.focusedPane().gridSearchBuf[0] == '\0';
+        };
+
+        IM_CHECK(ApplyFromBox(ctx, "summary ~ zqxclear"));
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("Clear");
+        IM_CHECK(YieldUntil(ctx, back));
+
+        IM_CHECK(ApplyFromBox(ctx, "summary ~ zqxesc"));
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemInput("##GridFilter");
+        for (int press = 0; press < 3 && g_ui.focusedPane().gridSearchBuf[0] != '\0'; ++press) {
+            ctx->KeyPress(ImGuiKey_Escape); // the first press may only close the suggestion list
+            ctx->Yield(2);
+        }
+        IM_CHECK(YieldUntil(ctx, back));
+
+        // Another apply in between owns the unsaved query: clearing the box leaves it.
+        IM_CHECK(ApplyFromBox(ctx, "summary ~ zqxmine"));
+        g_ui.focusedPane().gridSearchAppliedQuery = "summary ~ zqxolder";
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->SetRef(kPrimaryWindow);
+        ctx->ItemClick("Clear");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().gridSearchBuf, "");
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxmine");
+        IM_CHECK_NO_RET(g_ui.viewsDirty);
+    };
+}
+
 // Registration entry point — called once from SmatchetRegisterAllUiTests (ui_tests_registry.cpp)
 // to enroll the grid-search apply-path tests into the engine.
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterAccountIdLookupLatchesPane(engine);
     RegisterAccountIdLookupRetries(engine);
+    RegisterClearTakesBackAppliedQuery(engine);
     RegisterTitleSearchFiltersRows(engine);
     RegisterJqlReplacesViewQuery(engine);
     RegisterTicketKeyJumpsToLoadedRow(engine);
@@ -1376,7 +1484,9 @@ extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine) {
     RegisterCtrlTabOnHighlightedSuggestion(engine);
     RegisterGitHubPaneNamesIgnoredClauses(engine);
     RegisterGitHubPaneEnterAppliesAndRecents(engine);
+    RegisterGitHubPaneUserInfoAddToQuery(engine);
     RegisterUserSearchLatchesItsPane(engine);
+    RegisterClearOnTitleSearchKeepsViewQuery(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

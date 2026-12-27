@@ -1,0 +1,39 @@
+name: Develop-saved cache
+description: >-
+  Restore a build cache in every run, and save it only in runs on develop. A pull
+  request reads develop's caches and its own, never another pull request's, so what a
+  PR run saves helps nobody else and takes repository cache space that evicts develop's
+  copy. Use it for compiler objects and dependency sources.
+
+inputs:
+  path:
+    description: The path to cache, as for actions/cache.
+    required: true
+  key:
+    description: The exact cache key, as for actions/cache.
+    required: true
+  restore-keys:
+    description: >-
+      Key prefixes to fall back to. The newest match wins, whichever job saved it, so a
+      prefix must not match the key of a job that builds something else.
+    required: false
+    default: ""
+
+runs:
+  using: composite
+  steps:
+    - name: Restore, and save after the job
+      if: github.ref == 'refs/heads/develop'
+      uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}
+
+    - name: Restore only
+      if: github.ref != 'refs/heads/develop'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ inputs.path }}
+        key: ${{ inputs.key }}
+        restore-keys: ${{ inputs.restore-keys }}

@@ -1,6 +1,5 @@
-// GlobalHotkey_Win32 implementation — Win32-only translation unit. The
-// Source/Plugins/Whisper subtree is CMake-conditional + Win32-gated so this file is
-// never visited on non-Windows builds.
+// GlobalHotkey_Win32 implementation. The OS hook exists on Windows only; elsewhere
+// registering fails, and only the test stand-in (SetFakeHookForTests) works.
 // Thread model:
 //   * Register() spawns a single message-pump thread (`hookThreadMain`).
 //   * That thread:
@@ -23,9 +22,11 @@
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 #if defined(_WIN32)
 #define WIN32_LEAN_AND_MEAN
@@ -85,7 +86,10 @@ struct GlobalHotkey_Win32::Impl {
 
     HHOOK hook = nullptr;
     HWND messageWindow = nullptr;
-    DWORD threadId = 0;
+    // Set by the hook thread once it can receive messages; 0 before that.
+    std::atomic<DWORD> threadId{0};
+    // Tells a hook thread that is not that far yet to end instead of starting.
+    std::atomic<bool> stop{false};
     std::thread thread;
 
     std::atomic<bool> registered{false};
@@ -262,8 +266,23 @@ bool EnsureMessageWindowClass() {
     return s_ok;
 }
 
+// See SetHookThreadDelayForTests.
+std::atomic<long long>& HookThreadDelayMs() {
+    static std::atomic<long long> s{0};
+    return s;
+}
+
 void HookThreadMain(GlobalHotkey_Win32::Impl* impl) {
+    std::this_thread::sleep_for(std::chrono::milliseconds(HookThreadDelayMs().load()));
+    // A thread has no message queue until it asks for one, and a WM_QUIT posted before that is lost.
+    MSG probe;
+    PeekMessageW(&probe, nullptr, WM_USER, WM_USER, PM_NOREMOVE);
+    // Published first, checked second; StopHookThread does the reverse. So this thread sees `stop`, or WM_QUIT reaches
+    // its queue. Both atomics keep the default (sequentially consistent) order for that.
     impl->threadId = GetCurrentThreadId();
+    if (impl->stop) {
+        return;
+    }
 
     auto signalStartup = [impl](const std::string& err) {
         {
@@ -331,14 +350,23 @@ void HookThreadMain(GlobalHotkey_Win32::Impl* impl) {
     impl->registered.store(false, std::memory_order_release);
 }
 
+// Ends the hook thread, however far it has come, and waits for it.
+void StopHookThread(GlobalHotkey_Win32::Impl& impl) {
+    impl.stop = true;
+    const DWORD tid = impl.threadId;
+    if (tid != 0) {
+        PostThreadMessageW(tid, WM_QUIT, 0, 0);
+    }
+    if (impl.thread.joinable()) {
+        impl.thread.join();
+    }
+    impl.threadId = 0;
+}
+
 } // namespace
 
-GlobalHotkey_Win32::GlobalHotkey_Win32() : impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
-
-GlobalHotkey_Win32::~GlobalHotkey_Win32() { Unregister(); }
-
-bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
-                                  std::string& outError) {
+bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
+                                        std::string& outError) {
     outError.clear();
     if (impl_->registered.load(std::memory_order_acquire) || impl_->thread.joinable()) {
         outError = "hotkey already registered";
@@ -372,6 +400,7 @@ bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPres
         impl_->startupDone = false;
         impl_->startupError.clear();
     }
+    impl_->stop = false;
 
     impl_->thread = std::thread(HookThreadMain, impl_.get());
 
@@ -381,75 +410,114 @@ bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPres
     std::unique_lock<std::mutex> lk(impl_->startupMutex);
     if (!impl_->startupCv.wait_for(lk, std::chrono::seconds(2), [this]() { return impl_->startupDone; })) {
         outError = "hotkey worker thread did not initialise within 2s";
-        // Force the worker to exit so the destructor doesn't deadlock on join.
-        if (impl_->threadId != 0) {
-            PostThreadMessageW(impl_->threadId, WM_QUIT, 0, 0);
-        }
         lk.unlock();
-        if (impl_->thread.joinable()) {
-            impl_->thread.join();
-        }
-        impl_->threadId = 0;
+        StopHookThread(*impl_);
         return false;
     }
     if (!impl_->startupError.empty()) {
         outError = impl_->startupError;
         lk.unlock();
-        if (impl_->thread.joinable()) {
-            impl_->thread.join();
-        }
-        impl_->threadId = 0;
+        StopHookThread(*impl_);
         return false;
     }
     return true;
 }
 
-void GlobalHotkey_Win32::Unregister() {
+void GlobalHotkey_Win32::UnregisterOsHook() {
     if (!impl_) {
         return;
     }
-    const DWORD tid = impl_->threadId;
-    if (tid != 0) {
-        PostThreadMessageW(tid, WM_QUIT, 0, 0);
-    }
-    if (impl_->thread.joinable()) {
-        impl_->thread.join();
-    }
-    impl_->threadId = 0;
+    StopHookThread(*impl_);
     impl_->pressed.store(false, std::memory_order_release);
     impl_->onPress = PressCallback();
     impl_->onRelease = ReleaseCallback();
 }
 
-bool GlobalHotkey_Win32::IsRegistered() const noexcept {
+bool GlobalHotkey_Win32::IsOsHookRegistered() const noexcept {
     return impl_ && impl_->registered.load(std::memory_order_acquire);
+}
+
+void GlobalHotkey_Win32::SetHookThreadDelayForTests(std::chrono::milliseconds delay) {
+    HookThreadDelayMs().store(delay.count());
 }
 
 #else // !_WIN32
 
-// Stub for non-Windows hosts. The Source/Plugins/Whisper subtree is Windows-gated at
-// the CMake level so this branch is never linked, but the visible class needs
-// to exist for any future cross-platform smoke compile.
+// Stub for non-Windows hosts: there is no OS hook to install, so registering fails.
 
 struct GlobalHotkey_Win32::Impl {};
 
-GlobalHotkey_Win32::GlobalHotkey_Win32() : impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
-GlobalHotkey_Win32::~GlobalHotkey_Win32() = default;
-
 // cppcheck-suppress functionStatic
-bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& /*hk*/, PressCallback /*onPress*/,
-                                  ReleaseCallback /*onRelease*/, std::string& outError) {
+bool GlobalHotkey_Win32::RegisterOsHook(const hotkey::Hotkey& /*hk*/, PressCallback /*onPress*/,
+                                        ReleaseCallback /*onRelease*/, std::string& outError) {
     outError = "GlobalHotkey_Win32 is Windows-only";
     return false;
 }
 
 // cppcheck-suppress functionStatic
-void GlobalHotkey_Win32::Unregister() {}
+void GlobalHotkey_Win32::UnregisterOsHook() {}
 
 // cppcheck-suppress functionStatic
-bool GlobalHotkey_Win32::IsRegistered() const noexcept { return false; }
+bool GlobalHotkey_Win32::IsOsHookRegistered() const noexcept { return false; }
+
+void GlobalHotkey_Win32::SetHookThreadDelayForTests(std::chrono::milliseconds /*delay*/) {}
 
 #endif // _WIN32
+
+namespace {
+
+// UI thread only (see SetFakeHookForTests).
+std::shared_ptr<GlobalHotkey_Win32::FakeHook>& FakeHookSlot() {
+    static std::shared_ptr<GlobalHotkey_Win32::FakeHook> s;
+    return s;
+}
+
+} // namespace
+
+void GlobalHotkey_Win32::SetFakeHookForTests(std::shared_ptr<FakeHook> fake) { FakeHookSlot() = std::move(fake); }
+
+GlobalHotkey_Win32::GlobalHotkey_Win32() : impl_(std::make_unique<Impl>()) {} // pimpl — Impl complete here
+
+GlobalHotkey_Win32::~GlobalHotkey_Win32() { Unregister(); }
+
+bool GlobalHotkey_Win32::Register(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,
+                                  std::string& outError) {
+    const std::shared_ptr<FakeHook> fake = FakeHookSlot();
+    if (fake == nullptr && fakeOwner_ == nullptr) {
+        return RegisterOsHook(hk, std::move(onPress), std::move(onRelease), outError);
+    }
+    if (fakeOwner_ != nullptr || IsOsHookRegistered()) {
+        outError = "hotkey already registered";
+        return false;
+    }
+    fakeCombo_ = hotkey::Stringify(hk);
+    fake->calls.push_back("register " + fakeCombo_);
+    outError = fake->registerError;
+    if (!outError.empty()) {
+        return false;
+    }
+    fake->onPress = std::move(onPress);
+    fake->onRelease = std::move(onRelease);
+    fakeOwner_ = fake;
+    fakeRegistered_.store(true, std::memory_order_release);
+    return true;
+}
+
+void GlobalHotkey_Win32::Unregister() {
+    if (fakeOwner_ != nullptr) {
+        fakeRegistered_.store(false, std::memory_order_release);
+        fakeOwner_->calls.push_back("unregister " + fakeCombo_);
+        fakeOwner_->onPress = PressCallback();
+        fakeOwner_->onRelease = ReleaseCallback();
+        fakeOwner_.reset();
+        return;
+    }
+    UnregisterOsHook();
+}
+
+bool GlobalHotkey_Win32::IsRegistered() const noexcept {
+    return fakeRegistered_.load(std::memory_order_acquire) || IsOsHookRegistered();
+}
 
 bool IsThisProcessForeground() {
 #if defined(_WIN32)

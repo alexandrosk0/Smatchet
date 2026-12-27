@@ -115,9 +115,10 @@ void RedactJsonSecretFields(std::string& s) {
 //   GitHub:  ghp_..., gho_..., ghs_..., ghu_..., ghr_... (PAT / OAuth / server /
 //           user-to-server / refresh tokens — Bundle B SH3). github_pat_ also handled
 //           here as a longer literal.
+//   Linear:  lin_api_..., lin_oauth_...   Plane: plane_api_...
 void RedactIdPrefixes(std::string& s) {
-    static const char* kIdPrefixes[] = {"sk-",  "sk_",  "org-", "proj_", "asst_",       "ghp_",
-                                        "gho_", "ghs_", "ghu_", "ghr_",  "github_pat_"};
+    static const char* kIdPrefixes[] = {"sk-",  "sk_",  "org-", "proj_",       "asst_",    "ghp_",       "gho_",
+                                        "ghs_", "ghu_", "ghr_", "github_pat_", "lin_api_", "lin_oauth_", "plane_api_"};
     for (const char* prefix : kIdPrefixes) {
         size_t i = 0;
         const size_t pl = std::strlen(prefix);

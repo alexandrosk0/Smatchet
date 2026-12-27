@@ -6,10 +6,12 @@
 #if defined(SMATCHET_WITH_AI)
 
 #include "../support/SqliteMemFixture.h"
+#include "../support/TempDbFile.h"
 
 #include "AiTypes.h"
 #include "LocalCacheManager.h"
 
+#include <SQLiteCpp/SQLiteCpp.h>
 #include <doctest/doctest.h>
 
 #include <cstdint>
@@ -193,6 +195,23 @@ TEST_CASE("LocalCacheManager AI chat: hydration latency microbench (Phase 3.10 P
 #else
     CHECK(perIterUs < 6940.0);
 #endif
+}
+
+TEST_CASE("LocalCacheManager AI chat: a failed Load says so, an empty store does not") {
+    smatchet_tests::TempDbFile tmp;
+    LocalCacheManager mgr(tmp.Path());
+    std::vector<AiMessage> out;
+    std::vector<std::int64_t> ids;
+    CHECK(mgr.LoadChatMessages(10, out, ids));
+    CHECK(out.empty());
+    REQUIRE(mgr.AppendChatMessage(MakeMsg("user", "hello", 1000)) > 0);
+    {
+        SQLite::Database raw(tmp.Path(), SQLite::OPEN_READWRITE); // break the table under the open manager
+        raw.exec("DROP TABLE ai_chat_messages");
+    }
+    CHECK_FALSE(mgr.LoadChatMessages(10, out, ids));
+    CHECK(out.empty());
+    CHECK(ids.empty());
 }
 
 TEST_CASE("LocalCacheManager AI chat: UpdatePin on missing id is graceful (no throw)") {

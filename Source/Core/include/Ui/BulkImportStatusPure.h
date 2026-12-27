@@ -43,24 +43,40 @@ inline bool IsStatusHandedOff(const std::string& status) {
            status.rfind(kQueuedOfflinePrefix, 0) == 0 || status.rfind(kUnknownOutcomePrefix, 0) == 0;
 }
 
+/// Handed-off rows the current preview does not show, by serialized draft: their statuses come back when a later parse
+/// brings the same draft again. Kept until the window closes.
+using SetAsideHandoffs = std::map<std::string, std::deque<std::string>>;
+
 /// Match completed handoffs by the entire serialized draft, independent of row order. Consume each
 /// match once so adding an identical row still leaves that additional draft eligible for submission.
+/// What the new parse does not match stays in `setAside`: a parse in the wrong format, or of another text,
+/// must not make rows already created eligible again once the first text is back. `previousUpdates` names the previous
+/// drafts that change an existing issue; those are not set aside: sending one again makes no duplicate, and it may be
+/// meant (A, then B, then A to put the first value back).
 inline std::vector<std::string> PreserveHandedOffStatuses(const std::vector<std::string>& previousDrafts,
                                                           const std::vector<std::string>& previousStatuses,
-                                                          const std::vector<std::string>& drafts) {
-    std::map<std::string, std::deque<std::string>> handedOff;
+                                                          const std::vector<std::string>& previousUpdates,
+                                                          const std::vector<std::string>& drafts,
+                                                          SetAsideHandoffs& setAside) {
     for (std::size_t i = 0; i < previousDrafts.size() && i < previousStatuses.size(); ++i) {
         if (IsStatusHandedOff(previousStatuses[i])) {
-            handedOff[previousDrafts[i]].push_back(previousStatuses[i]);
+            setAside[previousDrafts[i]].push_back(previousStatuses[i]);
         }
     }
     std::vector<std::string> statuses(drafts.size());
     for (std::size_t i = 0; i < drafts.size(); ++i) {
-        auto found = handedOff.find(drafts[i]);
-        if (found != handedOff.end() && !found->second.empty()) {
-            statuses[i] = std::move(found->second.front());
-            found->second.pop_front();
+        const auto found = setAside.find(drafts[i]);
+        if (found == setAside.end()) {
+            continue;
         }
+        statuses[i] = std::move(found->second.front());
+        found->second.pop_front();
+        if (found->second.empty()) {
+            setAside.erase(found);
+        }
+    }
+    for (const std::string& update : previousUpdates) {
+        setAside.erase(update);
     }
     return statuses;
 }

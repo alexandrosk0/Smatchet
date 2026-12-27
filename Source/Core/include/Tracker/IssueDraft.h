@@ -35,6 +35,7 @@ struct IssueDraft {
     std::string ExistingIssueKey;
     std::unordered_map<std::string, std::string> FieldValues;
     std::vector<StagedAttachment> StagedAttachments;
+    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedCreateAccountMark at submit
 };
 
 struct RequiredFieldSet {
@@ -88,6 +89,8 @@ std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const Re
 
 /** JSON (de)serialization for the offline queue + JSON bulk import. */
 std::string ToJson(const IssueDraft& draft);
+/// A stored draft for showing or listing: without the account mark, which only the queue needs.
+std::string WithoutQueuedAccount(const std::string& json);
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError);
 
 /** Fresh-create scrub for a queued create payload (dead-letter restore contract, CR-951-1):

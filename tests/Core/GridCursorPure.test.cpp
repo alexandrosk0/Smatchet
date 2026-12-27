@@ -173,6 +173,21 @@ TEST_CASE("PlanPaste: a range a re-sort split fills its members and never the ro
     CHECK(Cells(PlanPaste("x", {0, 1}, &mask, kRows, kCols)) == "0,1=x;2,1=x;");
 }
 
+TEST_CASE("RangeTopLeft: the first member row and column, or nothing") {
+    using smatchet::grid::cursor::RangeTopLeft;
+    RangeMask mask;
+    CHECK_FALSE(RangeTopLeft(mask).Valid()); // no range at all
+    std::vector<char> rows(5, 0);
+    std::vector<char> cols(4, 0);
+    mask.RowIn = &rows;
+    mask.ColIn = &cols;
+    rows[2] = rows[4] = 1;
+    CHECK_FALSE(RangeTopLeft(mask).Valid()); // rows but no column
+    cols[1] = cols[3] = 1;
+    CHECK(RangeTopLeft(mask).Row == 2);
+    CHECK(RangeTopLeft(mask).Col == 1);
+}
+
 TEST_CASE("PlanPaste: a mask of the wrong size fills nothing") {
     const std::vector<char> shortRows = {1, 1, 1};
     const std::vector<char> colIn = {1, 1, 1, 1};
@@ -222,6 +237,17 @@ TEST_CASE("PlanPaste: a paste plans at most kMaxPasteCells cells and counts the 
     const PastePlan fill = PlanPaste("x", {0, 0}, &mask, cap + 7, 1);
     CHECK(fill.Cells.size() == kMaxPasteCells);
     CHECK(fill.Dropped == 7);
+}
+
+TEST_CASE("CellBudget: a bulk write plans at most kMaxPasteCells cells, and a cell that must be written past that") {
+    smatchet::grid::cursor::CellBudget budget;
+    std::size_t taken = 0;
+    for (std::size_t i = 0; i < smatchet::grid::cursor::kMaxPasteCells + 5; ++i) {
+        taken += budget.Take() ? 1 : 0;
+    }
+    CHECK(taken == smatchet::grid::cursor::kMaxPasteCells);
+    CHECK(budget.Take(true)); // the cell whose editor just closed
+    CHECK_FALSE(budget.Take());
 }
 
 TEST_CASE("PlanPaste: ragged rows keep each value in its own column, an empty cell included") {

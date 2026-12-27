@@ -185,7 +185,20 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
     }
 
     if (ok) {
-        ErasePrefetchInFlight(bulkImportPrefetchKeysMutex_, bulkImportPrefetchKeysInFlight_, inFlightKeys);
+        // A key without a row (deleted, mistyped) waits like a failed one: the import window asks every frame.
+        std::unordered_set<std::string> answered;
+        for (const CachedTicket& ticket : tickets) {
+            answered.insert(ticket.id);
+        }
+        const std::chrono::steady_clock::time_point retryAt =
+            std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
+        std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
+        for (std::size_t i = 0; i < inFlightKeys.size(); ++i) {
+            if (answered.count(toFetch[i]) == 0) {
+                bulkImportPrefetchRetryAfter_[inFlightKeys[i]] = retryAt;
+            }
+            bulkImportPrefetchKeysInFlight_.erase(inFlightKeys[i]);
+        }
     } else {
         releaseWithBackoff();
     }

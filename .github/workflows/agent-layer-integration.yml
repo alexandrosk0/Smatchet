@@ -19,9 +19,13 @@ on:
       - 'scripts/dev/check-layer-pin.sh'
   workflow_dispatch:
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: agent-layer-integration-${{ github.ref }}
-  cancel-in-progress: true
+  group: agent-layer-integration-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   AGENT_LAYER_ROOT: agent-layer

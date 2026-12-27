@@ -69,7 +69,8 @@ fi
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
-# 240 s: the CLI's own deadline (600 frames -> 40 s) plus its ready / dispatch / quit bounds is ~134 s.
+# 240 s: the CLI's own deadline (600 frames -> 40 s) plus its ready / dispatch / quit bounds is ~134 s
+# (~214 s for the offline wrappers, which raise the deadline to 120 s).
 RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
 SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
     "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \

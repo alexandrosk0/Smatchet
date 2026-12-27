@@ -16,7 +16,7 @@
 // shipped behaviour (autosave + Test-connection verify). Stale-spec
 // disposition recorded in docs/self-improvement/categories/test.md.
 //
-// Three variants:
+// Variants:
 //   1. Autosave_DebouncesThenSaves (PRIMARY, deterministic) — replica drives
 //      MarkPrefsDirty + simulated time advance + the debounce-drain dispatch
 //      and asserts save-call count.
@@ -39,6 +39,8 @@
 //   6. AssistantSaveShortcut_CtrlSSavesButNotThroughGuardModal — Ctrl+S in the focused
 //      Preferences window commits a staged Assistant edit and leaves the window open;
 //      the same chord pressed while the unsaved-changes modal is up saves nothing.
+//   7. VerifyOnSave_RefusedAddress_ReportedNotContacted — a base URL the endpoint policy
+//      refuses fails the probe with the reason, and no client is created for it.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_AI)
 
@@ -52,6 +54,7 @@
 #include "MainThreadDispatcher.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "prefs_test_fixture.h" // DescribeLiveMcpServerInConfig
 #if defined(SMATCHET_WITH_MCP)
 #include "McpServerStatus.h"
 #include "PluginHost.h"
@@ -216,9 +219,17 @@ std::unique_ptr<IAiClient> MakeStubGated(AiProvider /*provider*/) {
     return std::unique_ptr<IAiClient>(new StubAiClient(StubAiClient::Mode::Gated, &g_stubRelease));
 }
 
+std::atomic<int> g_stubClientsMade{0};
+
+std::unique_ptr<IAiClient> MakeStubCounted(AiProvider provider) {
+    g_stubClientsMade.fetch_add(1);
+    return MakeStubSuccess(provider);
+}
+
 void ResetPrefsTestState() {
     g_ui.cfg.AiProviderKind = 0;
-    g_ui.cfg.AiBaseUrl = "http://127.0.0.1:1234";
+    g_ui.cfg.AiBaseUrl = "https://api.openai.com"; // allowed without consent; the stub client never connects
+    g_ui.cfg.AiAllowCustomEndpointOpenAi = false;
     g_ui.cfg.AiModelOpenAi = "stub-model";
     g_ui.cfg.AiApiKey = "stub-key";
     g_ui.assistantPrefsTestInFlight = false;
@@ -346,6 +357,40 @@ void RegisterVerifyOnSaveCancelOnCloseVariant(ImGuiTestEngine* engine) {
     };
 }
 
+void RegisterVerifyRefusedAddressVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiPrefs", "VerifyOnSave_RefusedAddress_ReportedNotContacted");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr");
+            return;
+        }
+        ResetPrefsTestState();
+        const std::string savedUrl = g_ui.cfg.AiBaseUrl;
+        g_ui.cfg.AiBaseUrl = "https://ai-proxy.example"; // not the provider's host, and not allowed by the user
+        g_stubClientsMade.store(0);
+        AiClientFactory::SetTestOverride(&MakeStubCounted);
+
+        AiPrefsTestConnection::TriggerProbe(g_ui, *app, AiProvider::OpenAi);
+        // Safety bound only, as in the variants above: the worker always posts back.
+        const auto giveUpAt = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (app->mainThreadDispatcher.QueueLen() == 0 && std::chrono::steady_clock::now() < giveUpAt) {
+            std::this_thread::yield();
+        }
+        smatchet_tests::DrainAll(app->mainThreadDispatcher);
+
+        AiClientFactory::SetTestOverride(nullptr);
+        g_ui.cfg.AiBaseUrl = savedUrl;
+        g_ui.showPreferences = false;
+
+        IM_CHECK_EQ(g_stubClientsMade.load(), 0);
+        IM_CHECK(!g_ui.assistantPrefsTestInFlight);
+        IM_CHECK_EQ(g_ui.assistantPrefsTestResultType, 2);
+        IM_CHECK(g_ui.assistantPrefsTestResult.find("non-provider host") != std::string::npos);
+    };
+}
+
 // --- Variants 4-6: the Preferences close gate and Ctrl+S cover staged Assistant edits ---
 //
 // The Assistant page stages its edits into a working copy and commits them only on Save. Closing
@@ -392,31 +437,7 @@ struct StagedEditTestBackup {
 };
 
 StagedEditTestBackup CaptureStagedEditTestBackup() {
-    return StagedEditTestBackup{g_ui.cfg, g_ui.preferencesCategory, std::string(g_ui.prefsSearchBuf)};
-}
-
-// The window's save (the modal's Save & Sync button, Ctrl+S) re-applies the MCP settings to the
-// plugin host. This spawned app serves the test driver over an MCP server the command line forced
-// on, which the profile's config knows nothing about; re-applying that config as it stands would
-// stop the server the whole run is driven through. Describe the running server in the config
-// first, so the re-apply finds nothing to change. Only while the window is closed: it loads its
-// MCP buffers from cfg on open, and an open window would read the change as an unsaved MCP edit.
-void DescribeLiveMcpServerInConfig(AppController* app) {
-#if defined(SMATCHET_WITH_MCP)
-    g_ui.cfg.McpEnabled = false;
-    const PluginHost* host = app->RuntimePluginHost();
-    if (host == nullptr) {
-        return;
-    }
-    const McpServerStatus status = host->GetMcpServerStatus();
-    if (status.PluginRegistered) {
-        g_ui.cfg.McpEnabled = true;
-        g_ui.cfg.McpPort = status.ListenPort;
-        g_ui.cfg.McpAllowRemote = status.BindHost == SmatchetDefaults::Mcp::kBindAny;
-    }
-#else
-    (void)app;
-#endif
+    return StagedEditTestBackup{g_ui.cfg, g_ui.preferencesCategory, g_ui.prefsSearch};
 }
 
 // The driver's MCP server as the plugin host sees it: the port it listens on (0 when this app has
@@ -466,7 +487,7 @@ void LogPreferencesState(ImGuiTestContext* ctx, const char* what) {
                   what, g_ui.showPreferences ? 1 : 0, g_ui.preferencesBuffersLoaded ? 1 : 0,
                   g_ui.assistantPrefsWorkingSeeded ? 1 : 0, g_ui.prefsTrackerCloseGuardOpen ? 1 : 0, windowLive ? 1 : 0,
                   g_ui.cfg.BackendHasBeenReachable ? 1 : 0, static_cast<int>(g_ui.preferencesCategory),
-                  g_ui.prefsSearchBuf, ImGui::GetCurrentContext()->OpenPopupStack.Size);
+                  g_ui.prefsSearch.c_str(), ImGui::GetCurrentContext()->OpenPopupStack.Size);
 }
 
 // Opens Preferences on the Assistant page, waits until the page has seeded its working copy from
@@ -482,10 +503,10 @@ bool OpenAssistantPageWithStagedEdit(ImGuiTestContext* ctx, const char* stagedEf
         return false;
     }
     if (savingApp != nullptr) {
-        DescribeLiveMcpServerInConfig(savingApp);
+        prefs_test::DescribeLiveMcpServerInConfig(savingApp);
     }
     g_ui.preferencesCategory = PreferencesCategory::AiVoice;
-    g_ui.prefsSearchBuf[0] = '\0';
+    g_ui.prefsSearch.clear();
     g_ui.showPreferences = true;
     // Re-arm the focus request each frame: a docked Preferences tab only draws its body once it
     // is the selected tab, and the draw code consumes the request in one frame.
@@ -526,7 +547,7 @@ void RestoreAfterStagedEditTest(ImGuiTestContext* ctx, const StagedEditTestBacku
     YieldUntil(ctx, [] { return PreferencesFullyClosed(); });
     g_ui.cfg = backup.cfg;
     g_ui.preferencesCategory = backup.category;
-    std::snprintf(g_ui.prefsSearchBuf, sizeof(g_ui.prefsSearchBuf), "%s", backup.search.c_str());
+    g_ui.prefsSearch = backup.search;
 }
 
 // The saving variants ran a real Save & Sync. Let the sync it started and the debounced config
@@ -676,6 +697,7 @@ extern "C" void SmatchetRegisterAiPrefsAutosaveFlowTests(ImGuiTestEngine* engine
     RegisterAutosaveDebounceVariant(engine);
     RegisterVerifyOnSaveTestConnectionVariant(engine);
     RegisterVerifyOnSaveCancelOnCloseVariant(engine);
+    RegisterVerifyRefusedAddressVariant(engine);
     RegisterAssistantCloseGuardDiscardVariant(engine);
     RegisterAssistantCloseGuardSaveVariant(engine);
     RegisterAssistantSaveShortcutVariant(engine);

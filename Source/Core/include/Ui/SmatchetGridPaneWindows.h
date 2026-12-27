@@ -21,6 +21,7 @@
 #include <vector>
 
 class AppController;
+class Views;
 struct UiDrawSession;
 
 namespace SmatchetGridPaneWindows {

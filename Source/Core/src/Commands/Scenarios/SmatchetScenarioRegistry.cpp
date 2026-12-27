@@ -169,7 +169,7 @@ void RegisterAllScenarios(ScenarioRunner& runner) {
     runner.RegisterFactory("whisper-dictation-roundtrip", []() { return ::MakeWhisperDictationScenario(); });
     // Regression gate (fix at bf9ce67f) — focuses the AI Assistant chat
     // input via router registration + non-zero ItemId so the
-    // ReloadUserBufAndMoveToEnd half of the fix is exercised end-to-end.
+    // reload half of the fix is exercised end-to-end.
     // Source-list conditional (CMakeLists.txt) + ifdef-wrapped here for the
     // same reason as the dictation-roundtrip factory.
     runner.RegisterFactory("whisper-ai-assistant-autosend",

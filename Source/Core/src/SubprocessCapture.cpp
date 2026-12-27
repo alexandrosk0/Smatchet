@@ -1,6 +1,7 @@
 #include "SubprocessCapture.h"
 
 #include "ChildProcessSpawn.h"
+#include "ExecutableSearchPure.h"
 #include "Logger.h"
 #include "SubprocessCapturePure.h"
 
@@ -116,49 +117,149 @@ void FlushLinesEof(std::string& pending, const std::function<void(const std::str
 
 #ifdef _WIN32
 
-std::wstring Utf8ToWide(const std::string& s) {
-    if (s.empty()) {
-        return std::wstring();
+using SubprocessCapturePure::Utf8ToWide;
+
+std::string WideToUtf8(const std::wstring& w) {
+    const int size = static_cast<int>(w.size());
+    const int n = w.empty() ? 0 : WideCharToMultiByte(CP_UTF8, 0, w.data(), size, nullptr, 0, nullptr, nullptr);
+    std::string s(static_cast<std::size_t>((std::max)(n, 0)), '\0');
+    if (n > 0) {
+        WideCharToMultiByte(CP_UTF8, 0, w.data(), size, &s[0], n, nullptr, nullptr);
     }
-    const int n = MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), nullptr, 0);
-    if (n <= 0) {
-        return std::wstring();
-    }
-    std::wstring w(static_cast<size_t>(n), L'\0');
-    MultiByteToWideChar(CP_UTF8, 0, s.c_str(), static_cast<int>(s.size()), &w[0], n);
-    return w;
+    return s;
 }
 
+// The value of a Windows call that fills a caller's buffer and returns the length, or the size it needs.
+template <typename Fill> std::wstring ReadWindowsString(Fill fill) {
+    std::wstring value(MAX_PATH, L'\0');
+    for (;;) {
+        const DWORD got = fill(&value[0], static_cast<DWORD>(value.size()));
+        if (got < value.size()) { // 0 on failure
+            value.resize(got);
+            return value;
+        }
+        // GetModuleFileNameW returns the buffer size itself when it cut the path short; the others the size needed.
+        value.resize(got > value.size() ? got : value.size() * 2);
+    }
+}
+
+std::wstring OwnFolder() {
+    std::wstring path = ReadWindowsString([](wchar_t* buf, DWORD n) { return GetModuleFileNameW(nullptr, buf, n); });
+    const std::size_t slash = path.find_last_of(L"\\/");
+    path.resize(slash == std::wstring::npos ? 0 : slash);
+    return path;
+}
+
+bool IsExistingFile(const std::wstring& path) {
+    const DWORD attributes = GetFileAttributesW(path.c_str());
+    return attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0;
+}
+
+// The lpApplicationName for `argv0`, which does not depend on the current directory: a path as given, a bare name
+// through ResolveTrustedExecutable ("" when it is in none of the trusted folders). Never the bare name itself, which
+// CreateProcessW would look up in the current directory first.
 std::wstring ResolveApplicationName(const std::string& argv0) {
-    std::wstring wexe = Utf8ToWide(argv0);
-    if (wexe.empty()) {
-        return std::wstring();
-    }
-    if (wexe.find(L'\\') != std::wstring::npos || wexe.find(L'/') != std::wstring::npos) {
-        return wexe;
-    }
-    // Resolve a bare exe name to its absolute path so CreateProcessW receives a
-    // fully-qualified lpApplicationName rather than a name the loader would
-    // re-search against PATH (audit #16 — prefer an absolute trusted path over a
-    // bare name). On a resolution miss we fall back to the bare name and warn:
-    // CreateProcessW will then do its own PATH search, which is the planting
-    // surface the audit flags — surfacing it in the log keeps it observable.
-    wchar_t found[MAX_PATH];
-    wchar_t* fname = nullptr;
-    if (SearchPathW(nullptr, wexe.c_str(), L".exe", MAX_PATH, found, &fname) > 0) {
-        return std::wstring(found);
-    }
-    LOG_WARN("SubprocessCapture: could not resolve \"%s\" to an absolute path via SearchPathW; "
-             "falling back to PATH-based launch (binary-planting surface, audit #16)",
-             argv0.c_str());
-    return wexe;
+    const std::wstring name = Utf8ToWide(argv0);
+    return smatchet::executable_search::IsBareName(name) ? ResolveTrustedExecutable(name, {L".exe"}) : name;
 }
 
-// Build command line: quoted argv0 followed by quoted args. The
-// first token must round-trip through CommandLineToArgvW for
-// argv[0] inside the child to look right.
-std::wstring BuildWindowsCommandLine(const CaptureOptions& opts) {
-    return Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(opts.argv0, opts.args));
+std::wstring SystemFolder() {
+    return ReadWindowsString([](wchar_t* buf, DWORD n) { return GetSystemDirectoryW(buf, n); });
+}
+
+// True when Windows marked the file as coming from the internet.
+bool IsFromInternet(const std::wstring& path) {
+    const HANDLE stream = CreateFileW((path + L":Zone.Identifier").c_str(), GENERIC_READ,
+                                      FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (stream == INVALID_HANDLE_VALUE) {
+        return false;
+    }
+    char text[1024];
+    DWORD got = 0;
+    const bool read = ReadFile(stream, text, sizeof(text), &got, nullptr) != FALSE;
+    CloseHandle(stream);
+    return read && smatchet::executable_search::NamesInternetZone(std::string(text, got));
+}
+
+// cmd.exe and the parameters with which it runs the batch file at the full path `batch`; `arguments` are quoted as
+// SubprocessCapturePure::BuildBatchParametersWindows describes.
+PreparedLaunch PrepareBatchLaunch(const std::string& batch, const std::string& arguments) {
+    using Status = PreparedLaunch::Status;
+    constexpr std::size_t kCmdLineLimit = 8191; // of cmd.exe, in UTF-16 units; the path of cmd.exe itself counts too
+    PreparedLaunch out;
+    const std::string path = smatchet::executable_search::BatchPathForCmd(batch);
+    const std::wstring systemFolder = SystemFolder();
+    if (path.empty()) {
+        out.status = Status::BatchPath;
+    } else if (!IsExistingFile(Utf8ToWide(path))) { // cmd.exe would try other extensions
+        out.status = Status::NotFound;
+    } else if (systemFolder.empty()) {
+        out.status = Status::NoCmd;
+    } else {
+        out.program = systemFolder + L"\\cmd.exe";
+        out.parameters = Utf8ToWide(SubprocessCapturePure::BuildBatchParametersWindows(path, arguments));
+        const std::size_t length = out.program.size() + out.parameters.size() + 3; // two quotes and a space
+        out.status = length < kCmdLineLimit ? Status::Ok : Status::TooLong;
+    }
+    if (out.status != Status::Ok) {
+        LOG_WARN("SubprocessCapture: batch file not started, reason %d", static_cast<int>(out.status));
+    }
+    return out;
+}
+
+std::string BatchFailureText(PreparedLaunch::Status status, const std::string& batch) {
+    using Status = PreparedLaunch::Status;
+    if (status == Status::BatchPath) {
+        return "\"" + batch +
+               "\" is a batch file, and the Windows command prompt cannot take its path. Use the .exe itself, or a "
+               "folder without % in its name";
+    }
+    if (status == Status::TooLong) {
+        return "the command line is too long for a batch file";
+    }
+    return status == Status::NoCmd ? "could not find the Windows system folder" : "could not find \"" + batch + "\"";
+}
+
+// What CreateProcessW is given.
+struct WindowsLaunch {
+    std::wstring appName;
+    std::wstring cmdLine;
+};
+
+// A program gets its arguments quoted so that they round-trip through CommandLineToArgvW in the child; a batch file
+// goes through PrepareBatchLaunch. False, with outError set, when there is nothing to start or cmd.exe would act on a
+// character in an argument.
+bool PrepareWindowsLaunch(const CaptureOptions& opts, WindowsLaunch& out, std::string& outError) {
+    namespace search = smatchet::executable_search;
+    out.appName = ResolveApplicationName(opts.argv0);
+    if (out.appName.empty()) {
+        outError = opts.argv0.empty() ? "empty argv0" : "could not find \"" + opts.argv0 + "\" on PATH";
+        return false;
+    }
+    const std::string app = WideToUtf8(out.appName);
+    if (!search::MayRunThroughCmd(app)) {
+        out.cmdLine = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(opts.argv0, opts.args));
+        return true;
+    }
+    if (std::any_of(opts.args.begin(), opts.args.end(), search::HasCmdMetaCharacter)) {
+        outError = "\"" + opts.argv0 +
+                   "\" is a batch file, and an argument has a character in it that the Windows command prompt would "
+                   "act on. Use the .exe itself";
+        LOG_WARN("SubprocessCapture: refused, a batch file and an argument with a cmd.exe character");
+        return false;
+    }
+    if (!search::IsBatchFile(app)) {
+        out.cmdLine = Utf8ToWide(SubprocessCapturePure::BuildCommandLineWindows(app, opts.args, true));
+        return true;
+    }
+    PreparedLaunch batch = PrepareBatchLaunch(app, SubprocessCapturePure::BuildArgumentsWindows(opts.args, true));
+    if (batch.status != PreparedLaunch::Status::Ok) {
+        outError = BatchFailureText(batch.status, opts.argv0);
+        return false;
+    }
+    out.cmdLine = L"\"" + batch.program + L"\" " + batch.parameters;
+    out.appName = std::move(batch.program);
+    return true;
 }
 
 std::string LowerAscii(std::string s) {
@@ -171,12 +272,13 @@ std::string LowerAscii(std::string s) {
 }
 
 // Pull parent env, drop entries shadowed by opts.env (and, when `scrub` is
-// set, any secret-bearing parent var per IsSensitiveEnvName), then append the
+// set, any secret-bearing parent var per IsScrubbedEnvName), then append the
 // overrides. The Windows env block is case-insensitive at name lookup so dedupe
 // on a lowercased key. Returns the merged (parent-minus-shadowed-minus-scrubbed,
 // then overrides) entry vector.
 std::vector<std::pair<std::string, std::string>>
-MergeParentEnvWindows(const std::vector<std::pair<std::string, std::string>>& overrides, bool scrub) {
+MergeParentEnvWindows(const std::vector<std::pair<std::string, std::string>>& overrides, bool scrub,
+                      const std::vector<std::string>& keepSensitive) {
     std::vector<std::string> overrideKeys;
     overrideKeys.reserve(overrides.size());
     for (size_t i = 0; i < overrides.size(); ++i) {
@@ -188,11 +290,8 @@ MergeParentEnvWindows(const std::vector<std::pair<std::string, std::string>>& ov
         for (LPWCH p = parentBlock; *p != L'\0';) {
             const size_t entryLen = wcslen(p);
             // Convert each NAME=VAL to UTF-8, split on first '='.
-            const int u8len =
-                WideCharToMultiByte(CP_UTF8, 0, p, static_cast<int>(entryLen), nullptr, 0, nullptr, nullptr);
-            if (u8len > 0) {
-                std::string entry(static_cast<size_t>(u8len), '\0');
-                WideCharToMultiByte(CP_UTF8, 0, p, static_cast<int>(entryLen), &entry[0], u8len, nullptr, nullptr);
+            const std::string entry = WideToUtf8(std::wstring(p, entryLen));
+            if (!entry.empty()) {
                 const size_t eq = entry.find('=');
                 if (eq != std::string::npos && eq > 0) {
                     std::string name = entry.substr(0, eq);
@@ -200,7 +299,7 @@ MergeParentEnvWindows(const std::vector<std::pair<std::string, std::string>>& ov
                     const std::string lname = LowerAscii(name);
                     const bool shadowed = std::any_of(overrideKeys.begin(), overrideKeys.end(),
                                                       [&lname](const std::string& k) { return k == lname; });
-                    if (!shadowed && !(scrub && SubprocessCapturePure::IsSensitiveEnvName(name))) {
+                    if (!shadowed && !(scrub && SubprocessCapturePure::IsScrubbedEnvName(name, keepSensitive))) {
                         merged.emplace_back(std::move(name), std::move(value));
                     }
                 }
@@ -235,7 +334,7 @@ std::wstring BuildWindowsEnvBlock(const CaptureOptions& opts) {
         return std::wstring();
     }
     std::vector<std::pair<std::string, std::string>> effectiveEnv =
-        opts.replaceParentEnv ? opts.env : MergeParentEnvWindows(opts.env, scrub);
+        opts.replaceParentEnv ? opts.env : MergeParentEnvWindows(opts.env, scrub, opts.keepSensitiveEnv);
     return SubprocessCapturePure::BuildEnvBlockWindows(effectiveEnv);
 }
 
@@ -383,8 +482,8 @@ void PumpWindowsLoop(const CaptureOptions& opts, CaptureResult& out, const Windo
 // concurrent Run's pipes on another thread (holding that capture open) and the
 // parent's own stdout pipe. Returns the CreateProcessW result; outError is set
 // only when the handle list could not be built.
-BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, const std::wstring& cmdLine,
-                       const WindowsPipes& pipes, PROCESS_INFORMATION& pi, std::string& outError) {
+BOOL StartWindowsChild(const CaptureOptions& opts, const WindowsLaunch& launch, const WindowsPipes& pipes,
+                       PROCESS_INFORMATION& pi, std::string& outError) {
     STARTUPINFOEXW si{};
     si.StartupInfo.cb = sizeof(si);
     si.StartupInfo.dwFlags = STARTF_USESTDHANDLES | STARTF_USESHOWWINDOW;
@@ -411,7 +510,7 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, 
     std::wstring cwdW = Utf8ToWide(opts.cwd);
     LPCWSTR cwdPtr = opts.cwd.empty() ? nullptr : cwdW.c_str();
 
-    std::vector<wchar_t> mutableCmd(cmdLine.begin(), cmdLine.end());
+    std::vector<wchar_t> mutableCmd(launch.cmdLine.begin(), launch.cmdLine.end());
     mutableCmd.push_back(L'\0');
     // CREATE_UNICODE_ENVIRONMENT — pairs with the UTF-16 env block built
     // above (envPtr points at a wchar_t buffer). Without this flag,
@@ -419,19 +518,21 @@ BOOL StartWindowsChild(const CaptureOptions& opts, const std::wstring& appName, 
     // non-ASCII byte in keys or values (Unicode paths, locale-translated
     // user-dirs, GH_TOKEN containing high-bit bytes, etc).
     // EXTENDED_STARTUPINFO_PRESENT — pairs with si.lpAttributeList (the handle list).
-    return CreateProcessW(appName.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
+    return CreateProcessW(launch.appName.c_str(), mutableCmd.data(), nullptr, nullptr, TRUE,
                           CREATE_NO_WINDOW | CREATE_UNICODE_ENVIRONMENT | EXTENDED_STARTUPINFO_PRESENT, envPtr, cwdPtr,
                           &si.StartupInfo, &pi);
 }
 
 bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& outError) {
-    const std::wstring appName = ResolveApplicationName(opts.argv0);
-    if (appName.empty()) {
-        outError = "empty argv0";
+    KeepCmdOutOfCurrentDirectory();
+    if (smatchet::executable_search::DependsOnCurrentDirectory(Utf8ToWide(opts.argv0))) {
+        outError = "\"" + opts.argv0 + "\" is not a full path; write the whole path or only the program name";
         return false;
     }
-
-    std::wstring cmdLine = BuildWindowsCommandLine(opts);
+    WindowsLaunch launch;
+    if (!PrepareWindowsLaunch(opts, launch, outError)) {
+        return false;
+    }
 
     SECURITY_ATTRIBUTES sa{};
     sa.nLength = sizeof(sa);
@@ -443,7 +544,7 @@ bool RunWindows(const CaptureOptions& opts, CaptureResult& out, std::string& out
     }
 
     PROCESS_INFORMATION pi{};
-    const BOOL ok = StartWindowsChild(opts, appName, cmdLine, pipes, pi, outError);
+    const BOOL ok = StartWindowsChild(opts, launch, pipes, pi, outError);
     pipes.CloseWriteEnds();
     if (!ok) {
         if (outError.empty()) { // a handle-list failure already set + logged its own error
@@ -567,9 +668,9 @@ void PosixChildExec(const CaptureOptions& opts, int* pipeOutFds, int* pipeErrFds
     } else if (opts.scrubSensitiveEnv) {
         // Drop secret-bearing parent vars before the child execs (audit #15).
         // Collect first, then unset: unsetenv() mutates ::environ in place, so
-        // unsetting mid-walk would skip neighbours. PATH / HOME / locale / P4*
-        // / GIT* survive (IsSensitiveEnvName returns false for them) so the p4,
-        // git and file-picker children keep working.
+        // unsetting mid-walk would skip neighbours. PATH / HOME / locale / P4PORT /
+        // P4CLIENT / GIT_DIR and the like do not match, and opts.keepSensitiveEnv
+        // names what this child needs although it does.
         std::vector<std::string> toDrop;
         for (char** e = ::environ; e && *e; ++e) {
             const char* eq = std::strchr(*e, '=');
@@ -577,7 +678,7 @@ void PosixChildExec(const CaptureOptions& opts, int* pipeOutFds, int* pipeErrFds
                 continue;
             }
             std::string name(*e, static_cast<size_t>(eq - *e));
-            if (SubprocessCapturePure::IsSensitiveEnvName(name)) {
+            if (SubprocessCapturePure::IsScrubbedEnvName(name, opts.keepSensitiveEnv)) {
                 toDrop.push_back(std::move(name));
             }
         }
@@ -769,6 +870,51 @@ bool RunPosix(const CaptureOptions& opts, CaptureResult& out, std::string& outEr
 #endif
 
 } // namespace
+
+#ifdef _WIN32
+void KeepCmdOutOfCurrentDirectory() {
+    SetEnvironmentVariableW(L"NoDefaultCurrentDirectoryInExePath", L"1"); // read by cmd.exe itself
+}
+
+std::wstring BuildInheritedEnvBlock(const std::vector<std::pair<std::string, std::string>>& overrides) {
+    return SubprocessCapturePure::BuildEnvBlockWindows(MergeParentEnvWindows(overrides, /*scrub=*/false, {}));
+}
+
+PreparedLaunch PrepareShellLaunch(const std::wstring& program, const std::wstring& parameters) {
+    namespace search = smatchet::executable_search;
+    PreparedLaunch out;
+    out.program = program;
+    const std::size_t file = program.find_last_of(L"\\/") + 1; // npos + 1 is 0
+    if (program.find(L'.', file) == std::wstring::npos) {
+        out.program = search::FindInFolders(program.substr(file), {program.substr(0, file)},
+                                            {L".exe", L".com", L".bat", L".cmd"}, IsExistingFile);
+        if (out.program.empty()) {
+            return out;
+        }
+    }
+    const std::string path = WideToUtf8(out.program);
+    if (!search::IsBatchFile(path)) {
+        // Windows would try extensions on a name that is no file.
+        out.status = IsExistingFile(out.program) ? PreparedLaunch::Status::Ok : PreparedLaunch::Status::NotFound;
+        out.parameters = parameters;
+        return out;
+    }
+    out = PrepareBatchLaunch(path, WideToUtf8(parameters));
+    if (out.status == PreparedLaunch::Status::Ok && IsFromInternet(Utf8ToWide(search::BatchPathForCmd(path)))) {
+        LOG_WARN("SubprocessCapture: batch file not started: it was downloaded from the internet");
+        out.status = PreparedLaunch::Status::Downloaded;
+    }
+    return out;
+}
+
+std::wstring ResolveTrustedExecutable(const std::wstring& name, std::initializer_list<const wchar_t*> extensions) {
+    const std::vector<std::wstring> folders = smatchet::executable_search::TrustedFolders(
+        OwnFolder(), SystemFolder(),
+        ReadWindowsString([](wchar_t* buf, DWORD n) { return GetWindowsDirectoryW(buf, n); }),
+        ReadWindowsString([](wchar_t* buf, DWORD n) { return GetEnvironmentVariableW(L"PATH", buf, n); }));
+    return smatchet::executable_search::FindInFolders(name, folders, extensions, IsExistingFile);
+}
+#endif
 
 Result<CaptureResult> Run(const CaptureOptions& opts) {
     if (opts.argv0.empty()) {

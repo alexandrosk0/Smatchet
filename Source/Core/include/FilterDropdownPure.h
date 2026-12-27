@@ -433,6 +433,13 @@ inline int FindRowByIdentity(const std::vector<Row>& rows, const ItemView* items
     return -1;
 }
 
+/// True when row `index` of a rebuilt list still is the row described by `identity`.
+inline bool IsSameRow(const std::vector<Row>& rows, const ItemView* items, int count,
+                      const std::vector<std::string>* recents, const RowIdentity& identity, int index) {
+    return identity.Valid && index >= 0 && index < static_cast<int>(rows.size()) &&
+           RowHasIdentity(rows[static_cast<std::size_t>(index)], items, count, recents, identity);
+}
+
 /// Where a highlight that was on `identity` at row `current` belongs in a rebuilt list: `current` when
 /// that row still is the same thing (so two options sharing an id do not pull the highlight back to the
 /// first of them), else the first row with that identity, else -1.
@@ -441,8 +448,7 @@ inline int ResolveHighlight(const std::vector<Row>& rows, const ItemView* items,
     if (!identity.Valid) {
         return -1;
     }
-    if (current >= 0 && current < static_cast<int>(rows.size()) &&
-        RowHasIdentity(rows[static_cast<std::size_t>(current)], items, count, recents, identity)) {
+    if (IsSameRow(rows, items, count, recents, identity, current)) {
         return current;
     }
     return FindRowByIdentity(rows, items, count, recents, identity);
@@ -518,7 +524,7 @@ inline int LeadingSpacesToSkip(const unsigned int* chars, int count, bool filter
 
 /// Whether a Space press toggles the highlighted row of a tick-box list instead of being typed into the
 /// filter: while the filter is empty (a filter never starts with a space) or after an arrow key moved the
-/// highlight since the filter last changed.
+/// highlight, until the filter changes or the mouse picks another row.
 inline bool SpaceTogglesRow(bool filterEmpty, bool keyNavigated) { return filterEmpty || keyNavigated; }
 
 } // namespace pure

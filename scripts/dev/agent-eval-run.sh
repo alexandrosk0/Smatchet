@@ -15,6 +15,13 @@
 #     --prompt-root=<head worktree>, then diffing the two result JSONs with
 #     agent-eval-score.py. No implicit "current checkout".
 #
+#   * ERA CHECKOUT: the case is frozen at its `repoRef`, but the prompt under test
+#     reads repo docs (AGENTS.md, the review checklist, the agent-layer/ mount). The
+#     harness therefore runs in a throwaway repository at `repoRef`, whose history
+#     ends there, so the fix is not in it. The docs and the layer in that repository
+#     come from the prompt-root side, so each side is measured with the files it
+#     would read in production. See --checkout.
+#
 #   * HARNESS ADAPTER: `claude -p` print mode is ONE adapter behind a seam, not
 #     the canonical interface. --fake-runner emits a canned result so the runner
 #     is bats-testable with NO live tokens. The case / result / scoring formats
@@ -24,7 +31,8 @@
 #
 # Usage:
 #   bash scripts/dev/agent-eval-run.sh <case.json> --prompt-root=<path> \
-#        [--trials=N] [--out=<path>] [--harness=<name>] [--exe=<path>] [--fake-runner]
+#        [--trials=N] [--out=<path>] [--harness=<name>] [--exe=<path>] [--fake-runner] \
+#        [--checkout=<commit>|none]
 #
 # Examples:
 #   bash scripts/dev/agent-eval-run.sh tests/agent-eval/code-review/cr-dpapi-secret-loss.json \
@@ -37,6 +45,9 @@
 #   2 — bad usage (missing case, missing --prompt-root, unknown flag)
 
 set -euo pipefail
+
+# git exports these to aliases and hooks; they would point every `git -C` below at the caller's tree.
+unset GIT_DIR GIT_WORK_TREE GIT_INDEX_FILE GIT_COMMON_DIR
 
 # -- dependency preflight ----------------------------------------------------
 # Each candidate must RESOLVE and RUN. On Windows `python3` resolves to the
@@ -56,7 +67,8 @@ fi
 usage() {
     cat >&2 <<'USAGE'
 Usage: bash scripts/dev/agent-eval-run.sh <case.json> --prompt-root=<path> \
-       [--trials=N] [--out=<path>] [--harness=<name>] [--exe=<path>] [--fake-runner]
+       [--trials=N] [--out=<path>] [--harness=<name>] [--exe=<path>] [--fake-runner] \
+       [--checkout=<commit>|none]
 
   <case.json>        Golden case (docs/agent-eval/case-schema.json).
   --prompt-root=PATH Agent-prompt tree to run against (the before/after seam). Required.
@@ -66,6 +78,11 @@ Usage: bash scripts/dev/agent-eval-run.sh <case.json> --prompt-root=<path> \
   --harness=NAME     Adapter: 'claude-print' (default) or 'fake-runner'.
   --exe=PATH         Harness binary for claude-print. Default: claude
   --fake-runner      Shorthand for --harness=fake-runner (canned result, no tokens).
+  --checkout=COMMIT  Run the harness in a temporary repository at the case's repoRef,
+                     with the docs and the agent-layer pin of COMMIT over it.
+                     Default for a real harness when the case has a repoRef: the
+                     --prompt-root checkout's HEAD, with the layer commit mounted
+                     there. 'none' runs in the current directory instead.
 USAGE
     exit 2
 }
@@ -77,6 +94,7 @@ TRIALS=1
 OUT_PATH=""
 HARNESS="claude-print"
 EXE="${SMATCHET_AGENT_EVAL_EXE:-claude}"
+CHECKOUT=""
 
 while [[ $# -gt 0 ]]; do
     case "$1" in
@@ -95,6 +113,9 @@ while [[ $# -gt 0 ]]; do
         --exe=*)         EXE="${1#--exe=}"; shift ;;
         --exe)           [ "$#" -ge 2 ] || { echo "agent-eval-run: --exe requires a value" >&2; usage; }
                          EXE="$2"; shift 2 ;;
+        --checkout=*)    CHECKOUT="${1#--checkout=}"; shift ;;
+        --checkout)      [ "$#" -ge 2 ] || { echo "agent-eval-run: --checkout requires a value" >&2; usage; }
+                         CHECKOUT="$2"; shift 2 ;;
         --fake-runner)   HARNESS="fake-runner"; shift ;;
         -h|--help)       usage ;;
         --*)             echo "unknown flag: $1" >&2; usage ;;
@@ -150,12 +171,201 @@ rm -f "$OUT_PATH"
 
 # Scratch dir for per-trial adapter outputs.
 WORKDIR="$(mktemp -d)"
-trap 'rm -rf "$WORKDIR"' EXIT
+CHECKOUT_DIR=""
+HARNESS_PID=""
+cleanup() {
+    local n=0
+    # An interrupted run: stop the harness before its directory goes away. Only the process itself
+    # is signalled, so a wrapper passed as --exe should `exec` the real harness.
+    if [ -n "$HARNESS_PID" ] && kill "$HARNESS_PID" 2>/dev/null; then
+        while [ "$n" -lt 5 ] && kill -0 "$HARNESS_PID" 2>/dev/null; do sleep 1; n=$((n + 1)); done
+        kill -9 "$HARNESS_PID" 2>/dev/null || true
+    fi
+    # Windows refuses while some process still holds a file there; that must not fail a finished run.
+    rm -rf "$WORKDIR" 2>/dev/null || echo "[agent-eval-run] WARN: could not remove $WORKDIR; delete it by hand." >&2
+}
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+
+# -- era checkout --------------------------------------------------------------
+die() { echo "FAIL: $*" >&2; exit 1; }
+
+REPO_REF="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8")).get("repoRef") or "")' "$CASE")"
+REPO_REF="${REPO_REF%$'\r'}"
+PROMPT_ROOT_ABS="$(cd "$PROMPT_ROOT" && pwd)"
+ERA=""
+LAYER_PIN=""
+
+# The host docs an agent prompt reads by path. Leaf AGENTS.md files are added by name. Before the
+# layer existed, agents/, docs/agent-rules/ and docs/harness/ were host paths: listing them removes
+# repoRef's stale copies, and gives a pre-layer era its own.
+ERA_DOCS=(AGENTS.md CONTEXT-MAP.md project.config.json agents docs/agent-rules docs/guides docs/harness
+    docs/security/attack-surface.md)
+
+# era_doc_paths <commit> — the overlay files that exist in <commit>, NUL-separated.
+era_doc_paths() {
+    git -C "$REPO_ROOT" ls-tree -r -z --name-only "$1" -- "${ERA_DOCS[@]}"
+    git -C "$REPO_ROOT" ls-tree -r -z --name-only "$1" | grep -zE '/AGENTS\.md$' || true
+}
+
+# find_layer_repo <commit> — the first mounted layer checkout that holds <commit>.
+find_layer_repo() {
+    local d
+    for d in "$PROMPT_ROOT_ABS/agent-layer" "$REPO_ROOT/agent-layer"; do
+        # `-e .git`: an empty mount has none, and `git -C` would answer from the host repo.
+        if [ -e "$d/.git" ] && git -C "$d" cat-file -e "$1^{commit}" 2>/dev/null; then
+            printf '%s\n' "$d"
+            return 0
+        fi
+    done
+    return 1
+}
+
+# write_claude_shims — the gitignored CLAUDE.md files setup-harness.sh generates. Claude Code loads
+# those and not AGENTS.md, so without them the harness would run with no project rules at all.
+write_claude_shims() {
+    local tmpl f
+    mkdir -p .claude
+    for tmpl in agent-layer/docs/harness/claude-code/CLAUDE.md.tmpl docs/harness/claude-code/CLAUDE.md.tmpl; do
+        [ ! -f "$tmpl" ] || { cp "$tmpl" .claude/CLAUDE.md; break; }
+    done
+    [ -f .claude/CLAUDE.md ] || printf '@../AGENTS.md\n' > .claude/CLAUDE.md
+    [ -d Source ] || return 0
+    while IFS= read -r -d '' f; do
+        [ -e "${f%/*}/CLAUDE.md" ] || printf '@AGENTS.md\n' > "${f%/*}/CLAUDE.md"
+    done < <(find Source -name AGENTS.md -print0)
+}
+
+# resolve_checkout <era-commit> <layer-commit or empty> — check the inputs once, before any trial.
+REF=""
+LAYER_REPO=""
+resolve_checkout() {
+    REF="$(git -C "$REPO_ROOT" rev-parse -q --verify "$REPO_REF^{commit}" 2>/dev/null)" ||
+        die "the case's repoRef $REPO_REF is not in this clone; fetch it (a PR's commit: git fetch origin refs/pull/<n>/head), or pass --checkout=none"
+    if [ -n "$2" ]; then
+        LAYER_REPO="$(find_layer_repo "$2")" ||
+            die "agent-layer commit $2 is in no mounted agent-layer/; run 'git submodule update --init' in the prompt root, or fetch it there"
+    fi
+    # A partial clone fetches missing files on demand; the throwaway repository cannot. Get them now.
+    if [ -n "$(git -C "$REPO_ROOT" config --get-regexp '^remote\..*\.promisor$' 2>/dev/null)" ]; then
+        git -C "$REPO_ROOT" archive --format=tar "$REF" > /dev/null || die "could not fetch the files of $REF"
+    fi
+    era_doc_paths "$REF" > "$WORKDIR/ref-paths"
+    era_doc_paths "$1" > "$WORKDIR/era-paths"
+    [ -s "$WORKDIR/era-paths" ] || die "$1 has none of the docs to overlay"
+}
+
+# build_checkout <trial> — a fresh CHECKOUT_DIR, one per trial, so no trial sees what an earlier one wrote.
+# It is a repository of its own that borrows this clone's objects: a linked worktree would share
+# every ref, which shows the agent the later fix and lets its git writes land in this clone.
+build_checkout() {
+    local p shallow key value era_paths=()
+    # A process the last trial left behind can keep its directory busy; exit cleanup tries again.
+    [ -z "$CHECKOUT_DIR" ] || rm -rf "$CHECKOUT_DIR" 2>/dev/null || true
+    CHECKOUT_DIR="$WORKDIR/checkout-$1"
+    git init -q --template= "$CHECKOUT_DIR" || die "could not create $CHECKOUT_DIR"
+    mkdir -p "$CHECKOUT_DIR/.git/objects/info"
+    # git's own spelling of the path: a Windows git cannot read /c/... from this file.
+    git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-path objects \
+        > "$CHECKOUT_DIR/.git/objects/info/alternates" || die "could not locate this clone's objects"
+    shallow="$(git -C "$REPO_ROOT" rev-parse --path-format=absolute --git-path shallow)"
+    [ ! -s "$shallow" ] || cp "$shallow" "$CHECKOUT_DIR/.git/shallow"
+    for key in core.longpaths core.autocrlf core.symlinks; do
+        value="$(git -C "$REPO_ROOT" config --get "$key")" || continue
+        git -C "$CHECKOUT_DIR" config "$key" "$value"
+    done
+    git -C "$CHECKOUT_DIR" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout -q --detach "$REF" ||
+        die "could not check out $REF"
+    # git reports a file whose contents it cannot read and still exits 0.
+    p="$(git -C "$CHECKOUT_DIR" ls-files --deleted | head -n 3)"
+    [ -z "$p" ] || die "could not check out all of $REF; missing: $p"
+    # Drop repoRef's own copies first, so a doc the era deleted does not linger.
+    (cd "$CHECKOUT_DIR" && xargs -0 rm -f -- < "$WORKDIR/ref-paths") || die "could not clear the old docs"
+    while IFS= read -r -d '' p; do era_paths+=("$p"); done < "$WORKDIR/era-paths"
+    git -C "$REPO_ROOT" archive --format=tar "$ERA" -- "${era_paths[@]}" | tar -x -C "$CHECKOUT_DIR" ||
+        die "could not overlay the docs of $ERA"
+    if [ -n "$LAYER_PIN" ]; then
+        mkdir -p "$CHECKOUT_DIR/agent-layer"
+        git -C "$LAYER_REPO" archive --format=tar "$LAYER_PIN" | tar -x -C "$CHECKOUT_DIR/agent-layer" ||
+            die "could not extract agent-layer $LAYER_PIN"
+    fi
+    (cd "$CHECKOUT_DIR" && write_claude_shims) || die "could not write the CLAUDE.md files"
+    # Hide the overlay from the reviewer's `git status` / `git diff`: tracked files by an
+    # index flag, new files by an excludes file of this repository. Not .gitignore or info/exclude:
+    # ripgrep reads those, and the reviewer's own search would then miss the rules it is told to read.
+    git -C "$CHECKOUT_DIR" diff -z --name-only |
+        git -C "$CHECKOUT_DIR" update-index -z --skip-worktree --stdin || die "could not hide the overlay"
+    git -C "$CHECKOUT_DIR" ls-files -z --others --exclude-standard |
+        "$PY" -c 'import sys
+for p in sys.stdin.buffer.read().split(b"\0"):
+    if p: sys.stdout.buffer.write(b"/" + p + b"\n")' > "$CHECKOUT_DIR/.git/overlay-excludes" || die "could not list the overlay"
+    git -C "$CHECKOUT_DIR" config core.excludesFile "$(git -C "$CHECKOUT_DIR" rev-parse --absolute-git-dir)/overlay-excludes"
+    p="$(git -C "$CHECKOUT_DIR" status --porcelain)" || die "git status failed in the checkout"
+    [ -z "$p" ] || die "the overlay is still visible to git status"
+}
+
+# has_uncommitted <dir> — tracked edits in <dir>, submodules aside; true when git cannot tell.
+has_uncommitted() {
+    local out
+    out="$(git -C "$1" status --porcelain --untracked-files=no --ignore-submodules=all 2>/dev/null)" || return 0
+    [ -n "$out" ]
+}
+
+case "$CHECKOUT" in
+    none) ;;
+    "")
+        if [ -n "$REPO_REF" ] && [ "$HARNESS" != "fake-runner" ]; then
+            [ "$(git -C "$PROMPT_ROOT_ABS" rev-parse --show-prefix 2>/dev/null || echo not-a-root)" = "" ] ||
+                die "--prompt-root is not the top of a git checkout, so its era is unknown; pass --checkout=<commit> or --checkout=none"
+            ERA="$(git -C "$PROMPT_ROOT_ABS" rev-parse HEAD)"
+            # A layer PR is tested by moving the mount, before any host commit pins it.
+            # A mount that a checkout of a pre-layer commit left behind is not part of that era.
+            if [ -e "$PROMPT_ROOT_ABS/agent-layer/.git" ] &&
+                git -C "$PROMPT_ROOT_ABS" rev-parse -q --verify "$ERA:agent-layer" >/dev/null 2>&1; then
+                LAYER_PIN="$(git -C "$PROMPT_ROOT_ABS/agent-layer" rev-parse HEAD)"
+            fi
+            if has_uncommitted "$PROMPT_ROOT_ABS" ||
+                { [ -n "$LAYER_PIN" ] && has_uncommitted "$PROMPT_ROOT_ABS/agent-layer"; }; then
+                echo "[agent-eval-run] WARN: --prompt-root or its agent-layer/ has uncommitted changes; the checkout uses commits only." >&2
+            fi
+        fi
+        ;;
+    *)
+        [ -n "$REPO_REF" ] || die "--checkout needs a case with a repoRef"
+        ERA="$(git -C "$REPO_ROOT" rev-parse -q --verify "$CHECKOUT^{commit}" 2>/dev/null)" ||
+            { echo "FAIL: --checkout is not a commit in this clone: $CHECKOUT" >&2; exit 2; }
+        ;;
+esac
+if [ -n "$ERA" ]; then
+    git -C "$REPO_ROOT" cat-file -e "$ERA^{commit}" 2>/dev/null ||
+        die "the prompt root's HEAD $ERA is not in this repository; make it a worktree of this clone"
+    [ -n "$LAYER_PIN" ] || LAYER_PIN="$(git -C "$REPO_ROOT" rev-parse -q --verify "$ERA:agent-layer" 2>/dev/null || true)"
+    resolve_checkout "$ERA" "$LAYER_PIN"
+fi
 
 # -- adapter -----------------------------------------------------------------
 # Each adapter writes ONE trial's raw agent output to $1. The findings are
 # parsed from that text by the python assembler below; the case / result format
 # is harness-agnostic, so a new harness is just a new branch here.
+# In the background with `wait`, because bash runs a trap only after a foreground child ends.
+run_harness() {
+    local exe dir="$PWD" root="$PROMPT_ROOT" rc=0
+    exe="$(command -v "$EXE")"
+    if [ -n "$ERA" ]; then
+        dir="$CHECKOUT_DIR"
+        root="$PROMPT_ROOT_ABS"
+        # A relative --exe is relative to the caller, not to the checkout.
+        case "$exe" in /*|?:*) ;; */*) exe="$PWD/$exe" ;; esac
+    fi
+    (cd "$dir" && SMATCHET_AGENT_PROMPT_ROOT="$root" exec "$exe" -p "$1") &
+    HARNESS_PID=$!
+    wait "$HARNESS_PID" || rc=$?
+    HARNESS_PID=""
+    return "$rc"
+}
+
 run_trial() {
     local trial_index="$1" out_file="$2"
     case "$HARNESS" in
@@ -169,10 +379,12 @@ run_trial() {
             command -v "$EXE" >/dev/null 2>&1 || { echo "FAIL: harness exe not found: $EXE" >&2; return 1; }
             local packet
             packet="$("$PY" -c 'import json,sys; print(json.load(open(sys.argv[1],encoding="utf-8"))["delegationPacket"])' "$CASE")"
+            # Outside the redirected call below, so its own errors reach the user.
+            [ -z "$ERA" ] || build_checkout "$trial_index"
             # `claude -p` print mode: ONE adapter behind the seam. The prompt-root
             # is exported so a harness wrapper can point its agent-prompt loader
             # at the before/after tree.
-            SMATCHET_AGENT_PROMPT_ROOT="$PROMPT_ROOT" "$EXE" -p "$packet" > "$out_file" 2>"$WORKDIR/err-$trial_index" || {
+            run_harness "$packet" > "$out_file" 2>"$WORKDIR/err-$trial_index" || {
                 echo "FAIL: harness '$EXE' exited non-zero on trial $trial_index" >&2
                 cat "$WORKDIR/err-$trial_index" >&2 || true
                 return 1
@@ -207,6 +419,7 @@ if [[ "$HARNESS" == "fake-runner" ]]; then MODE="fake"; fi
 
 AE_CASE="$CASE" AE_OUT="$OUT_PATH" AE_PROMPT_ROOT="$PROMPT_ROOT" \
 AE_HARNESS="$HARNESS" AE_TRIALS="$TRIALS" AE_MODE="$MODE" \
+AE_ERA="$ERA" AE_LAYER_PIN="$LAYER_PIN" \
 "$PY" - "${OUTPUT_FILES[@]}" <<'PYEOF'
 import json, os, re, sys
 
@@ -441,7 +654,10 @@ result = {
     # parserByTrial[i] names how trials[i].findings were produced: "headings"
     # (code-review severity sections), "citations" (fallback scan) or
     # "reference" (fake mode, from the case's expectedFindings).
-    "runMeta": {"trialsRequested": trials_n, "parserByTrial": parsers},
+    "runMeta": dict(
+        {"trialsRequested": trials_n, "parserByTrial": parsers},
+        **({"eraCommit": os.environ["AE_ERA"], "layerPin": os.environ["AE_LAYER_PIN"]}
+           if os.environ["AE_ERA"] else {})),
     "case": case,
     "trials": trials,
 }

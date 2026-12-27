@@ -2,37 +2,13 @@
 
 #include "Tracker/TrackerFieldSchema.h"
 #include "Tracker/TrackerQuerySuggestCommon.h"
+#include "Tracker/UuidPure.h"
 
 #include <cctype>
 
 namespace jql_user_display {
 
 namespace {
-
-bool IsHexDigit(char c) {
-    const unsigned char uc = static_cast<unsigned char>(c);
-    return std::isxdigit(uc) != 0;
-}
-
-bool IsAllHex(const std::string& s, size_t from, size_t to) {
-    for (size_t i = from; i < to; ++i) {
-        if (!IsHexDigit(s[i])) {
-            return false;
-        }
-    }
-    return true;
-}
-
-/// 8-4-4-4-12 hex with hyphens — the body of every Jira Cloud accountId.
-bool IsUuid(const std::string& s) {
-    if (s.size() != 36) {
-        return false;
-    }
-    if (s[8] != '-' || s[13] != '-' || s[18] != '-' || s[23] != '-') {
-        return false;
-    }
-    return IsAllHex(s, 0, 8) && IsAllHex(s, 9, 13) && IsAllHex(s, 14, 18) && IsAllHex(s, 19, 23) && IsAllHex(s, 24, 36);
-}
 
 /// The 24-char legacy object id older / non-Cloud deployments emit as an account key.
 /// Alphanumeric rather than strict hex (Atlassian's documented example ends in `…ede21g`),

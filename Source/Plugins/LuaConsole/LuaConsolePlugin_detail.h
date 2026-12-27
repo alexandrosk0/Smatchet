@@ -8,8 +8,10 @@
 // shown rows through the pane's filtered rows.
 
 #include "GridPane.h"
+#include "LuaScriptConsent.h"
 
 #include <algorithm>
+#include <fstream>
 #include <set>
 #include <string>
 #include <vector>
@@ -108,6 +110,90 @@ inline bool EditorBufferMatchesSelection(const std::string& editorContentName, c
         return false; // nothing loaded, or nothing targeted — never write
     }
     return editorContentName == selectedName;
+}
+
+/// Replaces the file with `content`. True only when every byte was handed to the system: a full disk can show up as
+/// late as the flush in close(), and the caller records a true result as the text on disk.
+inline bool WriteFileAll(const std::string& path, const std::string& content, std::string& err) {
+    std::ofstream o(path, std::ios::binary | std::ios::trunc);
+    if (!o) {
+        err = "Could not write: " + path;
+        return false;
+    }
+    o << content;
+    o.close();
+    if (o.fail()) {
+        err = "Write failed (disk full or I/O error): " + path;
+        return false;
+    }
+    return true;
+}
+
+/// What the plugin knows about its editor when the user clicks Approve and run.
+struct ApproveEditorState {
+    std::string selectedName;    ///< the script picked in the File list
+    std::string contentName;     ///< provenance of the editor text (see above); empty while it is blank
+    std::string loadedSha;       ///< fingerprint of the raw bytes of the last load; empty when no file was read
+    bool savedSinceLoad = false; ///< the editor wrote the file since that load
+    bool unsavedEdits = false;
+    bool loadInFlight = false;
+};
+
+enum class ApproveClick {
+    Send,         ///< approve, with the version filled in
+    UnsavedEdits, ///< the file is older than the text on screen
+    StillLoading, ///< picked, but the editor is blank until the read lands
+    NotReadable   ///< picked, but the read failed: the editor is blank
+};
+
+/// Decides an Approve and run click on `name`. Every state where `name` is picked but its text is not on screen is
+/// refused: falling back to the held-back version there would approve bytes the user never saw (#2901).
+/// Names match without case, so another file whose name differs only in case is refused in those states too. For a
+/// click that is sent, the approve worker asks the file system whether both spellings are one file. `diskSnapshot` is
+/// what Save last wrote, copied only when that is the version to approve. No hashing here: this runs on the UI thread.
+inline ApproveClick DecideApproveClick(const std::string& name, const ApproveEditorState& editor,
+                                       const std::string& diskSnapshot,
+                                       smatchet::lua_consent::EditorScriptVersion& outVersion) {
+    outVersion = smatchet::lua_consent::EditorScriptVersion();
+    const std::string key = smatchet::lua_consent::LuaScriptBasenameKey(name);
+    const bool shown = smatchet::lua_consent::LuaScriptBasenameKey(editor.contentName) == key;
+    const bool picked = smatchet::lua_consent::LuaScriptBasenameKey(editor.selectedName) == key;
+    if (!shown && !picked) {
+        return ApproveClick::Send; // NotOpen: the held-back version decides
+    }
+    if (editor.unsavedEdits) {
+        return ApproveClick::UnsavedEdits;
+    }
+    if (!shown) {
+        return editor.loadInFlight ? ApproveClick::StillLoading : ApproveClick::NotReadable;
+    }
+    outVersion.ScriptName = editor.contentName;
+    if (editor.savedSinceLoad) {
+        outVersion.Source = smatchet::lua_consent::EditorScriptVersion::Kind::SavedText;
+        outVersion.SavedBytes = diskSnapshot;
+    } else {
+        outVersion.Source = smatchet::lua_consent::EditorScriptVersion::Kind::LoadedFile;
+        outVersion.Sha256 = editor.loadedSha;
+    }
+    return ApproveClick::Send;
+}
+
+/// Text to show for the raw bytes of a script. The editor drops every '\r', but Lua ends a line (and a comment) at a
+/// lone one, so `-- note\r<code>` would show as a single comment while <code> runs. Show that '\r' as a line break.
+/// Lua reads "\r\n" and "\n\r" as one line end each, and so does the editor: those pairs stay as they are.
+inline std::string EditorTextForScript(std::string raw) {
+    for (size_t i = 0; i < raw.size(); ++i) {
+        if (raw[i] != '\r' && raw[i] != '\n') {
+            continue;
+        }
+        const char other = raw[i] == '\r' ? '\n' : '\r';
+        if (i + 1 < raw.size() && raw[i + 1] == other) {
+            ++i; // a pair: one line end
+        } else {
+            raw[i] = '\n';
+        }
+    }
+    return raw;
 }
 
 /// Join action names into the wrapped display string shown under the run row.

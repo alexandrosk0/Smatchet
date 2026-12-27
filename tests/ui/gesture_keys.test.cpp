@@ -9,10 +9,7 @@
 //                                      SmatchetToolbarUi.
 //   C. McpSplitter_KeysResize          Shift+Alt+Down / Shift+Alt+Up move the MCP panel's divider.
 //   D. PanelResize_KeysNudgeAVisiblePanel  a rebound view.panel.grow / view.panel.shrink chord, naming whichever
-//                                      edge panel is visible, resizes it (#138); seen through the panel state. Skips
-//                                      (logged) under the headless software-GL lane when no dock node is realised
-//                                      there, and fails on a real-GL run: see the backlog entry
-//                                      2026-11-17-bucket-e-headless-lane-realises-no-edge-panel.
+//                                      edge panel is visible, resizes it (#138); seen through the panel state.
 //   E. Calendar_KeysPickDay            PageDown then Enter picks the day a month on; T then Enter picks today
 //                                      (#44), through the real RenderGenericDatePicker.
 //   F. PathRemaps_AddFocusesAndEnter   Add path remap puts the caret in the new row; Enter in the last filled
@@ -28,7 +25,8 @@
 // through a scope guard, so a sibling case starts from the same state; the panel case's grow and shrink net to zero,
 // and a red case between them can leave the panel one step larger. Mutation check (recorded in the plan's
 // Verification): reverting the consumer's take, the command's post, the default binding or the focus branch turns
-// the matching case red, except case D, which does not run in the headless lane.
+// the matching case red. Cases C and D are not checked yet: see the
+// backlog entry debt/2026-11-22-gesture-keys-deferred.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -46,9 +44,9 @@
 #include "Ui/SmatchetBottomPanelDrag.h"
 #include "Ui/SmatchetMcpServerUi.h"
 #include "Ui/GestureKeys.h"
-#include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
 #include "Ui/SmatchetToolbarUi.h"
 #include "Ui/SelectableTextRun.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -246,6 +244,43 @@ void RegisterToolbarListKeys(ImGuiTestEngine* engine) {
         YieldUntil(ctx, [&] { return Tips(h) == "AC"; }, 20);
         IM_CHECK_STR_EQ(Tips(h).c_str(), "AC");
 
+        // Undo delete puts the row back where it was and selects it, once.
+        ctx->ItemClick("Undo delete");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "ABC");
+        IM_CHECK_EQ(h.toolbar.EditorSelectedForTest(), 1);
+        IM_CHECK(!ctx->ItemExists("Undo delete"));
+
+        // A new button goes in after the selected one, not at the end.
+        ctx->ItemClick("Add separator");
+        ctx->Yield(2);
+        IM_CHECK_EQ(h.toolbar.EditorSelectedForTest(), 2);
+        IM_CHECK_EQ(static_cast<int>(h.toolbar.EditorButtonsForTest().size()), 4);
+        IM_CHECK(h.toolbar.EditorButtonsForTest()[2].Kind == ToolbarButtonKind::Separator);
+        ctx->ItemClick("Delete");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "ABC");
+
+        // Picking the command of a new button names it, in place of the "New button" placeholder.
+        ctx->ItemClick("Add command");
+        ctx->Yield(4); // the picker opens with the caret in its filter
+        ctx->KeyCharsReplace("app.about.open");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        const int added = h.toolbar.EditorSelectedForTest();
+        IM_CHECK_STR_EQ(h.toolbar.EditorButtonsForTest()[static_cast<std::size_t>(added)].CommandId.c_str(),
+                        "app.about.open");
+        IM_CHECK_STR_NE(h.toolbar.EditorButtonsForTest()[static_cast<std::size_t>(added)].Tooltip.c_str(),
+                        "New button");
+        ctx->ItemClick("Delete");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "ABC");
+        ctx->ItemClick("**/$$1/###row");
+        ctx->KeyPress(ImGuiKey_Delete);
+        YieldUntil(ctx, [&] { return Tips(h) == "AC"; }, 20);
+        IM_CHECK_STR_EQ(Tips(h).c_str(), "AC");
+
         // Alt+Up on the first row has nowhere to go: nothing moves, nothing throws.
         ctx->ItemClick("**/$$0/###row");
         ctx->Yield(2);
@@ -408,13 +443,6 @@ void RegisterPanelResizeKeys(ImGuiTestEngine* engine) {
                 node != nullptr ? 1 : 0, (node != nullptr && node->ParentNode != nullptr) ? 1 : 0,
                 (node != nullptr && node->IsVisible) ? 1 : 0, node != nullptr ? node->Windows.Size : -1,
                 realized ? 1 : 0, g_ui.showLogWindow ? 1 : 0);
-            // The headless software-GL lane does not realise the canonical dock nodes even when healthy
-            // (reset_layout_docking.test.cpp, LiveHostProbe), so there is no panel to resize there. On a real-GL run
-            // a missing panel is a failure. The nudge's bounds are covered by the NudgeTargetExtent doctests.
-            if (SmatchetUiTestIsHeadlessSoftwareGl() && !realized) {
-                ctx->LogInfo("SKIP: no dock node realised under headless software GL (see ui_test_skip.h)");
-                return;
-            }
             IM_CHECK(false);
             return;
         }
@@ -442,6 +470,137 @@ void RegisterPanelResizeKeys(ImGuiTestEngine* engine) {
         }
 
         ctx->Yield(2);
+    };
+}
+
+// Until a tracker has answered once, the first-run lock opens Preferences in the bottom panel again and again.
+class PastFirstRun {
+  public:
+    PastFirstRun() : reachable_(g_ui.cfg.BackendHasBeenReachable) { g_ui.cfg.BackendHasBeenReachable = true; }
+    PastFirstRun(const PastFirstRun&) = delete;
+    PastFirstRun& operator=(const PastFirstRun&) = delete;
+    ~PastFirstRun() { g_ui.cfg.BackendHasBeenReachable = reachable_; }
+
+  private:
+    bool reachable_;
+};
+
+// For a failed run: the windows that hold a dock node (one can keep a hidden panel open) and the floating ones (one can
+// lie over the line).
+void LogWindowsAtTheEdges(ImGuiTestContext* ctx) {
+    for (const ImGuiWindow* w : ctx->UiContext->Windows) {
+        if (w->DockNode != nullptr) {
+            ctx->LogError("docked: '%s' in node 0x%08X (active %d, hidden %d)", w->Name, w->DockNode->ID,
+                          static_cast<int>(w->WasActive), static_cast<int>(w->Hidden));
+        } else if (w->WasActive && !w->Hidden && w->RootWindow == w) {
+            const ImRect& r = w->OuterRectClipped;
+            ctx->LogError("floating: '%s' at %.0f,%.0f to %.0f,%.0f", w->Name, r.Min.x, r.Min.y, r.Max.x, r.Max.y);
+        }
+    }
+}
+
+// A hidden bottom panel leaves a thin line on its edge, without the mouse near it; the shown panel has none.
+void RegisterHiddenPanelCue(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "HiddenPanel_LeavesALineOnItsEdge");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        const PastFirstRun pastFirstRun;
+        ctx->PopupCloseAll();
+        ctx->MouseMoveToPos(ImGui::GetMainViewport()->GetCenter());
+        using namespace SmatchetBottomPanelDrag;
+        const bool wasVisible = IsPanelVisible();
+        if (!wasVisible) {
+            Expand(g_ui, 0.0f);
+            YieldUntil(ctx, [] { return IsPanelVisible(); }, 120);
+        }
+        if (!IsPanelVisible()) {
+            ctx->LogInfo("SKIP: this layout has no bottom panel to hide");
+            return;
+        }
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!RevealCueShownForTest("BottomPanel"));
+        Collapse(g_ui);
+        const bool cueShown = YieldUntil(ctx, [] { return RevealCueShownForTest("BottomPanel"); }, 60);
+        if (!cueShown) {
+            LogWindowsAtTheEdges(ctx);
+        }
+        IM_CHECK_NO_RET(cueShown);
+        if (wasVisible) {
+            Expand(g_ui, 0.0f);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !RevealCueShownForTest("BottomPanel"); }, 120));
+        }
+    };
+}
+
+bool g_edgeCoverArmed = false;
+
+// A floating window over the middle of the right edge, where the line of a hidden side panel is.
+void SubmitEdgeCover(ImGuiTestContext*) {
+    if (!g_edgeCoverArmed) {
+        return;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - 100.0f, vp->GetCenter().y - 40.0f));
+    ImGui::SetNextWindowSize(ImVec2(100.0f, 80.0f));
+    ImGui::Begin("SmatchetTest::EdgeCover", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImGui::End();
+}
+
+// Both hidden: whatever lies over an end of the side line (the bottom panel's own strip, a first-run banner) only cuts
+// it short.
+void RegisterHiddenSideAndBottomCue(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "HiddenSideAndBottom_BothLeaveALine");
+    t->GuiFunc = SubmitEdgeCover;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* const app = ArmApp(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const PastFirstRun pastFirstRun;
+        ctx->PopupCloseAll();
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->MouseMoveToPos(ImGui::GetMainViewport()->GetCenter());
+        using namespace SmatchetBottomPanelDrag;
+        const bool bottomWas = IsPanelVisible();
+        const bool sideWas = IsSideBarVisible(SideBar::Primary);
+        if (!sideWas) {
+            ExpandSideBar(g_ui, SideBar::Primary);
+            IM_CHECK(YieldUntil(ctx, [] { return IsSideBarVisible(SideBar::Primary); }, 120));
+        }
+        CollapseSideBar(g_ui, SideBar::Primary);
+        if (bottomWas) {
+            Collapse(g_ui);
+        }
+        const bool bottom = YieldUntil(ctx, [] { return RevealCueShownForTest("BottomPanel"); }, 60);
+        // The two left-over columns can end at the same edge; the one hidden last draws the line for both.
+        const bool side = YieldUntil(
+            ctx, [] { return RevealCueShownForTest("ViewsColumn") || RevealCueShownForTest("PrimarySideBar"); }, 60);
+        if (!bottom || !side) {
+            LogWindowsAtTheEdges(ctx);
+        }
+        IM_CHECK_NO_RET(bottom);
+        IM_CHECK_NO_RET(side);
+        // A window over the middle of the line hides that part of it and no more.
+        const char* const panel = RevealCueShownForTest("ViewsColumn") ? "ViewsColumn" : "PrimarySideBar";
+        const float middle = ImGui::GetMainViewport()->GetCenter().y;
+        IM_CHECK_NO_RET(RevealCueShownAtForTest(panel, middle));
+        g_edgeCoverArmed = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!RevealCueShownAtForTest(panel, middle));
+        IM_CHECK_NO_RET(RevealCueShownAtForTest(panel, middle - 60.0f));
+        IM_CHECK_NO_RET(RevealCueShownAtForTest(panel, middle + 60.0f));
+        g_edgeCoverArmed = false;
+        ctx->Yield(2);
+        if (sideWas) {
+            ExpandSideBar(g_ui, SideBar::Primary);
+        }
+        if (bottomWas) {
+            Expand(g_ui, 0.0f);
+        }
+        ctx->Yield(5);
     };
 }
 
@@ -634,6 +793,16 @@ void RegisterPathRemapKeys(ImGuiTestEngine* engine) {
         ctx->ItemInputValue("Preview", "E:/other/a.cpp");
         ctx->Yield(2);
         IM_CHECK_STR_EQ(SmatchetUiTestAnnotateRemapPreview(), "No rule changes this path.");
+
+        // Remove has a one-step undo that puts the rule back on its row.
+        ctx->ItemClick("$$0/Remove");
+        ctx->Yield(2);
+        IM_CHECK_EQ(SmatchetUiTestAnnotateRemapCount(), 1);
+        ctx->ItemClick("Undo remove");
+        ctx->Yield(2);
+        IM_CHECK_EQ(SmatchetUiTestAnnotateRemapCount(), 2);
+        IM_CHECK_STR_EQ(SmatchetUiTestAnnotateRemapFrom(0), "C:/src");
+        IM_CHECK(!ctx->ItemExists("Undo remove"));
 
         ctx->Yield(2);
     };
@@ -894,6 +1063,8 @@ extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine) {
     RegisterMcpSplitterKeys(engine);
 #endif
     RegisterPanelResizeKeys(engine);
+    RegisterHiddenPanelCue(engine);
+    RegisterHiddenSideAndBottomCue(engine);
     RegisterPanelResizeFocusedNoPanel(engine);
     RegisterCalendarKeys(engine);
     RegisterPathRemapKeys(engine);

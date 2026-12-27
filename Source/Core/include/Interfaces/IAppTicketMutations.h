@@ -20,7 +20,9 @@
 #include "CancelToken.h"        // smatchet::ui::CancelToken (rank-0) — defaulted by-value on CreateIssueAsync
 #include "PendingActionTypes.h" // PendingActionTarget / PendingActionSubmitResult (rank-0) — every write
 
+#include <cstddef>
 #include <cstdint>
+#include <functional>
 #include <future>
 #include <memory>
 #include <string>
@@ -79,6 +81,34 @@ class IAppTicketMutations {
                                                                    const std::string& issueId,
                                                                    const TrackerField& field,
                                                                    const std::vector<std::string>& values) = 0;
+    /// SubmitFieldEditOrQueue for a write that takes an earlier one back (ticket.revert_bulk): `base` is the value
+    /// that earlier write left, used as the conflict base instead of what the ticket shows now, and the edit is
+    /// queued behind a still-queued edit of the same cell. `queueOnly` sends nothing (the quit path). Default: an
+    /// ordinary write (an implementer with no queue needs no override).
+    virtual PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target,
+                                                              const std::string& issueId, const TrackerField& field,
+                                                              const std::vector<std::string>& values,
+                                                              const std::string& base, bool queueOnly) {
+        (void)base;
+        return queueOnly ? QueueFieldEditWithoutSending(target, issueId, field, values)
+                         : SubmitFieldEditOrQueue(target, issueId, field, values);
+    }
+    /// SubmitFieldEditOrQueue for many issues that get the same values, in one request where the tracker has one. Calls
+    /// `onRow` once per index of `issueIds`, on this thread, in any order. Reads the connectivity again as it goes and
+    /// queues the rest once the app is quitting. Default: one write per issue.
+    virtual void SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                                      const std::vector<std::string>& values, const std::vector<std::string>& issueIds,
+                                      const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) {
+        for (std::size_t i = 0; i < issueIds.size(); ++i) {
+            // Read now: the tracker may have dropped mid-run, and a stale "online" would make every remaining row wait
+            // out the HTTP retry window before it queues.
+            PendingActionTarget rowTarget = target;
+            rowTarget.Connectivity = GetLastTrackerConnectivityState();
+            // Quitting joins this worker: what was not sent yet is queued with no network request (#2697).
+            onRow(i, IsShuttingDown() ? QueueFieldEditWithoutSending(rowTarget, issueIds[i], field, values)
+                                      : SubmitFieldEditOrQueue(rowTarget, issueIds[i], field, values));
+        }
+    }
     /// Keep `job`'s rows for the shutdown, which queues them offline with no network request after every background
     /// worker is joined. For a job whose task a quit destroyed unrun: call it from the release of the task's
     /// LaunchClaim (LaunchClaim.h). Any thread; takes one leaf lock, sends nothing, launches nothing. A job handed
