@@ -190,8 +190,9 @@ class GatedTracker : public IAppTicketMutations {
     }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
-        return PendingActionSubmitResult();
+        return CommentResult;
     }
+    PendingActionSubmitResult CommentResult; // set before the dispatch
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget&, const std::string&, const std::string&,
                                                    const std::string&, const std::string&, const std::string&,
                                                    const std::string&) override {
@@ -339,6 +340,27 @@ TEST_CASE("ticket.create from the palette returns before the tracker's create co
     CHECK(toast->Title == NewIssueTitle());
     CHECK(toast->Message == SmatchetLocalization::Format("quickcreate.created", "Created %s", "PROJ-101"));
     CHECK(toast->Type == ToastType::Success);
+}
+
+TEST_CASE("a write queued from the palette says when it waits for its API key") {
+    const smatchet_tests::TestEnvGuard env; // a profile with no setup is read-only
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    tracker.CommentResult.K = PendingActionSubmitResult::Kind::Queued;
+    SUBCASE("it waits for the tracker") { tracker.CommentResult.HeldForAccount = false; }
+    SUBCASE("it waits for the key") { tracker.CommentResult.HeldForAccount = true; }
+    FakeFrameLoop ui;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+
+    REQUIRE(reg.Dispatch("ticket.add_comment", {{"id", "PROJ-1"}, {"body", "hi"}}, PaletteCtx(ui)).Ok);
+    ui.JoinWorkers();
+    CHECK(ui.Drain() == 1);
+    const ToastHistoryEntry* toast = LastToast();
+    REQUIRE(toast != nullptr);
+    const bool held = tracker.CommentResult.HeldForAccount;
+    CHECK(toast->Type == (held ? ToastType::Warning : ToastType::Info));
+    CHECK((toast->Message.find("API key") != std::string::npos) == held);
 }
 
 TEST_CASE("ticket.create from the palette reports a failed create as an error toast") {
