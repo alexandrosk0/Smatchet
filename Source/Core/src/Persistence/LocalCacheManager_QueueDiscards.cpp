@@ -39,7 +39,7 @@ QueueTables TablesOf(SyncQueue queue) {
         return {"pending_field_edits",
                 "pending_field_edits_dead",
                 "issue_key, field_id, fields_payload_json, original_rich_value, original_value, has_original_value, "
-                "backend_key, attempts, last_error, created_at",
+                "backend_key, attempts, last_error, created_at, queued_account",
                 " AND COALESCE(has_merge_conflict, 0) = 0",
                 "",
                 ""};

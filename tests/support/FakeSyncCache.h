@@ -666,6 +666,7 @@ class FakeSyncCache : public ISyncCache {
             row.OriginalRichValue = parkedBases_[dead->DeadId].Rich;
             row.OriginalValue = parkedBases_[dead->DeadId].Scalar;
             row.HasOriginalValue = parkedBases_[dead->DeadId].HasScalar;
+            row.QueuedAccount = parkedBases_[dead->DeadId].Account;
             row.Attempts = dead->Attempts;
             row.LastError = dead->LastError;
             row.CreatedAtEpochSec = dead->CreatedAtEpochSec;
