@@ -155,6 +155,15 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
         // --- Arrange ------------------------------------------------------
         AiClientFactory::SetTestOverride(&MakeModelChangeStub);
 
+        // assistantHistoryHydrated stays false so the final-delta commit does
+        // NOT enqueue SQLite persist ops (keeps the test off the cache layer).
+        g_ui.assistantHistoryHydrated = false;
+
+        // The controller remembers the last turn's model for the whole session, and a test that ran before this
+        // one may have left any. A turn under Anthropic makes that the previous model.
+        PersistProvider(1 /* Anthropic */);
+        DriveTurnAndSettle(ctx, *app, ctrl, "warm-up turn under anthropic");
+
         // Reset the assistant session to a known baseline, then seed one stub
         // assistant message so there is prior history for the model change to
         // clear.
@@ -163,10 +172,6 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
         g_ui.assistantStreamBuf.clear();
         g_ui.assistantLastError.clear();
         g_ui.assistantInFlight = false;
-        // assistantHistoryHydrated stays false so the final-delta commit does
-        // NOT enqueue SQLite persist ops (keeps the test off the cache layer).
-        g_ui.assistantHistoryHydrated = false;
-
         AiMessage seeded;
         seeded.Role = "assistant";
         seeded.Content = "seeded-prior-turn";
@@ -175,10 +180,7 @@ void RegisterModelChangeClearsHistoryVariant(ImGuiTestEngine* engine) {
         IM_CHECK_EQ(static_cast<int>(g_ui.assistantHistory.size()), 1);
 
         // --- Turn 1: Anthropic --------------------------------------------
-        // First turn establishes the "anthropic|claude-sonnet-4-6" signature.
-        // DetectModelChange never clears on an empty previous signature, so the
-        // seeded message must survive this turn.
-        PersistProvider(1 /* Anthropic */);
+        // Same model as the turn before it, so the seeded message must survive.
         DriveTurnAndSettle(ctx, *app, ctrl, "first turn under anthropic");
 
         IM_CHECK_STR_EQ(g_ui.assistantLastError.c_str(), "");

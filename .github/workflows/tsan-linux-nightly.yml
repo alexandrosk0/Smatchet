@@ -39,13 +39,18 @@ on:
       - 'Source/Core/src/GridLiveContext.cpp'
       - '.github/workflows/tsan-linux-nightly.yml'
       - '.github/actions/apt-install/**'
+      - '.github/actions/develop-cache/**'
 
 permissions:
   contents: read
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: tsan-linux-nightly-${{ github.ref }}
-  cancel-in-progress: true
+  group: tsan-linux-nightly-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 env:
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
@@ -71,7 +76,7 @@ jobs:
         run: clang++ --version
 
       - name: Cache FetchContent sources
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: |
             .fetchcontent-src
@@ -140,7 +145,7 @@ jobs:
           packages: clang lld libclang-rt-18-dev xorg-dev libgl1-mesa-dev
 
       - name: Cache FetchContent sources
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
           key: ${{ runner.os }}-fetchcontent-tsan-app-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}

@@ -1,5 +1,6 @@
 #pragma once
 #include <string>
+#include <vector>
 
 /// Line-based 3-way text merge for offline-edit replay (docs/plans/rich-text-editing-v2-remaining.md PR-E).
 /// Takes three versions of a document as plain-text strings (typically Markdown produced by
@@ -31,5 +32,21 @@ bool HasConflictMarkers(const std::string& text, const std::string& mine, const 
 
 /// `text` without the marker lines HasConflictMarkers counts; every other line stays as it is.
 std::string WithoutConflictMarkers(const std::string& text, const std::string& mine, const std::string& theirs);
+
+/// One run of lines where a version differs from the text it is compared with.
+struct SideChange {
+    int FirstLine = 0;     ///< line of the version, from 0
+    int LineCount = 0;     ///< lines of the version in the run; 0: lines are only missing, just before FirstLine
+    int OriginalCount = 0; ///< how many lines they stand in for; 0: they were added
+    std::string Original;  ///< those lines, joined by newlines
+};
+
+struct SideDiff {
+    bool TooLarge = false; ///< more lines differ than are worth comparing in a frame: Changes is empty
+    std::vector<SideChange> Changes;
+};
+
+/// What `side` changed against `original`, line by line and top to bottom. A CR at the end of a line is ignored.
+SideDiff DiffSide(const std::string& original, const std::string& side);
 
 } // namespace TextMerge

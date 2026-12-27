@@ -48,6 +48,21 @@ TEST_SUITE("AttachmentOpenPolicyPure") {
         }
     }
 
+    TEST_CASE("a copy that cannot be marked as a download still opens when its viewer ignores the mark" *
+              doctest::test_suite("[high-risk]")) {
+        for (const char* name : {"shot.png", "photo.JPG", "notes.txt", "trace.log", "clip.mp4", "voice.mp3"}) {
+            CAPTURE(name);
+            CHECK(ClassifyAttachmentForOpen(name, false) == AttachmentOpenVerdict::OpenInViewer);
+        }
+        // Protected View, and the marking of what an archive holds, depend on it.
+        for (const char* name : {"spec.docx", "sheet.xlsx", "data.csv", "report.pdf", "logs.zip", "README.md"}) {
+            CAPTURE(name);
+            CHECK(ClassifyAttachmentForOpen(name, false) == AttachmentOpenVerdict::RevealUnmarked);
+        }
+        CHECK(ClassifyAttachmentForOpen("setup.exe", false) == AttachmentOpenVerdict::RevealInFolder);
+        CHECK(std::string(AttachmentOpenVerdictName(AttachmentOpenVerdict::RevealUnmarked)) == "reveal-unmarked");
+    }
+
     TEST_CASE("only the real, final extension counts" * doctest::test_suite("[high-risk]")) {
         // A double extension: the last one is what the OS acts on.
         CHECK(ClassifyAttachmentForOpen("invoice.pdf.exe") == AttachmentOpenVerdict::RevealInFolder);

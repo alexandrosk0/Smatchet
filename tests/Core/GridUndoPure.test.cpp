@@ -2,6 +2,7 @@
 // inverse order, a bulk entry, a cleared field, a failed change, an entry that is still saving, the redo stack and
 // groups. Header-only.
 
+#include "PendingActionTypes.h"
 #include "Ui/GridUndoPure.h"
 
 #include <doctest/doctest.h>
@@ -300,4 +301,31 @@ TEST_CASE("History: the newest bulk entry is found under newer single edits, wit
     CHECK_FALSE(h.StepPending(id));
     CHECK_FALSE(h.StepPending(9999));
     CHECK(h.StepIssueCount(9999) == 0);
+}
+
+TEST_CASE("History: a step has a bulk edit when any entry of its group is one") {
+    History h;
+    Entry bulkEntry = One("p", "A-1", "a", "b");
+    bulkEntry.BulkJobId = 7;
+    h.BeginGroup();
+    h.Push(std::move(bulkEntry));
+    const std::uint64_t mixed = h.Push(One("p", "A-2", "c", "d"));
+    h.EndGroup();
+    const std::uint64_t alone = h.Push(One("p", "A-3", "e", "f"));
+    CHECK(h.StepHasBulk(mixed));
+    CHECK_FALSE(h.StepHasBulk(alone));
+    CHECK_FALSE(h.StepHasBulk(9999));
+}
+
+TEST_CASE("Rebind takes the pane's new client and keeps the account of the edit (#2922)") {
+    PendingActionTarget latched;
+    latched.BackendKey = "Linear:ENG";
+    latched.BackendGeneration = 1;
+    latched.QueuedAccount = "first";
+    PendingActionTarget now = latched;
+    now.BackendGeneration = 2;
+    now.QueuedAccount.clear();
+    smatchet::grid::undo::Rebind(latched, now);
+    CHECK(latched.BackendGeneration == 2);
+    CHECK(latched.QueuedAccount == "first");
 }

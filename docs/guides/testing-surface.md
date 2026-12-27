@@ -14,7 +14,10 @@ Related: [`test-authoring` skill](../../agent-layer/agents/_shared/skills/test-a
 5-bucket taxonomy authority, the verification gate and the unit-rig rules), [`quality-pillars.md`](../../agent-layer/docs/agent-rules/quality-pillars.md)
 (the invariants tests defend), [`merge-gates.md`](../../agent-layer/docs/agent-rules/merge-gates.md)
 (how checks become merge-blocking), [`ci-required-check-pattern.md`](../../agent-layer/docs/agent-rules/ci-required-check-pattern.md)
-(why a check is/ isn't *required*).
+(why a check is/ isn't *required*). The dated whole-tree audit — measured coverage, what
+ships untested, the path to 100% and the release gate — is
+[`TESTING_INFRA_AUDIT.md`](../audits/TESTING_INFRA_AUDIT.md) (2026-12-25); where the
+counts below differ from it, the audit is newer.
 
 ---
 
@@ -182,7 +185,7 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
 
 **Outside branch protection** — but NOT free-running: the all-gates-blocking flip
 (`MERGE_GATES_BLOCK_ALLOWLIST_RE="."`,
-[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):42)
+[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):43)
 makes the merge-poller block on EVERY check-run unless its name contains
 `advisory`. The only check exempt by name is `Mobile texture-guard smoke (…,
 advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:

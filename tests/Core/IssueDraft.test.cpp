@@ -490,3 +490,38 @@ TEST_CASE("IssueDraftHelpers::DefaultNewIssueInheritFieldIds returns the canonic
     CHECK(std::find(ids.begin(), ids.end(), "priority") != ids.end());
     CHECK(std::find(ids.begin(), ids.end(), "labels") != ids.end());
 }
+
+TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a listing") {
+    IssueDraft draft;
+    draft.ProjectKey = "ENG";
+    draft.FieldValues["description"] = R"(x,"queuedAccount":"kept")"; // typed text is never taken for the mark
+    const std::string plain = IssueDraftHelpers::ToJson(draft);
+    CHECK(IssueDraftHelpers::WithoutQueuedAccount(plain) == plain);
+    draft.QueuedAccount = "0123456789ab";
+    const std::string queued = IssueDraftHelpers::ToJson(draft);
+    IssueDraft parsed;
+    std::string err;
+    REQUIRE(IssueDraftHelpers::FromJson(queued, parsed, err));
+    CHECK(parsed.QueuedAccount == "0123456789ab");
+    CHECK(IssueDraftHelpers::WithoutQueuedAccount(queued) == plain);
+}
+
+TEST_CASE("IssueDraftHelpers: a parent is compared by its key") {
+    IssueDraft draft;
+    CachedTicket existing;
+    existing.fieldValues["parent"] = "PROJ-100 - The epic";
+    SUBCASE("the same parent, with or without its summary, is no change") {
+        for (const char* same : {"PROJ-100", " PROJ-100 ", "PROJ-100 - The epic", "PROJ-100 - Its old name"}) {
+            draft.ParentKey = same;
+            CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).empty());
+            IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+            CHECK(draft.ParentKey.empty());
+        }
+    }
+    SUBCASE("another parent is a change") {
+        draft.ParentKey = "PROJ-10";
+        CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).size() == 1);
+        IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+        CHECK(draft.ParentKey == "PROJ-10");
+    }
+}

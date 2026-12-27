@@ -283,7 +283,7 @@ Each lands in the slice that resolves it (don't batch into a separate PR):
   `--spawn` exit-code bug — see `bucket-mesa-exe-boot` in
   `docs/self-improvement/categories/applied.md`). The all-gates-blocking flip
   (`MERGE_GATES_BLOCK_ALLOWLIST_RE="."`,
-  `agents/scripts/core/merge-gates.d/00-common.sh:42`) then retired the
+  `agents/scripts/core/merge-gates.d/00-common.sh:43`) then retired the
   meant-to-block allow-list entirely — every check blocks unless its NAME contains
   `advisory`, and neither bucket lane carries a job-level `continue-on-error` any
   more. The lanes' broken-harness teeth (zero-pass, lane-integrity) already BLOCK;

@@ -59,7 +59,7 @@ mkdir -p "$TMP_DIR"
 
 extract_field() {
     local field="$1"
-    "$PY" -c "import sys,json,re; t=sys.stdin.read(); m=re.search(r'\{.*\}',t,re.S); d=json.loads(m.group(0)); print(json.dumps(d.get('data',{}).get('$field','MISSING')))"
+    "$PY" scripts/dev/lib/cli_envelope.py "$field"
 }
 
 # Drive a single capture given a scenario name. Returns 0 if PNG flushed

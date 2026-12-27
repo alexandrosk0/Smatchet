@@ -70,5 +70,17 @@ std::string SerializeProjects(const std::vector<RemoteProject>& projects);
 /// neither an id nor a key are skipped.
 bool ParseProjects(const std::string& json, std::vector<RemoteProject>& out);
 
+/// The tracker's own label list; key = the project key, or kSiteLabelsKey when the tracker keeps
+/// one list for the whole site; payload = SerializeLabels.
+constexpr const char* kLabelsKind = "labels";
+constexpr const char* kSiteLabelsKey = "all";
+
+/// A JSON array of label names.
+std::string SerializeLabels(const std::vector<std::string>& labels);
+
+/// Inverse of SerializeLabels. False on a parse error or a non-array; never throws. Entries that are not
+/// non-empty strings are skipped.
+bool ParseLabels(const std::string& json, std::vector<std::string>& out);
+
 } // namespace lookup
 } // namespace smatchet

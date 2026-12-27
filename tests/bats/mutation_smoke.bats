@@ -6,10 +6,14 @@
 # target file, zero (SURVIVED) otherwise. That lets us drive every classify path
 # deterministically without compiling anything.
 
+# Not TMP: that name comes from the environment (Windows always sets it), and teardown also
+# runs when setup skips or fails before its mktemp, so it would delete the real directory.
+SANDBOX=""
+
 setup() {
     HARNESS="$(git rev-parse --show-toplevel)/scripts/dev/mutation-smoke.sh"
-    TMP="$(mktemp -d)"
-    cd "$TMP"
+    SANDBOX="$(mktemp -d)"
+    cd "$SANDBOX"
     git init -q
     git config user.email t@t; git config user.name t
     # a tiny "production" file with two mutatable lines
@@ -33,11 +37,11 @@ EOF
 exec /usr/bin/cmake "$@"
 EOF
     chmod +x bin/cmake
-    export PATH="$TMP/bin:$PATH"
+    export PATH="$SANDBOX/bin:$PATH"
 }
-teardown() { rm -rf "$TMP"; }
+teardown() { [ -z "$SANDBOX" ] || rm -rf "$SANDBOX"; }
 
-run_smoke() { run bash "$HARNESS" --corpus corpus.json --exe "$TMP/fake_rig.sh" --preset fake "$@"; }
+run_smoke() { run bash "$HARNESS" --corpus corpus.json --exe "$SANDBOX/fake_rig.sh" --preset fake "$@"; }
 
 @test "killed mutant scores and meets floor" {
     cat > corpus.json <<'EOF'

@@ -209,7 +209,7 @@ struct FakeOfflineQueue : IAppOfflineQueue {
         PendingCreate pc;
         pc.Id = 11;
         pc.Attempts = 2;
-        pc.Payload = "{\"summary\":\"queued\"}";
+        pc.Payload = R"({"projectKey":"ENG","queuedAccount":"0123456789ab"})";
         return {pc};
     }
     std::vector<PendingFieldEditRecord> GetPendingFieldEdits() const override {
@@ -267,10 +267,13 @@ struct FakeAttachments : IAppAttachments {
     std::string OpenedFilename;
     std::string OpenedMime;
     bool DownloadOk = true;
-    void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType) override {
+    AttachmentOpenOutcome Outcome = AttachmentOpenOutcome::OpenedInViewer;
+    AttachmentOpenOutcome OpenAttachment(const std::string& url, const std::string& filename,
+                                         const std::string& mimeType) override {
         OpenedUrl = url;
         OpenedFilename = filename;
         OpenedMime = mimeType;
+        return Outcome;
     }
     bool DownloadAttachmentForPreview(const std::string&, const std::string&, const std::string&,
                                       std::string* outError) override {
@@ -286,6 +289,7 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionSubmitResult::Kind EditOutcome = PendingActionSubmitResult::Kind::Sent;
     PendingActionSubmitResult::Kind CommentOutcome = PendingActionSubmitResult::Kind::Sent;
     PendingActionSubmitResult::Kind WorklogOutcome = PendingActionSubmitResult::Kind::Sent;
+    bool HeldForAccount = false; ///< a queued edit waits for its API key
     std::int64_t QueuedId = 77;
     bool CreateOk = true;
     std::string LastEditIssue;
@@ -307,6 +311,7 @@ struct FakeMutations : IAppTicketMutations {
     std::string QueueOnlyRefusal;                  ///< non-empty: QueueFieldEditWithoutSending refuses with it
     std::vector<std::string> RevertBases;          ///< SubmitFieldEditWithBase conflict bases, in order
     std::string PaneBackendKey;                    ///< the focused pane's tracker
+    std::string PaneAccount;                       ///< the mark of its account
     bool IsShuttingDown() const override {
         return ShutdownAfterSends >= 0 && static_cast<int>(SentIds.size()) >= ShutdownAfterSends;
     }
@@ -327,6 +332,7 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionTarget LatchPendingActionTarget() const override {
         PendingActionTarget target;
         target.BackendKey = PaneBackendKey;
+        target.QueuedAccount = PaneAccount;
         return target;
     }
     PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override {
@@ -341,6 +347,7 @@ struct FakeMutations : IAppTicketMutations {
         LastEditValues = values;
         SentIds.push_back(issueId);
         PendingActionSubmitResult r = Outcome(EditOutcome, "edit rejected");
+        r.HeldForAccount = HeldForAccount;
         for (const std::string& value : values) {
             r.AppliedDisplay += (r.AppliedDisplay.empty() ? "" : ", ") + value;
         }
@@ -1004,6 +1011,7 @@ TEST_CASE("offline.* — queue projections, replay ticks, dead-letter prune pass
         const CommandResult r = reg.Dispatch("offline.list_pending", {}, AutomationCtx());
         REQUIRE(r.Ok);
         CHECK((*r.Data)["creates"]["items"][0]["id"] == 11);
+        CHECK((*r.Data)["creates"]["items"][0]["payload"] == R"({"projectKey":"ENG"})"); // the account mark stays out
         CHECK((*r.Data)["fieldEdits"]["items"][0]["ticketId"] == "PROJ-9");
     }
     {
@@ -1334,6 +1342,29 @@ TEST_CASE("attach.* — open forwards the triple; failed preview download is Han
     }
 }
 
+TEST_CASE("attach.open — says what became of the file, not just that it was asked to open") {
+    FakeAttachments att;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterAttachCommands(reg, att);
+    const nlohmann::json args = {{"url", "https://t.example/a.exe"}, {"filename", "a.exe"}};
+    const auto open = [&](AttachmentOpenOutcome outcome) {
+        att.Outcome = outcome;
+        return reg.Dispatch("attach.open", args, AutomationCtx(/*confirmed*/ true));
+    };
+    const CommandResult viewer = open(AttachmentOpenOutcome::OpenedInViewer);
+    REQUIRE(viewer.Ok);
+    CHECK(viewer.Data->at("opened") == true);
+    CHECK(viewer.Data->at("outcome") == "viewer");
+    CHECK(open(AttachmentOpenOutcome::OpenedInBrowser).Data->at("outcome") == "browser");
+    const CommandResult folder = open(AttachmentOpenOutcome::ShownInFolder);
+    REQUIRE(folder.Ok);
+    CHECK(folder.Data->at("opened") == false);
+    CHECK(folder.Data->at("outcome") == "folder");
+    const CommandResult none = open(AttachmentOpenOutcome::NotOpened);
+    REQUIRE_FALSE(none.Ok);
+    CHECK(none.Error.Code == ErrorCode::HandlerError);
+}
+
 TEST_CASE("attach.open — a link the policy refuses fails visibly and is never opened") {
     FakeAttachments att;
     CommandRegistry reg;
@@ -1407,6 +1438,12 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         CHECK((*m.Data)["results"]["status"]["ok"] == true);
         CHECK((*m.Data)["results"]["status"]["queued"] == true);
         CHECK((*m.Data)["results"]["status"]["error"] == "");
+        CHECK_FALSE(s.Data->contains("message"));
+        mut.HeldForAccount = true; // the tracker is reachable, but the API key was changed: say so
+        const CommandResult held = reg.Dispatch("ticket.set_field", args, yes);
+        REQUIRE(held.Ok);
+        CHECK((*held.Data)["message"].get<std::string>().find("API key") != std::string::npos);
+        mut.HeldForAccount = false;
         mut.EditOutcome = PendingActionSubmitResult::Kind::Sent;
     }
     {
@@ -1611,6 +1648,107 @@ TEST_CASE("ticket.set_field_bulk — a quit queues the rows not sent yet, in ord
     }
 }
 
+// Records what goes out together, and answers one issue as sent but not confirmed.
+struct BatchRecordingMutations : FakeMutations {
+    std::vector<std::vector<std::string>> BatchIds;
+    std::vector<std::vector<std::string>> BatchValues;
+    std::string UnconfirmedId;
+    void SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                              const std::vector<std::string>& values, const std::vector<std::string>& issueIds,
+                              const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) override {
+        BatchIds.push_back(issueIds);
+        BatchValues.push_back(values);
+        IAppTicketMutations::SubmitFieldEditBatch(
+            target, field, values, issueIds, [&](std::size_t i, PendingActionSubmitResult&& result) {
+                if (issueIds[i] == UnconfirmedId) {
+                    result = Outcome(PendingActionSubmitResult::Kind::Failed, "Not confirmed.");
+                    result.Unconfirmed = true;
+                }
+                onRow(i, std::move(result));
+            });
+    }
+};
+
+TEST_CASE("ticket.set_field_bulk — tickets that get one value go out together, and an unconfirmed one says so") {
+    BatchRecordingMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    mut.UnconfirmedId = "PROJ-2";
+    const CommandResult r = reg.Dispatch(
+        "ticket.set_field_bulk",
+        {{"ids", nlohmann::json::array({"PROJ-1", "PROJ-2", "PROJ-3"})}, {"field", "status"}, {"value", "Done"}}, ctx);
+    REQUIRE(r.Ok);
+    REQUIRE(mut.BatchIds.size() == 1);
+    CHECK(mut.BatchIds[0] == std::vector<std::string>{"PROJ-1", "PROJ-2", "PROJ-3"});
+    CHECK(mut.BatchValues[0] == std::vector<std::string>{"Done"});
+    const nlohmann::json& rows = (*r.Data)["rows"];
+    REQUIRE(rows.size() == 3);
+    CHECK(rows[0]["state"] == "saved");
+    CHECK(rows[1]["id"] == "PROJ-2");
+    CHECK(rows[1]["state"] == "unconfirmed");
+    CHECK(rows[1]["message"].get<std::string>().find("Not confirmed.") != std::string::npos);
+    CHECK(rows[2]["state"] == "saved");
+    CHECK((*r.Data)["saved"] == 2);
+    CHECK((*r.Data)["unconfirmed"] == 1);
+    CHECK((*r.Data)["failed"] == 0);
+}
+
+TEST_CASE("ticket.set_field_bulk — a queued row says when it waits for its API key") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    mut.EditOutcome = PendingActionSubmitResult::Kind::Queued;
+    mut.HeldForAccount = true;
+    const CommandResult r =
+        reg.Dispatch("ticket.set_field_bulk",
+                     {{"ids", nlohmann::json::array({"PROJ-1"})}, {"field", "status"}, {"value", "Done"}}, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["rows"][0]["state"] == "queued");
+    CHECK((*r.Data)["rows"][0]["message"].get<std::string>().find("API key") != std::string::npos);
+}
+
+TEST_CASE("ticket.set_field_bulk — add mode sends only neighbours with the same resulting set together") {
+    BatchRecordingMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    mut.StatusField.Id = "labels"; // still looked up as "status"; the id is what makes it a labels field
+    mut.StatusField.Family = TrackerFieldFamily::Labels;
+    const auto tickets = std::make_shared<std::vector<CachedTicket>>();
+    const std::vector<std::pair<std::string, std::string>> held = {
+        {"PROJ-1", "red"}, {"PROJ-2", "red"}, {"PROJ-3", "red"}, {"PROJ-4", "blue"}, {"PROJ-5", "red"}};
+    for (const std::pair<std::string, std::string>& one : held) {
+        CachedTicket ticket;
+        ticket.id = one.first;
+        ticket.fieldValues["status"] = one.second;
+        tickets->push_back(ticket);
+    }
+    mut.Snapshot = tickets;
+    // PROJ-404 is not loaded: it is skipped, and does not split the group around it.
+    const nlohmann::json ids = nlohmann::json::array({"PROJ-1", "PROJ-2", "PROJ-404", "PROJ-3", "PROJ-4", "PROJ-5"});
+    const CommandResult r = reg.Dispatch(
+        "ticket.set_field_bulk",
+        {{"ids", ids}, {"field", "status"}, {"values", nlohmann::json::array({"extra"})}, {"mode", "add"}}, ctx);
+    REQUIRE(r.Ok);
+    using Strings = std::vector<std::string>;
+    CHECK(mut.BatchIds == std::vector<Strings>{{"PROJ-1", "PROJ-2", "PROJ-3"}, Strings{"PROJ-4"}, Strings{"PROJ-5"}});
+    CHECK(mut.BatchValues == std::vector<Strings>{{"extra", "red"}, {"blue", "extra"}, {"extra", "red"}});
+    const nlohmann::json& rows = (*r.Data)["rows"];
+    REQUIRE(rows.size() == 6);
+    CHECK(rows[2]["id"] == "PROJ-404");
+    CHECK(rows[2]["state"] == "skipped");
+    CHECK(rows[4]["id"] == "PROJ-4");
+    CHECK((*r.Data)["saved"] == 5);
+}
+
 TEST_CASE("ticket.set_field_bulk — a background job a quit destroys unrun hands its rows to the shutdown (#2700)") {
     FakeMutations mut;
     CommandRegistry reg;
@@ -1750,6 +1888,18 @@ TEST_CASE("ticket.revert_bulk — dry run, a changed row, another tracker and a 
         rig.Mut.PaneBackendKey = "jira-a";
         CHECK(rig.Revert(1).Ok);
     }
+    SUBCASE("another account of the same tracker is refused and the job is kept") {
+        rig.Mut.PaneAccount = "first workspace";
+        REQUIRE(rig.Set("Blocked").Ok); // job 2 names its account
+        rig.Mut.SentIds.clear();
+        rig.Mut.PaneAccount = "second workspace";
+        const CommandResult r = rig.Revert(2);
+        REQUIRE_FALSE(r.Ok);
+        CHECK(r.Error.Code == ErrorCode::ValidationError);
+        CHECK(rig.Mut.SentIds.empty());
+        rig.Mut.PaneAccount = "first workspace";
+        CHECK(rig.Revert(2).Ok);
+    }
     SUBCASE("once the app is closing the rows are queued without a request") {
         rig.Mut.ShutdownAfterSends = 0;
         const CommandResult r = rig.Revert(1);
@@ -1863,26 +2013,26 @@ TEST_CASE("BulkJobLog — the oldest finished job goes past the job limit, a run
         row.Wrote.assign(bytes, 'x');
         return std::vector<smatchet::cmd::BulkJobRow>{row};
     };
-    const std::uint64_t running = log.Open("jira", "summary");
-    const std::uint64_t oldest = log.Open("jira", "summary");
+    const std::uint64_t running = log.Open("jira", "", "summary");
+    const std::uint64_t oldest = log.Open("jira", "", "summary");
     log.Finish(oldest, rows(1));
     std::uint64_t newest = 0;
     for (std::size_t i = 1; i < smatchet::cmd::kMaxBulkJobs; ++i) {
-        newest = log.Open("jira", "summary");
+        newest = log.Open("jira", "", "summary");
         log.Finish(newest, rows(1));
     }
     smatchet::cmd::BulkJobRecord out;
     CHECK(log.Read(oldest, out) == smatchet::cmd::BulkJobLog::Lookup::Unknown);
     CHECK(log.Read(running, out) == smatchet::cmd::BulkJobLog::Lookup::Running);
 
-    const std::uint64_t huge = log.Open("jira", "summary");
+    const std::uint64_t huge = log.Open("jira", "", "summary");
     log.Finish(huge, rows(smatchet::cmd::kMaxBulkJobBytes));
     CHECK(log.Read(huge, out) == smatchet::cmd::BulkJobLog::Lookup::Unknown);
     CHECK(log.Read(newest, out) == smatchet::cmd::BulkJobLog::Lookup::Found);
 
     // An older job that finishes last and takes the log over its bytes is the one dropped: Finish says so.
-    const std::uint64_t slow = log.Open("jira", "summary");
-    const std::uint64_t quick = log.Open("jira", "summary");
+    const std::uint64_t slow = log.Open("jira", "", "summary");
+    const std::uint64_t quick = log.Open("jira", "", "summary");
     CHECK(log.Finish(quick, rows(smatchet::cmd::kMaxBulkJobBytes / 3 * 2)));
     CHECK_FALSE(log.Finish(slow, rows(smatchet::cmd::kMaxBulkJobBytes / 3 * 2)));
     CHECK(log.Read(quick, out) == smatchet::cmd::BulkJobLog::Lookup::Found);
@@ -2584,8 +2734,8 @@ TEST_CASE("config.set of the site leaves the stored token out of the next start 
     smatchet_tests::TestEnvGuard env;
     struct Backend {
         std::string Cmd;
-        std::string TrackerConfig::* Url;
-        std::string TrackerConfig::* Token;
+        std::string TrackerConfig::*Url;
+        std::string TrackerConfig::*Token;
         std::string Site;
     };
     const std::vector<Backend> backends = {

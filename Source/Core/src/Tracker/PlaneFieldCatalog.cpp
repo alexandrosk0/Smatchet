@@ -1,6 +1,7 @@
 #include "PlaneClient.h"
 #include "PlaneClient_Internal.h"
 #include "PlaneFieldCatalogPure.h"
+#include "PlaneIssueMappingPure.h"
 
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
@@ -13,9 +14,11 @@
 #include <algorithm>
 #include <cctype>
 #include <cpr/cpr.h>
+#include <functional>
 #include <iterator>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 using smatchet::plane_detail::JsonFieldToString;
@@ -70,8 +73,21 @@ std::string NormalizePlaneWebBase(std::string base) {
     return base;
 }
 
+// True when a list Plane rejected must fail the whole catalog: the caller then keeps the one it has, where an empty or
+// cut list would replace it (#2932). A list this project or plan does not offer (402, 403, 404) is only a warning.
+bool FailsCatalog(const TrackerError& error, bool cutShort) {
+    return cutShort || error.IsRetryable() || error.Kind == TrackerErrorKind::Parse || error.HttpStatus == 401;
+}
+
+// Appends every row of a paged list. `outFailure` gets the first failure that must fail the catalog, and once it is
+// set nothing more is asked for.
 void AppendPagedResults(const std::string& listUrl, const cpr::Header& headers, std::vector<nlohmann::json>& outRows,
-                        std::string* outWarn, const char* resourceLabel) {
+                        std::string* outWarn, const char* resourceLabel, TrackerError* outFailure,
+                        const std::function<bool()>& cancelled = nullptr) {
+    if (!outFailure->IsOk()) {
+        return;
+    }
+    const std::string what = std::string("Loading Plane's list '") + resourceLabel + "'";
     std::string cursor;
     for (int page = 0; page < 100; ++page) {
         cpr::Parameters params;
@@ -79,8 +95,12 @@ void AppendPagedResults(const std::string& listUrl, const cpr::Header& headers, 
         if (!cursor.empty()) {
             params.Add({"cursor", cursor});
         }
-        auto response = TrackerGetLogged("PlaneClient", listUrl, headers, params);
+        auto response = TrackerGetLogged("PlaneClient", listUrl, headers, params, cancelled);
         if (response.status_code != 200) {
+            TrackerError error = ClassifyRejectedTrackerResponse(response, DescribeRejectedResponse(what, response));
+            if (FailsCatalog(error, page > 0)) {
+                *outFailure = std::move(error);
+            }
             if (outWarn && outWarn->empty()) {
                 if (resourceLabel != nullptr && resourceLabel[0] != '\0') {
                     *outWarn = FormatPlaneCatalogResourceWarn(resourceLabel, static_cast<int>(response.status_code));
@@ -93,6 +113,7 @@ void AppendPagedResults(const std::string& listUrl, const cpr::Header& headers, 
         std::string parseErr;
         const nlohmann::json j = smatchet::json_safe::ParseBounded(StripUtf8BomCopy(response.text), parseErr);
         if (!parseErr.empty()) {
+            *outFailure = TrackerErrorParse(what + ": invalid JSON response");
             if (outWarn && outWarn->empty()) {
                 *outWarn = (resourceLabel != nullptr && resourceLabel[0] != '\0')
                                ? std::string(resourceLabel) + ": invalid JSON response"
@@ -102,6 +123,7 @@ void AppendPagedResults(const std::string& listUrl, const cpr::Header& headers, 
         }
         auto results = (j.is_object() && j.contains("results")) ? j["results"] : j;
         if (!results.is_array()) {
+            *outFailure = TrackerErrorParse(what + ": the answer holds no list");
             return;
         }
         std::copy_if(results.begin(), results.end(), std::back_inserter(outRows),
@@ -131,6 +153,17 @@ TrackerField MakeCoreField(const char* id, const char* name, const char* type, T
     return f;
 }
 
+TrackerField MakePriorityField() {
+    TrackerField f = MakeCoreField("priority", "Priority", "option", TrackerFieldFamily::SelectSingle, false);
+    for (const std::string& priority : smatchet::plane::PlanePriorities()) {
+        TrackerFieldOption option;
+        option.Id = priority;
+        option.Value = priority; // rows store the same spelling
+        f.AllowedValueOptions.push_back(std::move(option));
+    }
+    return f;
+}
+
 // Phase: fetch the `states` list, build the status field's options + the parallel (id, name) cache
 // pairs. Byte-for-byte mirror of the original inline states block. Appends a warning when nothing
 // parsed. Returns neutral id-plus-name pairs rather than the private nested CachedState struct, so
@@ -138,13 +171,14 @@ TrackerField MakeCoreField(const char* id, const char* name, const char* type, T
 TrackerField FetchPlaneStatesField(const std::string& planeApi, const TrackerConfig& cfg,
                                    const std::string& planeProjectId, const cpr::Header& headers,
                                    std::vector<std::pair<std::string, std::string>>& outStates,
-                                   std::vector<std::string>& warns) {
+                                   std::vector<std::string>& warns, TrackerError& failure,
+                                   const std::function<bool()>& cancelled = nullptr) {
     TrackerField statusField = MakeCoreField("status", "State", "string", TrackerFieldFamily::Status, false);
     const std::string statesUrl =
         planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/states/";
     std::string stateWarn;
     std::vector<nlohmann::json> stateRows;
-    AppendPagedResults(statesUrl, headers, stateRows, &stateWarn, "States");
+    AppendPagedResults(statesUrl, headers, stateRows, &stateWarn, "States", &failure, cancelled);
     for (const auto& s : stateRows) {
         if (!s.is_object()) {
             continue;
@@ -168,13 +202,13 @@ TrackerField FetchPlaneStatesField(const std::string& planeApi, const TrackerCon
 TrackerField FetchPlaneCyclesField(const std::string& planeApi, const TrackerConfig& cfg,
                                    const std::string& planeProjectId, const cpr::Header& headers,
                                    std::vector<std::pair<std::string, std::string>>& outCycles,
-                                   std::vector<std::string>& warns) {
+                                   std::vector<std::string>& warns, TrackerError& failure) {
     TrackerField sprintField = MakeCoreField("sprint", "Cycle", "string", TrackerFieldFamily::Sprint, false);
     const std::string cyclesUrl =
         planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/cycles/";
     std::string cycleWarn;
     std::vector<nlohmann::json> cycleRows;
-    AppendPagedResults(cyclesUrl, headers, cycleRows, &cycleWarn, "Cycles");
+    AppendPagedResults(cyclesUrl, headers, cycleRows, &cycleWarn, "Cycles", &failure);
     for (const auto& c : cycleRows) {
         if (!c.is_object()) {
             continue;
@@ -191,59 +225,71 @@ TrackerField FetchPlaneCyclesField(const std::string& planeApi, const TrackerCon
     return sprintField;
 }
 
-// Phase: fetch the `members` list into TrackerUsers. Mirrors the original member-unwrap logic
-// (member/user nested object, bare-UUID member string, name/email fallbacks) byte-for-byte.
+std::string MembersUrl(const std::string& planeApi, const TrackerConfig& cfg, const std::string& planeProjectId) {
+    return planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/members/";
+}
+
+// The people `query` finds in the whole member list, or the reason it could not be read whole: a person missing from a
+// list cut short would look like somebody who has left. Only matches are kept from page to page.
+Result<std::vector<TrackerUser>, TrackerError> FindInMemberList(const std::string& membersUrl,
+                                                                const cpr::Header& headers, const std::string& query,
+                                                                const std::function<bool()>& cancelled) {
+    using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
+    // The server decides how long a page is and whether there is another, so both are bounded.
+    constexpr int kMaxPages = 200;
+    constexpr std::size_t kMaxMembers = 10000;
+    std::vector<TrackerUser> found;
+    std::unordered_set<std::string> seenCursors;
+    std::string cursor;
+    std::size_t members = 0;
+    for (int page = 0; page < kMaxPages && members < kMaxMembers; ++page) {
+        cpr::Parameters params;
+        params.Add({"per_page", "100"});
+        if (!cursor.empty()) {
+            params.Add({"cursor", cursor});
+        }
+        const Result<nlohmann::json, TrackerError> answer = TrackerGetJson(
+            "PlaneClient", membersUrl, headers, "Reading the Plane project's members", params, cancelled);
+        if (cancelled && cancelled()) { // the answer's own error does not tell
+            return UsersResult::Err(TrackerErrorCancelled());
+        }
+        if (!answer) {
+            return UsersResult::Err(answer.error());
+        }
+        const nlohmann::json& body = answer.value();
+        const bool wrapped = body.is_object() && body.contains("results");
+        const nlohmann::json& list = wrapped ? body["results"] : body;
+        if (!list.is_array()) {
+            return UsersResult::Err(TrackerErrorParse("Plane's answer holds no list of members."));
+        }
+        std::vector<TrackerUser> matches = smatchet::plane::FindPlaneMembers(list, query);
+        std::move(matches.begin(), matches.end(), std::back_inserter(found));
+        members += list.size();
+        const auto more = wrapped ? body.find("next_page_results") : body.end();
+        if (more == body.end() || !more->is_boolean() || !more->get<bool>()) {
+            return UsersResult::Ok(std::move(found));
+        }
+        cursor = smatchet::plane::NextPaginationCursor(body);
+        if (list.empty() || cursor.empty() || !seenCursors.insert(cursor).second) {
+            return UsersResult::Err(TrackerErrorParse("Plane says there are more members but not where they start."));
+        }
+    }
+    return UsersResult::Err(TrackerErrorInvalidRequest("The Plane project has too many members to search."));
+}
+
+// Phase: fetch the `members` list into TrackerUsers.
 void FetchPlaneMembers(const std::string& planeApi, const TrackerConfig& cfg, const std::string& planeProjectId,
-                       const cpr::Header& headers, std::vector<TrackerUser>& outUsers,
-                       std::vector<std::string>& warns) {
-    const std::string membersUrl =
-        planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/members/";
+                       const cpr::Header& headers, std::vector<TrackerUser>& outUsers, std::vector<std::string>& warns,
+                       TrackerError& failure, const std::function<bool()>& cancelled = nullptr) {
+    const std::string membersUrl = MembersUrl(planeApi, cfg, planeProjectId);
     std::vector<nlohmann::json> memberRows;
     std::string memberWarn;
-    AppendPagedResults(membersUrl, headers, memberRows, &memberWarn, "Members");
-    for (const auto& m : memberRows) {
-        if (!m.is_object())
-            continue;
-
-        nlohmann::json u = m;
-        if (m.contains("member") && m["member"].is_object()) {
-            u = m["member"];
-        } else if (m.contains("user") && m["user"].is_object()) {
-            u = m["user"];
+    AppendPagedResults(membersUrl, headers, memberRows, &memberWarn, "Members", &failure, cancelled);
+    for (const nlohmann::json& row : memberRows) {
+        TrackerUser user;
+        if (smatchet::plane::PlaneMemberFromRow(row, user)) {
+            outUsers.push_back(std::move(user));
         }
-
-        TrackerUser tu;
-        tu.AccountId = JsonFieldToString(u, "id");
-        if (tu.AccountId.empty() && m.contains("member") && m["member"].is_string()) {
-            tu.AccountId = m["member"].get<std::string>(); // Sometimes member is just a UUID string!
-        }
-
-        tu.DisplayName = JsonFieldToString(u, "display_name");
-        if (tu.DisplayName.empty()) {
-            tu.DisplayName = JsonFieldToString(m, "display_name");
-        }
-
-        if (tu.DisplayName.empty()) {
-            std::string fn = JsonFieldToString(u, "first_name");
-            std::string ln = JsonFieldToString(u, "last_name");
-            if (!fn.empty() || !ln.empty())
-                tu.DisplayName = fn + (fn.empty() || ln.empty() ? "" : " ") + ln;
-        }
-        if (tu.DisplayName.empty() || tu.DisplayName == " ") {
-            tu.DisplayName = JsonFieldToString(u, "email");
-        }
-        tu.EmailAddress = JsonFieldToString(u, "email");
-
-        if (tu.AccountId.empty()) {
-            tu.AccountId = JsonFieldToString(m, "id");
-        }
-
-        if (tu.AccountId.empty())
-            continue;
-        if (tu.DisplayName.empty())
-            tu.DisplayName = tu.AccountId; // Fallback to ID so it's not empty
-
-        outUsers.push_back(tu);
     }
     if (outUsers.empty() && !memberWarn.empty()) {
         warns.push_back(std::string("members: ") + memberWarn);
@@ -256,12 +302,13 @@ void FetchPlaneMembers(const std::string& planeApi, const TrackerConfig& cfg, co
 TrackerField FetchPlaneLabelsField(const std::string& planeApi, const TrackerConfig& cfg,
                                    const std::string& planeProjectId, const cpr::Header& headers,
                                    std::vector<std::pair<std::string, std::string>>& outLabels,
-                                   std::vector<std::string>& warns) {
+                                   std::vector<std::string>& warns, TrackerError& failure,
+                                   const std::function<bool()>& cancelled = nullptr) {
     const std::string labelsUrl =
         planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/labels/";
     std::string labelsWarn;
     std::vector<nlohmann::json> labelRows;
-    AppendPagedResults(labelsUrl, headers, labelRows, &labelsWarn, "Labels");
+    AppendPagedResults(labelsUrl, headers, labelRows, &labelsWarn, "Labels", &failure, cancelled);
 
     TrackerField labelsField = MakeCoreField("labels", "Labels", "array", TrackerFieldFamily::Labels, false);
     for (const auto& l : labelRows) {
@@ -284,12 +331,12 @@ TrackerField FetchPlaneLabelsField(const std::string& planeApi, const TrackerCon
 // mapping routes through the pure MapPlanePropertyToField helper.
 void FetchPlaneCustomFields(const std::string& planeApi, const TrackerConfig& cfg, const std::string& planeProjectId,
                             const cpr::Header& headers, std::unordered_map<std::string, TrackerField>& outCustoms,
-                            std::vector<std::string>& warns) {
+                            std::vector<std::string>& warns, TrackerError& failure) {
     const std::string typesUrl =
         planeApi + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug + "/projects/" + planeProjectId + "/work-item-types/";
     std::vector<nlohmann::json> typeRows;
     std::string typeWarn;
-    AppendPagedResults(typesUrl, headers, typeRows, &typeWarn, "Custom fields");
+    AppendPagedResults(typesUrl, headers, typeRows, &typeWarn, "Custom fields", &failure);
 
     const bool customFieldPlanGated = typeRows.empty() && !typeWarn.empty() && IsPlanePlanGatedCatalogWarn(typeWarn);
     if (typeRows.empty() && !typeWarn.empty() && !customFieldPlanGated) {
@@ -318,6 +365,12 @@ void FetchPlaneCustomFields(const std::string& planeApi, const TrackerConfig& cf
                                      planeProjectId + "/work-item-types/" + typeId + "/work-item-properties/";
         auto pResp = TrackerGetLogged("PlaneClient", propsUrl, headers);
         if (pResp.status_code != 200) {
+            TrackerError error = ClassifyRejectedTrackerResponse(
+                pResp, DescribeRejectedResponse("Loading Plane's custom fields", pResp));
+            if (FailsCatalog(error, false)) {
+                failure = std::move(error);
+                return;
+            }
             if (IsPlanePlanGatedCatalogStatus(static_cast<int>(pResp.status_code))) {
                 continue;
             }
@@ -329,8 +382,8 @@ void FetchPlaneCustomFields(const std::string& planeApi, const TrackerConfig& cf
         std::string parseErr;
         const nlohmann::json pj = smatchet::json_safe::ParseBounded(StripUtf8BomCopy(pResp.text), parseErr);
         if (!parseErr.empty()) {
-            warns.push_back("work-item-properties invalid JSON for type " + typeId.substr(0, 8));
-            continue;
+            failure = TrackerErrorParse("Plane's custom fields are not valid JSON.");
+            return;
         }
         nlohmann::json propList = (pj.is_object() && pj.contains("results")) ? pj["results"] : pj;
         if (!propList.is_array()) {
@@ -395,6 +448,7 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     TrackerFieldCatalogResult outCatalog;
     std::string outError;
     std::vector<std::string> warns;
+    TrackerError failure;
 
     // Project is an explicit per-call argument (no global cfg.PlaneProjectId).
     // Empty ≡ unscoped: caller didn't pin a project, so refuse rather than silently fetching
@@ -409,6 +463,11 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     if (cfg.PlaneApiKey.empty()) {
         return Result<TrackerFieldCatalogResult, TrackerError>::Err(
             TrackerErrorInvalidRequest("Plane API key is missing. Set it in Preferences → Tracker."));
+    }
+
+    TrackerError site = CheckSite(cfg); // another workspace's ids would be remembered as this one's
+    if (!site.IsOk()) {
+        return Result<TrackerFieldCatalogResult, TrackerError>::Err(std::move(site));
     }
 
     const std::string planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
@@ -435,24 +494,24 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     fields.reserve(32);
     fields.push_back(MakeCoreField("summary", "Name", "string", TrackerFieldFamily::Text, false));
     fields.push_back(MakeCoreField("description", "Description", "string", TrackerFieldFamily::Text, false));
-    fields.push_back(MakeCoreField("priority", "Priority", "string", TrackerFieldFamily::Text, false));
+    fields.push_back(MakePriorityField());
 
     // States / cycles / labels phases return neutral (id, name) pairs; widen into the typed nested
     // caches (the private nested Cached structs) here, where those types are in scope.
     std::vector<std::pair<std::string, std::string>> statePairs;
-    fields.push_back(FetchPlaneStatesField(planeApi, cfg, planeProjectId, headers, statePairs, warns));
+    fields.push_back(FetchPlaneStatesField(planeApi, cfg, planeProjectId, headers, statePairs, warns, failure));
 
-    fields.push_back(MakeCoreField("assignee", "Assignee", "user", TrackerFieldFamily::UserSingle, false));
+    fields.push_back(MakeCoreField("assignee", "Assignee", "user", TrackerFieldFamily::UserMulti, false));
 
     std::vector<std::pair<std::string, std::string>> cyclePairs;
-    fields.push_back(FetchPlaneCyclesField(planeApi, cfg, planeProjectId, headers, cyclePairs, warns));
+    fields.push_back(FetchPlaneCyclesField(planeApi, cfg, planeProjectId, headers, cyclePairs, warns, failure));
 
     std::vector<TrackerUser> localUsers;
-    FetchPlaneMembers(planeApi, cfg, planeProjectId, headers, localUsers, warns);
+    FetchPlaneMembers(planeApi, cfg, planeProjectId, headers, localUsers, warns, failure);
     outCatalog.Users = localUsers;
 
     std::vector<std::pair<std::string, std::string>> labelPairs;
-    fields.push_back(FetchPlaneLabelsField(planeApi, cfg, planeProjectId, headers, labelPairs, warns));
+    fields.push_back(FetchPlaneLabelsField(planeApi, cfg, planeProjectId, headers, labelPairs, warns, failure));
 
     fields.push_back(MakeCoreField("created", "Created", "datetime", TrackerFieldFamily::DateTime, true));
     fields.push_back(MakeCoreField("updated", "Updated", "datetime", TrackerFieldFamily::DateTime, true));
@@ -465,7 +524,11 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     fields.push_back(MakeCoreField("comments", "Comments", "number", TrackerFieldFamily::Number, true));
 
     std::unordered_map<std::string, TrackerField> customs;
-    FetchPlaneCustomFields(planeApi, cfg, planeProjectId, headers, customs, warns);
+    FetchPlaneCustomFields(planeApi, cfg, planeProjectId, headers, customs, warns, failure);
+    if (!failure.IsOk()) {
+        LOG_WARN("PlaneClient::FetchFieldCatalog: not updated: %s", failure.Detail.c_str());
+        return Result<TrackerFieldCatalogResult, TrackerError>::Err(std::move(failure));
+    }
     fields.reserve(fields.size() + customs.size());
     std::transform(customs.begin(), customs.end(), std::back_inserter(fields),
                    [](auto& kv) { return std::move(kv.second); });
@@ -489,8 +552,9 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     // Securely publish the fully loaded local cache results under a quick brief lock.
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-        planeProjectId_ = resolvedProjectId;
-        planeProjectIdentifier_ = resolvedProjectIdentifier;
+        listsProject_ = ProjectRef{resolvedProjectId, resolvedProjectIdentifier};
+        listsAskedFor_ = projectKey;
+        projectRefs_[projectKey] = listsProject_;
         cachedStates_ = std::move(localStates);
         cachedCycles_ = std::move(localCycles);
         cachedUsers_ = std::move(localUsers);
@@ -500,56 +564,100 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     return Result<TrackerFieldCatalogResult, TrackerError>::Ok(std::move(outCatalog));
 }
 
-Result<std::unordered_map<std::string, bool>, TrackerError>
-PlaneClient::FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& /*issueKeyOrId*/) {
-    std::unordered_map<std::string, bool> outFieldIdCanEdit;
-    // Plane v1 has no per-issue capability endpoint; report every built-in field the mutation
-    // paths (`BuildCreatePayload`, `BuildUpdatePayload`, `AddIssueToSprint`) can serialize as
-    // editable. Server still gets the final say — a rejected update surfaces through the same
-    // error path as any other mutation failure.
-    for (const char* fieldId :
-         {"summary", "description", "priority", "status", "assignee", "labels", "sprint", "type", "parent"}) {
-        outFieldIdCanEdit[fieldId] = true;
+Result<std::vector<smatchet::plane::UserDisplayLookup>, TrackerError>
+PlaneClient::FetchProjectOptions(const TrackerConfig& cfg, const std::string& projectId,
+                                 const std::string& payloadKey) {
+    using OptionsResult = Result<std::vector<smatchet::plane::UserDisplayLookup>, TrackerError>;
+    const std::string planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
+    cpr::Header headers;
+    for (const auto& kv : BuildPlaneHeaders(cfg)) {
+        headers.insert({kv.first, kv.second});
     }
-
-    // §C3 — report custom (work-item property) catalog fields as editable too. C4 made customs
-    // serializable under `properties.<uuid>` (BuildPlaneCustomProperties); without enumerating the
-    // UUIDs here, EditMetaCacheService::CanEditFieldForIssue treated every UUID not in this map as
-    // NON-editable (a loaded map denies unknown keys), so the field editor showed customs read-only
-    // even though the create/update payloads accept them. Enumerate the same custom catalog
-    // FetchFieldCatalog uses and mark each editable. Any resolve/fetch failure is non-fatal: the
-    // built-in map above still returns Ok (customs simply stay unreported, the prior behaviour) so a
-    // config/permission hiccup never regresses built-in editability.
-    const std::string projectKey = ExtractProjectFromQuery(cfg.JqlQuery);
-    if (!cfg.PlaneUrl.empty() && !cfg.PlaneWorkspaceSlug.empty() && !cfg.PlaneApiKey.empty() && !projectKey.empty()) {
-        const std::string planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
-        cpr::Header headers;
-        for (const auto& kv : BuildPlaneHeaders(cfg)) {
-            headers.insert({kv.first, kv.second});
-        }
-        std::string resolvedProjectId;
-        std::string resolvedProjectIdentifier;
-        std::string resolveError;
-        TrackerError resolveClassified;
-        if (ResolvePlaneProject(planeApi, cfg, projectKey, headers, resolvedProjectId, resolvedProjectIdentifier,
-                                &resolveError, &resolveClassified) &&
-            !resolvedProjectId.empty()) {
-            std::unordered_map<std::string, TrackerField> customs;
-            std::vector<std::string> warns;
-            FetchPlaneCustomFields(planeApi, cfg, resolvedProjectId, headers, customs, warns);
-            for (const auto& kv : customs) {
-                if (!kv.first.empty()) {
-                    outFieldIdCanEdit[kv.first] = true;
-                }
-            }
-            if (!warns.empty()) {
-                LOG_TRACE("PlaneClient::FetchIssueEditMeta: %zu custom-field warning(s) enumerating editables",
-                          warns.size());
-            }
+    std::vector<smatchet::plane::UserDisplayLookup> options;
+    std::vector<std::string> warns;
+    TrackerError failure;
+    if (payloadKey == "assignees") {
+        std::vector<TrackerUser> users;
+        FetchPlaneMembers(planeApi, cfg, projectId, headers, users, warns, failure, CancelCheck());
+        std::transform(users.begin(), users.end(), std::back_inserter(options), [](TrackerUser& user) {
+            return smatchet::plane::UserDisplayLookup{std::move(user.AccountId), std::move(user.DisplayName)};
+        });
+    } else {
+        std::vector<std::pair<std::string, std::string>> pairs;
+        if (payloadKey == "state") {
+            FetchPlaneStatesField(planeApi, cfg, projectId, headers, pairs, warns, failure, CancelCheck());
         } else {
-            LOG_TRACE("PlaneClient::FetchIssueEditMeta: could not resolve project for customs (%s); built-ins only",
-                      resolveError.c_str());
+            FetchPlaneLabelsField(planeApi, cfg, projectId, headers, pairs, warns, failure, CancelCheck());
         }
+        std::transform(pairs.begin(), pairs.end(), std::back_inserter(options),
+                       [](std::pair<std::string, std::string>& pair) {
+                           return smatchet::plane::UserDisplayLookup{std::move(pair.first), std::move(pair.second)};
+                       });
+    }
+    if (failure.IsOk() && options.empty()) {
+        // Without the list a name cannot be told from a mistake.
+        failure = TrackerErrorInvalidRequest("This Plane project lists no " + payloadKey +
+                                             (warns.empty() ? std::string(".") : " (" + warns.front() + ")."));
+    }
+    return failure.IsOk() ? OptionsResult::Ok(std::move(options)) : OptionsResult::Err(std::move(failure));
+}
+
+Result<std::vector<TrackerUser>, TrackerError> PlaneClient::SearchUsersByQuery(const TrackerConfig& cfg,
+                                                                               const std::string& query) {
+    using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
+    if (cfg.PlaneApiKey.empty()) {
+        return UsersResult::Err(TrackerErrorAuth("Plane API key is missing. Set it in Preferences → Tracker."));
+    }
+    if (cfg.PlaneUrl.empty() || cfg.PlaneWorkspaceSlug.empty()) {
+        return UsersResult::Err(TrackerErrorInvalidRequest(
+            "Set the Plane URL and workspace in Preferences > Tracker to search for people."));
+    }
+    if (TrimCopy(query).empty()) {
+        return UsersResult::Ok(std::vector<TrackerUser>());
+    }
+    TrackerError site = CheckSite(cfg); // the loaded project is of this client's workspace
+    if (!site.IsOk()) {
+        return UsersResult::Err(std::move(site));
+    }
+    const std::string planeApi = NormalizePlaneApiBase(cfg.PlaneUrl);
+    cpr::Header headers;
+    for (const auto& kv : BuildPlaneHeaders(cfg)) {
+        headers.insert({kv.first, kv.second});
+    }
+    std::string projectId;
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        projectId = planeProjectId_.empty() ? listsProject_.Id : planeProjectId_;
+    }
+    const std::function<bool()> cancelled = CancelCheck();
+    if (projectId.empty()) { // nothing loaded yet: the view's query names the project
+        const std::string projectKey = ExtractProjectFromQuery(cfg.JqlQuery);
+        if (projectKey.empty()) {
+            return UsersResult::Err(
+                TrackerErrorInvalidRequest("Pick a Plane project for this view to search for people."));
+        }
+        const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, projectKey);
+        if (!project) {
+            return UsersResult::Err(cancelled && cancelled() ? TrackerErrorCancelled() : project.error());
+        }
+        projectId = project.value().Id;
+    }
+    // Plane's API has no search for people, so the project's list is read and filtered here. It is read anew: the one
+    // kept with the field list can be hours old.
+    UsersResult found = FindInMemberList(MembersUrl(planeApi, cfg, projectId), headers, query, cancelled);
+    if (!found && found.error().Kind != TrackerErrorKind::Cancelled) {
+        LOG_ERROR("PlaneClient: %s", found.error().Detail.c_str());
+    }
+    return found;
+}
+
+Result<std::unordered_map<std::string, bool>, TrackerError>
+PlaneClient::FetchIssueEditMeta(const TrackerConfig& /*cfg*/, const std::string& /*issueKeyOrId*/) {
+    // Plane v1 has no per-issue capability endpoint: report the built-in fields BuildFieldPayload can send. The
+    // server still has the last word on each update. Custom fields stay out, so they read as not editable.
+    std::unordered_map<std::string, bool> outFieldIdCanEdit;
+    for (const char* fieldId : {"summary", "description", "priority", "status", "assignee", "labels", "sprint"}) {
+        outFieldIdCanEdit[fieldId] = true;
     }
     return Result<std::unordered_map<std::string, bool>, TrackerError>::Ok(std::move(outFieldIdCanEdit));
 }
@@ -562,4 +670,8 @@ std::string PlaneClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::str
     const std::string& slug = cfg.PlaneWorkspaceSlug;
     const std::string sep = (!slug.empty() && slug[0] == '/') ? "" : "/";
     return webBase + sep + slug + "/browse/" + issueKey + "/";
+}
+
+std::string PlaneClient::BuildIssueKeyQuery(const std::string& issueKey) const {
+    return smatchet::plane::BuildPlaneIssueKeyQuery(issueKey);
 }

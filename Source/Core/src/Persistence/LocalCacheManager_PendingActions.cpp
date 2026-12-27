@@ -184,10 +184,7 @@ bool LocalCacheManager::TakeOverPendingActionClaim(std::int64_t id, std::int64_t
 }
 
 void LocalCacheManager::DeletePendingAction(std::int64_t id) {
-    LoggedQueueOp_("DeletePendingAction", id, [&]() {
-        const ConnGuard guard(*this, "DeletePendingAction");
-        ExecBound(guard, conn(guard), "DELETE FROM pending_actions WHERE id = ?", id);
-    });
+    DeleteQueueRow_("DeletePendingAction", SyncQueue::Actions, id);
 }
 
 void LocalCacheManager::ArchivePendingAction(std::int64_t id, const std::string& terminalReason,
@@ -205,6 +202,9 @@ void LocalCacheManager::ArchivePendingAction(std::int64_t id, const std::string&
                           "FROM pending_actions WHERE id = ?",
                           terminalError, terminalError, NowEpochSec(), terminalReason, id);
             if (copied != 1) {
+                if (ArchiveDiscardedCopy_(guard, db, SyncQueue::Actions, id, terminalReason, terminalError)) {
+                    return;
+                }
                 throw std::runtime_error("pending_actions row not found");
             }
             ExecBound(guard, db, "DELETE FROM pending_actions WHERE id = ?", id);
@@ -242,10 +242,12 @@ bool LocalCacheManager::RestoreDeadPendingAction(std::int64_t originalId) {
             }
             const std::int64_t deadId = newest.getColumn(0).getInt64();
             // Same backend key and state as when it was archived (an ambiguous comment is still checked
-            // before it is resent); attempts start over.
+            // before it is resent); attempts start over. A row discarded while it was being sent may still be on its
+            // way out: it counts as claimed at the discard, so replay waits that lease out before it checks.
             ExecBound(guard, db,
                       "INSERT INTO pending_actions (backend_key, kind, issue_key, payload_json, state, attempts, "
-                      "last_error, created_at) SELECT backend_key, kind, issue_key, payload_json, state, 0, '', ? "
+                      "last_error, created_at, claimed_at) SELECT backend_key, kind, issue_key, payload_json, state, "
+                      "0, '', ?, CASE WHEN state = 'sending' THEN archived_at ELSE 0 END "
                       "FROM pending_actions_dead WHERE dead_id = ?",
                       NowEpochSec(), deadId);
             ExecBound(guard, db, "DELETE FROM pending_actions_dead WHERE dead_id = ?", deadId);

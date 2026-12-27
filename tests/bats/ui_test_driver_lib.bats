@@ -27,6 +27,9 @@
 # Requires: bash, coreutils `timeout`, bats; python for the driver-level cases.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -705,7 +708,7 @@ STUB
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON
     _mk_wedge_stub "$FIX/wedge" 300 \
-        '{"ok":true,"data":{"ok_snippet":true,"log_lines":["hello-from-test"],"window_requested":false,"err_lines":[]}}'
+        '{"command":"debug.lua_log_test","ok":true,"data":{"ok_snippet":true,"log_lines":["hello-from-test"],"window_requested":false,"err_lines":[]}}'
     cd "$REPO_ROOT"
     SMATCHET_EXE="$FIX/wedge" SMATCHET_TEST_PORT=0 \
         _run_bounded 40 "$FIX/out" bash scripts/dev/test-lua-error-log.sh

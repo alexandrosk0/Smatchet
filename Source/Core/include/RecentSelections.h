@@ -10,6 +10,8 @@
 // option ids the user picked, newest first. One store serves every picker that draws through
 // smatchet::dropdown::DrawBody, so no picker keeps its own list.
 //
+// The grid search box keeps its queries here too, and the worklog dialog its durations and descriptions.
+//
 // A scope is "<backend cache key>|<field id>" (MakeScopeKey): one list per field per tracker instance,
 // shared across projects. The dropdown hides a recent id that is not in the option list it is showing.
 //
@@ -33,12 +35,19 @@ constexpr std::size_t kMaxPerQueryScope = 10;
 /// their terminator, so a recent query is always applied whole.
 constexpr std::size_t kMaxQueryBytes = 511;
 
+/// The field ids of the worklog dialog's recent durations and descriptions.
+extern const char* const kWorklogTimeFieldId;
+extern const char* const kWorklogDescriptionFieldId;
+/// Longest worklog description stored, in bytes. A longer one is not remembered.
+constexpr std::size_t kMaxDescriptionBytes = 1000;
+
 /// The store itself: plain data, no locking, no I/O. Unit-tested in tests/Core/RecentSelections.test.cpp.
 class RecentSelectionStore {
   public:
     /// Puts `id` first in `scope`'s list (moving it there if already present) and trims the list to its cap
     /// (kMaxPerScope, or kMaxPerQueryScope for a query scope). Returns true if the stored state changed. An empty
-    /// or over-long scope or id is ignored (a query scope takes ids up to kMaxQueryBytes).
+    /// or over-long scope or id is ignored (a query scope takes ids up to kMaxQueryBytes, the worklog descriptions up
+    /// to kMaxDescriptionBytes).
     bool Record(const std::string& scope, const std::string& id);
 
     /// `scope`'s ids, newest first; empty when the scope is unknown.

@@ -114,11 +114,11 @@ static AiContextBlock LuaTableToAiContextBlock(const sol::table& tbl) {
     return block;
 }
 
-void LuaAiAddContextGlue(sol::this_state L, sol::table blockTbl) {
+void LuaAiAddContextGlue(sol::this_state L, sol::object block) {
     AppController::Impl* app = ResolveApp(L);
     if (!app)
         return;
-    app->app_.AddAiContext(LuaTableToAiContextBlock(blockTbl));
+    app->app_.AddAiContext(LuaTableToAiContextBlock(smatchet::lua::RequireTableArg(block, "ai.add_context")));
 }
 
 void LuaAiClearContextGlue(sol::this_state L) {
@@ -127,7 +127,7 @@ void LuaAiClearContextGlue(sol::this_state L) {
         app->app_.ClearAiContext();
 }
 
-void LuaAiPromptGlue(sol::this_state L, const std::string& prompt, sol::optional<sol::table> extraBlocks) {
+void LuaAiPromptGlue(sol::this_state L, const std::string& prompt, sol::object extraBlocks) {
     AppController::Impl* app = ResolveApp(L);
     if (!app)
         return;
@@ -154,13 +154,11 @@ void LuaAiPromptGlue(sol::this_state L, const std::string& prompt, sol::optional
     // Optional extra context blocks: appended to the controller's context vector
     // before Submit, matching the panel's "Send-with-context" path. Each element
     // is treated as an `AiContextBlock` table.
-    if (extraBlocks) {
-        sol::table arr = extraBlocks.value();
+    if (smatchet::lua::IsLuaTable(extraBlocks)) {
+        const sol::table arr = extraBlocks.as<sol::table>();
         for (std::size_t i = 1;; ++i) {
             const sol::object el = arr[i];
-            if (!el.valid() || el.get_type() == sol::type::lua_nil)
-                break;
-            if (!el.is<sol::table>())
+            if (!smatchet::lua::IsLuaTable(el))
                 break;
             app->app_.AddAiContext(LuaTableToAiContextBlock(el.as<sol::table>()));
         }

@@ -269,3 +269,26 @@ TEST_CASE("query scope: FromJson re-applies the query caps") {
     CHECK(queries.back() == "q9");
     CHECK(store.Get("gh:repo|labels").size() == kMaxPerScope);
 }
+
+TEST_CASE("worklog scopes: five of each, a description up to 1000 bytes, kept through JSON") {
+    using smatchet::recents::kMaxDescriptionBytes;
+    const std::string times = MakeScopeKey("Jira@acme", smatchet::recents::kWorklogTimeFieldId);
+    const std::string descriptions = MakeScopeKey("Jira@acme", smatchet::recents::kWorklogDescriptionFieldId);
+    RecentSelectionStore store;
+    for (int i = 1; i <= 7; ++i) {
+        store.Record(times, std::to_string(i) + "h");
+    }
+    CHECK(store.Get(times) == Ids{"7h", "6h", "5h", "4h", "3h"});
+    CHECK_FALSE(store.Record(times, std::string(kMaxKeyBytes + 1, 'x')));
+
+    const std::string longest(kMaxDescriptionBytes, 'd');
+    CHECK(store.Record(descriptions, longest));
+    CHECK(store.Record(descriptions, "Review\nand merge"));
+    CHECK_FALSE(store.Record(descriptions, longest + "d"));
+    CHECK_FALSE(store.Record(descriptions, "caf\xE9")); // Latin-1, not UTF-8: it would stop every later save
+
+    RecentSelectionStore loaded;
+    loaded.FromJson(store.ToJson());
+    CHECK(loaded.Get(times) == store.Get(times));
+    CHECK(loaded.Get(descriptions) == Ids{"Review\nand merge", longest});
+}

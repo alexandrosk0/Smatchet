@@ -38,17 +38,20 @@ std::string DefaultBaseUrlFor(AiProvider provider);
 
 /// Build the probe's AiClientConfig from the resolved key + base URL. Strips
 /// header-smuggling control characters from the key, then runs the base URL through
-/// the endpoint sanitiser, falling back to the empty provider default on rejection.
+/// the endpoint sanitiser. A rejected URL leaves `BaseUrl` empty and its reason in `refusedReason`.
 AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::string& baseUrl,
-                                      const smatchet::ai::pure::EndpointPolicy& policy);
+                                      const smatchet::ai::pure::EndpointPolicy& policy, std::string& refusedReason);
 
 /// The complete pre-network probe decision: resolved client config + model, plus the
 /// default base URL that was substituted for an empty configured slot (recorded so the
 /// success callback can persist it back into cfg; empty when no defaulting happened).
+/// With a `RefusedReason` nothing may be sent: testing the default address instead would
+/// report on a server the user did not name.
 struct ProbePlan {
     AiClientConfig ClientCfg;
     std::string ModelId;
     std::string DefaultedBaseUrl;
+    std::string RefusedReason;
 };
 
 ProbePlan PlanProbe(const TrackerConfig& cfg, AiProvider provider, const smatchet::ai::pure::EndpointPolicy& policy);

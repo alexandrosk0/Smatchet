@@ -74,6 +74,14 @@ bool IsAllowedMcpOrigin(const std::string& originHeader);
 // for LOG_WARN when the decision is reject; left untouched on accept.
 bool IsMcpHostOriginAllowed(const std::string& hostHeader, const std::string& originHeader, std::string& reason);
 
+// The same decision for the all-interfaces bind, where other machines use this one's address or name. The
+// Origin rule is unchanged: no web page may call the server. The Host must be an IP address, "localhost", a
+// name without a dot, a name in a zone public DNS does not serve (.local, .lan, .internal, .home.arpa), or one
+// whose first label is `machineName` (a domain-joined "pc7.corp.example"). A page that rebinds its own public
+// name to this machine sends that name, which is none of these. Same `reason` tokens.
+bool IsMcpLanHostOriginAllowed(const std::string& hostHeader, const std::string& originHeader,
+                               const std::string& machineName, std::string& reason);
+
 // Constant-time string compare: return true iff a == b. Always reads max(|a|,|b|) bytes.
 bool ConstantTimeStringEquals(const std::string& a, const std::string& b);
 
@@ -100,11 +108,9 @@ bool CanAcceptSseConnection(int currentActive);
 
 // Access-Control-Allow-Origin value for the SSE route, or "" for "emit no CORS header".
 // Never a wildcard: a native MCP client sends no Origin and needs no CORS grant, and a
-// browser client only ever passes Authorize on the loopback bind (where the Host/Origin
-// gate above has already vetted its Origin as loopback) — echo exactly that vetted Origin,
-// re-vetted here via IsAllowedMcpOrigin for defence in depth. On the 0.0.0.0 bind the
-// Host/Origin gate is intentionally skipped, so any grant would let an arbitrary web origin
-// read the token-authenticated stream: emit nothing.
+// browser client only ever passes Authorize with a loopback Origin — echo exactly that vetted
+// Origin on the loopback bind, re-vetted here via IsAllowedMcpOrigin for defence in depth. On
+// the 0.0.0.0 bind emit nothing: a page on another machine has a loopback Origin of its own.
 std::string ResolveSseCorsOrigin(const std::string& requestOrigin, bool loopbackBind);
 
 /// Cap a string to `maxChars` characters and append "..." when truncated. Pure.

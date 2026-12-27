@@ -82,9 +82,9 @@ TEST_CASE("MapLinearIssueNodeToCachedTicket — priority + cycle fallbacks, disp
         "cycle": {"number": 7}
     })");
     CachedTicket t = MapLinearIssueNodeToCachedTicket(node);
-    CHECK(t.GetFieldValue("priority") == "Urgent");      // mapped from int when no label
-    CHECK(t.GetFieldValue("assignee") == "loginonly");   // displayName absent -> name
-    CHECK(t.GetFieldValue("cycle") == "Cycle 7");        // name absent -> "Cycle <number>"
+    CHECK(t.GetFieldValue("priority") == "Urgent");    // mapped from int when no label
+    CHECK(t.GetFieldValue("assignee") == "loginonly"); // displayName absent -> name
+    CHECK(t.GetFieldValue("cycle") == "Cycle 7");      // name absent -> "Cycle <number>"
 }
 
 TEST_CASE("MapLinearIssueNodeToCachedTicket — non-object is empty, never throws") {
@@ -105,4 +105,10 @@ TEST_CASE("MapLinearIssueNodesToTickets — array maps in order, skips non-objec
     CHECK(ts[1].id == "ENG-2");
 
     CHECK(MapLinearIssueNodesToTickets(nlohmann::json::object()).empty()); // non-array -> empty
+}
+
+TEST_CASE("Linear labels — a row keeps them in the order the label editor writes") {
+    const nlohmann::json node = {{"identifier", "ENG-1"},
+                                 {"labels", {{"nodes", nlohmann::json::array({{{"name", "p1"}}, {{"name", "Bug"}}})}}}};
+    CHECK(MapLinearIssueNodeToCachedTicket(node).GetFieldValue("labels") == "Bug, p1");
 }

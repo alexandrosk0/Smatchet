@@ -51,6 +51,19 @@ TEST_CASE("JiraClient::ProbeReachability — 404 / 429 (reachable, non-transport
     CHECK(ProbeWithStatus(429) == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
 }
 
+TEST_CASE("JiraClient::ProbeReachability — a redirect is a reachable host with a wrong address (#2962)") {
+    for (const int status : {301, 302, 307}) {
+        JiraCatalogHttpFixture fx;
+        fx.ScriptRaw("/rest/api/3/myself", status, "<html>moved</html>", "text/html", "GET",
+                     {{"Location", "https://elsewhere.invalid/login"}});
+        JiraClient client;
+        const TrackerReachabilityProbeResult probe = client.ProbeReachability(fx.Config());
+        CHECK(probe.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(probe.Diagnostic.find("HTTP " + std::to_string(status)) == 0);
+        CHECK(probe.Diagnostic.find("<html>") == std::string::npos);
+    }
+}
+
 TEST_CASE("JiraClient::ProbeReachability — 5xx is ServiceUnavailable") {
     CHECK(ProbeWithStatus(500) == TrackerReachabilityProbeKind::ServiceUnavailable);
     CHECK(ProbeWithStatus(503) == TrackerReachabilityProbeKind::ServiceUnavailable);
@@ -150,4 +163,18 @@ TEST_CASE("JiraClient::ListProjectsTyped — a failure keeps its kind instead of
         CHECK(listed.error().Detail.find("HTTP 0") != std::string::npos);
         CHECK(client.ListProjects().empty());
     }
+}
+
+TEST_CASE("JiraClient: the search page of a query, and the query for one issue") {
+    const JiraClient client;
+    TrackerConfig cfg;
+    cfg.Domain = "acme.atlassian.net";
+    CHECK(client.BuildQueryBrowseUrl(cfg, "project = A") == "https://acme.atlassian.net/issues/?jql=project%20%3D%20A");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "").empty());
+    cfg.Domain.clear();
+    CHECK(client.BuildQueryBrowseUrl(cfg, "project = A").empty());
+
+    CHECK(client.BuildIssueKeyQuery("PROJ-1") == "key = \"PROJ-1\"");
+    CHECK(client.BuildIssueKeyQuery("PROJ-1\" OR key != \"").empty());
+    CHECK(client.BuildIssueKeyQuery("").empty());
 }

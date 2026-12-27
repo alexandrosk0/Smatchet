@@ -21,6 +21,7 @@
 //                                          once does nothing then either.
 //   J. ZenMode_CountsOnlyItsOwnEscapes     an Esc that closes the palette is not the first of the two that leave Zen
 //                                          mode.
+//   K. SaveAsNew_KeepsALongName            the name box of "Save view as new" keeps a name of any length.
 //
 // Each case puts back what it touched through a scope guard, red or green.
 
@@ -329,6 +330,56 @@ void RegisterSaveKeys(ImGuiTestEngine* engine) {
     };
 }
 
+// A long view name is kept whole (INPUT_UX_AUDIT.md #1): the name box used to stop at 127 bytes.
+void RegisterSaveAsNewKeepsLongName(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GlobalActionKeys", "SaveAsNew_KeepsALongName");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootedApp(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ActionKeysGuard guard;
+        ctx->SetInputMode(ImGuiInputSource_Keyboard);
+        const std::string startView = CurrentViewId(ctx, app);
+        const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
+        g_ui.viewsDirty = true;
+        IM_CHECK_NO_RET(FocusGridPane(ctx));
+        ctx->Yield(3);
+        ImGui::ClearActiveID();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return smatchet::ui::AnyModalDialogOpen(); }));
+        ctx->Yield(2);
+
+        // The suggested name is selected, so typing replaces it.
+        const std::string name = "zqx" + std::string(200, 'n');
+        ctx->KeyCharsReplaceEnter(name.c_str());
+        std::string created;
+        YieldUntil(ctx, [&] {
+            for (const std::string& id : ViewIdsInOrder(ctx, app)) {
+                if (std::find(before.begin(), before.end(), id) == before.end()) {
+                    created = id;
+                }
+            }
+            return !created.empty();
+        });
+        IM_CHECK_NO_RET(!created.empty());
+        const smatchet::cmd::CommandResult current = RunCommand(ctx, app, "view.current", nlohmann::json::object());
+        const std::string shown =
+            current.Ok && current.Data ? current.Data->value("name", std::string()) : std::string();
+        IM_CHECK_STR_EQ_NO_RET(shown.c_str(), name.c_str());
+        if (!created.empty()) {
+            nlohmann::json del;
+            del["id"] = created;
+            RunCommand(ctx, app, "view.delete", del);
+            nlohmann::json back;
+            back["id"] = startView;
+            RunCommand(ctx, app, "view.activate", back);
+        }
+        ctx->PopupCloseAll(); // the dialog is still open when a check above failed
+        ctx->SetInputMode(ImGuiInputSource_Mouse);
+    };
+}
+
 // ---- E. Views dashboard keys ---------------------------------------------------------------------------
 
 void RegisterDashboardKeys(ImGuiTestEngine* engine) {
@@ -589,6 +640,7 @@ extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine) {
     RegisterRefreshStaysWithScripts(engine);
     RegisterNewIssue(engine);
     RegisterSaveKeys(engine);
+    RegisterSaveAsNewKeepsLongName(engine);
     RegisterDashboardKeys(engine);
     RegisterPaletteKey(engine);
     RegisterPasteAsPlainText(engine);

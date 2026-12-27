@@ -169,7 +169,7 @@ Large items that change how a surface works. Each wants its own plan.
 - Grid as a spreadsheet: active cell, type-to-edit, Enter-down and Tab-right, cell ranges, paste, bulk apply, undo (**#26**, **#27**, **#28**, #29, #30). Plan: `docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`, four slices, all shipped. **Slice 1 shipped:** the active cell, the arrow / Home / End / Page keys, a click that selects without editing, Shift+click / Shift+arrow ranges, and rows, ranges and the active cell kept by issue id across a sync, re-sort or filter (#30, #32, and the navigation half of #29). **Slice 2 shipped:** F2, Enter and type-to-edit open the active cell's editor (a dropdown cell opens its popup), and Enter / Shift+Enter / Tab / Shift+Tab save and move the active cell over editable cells, with no editor opened on the neighbour (#26, and the editing half of #29). **Slice 3 shipped:** Ctrl+Z and the "saved" toast's Undo put a saved grid edit back (one bulk set undoes row by row), the rejected text comes back in the editor with the tracker's message under it, and the noisy per-edit toast is now the one undoable toast (#28 undo, #31, #33, #34). **Slice 4 shipped:** Ctrl+V pastes one value onto the active cell or over a range and a copied block from the active cell, Ctrl+D fills the top row of a range down, and Ctrl+Enter in an editor writes its value to the column of every selected row; all three go through the bulk write (skips counted, one undo per column, a confirm above 10 cells) (#27 rest, #28 paste).
 - Filter without JQL: suggestions and facet chips in the grid search box, inline query errors (**#61**, **#63**, #68). Plan: `docs/plans/shipped/input-ux-w3-filter-without-jql.md`, all slices shipped.
 - Attachments by drop and paste on drafts and comments (#54, **#137**). Plan: `docs/plans/shipped/input-ux-w3-attachments-drop-paste.md`, all slices shipped.
-- Templates, preview and mentions in descriptions (#55). Plan: `docs/plans/shipped/input-ux-w3-description-templates.md`, all slices shipped; the Ctrl+B / Ctrl+I formatting shortcuts are deferred to `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md`.
+- Templates, preview and mentions in descriptions (#55). Plan: `docs/plans/shipped/input-ux-w3-description-templates.md`, all slices shipped; the Ctrl+B / Ctrl+I formatting shortcuts followed on 2026-12-25.
 
 ### 5.4 Wave 4: shortcut parity (supplement)
 
@@ -1765,7 +1765,7 @@ Re-derived on 2026-12-06 against `origin/develop` 1c877f693 by reading the code 
 
 | | Done | Partly | Open |
 |---|---:|---:|---:|
-| All 159 findings | 127 | 17 | 15 |
+| All 159 findings | 158 | 0 | 1 |
 
 The 2026-12-14 supplement added #143 to #159 (§ 7.14). #143 to #146 (the tab keys) are Done, from `docs/plans/active/tab-keys-wave.md`; #154 to #156 are Done (`docs/plans/shipped/input-ux-grid-edit-keys.md`); #147 to #151, #157 and #159 are Done, from the `global-action-keys` plan (#159's Exit and Edit menu shipped with `docs/plans/input-ux-menu-edit-items.md`, its New Issue and Save items with the commands of this plan); #152, #153 and #158 are Done (`docs/plans/shipped/shortcut-fixed-keys-help.md`); #54 and #137 are Done (`docs/plans/shipped/input-ux-w3-attachments-drop-paste.md`). The other Done and Partly counts are as re-derived on 2026-12-06.
 
@@ -1773,38 +1773,7 @@ Not done yet, by owner:
 
 | # | Status | Owner |
 |---|---|---|
-| #1 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
-| #2 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #9 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
-| #10 | Partly | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
-| #11 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #34 | Partly | `docs/plans/active/bulk-edit-rows.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #35 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #36 | Open | `docs/self-improvement/categories/debt/2026-11-16-text-field-migration-blocked-surfaces.md` |
-| #42 | Partly | `docs/self-improvement/categories/debt/2026-11-19-one-matcher-deferred.md` |
-| #44 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #46 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #47 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #52 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #55 | Partly | `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md` |
-| #57 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #64 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #70 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #85 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #90 | Partly | `docs/self-improvement/categories/debt/2026-11-22-drafts-undo-deferred.md` and `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #91 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #93 | Done | Zen mode ignores an Esc taken by a popup, the command palette or a text field (2026-12-22) |
-| #94 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #95 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #100 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #101 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #102 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #103 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #104 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #106 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #107 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #114 | Open | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
-| #140 | Partly | `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` |
+| #102 | Open | `docs/self-improvement/categories/debt/2026-12-24-assistant-box-height-not-wired.md` |
 
 Closed on 2026-12-06 by the clean-up PR (#2660): #53 (a filled field loses its missing mark and the banner shrinks to the fields still empty), #58 (Quick Create says which of summary and project is missing, on the disabled button and on a blocked key), #59 (shortcut-guide rows for the new issue row and Quick Create), #121 (the toolbar editor asks before discarding edits).
 Closed on 2026-12-08 by the command-palette PR (#2665): #17 (an argument form whose fields are hinted by each parameter's description, with combos for enum and true/false values, Back to the list and a Run that says which values are missing), #18 (an outside click closes the palette unless the form holds entered values), #19 (Up/Down wrap, PageUp/PageDown and Ctrl+Home/Ctrl+End move through the list), #21 (an empty result says so and offers to search all commands), #22 (a plain Enter on a destructive row explains that Shift is needed), #25 (the list is grouped into Recent and All commands).
@@ -1816,4 +1785,10 @@ Closed on 2026-12-14 by the keyboard remainders PR: #71 (the sort rules are a ke
 Closed on 2026-12-17 by the shortcut-capture PR: #78 (a captured combo another action uses is held with Replace / Keep both / Cancel before anything is written, a row that differs from its default gets its own Reset, and Clear and a combo's "x" show an Undo toast), #81 (the push-to-talk capture uses the shared capture: a bare key or Shift alone is refused with the reason while capture stays armed, and a combo a Shortcuts action uses is named, since push-to-talk then takes it).
 Closed on 2026-12-17 by the fixed-key table PR: #152 (the guide has a complete Default bindings table and a Fixed keys table, both compared with `Defaults()` and `Config/FixedShortcuts.h` by tests, and its intro says which keys move), #153 (the editor row and the quick-bind popup warn "also used by" a fixed key from that one table, a combo the row's own default holds stays quiet, and System shortcuts is drawn from it), #158 (Help, Keyboard Shortcuts... and `app.shortcuts.open` open Preferences on the shortcut page with the caret in its filter, bound to F1 and `?`, seeded into older configs once as `migrated_shortcuts_help_v1`).
 Closed on 2026-12-22 by the settings-editors PR: #112 and #113 (the conflict resolver opens a long text whole, blocks Save on any leftover marker line and has Keep both), #122, #123, #124 and #126 (the toolbar editor), #129, #130, #133, #134 and #135 (the Annotate settings), #139 and #142 (file drops). One part of #133 was declined: a new remap row is still saved while its From is empty, which is harmless because an empty rule never applies.
-Partly on 2026-12-17 by the description-templates plan (S1 to S5): #55 (description templates with an optional project key, a Ctrl+P Markdown preview, and an inline `@` people list whose mention token reaches Jira as a real mention, in the New Issue row, Quick Create and the Comments post box). The Ctrl+B / Ctrl+I formatting shortcuts remain, in `docs/self-improvement/categories/debt/2026-12-16-composer-bold-italic-shortcuts.md`.
+On 2026-12-17 by the description-templates plan (S1 to S5): #55 (description templates with an optional project key, a Ctrl+P Markdown preview, and an inline `@` people list whose mention token reaches Jira as a real mention, in the New Issue row, Quick Create and the Comments post box). The Ctrl+B / Ctrl+I formatting shortcuts followed on 2026-12-25.
+Closed on 2026-12-25 by part B of the input-ux-leftover-30 plan: #36 (cell, worklog and new-issue text is edited and sent whole; the last part of #2, the Preferences search box, followed on the same day), #35 (a read-only cell shows the not-allowed cursor and says why, and its column header has a lock), #42 (label fields offer the tracker's own labels), #44 (one text box for the time), #46 (duration suggestions follow typing and leave the caret in the field), #47 (recent durations and descriptions as buttons in Log work), #52 (a remembered "Create another" in the new-issue row and Quick Create), #55 (Ctrl+B and Ctrl+I) and #91 (a held Esc closes one thing). #34 now shows one toast with Undo for a run of edits; saves still go out one at a time, which `docs/plans/active/bulk-edit-rows.md` owns.
+Closed on 2026-12-22 by the dictation and pane-permission PR (#2835) and the shortcut-rules PR (#2817): #85 (the bulk edit popups close with Esc), #93 (Zen mode ignores an Esc taken by a popup, the command palette or a text field).
+Closed on 2026-12-25 by the small input-UX batch: #57 (Bulk Import has a Browse button and previews a pasted or loaded source by itself), #107 (the callstack box says how many frames it recognised while text is pasted or typed).
+Closed on 2026-12-25 by part A of the input-ux-leftover-30 plan: #100 (Enter during a reply keeps one message waiting, which can be cancelled), #101 (Up and Down in an empty message box bring back sent messages), #103 (dictation with the panel closed goes to the message box), #104 (a setting for tap to start and stop; the automatic send waits 1.5 seconds and Esc cancels it), #106 (a hint in the empty box, `/clear` and `/model`). Of #102 only the size rules exist, without a caller.
+Closed on 2026-12-25 by part C of the same plan: #11 (Chinese, Japanese and Korean text from an installed system font, as a setting that is off by default), #64 (in the Views editor Enter runs the query without saving it and Ctrl+Enter saves), #70 (Clear and Esc also end a query the box applied and nobody saved: the view runs its saved query again), #90 (no question before an action that has Undo: view delete, clear chat, queued-row discard, layout reset; deletes on the tracker and the database wipe still ask), #94 (one wording and one red style for destructive actions), #95 (dialog buttons show their key), #114 (the conflict resolver marks the changed lines of each version and has Copy to resolved, with an undo), #140 (a thin dim line where a hidden panel can be pulled back).
+Five findings are Done with a smaller scope than their text asks, as the user decided on 2026-12-23: #1 and #9 (only the fields where text was lost or is often replaced moved to the shared text field), #34 (one updating toast; saves go out one at a time, which keeps their order), #106 (no `@` mentions) and #140 (the line shows only while the panel is hidden). One more is Done apart from a detail that loses nothing: #10 (labels, models and queries offer suggestions; URL fields do not).

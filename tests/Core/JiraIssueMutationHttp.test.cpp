@@ -8,6 +8,9 @@
 // ConfigManager::Load() per request, so cases run under TestEnvGuard with the loopback config
 // saved into the guard's private dir (PlaneIssueMutationHttp precedent).
 
+#include "HttpRequestCapture.h"
+#include "IssueCreatePipeline.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "JiraClient.h"
 #include "TestEnvGuard.h"
@@ -124,6 +127,49 @@ TEST_CASE("JiraClient: a merged status moves the issue through the transition of
     }
 }
 
+TEST_CASE("Jira create through the pipeline: the draft's status is reached by a transition") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackJiraConfig(fx);
+    JiraClient client;
+
+    // Rows as /rest/api/3/status returns them. The issue's workflow has its own id for "Done".
+    TrackerField status;
+    status.Id = "status";
+    TrackerFieldCatalogPure::BuildSimpleCatalogOptions(
+        nlohmann::json::array({{{"self", "https://example.invalid/rest/api/3/status/4"},
+                                {"id", "4"},
+                                {"name", "Done"},
+                                {"statusCategory", {{"id", 3}, {"key", "done"}}}}}),
+        status);
+    fx.ScriptJson(
+        kTransitionsPath,
+        {{"transitions",
+          nlohmann::json::array({{{"id", "61"}, {"name", "Finish"}, {"to", {{"id", "90"}, {"name", "Done"}}}}})}});
+    smatchet_tests::HttpRequestCapture posted;
+    fx.ScriptHandler(
+        kTransitionsPath,
+        [&posted](const httplib::Request& req) {
+            posted.Push(req.body);
+            return nlohmann::json::object();
+        },
+        "POST");
+    fx.ScriptJson("/rest/api/3/issue", {{"id", "10001"}, {"key", "SMT-1"}}, "POST");
+
+    IssueDraft draft;
+    draft.ProjectKey = "SMT";
+    draft.IssueTypeName = "Bug";
+    draft.FieldValues["summary"] = "Title";
+    SUBCASE("by name") { draft.FieldValues["status"] = "Done"; }
+    SUBCASE("by catalog id") { draft.FieldValues["status"] = "4"; }
+
+    const auto result = IssueCreatePipeline::Run(client, nullptr, "Jira", draft, RequiredFieldSet(), {status});
+    CHECK(result.Ok);
+    CHECK(result.IssueKey == "SMT-1");
+    REQUIRE(posted.Snapshot().size() == 1);
+    CHECK(nlohmann::json::parse(posted.Snapshot()[0]) == nlohmann::json{{"transition", {{"id", "61"}}}});
+}
+
 TEST_CASE("JiraClient::AddIssueToSprint classifies the POST failure status into the TrackerError kind") {
     smatchet_tests::TestEnvGuard guard;
     JiraCatalogHttpFixture fx;
@@ -143,4 +189,8 @@ TEST_CASE("JiraClient::AddIssueToSprint classifies the POST failure status into 
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK_FALSE(err.IsRetryable());
     }
+}
+
+TEST_CASE("Jira holds one assignee, so an assignee edit needs no re-read") {
+    CHECK_FALSE(JiraClient().ReplacesAllAssignees());
 }

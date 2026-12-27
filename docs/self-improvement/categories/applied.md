@@ -57,6 +57,7 @@ When the lock on `SmatchetLocalization.cpp` lifts, add an English + French row f
 `bash agent-layer/agents/scripts/project/test-localization-drift.sh --diff origin/develop`.
 
 Resolution: rows added for `offline.conflict.esc_unsaved_kept` and `offline.conflict.draft_saved`; the unused `esc_unsaved` and `draft_kept` rows are gone.
+
 - 2026-11-16 · input-ux-w2-gesture-keys · [debt] · P3 — column resize on the read-only tables has no keyboard equivalent
 
 Details:
@@ -499,6 +500,29 @@ Fixed in the agent-layer repo by its PR #50: `MERGE_GATES_FRESHNESS` defaults to
 
 Last-reviewed: 2026-12-22
 
+# fleet-preflight reports a false fan-out width for any list in the script
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Observed on**: the Batch 33 historical review, preflighting its review workflow script.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`agent-layer/agents/scripts/core/fleet-preflight.sh` (check 6) takes the longest array literal anywhere in the script as the fan-out width. A JSON-schema `required` list or a list of allowed values with more entries than there are slots therefore raises the width warning, and `--strict` fails, although the script never runs that many agents at once. A script that bounds its own concurrency is reported the same way. The review script had to build its lists from a split string to get past it.
+
+## Concrete next action
+
+- Count only arrays passed to `parallel(` or `pipeline(`, directly or through a named constant, and skip arrays that hold only string literals inside a schema object.
+- Add bats cases: a long `required` list with a small fan-out passes, and a long item list passed to `pipeline(` still warns.
+
+## Resolution
+
+Fixed in the agent-layer repo by its PR #67; it takes effect here with the next pointer bump. Check 6 follows what `parallel()` and `pipeline()` are given to its list and ignores every other list. A list that is changed after its declaration, sliced or computed gets a note instead of a guess. Bats cases cover a long `required` list, `.map()`, spreads and each unreadable shape.
+
+Last-reviewed: 2026-12-25
+
 # `merge-gates.sh` reports an Actions outage while a required check's job is still queued behind its parent
 
 - **Category**: tooling
@@ -530,6 +554,28 @@ The outage probe looks only at runs created since the poll began. It does not as
 The false outage exit (part 1) was fixed by the agent-layer repo's PR #43, the other two parts by its PR #50: cancelled runs are named, and `merge-gates.md` says a job re-run leaves the aggregate check stale.
 
 Last-reviewed: 2026-12-22
+
+# clang-tidy 18 rejects the project config and silently uses its default checks
+
+- **Category**: tooling
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: gate review of the combined cloud PR, on Linux with clang-tidy 18.1.3
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`.clang-tidy` has the key `ExcludeHeaderFilterRegex`. clang-tidy 18 does not know it: it prints "Error parsing", falls back to its default checks and still exits 0. The project's `misc-unused-*` checks then never run, and the result looks clean.
+
+## What would close it
+
+The lint wrapper fails when the output holds "Error parsing", or the key moves to the command line for the versions that know it.
+
+## Resolution
+
+`.clang-tidy` drops the key for `HeaderFilterRegex: ''`, which every version from 18 to 22 knows and which keeps third-party headers out for the lint hook too. First-party headers are not reported either, as before on 18 to 21. `scripts/dev/local/run-clang-tidy.sh` stops when clang-tidy reports "Error parsing". `tests/bats/run_clang_tidy_config.bats` covers both.
+
+Last-reviewed: 2026-12-25
 
 # `SMATCHET_DEVIATION` accepts free prose in `revisit=`, so a marker can never fall due
 
@@ -606,6 +652,28 @@ The marker placement was also a trap: a marker above the block, with a `// clang
 Fixed in the agent-layer repo by its PR #52: a marker whole on one line counts through the comment lines directly above the clone. The optional `MakeCommand` normaliser was not added: it would hide real clones in the command files.
 
 Last-reviewed: 2026-12-22
+
+# Four checks still read the command envelope with a greedy first-`{`-to-last-`}` match
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-22
+- **Observed on**: closing `2026-12-05-bucket-e-clean-attempt-treated-as-collapse`, whose "not checked" list named them.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+`re.search(r'\{.*\}', text, re.S)` takes everything from the first `{` to the last `}` in the output. A log line with a brace before or after the JSON envelope makes the match invalid JSON, and the check then reports a parse failure for a run that passed. It is in `scripts/dev/test-theme-roundtrip.sh`, `scripts/dev/test-lua-error-log.sh`, `scripts/dev/test-screenshot-diff.sh` and the mobile texture-guard step of `.github/workflows/build-and-test.yml`. No failure from it has been seen; this was found by reading.
+
+## Concrete next action
+
+Read the envelope the way the bucket-E step does since #2615 (scan for a JSON object that has the expected keys), from one shared helper in `scripts/dev/lib/`, with a bats case that puts a brace before and after the envelope. `test-theme-roundtrip.sh` is also edited by #2806, so start after that merges.
+
+## Resolution
+
+All four read the envelope through `scripts/dev/lib/cli_envelope.py`, which tries every `{"` as the start of an object and takes the last one that is an envelope, so an error printed after a result still fails the run. It did not have to wait for #2806, which changes other lines of `test-theme-roundtrip.sh`. `tests/bats/bucket_e_parse_counts.bats` covers the helper with braces on both sides, runs each driver's reader, and fails when a first-brace-to-last-brace parse comes back.
+
+Last-reviewed: 2026-12-25
 
 # The ledger's override-label projection drops `bugbot-out-of-band`
 
@@ -893,6 +961,30 @@ Regenerate each of the three diffs so the seeded lines appear as `+` lines. The 
 
 Applied 2026-12-22. All three cases carry real diffs. dpapi uses the Windows persist hunk of cd66e28c. env-cred uses the hunk of 923f0e0d that added the two mappers, renumbered to repoRef; the reverse of the fix was not used because its removed comments state the answer. recentlru uses the reverse of the 42aecd27 loop hunk. `validate_schema.py` rejects a case whose inline diff has no added or removed line, no-defect cases included.
 
+# 31 `test-ui-*.sh` drivers capture the exe output with a plain `$(...)`, which can wedge on a `--spawn` child
+
+- **Category**: tooling
+- **Priority**: P3
+- **Date**: 2026-12-05
+- **Observed on**: resolving `2026-11-29-ui-test-drivers-do-not-guard-counts-as-integers` (PR #2616), which fixed the integer guard only and left the capture swap as this follow-up.
+- **Status**: applied (2026-12-25; was: open)
+
+## What happened
+
+Of the drivers under `scripts/dev/test-ui-*.sh` that run `"$EXE" cmd ui_test.run`, 31 capture the output with `RAW_OUTPUT="$("$EXE" cmd ui_test.run ... 2>&1 || true)"`. When the `--spawn` grandchild inherits the pipe and outlives the CLI, the `$(...)` waits for EOF and the driver hangs forever, with no wall-clock bound. `ui_test_capture` in `scripts/dev/lib/ui-test-driver.sh` avoids this (output goes to a temp file, `timeout -k5`, stdin from `/dev/null`) and only 3 drivers use it today.
+
+## Concrete next action
+
+Switch the 31 plain-`$(...)` drivers to `ui_test_capture <secs> "$EXE" cmd ui_test.run ...` and read `UI_TEST_OUTPUT`. Report `ui_test_timed_out` as a FAILED row, as the 3 migrated drivers do. The swap changes timeout semantics across the fleet, so pick one generous default (the retry-loop drivers need a per-attempt bound) and keep it overridable by env var. Add a bats ratchet in `tests/bats/ui_driver_filters.bats` that reds on a driver launching `"$EXE"` through `$(...)`, mirroring the count-guard ratchet from #2616, and a stub-exe case that holds the pipe open.
+
+## Resolution
+
+Landed on develop with PR #3081, which carries #2806. All 42 `test-ui-*.sh` drivers that call `ui_test.run` launch it through `ui_test_capture` or `ui_test_capture_or_fail`, and none uses a plain `$(...)`. A run killed at its limit prints `Passed: 0  Failed: 1` and exits 1. Most drivers default to 240 s, set by `UI_TEST_TIMEOUT`.
+
+`tests/bats/bucket_e_attempt_bound.bats` reds on a workflow or script that captures a `--spawn` run through a pipe. `tests/bats/ui_test_driver_lib.bats` covers a grandchild that holds the pipe open, and runs every `ui_test_capture_or_fail` driver against a hung stub. The other 17 drivers were run by hand against a hung stub on be379aca8, and each reported a failed row.
+
+Last-reviewed: 2026-12-25
+
 # The Whisper autosend scenario driver can hang, and fails on the shared profile
 
 - **Category**: test
@@ -920,6 +1012,7 @@ A probe failure is reported as "Whisper is off" and exits 0, so on a machine whe
 - Check `scripts/dev/test-whisper-roundtrip.sh`, which uses the same probe shape.
 
 Applied 2026-12-22. `ui_test_probe` in `scripts/dev/lib/ui-test-driver.sh` tells found, absent and no answer apart. `test-whisper-ai-assistant-autosend.sh`, `test-whisper-roundtrip.sh` and `test-ai-assistant.sh` (same probe shape) use it with a throwaway profile, a 60 s probe timeout and a 180 s run timeout. No answer is a FAIL; only an answer without the feature is a SKIP. Covered by `tests/bats/ui_test_driver_lib.bats`.
+
 # `ubuntu-latest` flipped to 26.04 and reddened every Mobile lane for ~a day; lanes pinned to `ubuntu-24.04` until ported
 
 - **Category**: infra
@@ -1512,15 +1605,6 @@ Add `TolerantParse` cases in `tests/ui/tolerant_parse_inline_error.test.cpp` tha
 
 Applied 2026-12-22. `TolerantParse/PerforcePathField_CleansQuotesAndRefusesAFolder` in `tests/ui/tolerant_parse_inline_error.test.cpp` types a quoted path (the field and the saved config hold it unquoted) and then a folder (reason shown, old path kept after clicking away). The p4vc and AI chat URL fields use the same function and have no case of their own.
 
-- 2026-06-10 · orchestrator (ui-help-marker-tooltips) · [test] · P2 — no bucket-E hover coverage for the new `SmatchetHelpMarker` (?) tooltips; keyboard-only reachability regressed by design
-  Details: The help-marker feature (`feat/help-marker`, plan `docs/plans/shipped/ui-help-marker-tooltips.md`) moved ~38 long-form UI explanations from always-visible inline text into hover-only tooltips behind a `(?)` glyph (`Source/Core/src/Ui/SmatchetHelpMarker.cpp`). Two gaps: (a) **no automated coverage** — ImGui Test Engine has no hover-surface tests today, so the `AllowWhenDisabled` contract (tooltip must fire inside `BeginDisabled` blocks, e.g. the Assistant custom-endpoint group), wrap-pos behaviour, and FA-glyph/`"(?)"` fallback are all eye-test-only; (b) **keyboard-only users lost access** to the long-form text entirely (was visible inline, now mouse-hover-only) — a Pillar-4 accessibility regression, accepted as a known deviation at ship time. At ship, the keyboard-access regression should be elevated to a GitHub Issue (user-observable, per issue-triage.md) — this entry owns only the test-coverage half.
-  Concrete next action: wire bucket-E ImGui Test Engine coverage (`test-authoring` skill): `ItemHover` on a marker inside the Assistant disabled block + assert tooltip window appears with the expected localized body; one case each for the `Render(key,fallback)` and `RenderText` paths; a fallback case with the FA atlas absent. For keyboard access, the cheap product fix candidate is ImGui 1.92's `ImGuiHoveredFlags_ForTooltip` + nav-highlight hover semantics (marker becomes focusable, tooltip fires on nav focus) — evaluate when picking up the Issue.
-  Update 2026-06-13 (ui-host, GitHub Issue #1128): half (b) — keyboard reachability — is RESOLVED. `SmatchetHelpMarker::RenderText` now renders the glyph over an `InvisibleButton` + `ImGuiButtonFlags_EnableNav` (nav-only focusable, no new mouse tab-stop) and fires the tooltip on `IsItemHovered() || IsItemFocused()`. Bucket-E gate `tests/ui/help_marker_keyboard_focus.test.cpp` (filter `HelpMarker`) drives keyboard nav to focus the real marker + asserts the tooltip submits, with a pre-fix-replica negative control. Half (a) remains OPEN: the `AllowWhenDisabled`-inside-`BeginDisabled` hover case and the FA-glyph/`"(?)"` fallback case still lack dedicated bucket-E coverage.
-  Update 2026-07-12 (bucket-E authored locally): half (a)'s **AllowWhenDisabled hover** case is now covered. `help_marker_keyboard_focus.test.cpp` gains a third variant `Hover_InsideDisabledBlock_ShowsTooltip` — it renders the real `SmatchetHelpMarker::RenderText` inside `ImGui::BeginDisabled()`, mouse-hovers the marker (`SleepNoSkip` accumulates the production `ImGuiHoveredFlags_DelayShort` timer past ~0.15s, which Fast-mode Yield skips), and asserts a tooltip submits — proving help stays reachable in a disabled group. Verified locally via `ui_test.run --name=HelpMarker --spawn` (3/3). RESIDUAL: the **FA-glyph/`"(?)"` fallback** sub-case still lacks coverage — `SmatchetAreFaIconsLoaded()` picks the glyph and there is no test seam to force the atlas-absent branch (the glyph is painted via `AddText`, not an ImGui item, so it isn't probe-able either); needs a font-atlas-state injection seam. Wrap-pos behaviour also remains eye-test-only (low value).
-  Status: applied (2026-12-22)
-  Last-reviewed: 2026-06-13
-  Applied 2026-12-22. The last sub-case is `HelpMarker/NoIconFont_DrawsTextGlyphAndKeepsHelp` in `tests/ui/help_marker_keyboard_focus.test.cpp`: without the icon font the marker draws "(?)" and its help still opens. `SmatchetSetFaIconsLoadedForTests` (test builds only) sets the font state.
-
 # The plan CI-proof gate turns a failed commit-status read into a final "never ran" block
 
 - **Category**: tooling
@@ -1590,7 +1674,7 @@ Related: [`2026-11-18-bucket-e-retry-reuses-profile.md`](applied.md) (same retry
 ## Fix
 
 - **Cause confirmed.** `LaunchEphemeralInstance` (`Source/Standalone/CliSpawn.cpp`) calls `CreateProcessA(..., bInheritHandles=TRUE, ...)`. The child's own stdout and stderr go to its log file, but every inheritable handle the parent holds is inherited too, including the parent's stdout pipe. The job log fits: one orphan `Smatchet` (the child) was left once the parent was gone. `tests/bats/bucket_e_attempt_bound.bats` reproduces it with a stub whose child sits outside `timeout`'s process group: the pre-fix step prints `attempt 1/3` and nothing more, and never reaches `taskkill`.
-- **CI side (this fix).** The bucket-E step runs each attempt through `ui_test_capture` (`scripts/dev/lib/ui-test-driver.sh`). Output goes to a file under `timeout -k 5 520` (680 s since), so nothing waits for a pipe EOF. A killed attempt logs `::warning::bucket-E: attempt N/3 hit the 520s per-attempt bound`, is reaped by `taskkill //F //IM Smatchet.exe //T`. It is then judged like the CLI's own deadline path: by the child log's `Tests Result` line when there is one, otherwise as a collapse that is retried. The step's mask and the lane-integrity step are unchanged. The same pipe capture is removed from launch-smoke, DX12-on-WARP, mobile-texture-guard, bucket-C (`test-screenshot-diff.sh`), `perf-run.sh`, the `perf-full.yml` scenario list, and the six drivers in the Jira fixture-backend job, and the nightly `test-ui-sync-stall-visible-cue.sh`. That job's three driver loops that had no reap now reap after each attempt. The bulk-edit and spreadsheet drivers no longer retry a killed run in-driver. Launch-smoke, DX12-on-WARP and texture-guard give the child 10 s to finish its teardown, then kill it with a warning (`ui_test_reap_lingering`). A lint case in the bats file fails any workflow step, or any script a workflow runs (found from the workflows, following `exec`), that captures a `--spawn` run through `$(…)`, `<(…)`, a backtick or a pipe.
+- **CI side (this fix).** The bucket-E step runs each attempt through `ui_test_capture` (`scripts/dev/lib/ui-test-driver.sh`). Output goes to a file under `timeout -k 5 520` (840 s since), so nothing waits for a pipe EOF. A killed attempt logs `::warning::bucket-E: attempt N/3 hit the 520s per-attempt bound`, is reaped by `taskkill //F //IM Smatchet.exe //T`. It is then judged like the CLI's own deadline path: by the child log's `Tests Result` line when there is one, otherwise as a collapse that is retried. The step's mask and the lane-integrity step are unchanged. The same pipe capture is removed from launch-smoke, DX12-on-WARP, mobile-texture-guard, bucket-C (`test-screenshot-diff.sh`), `perf-run.sh`, the `perf-full.yml` scenario list, and the six drivers in the Jira fixture-backend job, and the nightly `test-ui-sync-stall-visible-cue.sh`. That job's three driver loops that had no reap now reap after each attempt. The bulk-edit and spreadsheet drivers no longer retry a killed run in-driver. Launch-smoke, DX12-on-WARP and texture-guard give the child 10 s to finish its teardown, then kill it with a warning (`ui_test_reap_lingering`). A lint case in the bats file fails any workflow step, or any script a workflow runs (found from the workflows, following `exec`), that captures a `--spawn` run through `$(…)`, `<(…)`, a backtick or a pipe.
 - **Product side (#2709).** `LaunchEphemeralInstance` now spawns through `ChildProcessSpawn::SpawnDetached`: the child inherits only its log and a null stdin (Windows handle list; POSIX descriptor sweep), so no caller's capture pipe can be wedged by it.
 - **Rest of the drivers (2026-12-22).** 39 scripts moved off `$(…)`. A killed run prints one timeout line and a failed row and is not retried beside its orphan. The feature probes of three scripts used to read a hung probe as "feature off" and skip; they now fail.
 - **Rest of the drivers (2026-12-22).** The remaining scripts moved off `$(…)`. A killed run prints one timeout line and a failed row and is not retried beside its orphan. A run judged only by its `ok: true` envelope fails when it was killed after printing it. The three scripts whose hung feature probe read as "feature off" and skipped now fail through `ui_test_probe`.
@@ -1728,14 +1812,6 @@ Applied 2026-12-23. `StartupConfigToast` in `tests/ui/startup_config_toast.test.
 
 Status: applied (2026-12-23; was: open)
 
-- 2026-06-07 · code-review (via orchestrator) · [test] · P2 — bucket-E coverage missing for multi-grid Slice-3 observable lifecycle (PR #975)
-  Details: PR #975 (multi-grid Slice 3 — N concurrent live contexts, per-context catalog, visibility lifecycle) ships with bucket-A unit coverage only. The two user-observable lifecycle behaviours have no headless ImGui-Test-Engine coverage: (1) a non-focused but VISIBLE pane goes live and receives ticket updates (`EnsurePaneLiveSyncStarted` one-shot kick + `TickAllContexts` streaming apply); (2) a hidden pane's context is retired after the grace window and a reshow regenerates a fresh context (fresh initial-sync kick, catalog starts empty). Regressions in either would be silent — nothing red-flags a pane that stops syncing or a retired context that never regenerates.
-  Concrete next action: use the `test-authoring` skill — two `tests/ui/*.test.cpp` bucket-E cases on the deterministic fake-tracker fixture: (a) open two panes, focus one, script a fetch for the non-focused visible pane, assert its grid rows update; (b) hide a pane past `kHiddenContextGrace` (or inject a short grace), assert context retirement (husk), reshow, assert a fresh context syncs from scratch. Cite PR #975.
-  Update 2026-07-12 (bucket-E authored locally): case (a) is covered — `tests/ui/grid_pane_windows.test.cpp` gains `NonFocusedVisiblePaneReceivesTickets`: boots the fixture, opens a 2nd pane via `+##PaneAdd`, refocuses the primary so pane 2 is non-focused-but-VISIBLE, and asserts `g_ui.gridPanes[1].ticketsSnapshot` fills from pane 2's OWN live context (the Slice-3 `EnsurePaneLiveSyncStarted` / `TickAllContexts` per-context sync — a regression that stopped a visible pane syncing is now caught). The shared boot preamble was extracted into a `BootSyncPrimaryLive` helper (both cases share it, no dup) which also suppresses the first-run `##WhisperSetupBanner` (`cfg.WhisperSetupCompleted = true`) that otherwise swallows the `+##PaneAdd` click on a clean profile — hardening the existing case too. Verified locally: `ui_test.run --name=GridPanes --spawn` → 2/2. RESIDUAL: case (b) — hide past `kHiddenContextGrace` → context retirement (husk) → reshow → fresh-context resync — needs grace-window timing injection and stays uncovered.
-  Status: applied (2026-12-22)
-  Last-reviewed: 2026-06-07
-  Applied 2026-12-22. Case (b) is `GridPanes/HiddenPaneRetiresAndComesBackFresh` in `tests/ui/grid_pane_windows.test.cpp`: a pane hidden behind another tab loses its live context after the grace window, and showing it again starts a fresh context that syncs from scratch. `SetHiddenPaneGraceForTest` (`Source/Core/include/GridPaneEvictionPolicy.h`) shortens the 30 s window. The case failed on a build whose retirement pass never retired.
-
 # Whisper model download checks consent against the disk copy of the config
 
 - **Category**: debt
@@ -1799,6 +1875,7 @@ the seed append, a bucket-E case that types into a dropdown cell and asserts the
 
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-11-25
+
 # Whisper preferences hardware probes have no bucket-E seam
 
 - **Category**: test
@@ -2159,21 +2236,6 @@ Pick the next PR from the groups above. Delete each bullet as its PR lands, and 
 Status: applied (flipped at archival)
 Last-reviewed: 2026-12-17
 
-## Concrete next action
-
-1. Teach `rotate-applied-md.sh` both entry formats. A block starting `# ` begins an entry, and its
-   date comes from its `- **Date**:` line.
-2. Run the rotation once in a dedicated PR. Its description should give entry counts per month
-   across all `applied*.md` before and after, showing that only duplicates disappeared.
-3. Make inbound links follow the entry into its partition, or repoint them after rotating.
-4. Add bats cases next to the existing archive/rotate tests: a per-entry block rotates by its own
-   date, and the duplicate-drop never removes an entry whose only copy is in the head.
-
-Re-scoped 2026-10-04 (backlog-sweep-2026-10): the format fix landed (backlog-sweep PR #2296: rotate-applied-md.sh and sort-applied-md.sh share agent-layer/agents/scripts/core/applied_md_lib.py, which splits both entry shapes, files every block by its own date, re-homes misfiled blocks and drops only byte-identical copies; a scratch-copy simulation lost 0 of 602 entries). Remaining: (2) the one-time rotation of the real applied*.md in its own PR with per-month counts (the sweep archived with ARCHIVE_SKIP_ROTATE=1 to keep it separate); (3) archive-backlog-entry.sh's inbound links following an entry into its month partition.
-Status: applied (flipped at archival)
-Last-reviewed: 2026-10-04
-
-  Resolution (2026-12-22): item 3 landed in the layer (#58): `archive-backlog-entry.sh` points inbound links at the month file an entry is rotated into.
 - 2026-11-13 · shared-dropdown-recents review · [debt] · P3 — grid cell pickers key their recent picks by the focused pane's tracker, not the pane being drawn
 
 Details:
@@ -2235,6 +2297,7 @@ rows or the tracker change; the fetched list is no longer copied per frame. The 
 dropdown's own item list, which holds pointers into those rows. No 5,000-project timing was taken.
 Status: applied (2026-12-22; was: open)
 Last-reviewed: 2026-12-22
+
 # A spawned UI-test run that crashes after writing its result still passes
 
 - **Category**: test
@@ -2335,84 +2398,6 @@ Applied 2026-12-23. `ui_test_isolate_home` now also exports `SMATCHET_MCP_PORT` 
 
 Status: applied (2026-12-23; was: open)
 
-- 2026-05-28 · deep-audit · [debt] · P3 — Three minor architecture/coupling cleanups (code-health)
-  Details: (1) Extracted services still depend on `AppController`'s nested result structs: `Source/Core/include/Sync/OfflineQueueService.h:32` `#include`s the full `AppController.h` and returns `AppController::DeadLetterRestoreSummary` / `*DeleteSummary` (:65-93) — behaviour is inverted via `IOfflineQueueDeps` but the data contract still lives on the god-object, so the service header can't compile standalone. (2) `Source/Core/src/PluginHost.cpp:124` constructs `McpPlugin` by name (`make_unique<McpPlugin>(port)`), the one core spot `IPlugin` isn't fully inverted — build-gated + ADR-0002-governed + dual-target-safe, but Source/Core isn't strictly plugin-agnostic. (3) `Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp:19-25` hides a synchronous `ConfigManager::Load()` disk-read inside `Create("github")` while the Jira/Plane branches construct arg-less — asymmetric, bakes credentials into the instance. All verified (deep-audit, adversarially confirmed).
-  Concrete next action: (1) relocate the queue/dead-letter result structs to `Source/Core/include/Sync/OfflineQueueTypes.h` + re-export aliases on AppController for back-compat; (2) register a `PluginHost::SetMcpPluginFactory(...)` callback wired from bootstrap (mirror `ITrackerBackendFactory`); (3) pass a `TrackerConfig` snapshot into `Create(type, const TrackerConfig&)` or have `GitHubClient` read config lazily like Jira/Plane. Each ~1 h, independent.
-  Update (2026-06-20 · backlog triple-check re-verify): items (1) and (3) have SHIPPED; only (2) remains. (1) `Source/Core/include/Sync/OfflineQueueTypes.h` now exists and `OfflineQueueService.h:32` `#include`s it (NOT `AppController.h` — verified absent from the include list) and returns global `::DeadLetterRestoreSummary` — shipped by **#1282** (`feat(core): DAG-ify Source/Core include graph`, merge 907257d1, 2026-06-15). (3) `DefaultTrackerBackendFactory.cpp` is now built from the caller's live cfg with the `ConfigManager::Load()` disk-read removed (`:23` "Built from the CALLER's live cfg, never a ConfigManager::Load() disk re-read") — shipped by **#983** (`fix(tracker): thread live config into backend factory`, merge 525bbe90, 2026-06-07). REMAINING (why still tracked): only (2) — no `PluginHost::SetMcpPluginFactory` exists; `PluginHost.cpp` still constructs `McpPlugin` by name (build-gated, ADR-0002-governed, dual-target-safe), the one core spot `IPlugin` isn't fully inverted.
-  Update (2026-12-06 · debt sweep): (2) re-verified still open and DEFERRED, not attempted. `PluginHost.cpp:7` includes `McpPlugin.h` and `SyncMcpPluginWithConfig` calls `std::make_unique<McpPlugin>(port)` under `#if defined(SMATCHET_WITH_MCP)`; the three bootstrap sites that already build an `McpPlugin` are `StandaloneAppBootstrap.cpp:406`, `SmatchetImGuiHost.cpp:555` (the Unreal DX12 host) and, for the Sync path only, `PluginHost` itself — Android's `android_main.cpp` registers none. The factory must be wired at all three hosts, and an unset factory must not silently turn MCP sync into a no-op. Neither Linux preset compiles it (`ninja-test-linux` and `posix-core-check` both build with `SMATCHET_WITH_MCP=OFF`; `PluginHost.cpp` needs `AppController`, so it is not in the doctest rig either). A hand-configured Linux full-app build with MCP ON can compile it (`docs/plans/shipped/whisper-prefs-plugin-surface.md`), but the DX12 host `SmatchetImGuiHost.cpp` is Windows-only, and ADR-0002 governs the plugin/shim link graph. Per `AI_POLICY.md` § Escalate, don't assume: do it where the MCP-ON standalone and DX12 targets build, with the factory wired at every host and a test that an unset factory logs an error.
-  Resolution: the last item, (2), shipped: `PluginHost::SetMcpPluginFactory` is set by both programs that link the
-  plugin (`StandaloneAppBootstrap.cpp`, `SmatchetImGuiHost.cpp`) with `McpPlugin::CreateStartingWith`, and the core
-  no longer includes `McpPlugin.h`. Without a factory the failure is logged and shown in the MCP activity list.
-  Test: bucket-E `PluginSurface/McpFactory_StartsRestartsAndStops`. Android registers no MCP plugin, and still has
-  none.
-  Status: applied (2026-12-22; was: partially applied)
-  Last-reviewed: 2026-12-22
-# `pre-ship.sh` still registers untracked files from a line listing, which C-quotes non-ASCII names
-
-- **Category**: tooling
-- **Priority**: P3
-- **Date**: 2026-10-06
-- **Observed on**: the code-review pass over agent-layer PR alexandrosk0/the-unwilling-agentic-bunch#5.
-- **Status**: open. Blocked on the agent-layer bump that brings in the layer's NUL-safe `ra_ita_untracked`.
-
-## What happened
-
-The layer's `ra_ita_untracked` (`agent-layer/agents/scripts/core/lib/review-ack.sh`) now:
-
-- lists untracked files NUL-delimited;
-- returns an error when the listing or `git add --intent-to-add` fails, so nothing fingerprints a tree view with new files missing.
-
-The host `scripts/dev/pre-ship.sh` keeps its own copy, `preship_ita_untracked`, which still reads `git ls-files --others --exclude-standard` line by line. With the default `core.quotePath`, a non-ASCII untracked name reaches `git add` C-quoted. pre-ship then stops under `set -e`. That is a loud failure, not a wrong fingerprint, but it blocks a push for a legitimate file name.
-
-The two copies must also list the same files, or pre-ship and `record-review-verdict.sh` fingerprint different tree views.
-
-## Concrete next action
-
-Once the agent-layer pointer includes the NUL-safe `ra_ita_untracked`:
-
-- in `scripts/dev/pre-ship.sh`, replace `preship_ita_untracked` with a call to `ra_ita_untracked` from the sourced library, and stop if it returns an error;
-- delete the host copy.
-
-Bats coverage: an untracked file with a non-ASCII name is registered and fingerprinted, and the run stays green.
-
-Resolution (2026-12-22): `scripts/dev/pre-ship.sh` calls the layer's `ra_ita_untracked` and stops when it fails; the host copy is gone. Pinned by `tests/bats/preship_untracked.bats` (a non-ASCII untracked name is fingerprinted and left untracked).
-
-# The review fingerprint and the pre-ship clang-format pass skip `Source/Mobile/` and `Source/UnrealPlugins/`
-
-- **Category**: tooling
-- **Priority**: P2
-- **Date**: 2026-10-06
-- **Observed on**: the historical-review Batch 26 PR. Its `Source/Mobile/Android/android_main.cpp` change (the host `EndFrame()` call) is not in the review fingerprint, so a later edit there would not re-arm the review gate. Reported by the code-review agent's self-improvement note.
-- **Status**: open (partly fixed 2026-12-07: the review fingerprint now covers the Unreal plugin; `Source/Mobile/` and the pre-ship format pass remain)
-
-## What happened
-
-`RA_CPP_GLOBS` in `agent-layer/agents/scripts/core/lib/review-ack.sh` decides which diff content the `.review-ack` / `.review-findings.json` fingerprint covers:
-
-- `Source/Core`
-- `Source/Plugins`
-- `Source/Standalone`
-- `tests`
-
-The clang-format target globs in `scripts/dev/pre-ship.sh` have the same list; the two are kept in sync by comment. First-party C++ under `Source/Mobile/` and `Source/UnrealPlugins/` was in neither (as of 2026-10-06; see Progress). An acked review therefore stays valid after an unreviewed edit to those trees, and pre-ship never formats them.
-
-## Progress
-
-the-unwilling-agentic-bunch#32 (layer 9364ee5, pinned in Smatchet by the agent-layer bump to 9364ee5) added `Source/UnrealPlugins/*/Source/*.cpp` and `*.h` to `RA_CPP_GLOBS`, so the review fingerprint now covers the Unreal plugin's first-party C++. Still open:
-
-- `Source/Mobile/` is still outside the fingerprint.
-- The C++ path list in `scripts/dev/pre-ship.sh` (around lines 507-517) still lists only the original four trees, so pre-ship formats neither `Source/Mobile/` nor `Source/UnrealPlugins/`. The fingerprint and the format pass now cover different trees; the layer's comment says to keep the two in sync until pre-ship reuses `RA_CPP_GLOBS`.
-
-## Concrete next action
-
-Add `Source/Mobile/` to `RA_CPP_GLOBS` (excluding any `ThirdParty/` beneath it, using positive pathspecs as the Unreal entries do), and have `scripts/dev/pre-ship.sh` reuse `RA_CPP_GLOBS` for its format targets instead of its own list, which picks up `Source/UnrealPlugins/` and `Source/Mobile/` together. That is one layer PR plus the host `pre-ship.sh` change. Longer term the layer should not hard-code host paths: read the list from `project.config.json`.
-
-Every open branch's fingerprint changes when this lands, so land it between batches and re-record acks on in-flight branches.
-
-Bats coverage: an edit to `Source/Mobile/**.cpp` after a recorded ack re-arms the gate, and an edit under a `ThirdParty/` directory does not.
-
-Resolution (2026-12-22): `scripts/dev/pre-ship.sh` formats the trees in `RA_CPP_GLOBS` (its own list is gone), so the two cannot differ. `Source/Mobile/` joins the array in the layer repository (branch `claude/review-fingerprint-mobile`) and takes effect here with the next agent-layer bump. There is no `ThirdParty/` under `Source/Mobile/`, so the entry covers the whole tree.
-
 - 2026-11-28 · cache-hardening · [debt] · P2 — An `ambiguous` pending comment is checked against the tracker BEFORE it is claimed, so a failed check by one Smatchet can undo another's live claim
 
 Details:
@@ -2438,17 +2423,6 @@ Found by the SQ-5 code review (cache-hardening plan, `docs/plans/cache-hardening
 
 Status: applied (2026-12-22; was: open)
 
-- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — Preferences render path takes the command-registry lock per keybinding-row label (`prefs-render-command-registry-snapshot`)
-  Details: CodeRabbit flagged (then withdrew as pre-existing) the render-thread `std::mutex` acquisitions in the Preferences keybindings surface: `CommandLabel` → `CommandRegistry::FindLocked` runs under the registry lock once per visible row per frame in `DrawKeybindingsSectionBody` (`SmatchetPreferencesUi_Keybindings.cpp`), and the query scan `AnyKeybindingRowMatchesQuery` uses the same path (PR #1993 reduced that scan from every-frame-while-searching to edges only, but did not remove the lock). The `.coderabbit.yaml` path instruction says `Smatchet*Ui*` render paths must not perform synchronous mutex locks; today's acquisitions are brief and uncontended in practice, so this is debt, not a defect.
-  Concrete next action: give `CommandRegistry` an immutable snapshot handle (e.g. `std::shared_ptr<const std::vector<Command>>` swapped on `Register`, or a revision-checked cached copy owned by the UI session) and route `CommandLabel` + `AnyKeybindingRowMatchesQuery` through it; drop the per-row `FindLocked`. ~2 h incl. a doctest that a concurrent `Register` during a scan neither blocks nor invalidates the snapshot.
-  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the premise changed: FindLocked took NO lock, so the UI-thread lookups raced Register calls that debug.lua_eval / debug.lua_log_test can issue from an MCP or automation worker (TSan: 10 reports before, 0 after). FindLocked now takes the registry lock (backlog-sweep PR #2296). What remains is this entry's original cost concern — one uncontended lock per visible keybinding row per frame, in SmatchetPreferencesUi_Keybindings.cpp (a visual-glob file), whose :39-40 comment about a concurrent Register invalidating the pointer is now outdated.
-  Resolution: `CommandRegistry::Revision()` changes on every Register and is read without the lock;
-  `CommandLabelCache` keyed on it serves `CommandLabel`, so the table and the settings search take the registry lock
-  once per command id instead of once per row per frame. The outdated comment is gone. Covered in
-  `tests/Core/CommandRegistryConcurrency.test.cpp` (TSan subset).
-  Status: applied (2026-12-22; was: open)
-  Last-reviewed: 2026-12-22
-
 - 2026-12-22 · issue-2734-review · [debt] · P3 — An off-UI-thread write target can pair one client with another site's key, and a rebuilt client has no shutdown cancel token
 
 Details:
@@ -2463,6 +2437,18 @@ Publish the backend and its key as one value (one `shared_ptr` to a pair, or bot
 Status: applied (2026-12-23; was: open) — #2871. `GridLiveContext::InstallBackend` publishes the client and its key under one lock and `LatchBackend` reads them back as one value; the write targets, live create, ticket prefetch and (through `IOfflineQueueDeps::LatchReplayBackend`) the three offline replay ticks use it. `GridContextDepsAdapter::SetBackend` passes the shutdown cancel token on, and `~AppController` raises it in builds without Lua too (#2895).
 Last-reviewed: 2026-12-22
 
+- 2026-12-16 · templates-s4 · [debt] · P3 — Ctrl+B and Ctrl+I do nothing in the description and comment boxes
+
+Details:
+Audit #55 phase 3 asks for formatting shortcuts. `docs/plans/shipped/input-ux-w3-description-templates.md` left them out: a focused
+text field would have to own its Ctrl chords, and today the keybinding dispatcher may run a command bound to the same chord.
+
+Concrete next action:
+Plan the dispatcher rule first (a focused text field keeps its Ctrl chords), then wrap the selection in `**` / `*` from the
+composer's existing input callback in `SmatchetComposerAssist.cpp`.
+
+Status: applied (2026-12-24; was: open) — `FormatsText` in `Ui/ActionKeysPure.h` keeps the two chords from the keybinding dispatcher while a description or comment box has the caret, and `Ui/MarkdownFormatPure.h` wraps or unwraps the selection. Both keys are in `Config/FixedShortcuts.h` and `docs/guides/keyboard-shortcuts.md`.
+Last-reviewed: 2026-12-24
 - 2026-12-05 · W3 filter S5 review (CodeRabbit, PR #2629) · [debt] · P3 — the query autocomplete's user search asks the focused pane's tracker, not the pane that launched it
 
 Details:
@@ -2516,3 +2502,185 @@ A build with `NDEBUG` compiles the check out. In a build with asserts on, a pers
 ## Resolution (2026-12-25)
 
 `SmatchetUI::EndFrame` puts Shift back in `io.KeyMods` and `io.KeyShift` after every window of the frame has drawn, and all four hosts call it before `ImGui::Render()`. `PasteAsPlainText_CtrlShiftV` finishes and passes in a Linux Debug UI-test build with asserts on, where it aborted before, and the whole UI run finishes there: 679 of 679 passed, 306 skipped. The code that hides Shift is now in `SmatchetUI_Keybindings.cpp`. CI compiles the assertion out, so the test also holds the chord down and checks that it pastes repeatedly, which stops working when Shift is not put back.
+
+# The unreadable views and panes toasts have no on-screen test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-24
+- **Observed on**: Issue #2898 (PR #3165)
+- **Status**: applied
+
+## What happened
+
+An unreadable or damaged `smatchet_views.json` or `smatchet_panes.json` raises a startup toast (`layout.unreadable`, `layout.damaged`; text in `Source/Core/include/Ui/StartupConfigWarningText.h`). Unit tests cover when each is raised and which text is chosen. `StartupConfigToast` covers only the settings-file toast on screen.
+
+## What would close it
+
+Extend `tests/ui/startup_config_toast.test.cpp` and its driver script with a views file and a panes file over the 64 MiB read cap, and check that each toast shows its whole text in English and in French.
+
+Resolution: `StartupConfigToast/UnreadableViewsAndPanesToastsShowTheirWholeText`: the driver starts the app on a settings, a views and a panes file over the read cap; the app raises a toast for each layout file, and the unreadable and damaged texts are drawn whole in English and in French.
+
+# Two small follow-ups for the new spawn drivers in CI
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-24
+- **Observed on**: independent review of the combined cloud PR (#3021, #3026, #3166)
+- **Status**: applied
+
+## What happened
+
+- `scripts/dev/test-spawn-mcp-default-auth.sh` does not set `SMATCHET_DB_PATH`. By reading, its app may open the local cache in the current directory instead of the throwaway profile. The other new drivers get the path from `ui_test_isolate_home`.
+- The Jira fixture job of `build-and-test.yml` has a 45 minute limit, took about 25 minutes before, and now runs three more drivers with two attempts each. If several of them retry, the job could be cancelled and hide which driver failed. It would still be red.
+
+## What would close it
+
+Set the path in the script, and raise the job's limit or split the job once its new normal duration is known.
+
+Resolution: with no `SMATCHET_DB_PATH` the cache already goes into the throwaway profile (checked by running it), so the current directory was never at risk. A caller's own `SMATCHET_DB_PATH` was: `test-spawn-mcp-default-auth.sh` now unsets it. The job's limit stays at 45 minutes: on develop run 51616169494, the first green one with the new drivers, the job took 18 minutes, of which under 8 were drivers, so a second attempt of each of those drivers would end at about 26. The drivers that joined the job later (attachments, Lua run limits, `test-ui-description-composer`) are not in that figure.
+
+# Ctrl+Enter right after a programmatic Comments reopen is not posted
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-17
+- **Observed on**: plan `input-ux-w3-description-templates`, slice S5 (bucket-E case `People_CommentsPostBox`).
+- **Status**: applied
+
+## What happened
+
+`People_CommentsPostBox` replaces the Comments viewer with another issue, reopens the first issue with `OpenCommentsModal(..., CommentsOpenFocus::Composer)`, waits for the caret to land in the post box (`ComposerActive`), then presses Ctrl+Enter. With no further frames between the caret landing and the key, nothing was posted: no "Posting comment" toast, no `AddIssueCommentPlain` call, the box kept its text. Three more frames before Ctrl+Enter and it posts. On the first open (no replace) Ctrl+Enter posted at once.
+
+The existing `Comments_DraftSurvivesReplaceAndComesBack` (`tests/ui/field_viewer_modal.test.cpp`) also waits three frames after the reopen, so the behaviour probably predates S5; the S5 code review judged the composer's key claims an unlikely cause (it claims keys only while the people popup is open, and Ctrl+P). Not checked against `develop`.
+
+## What to do
+
+Reproduce on `develop` with a bucket-E case that reopens a replaced Comments viewer and presses Ctrl+Enter as soon as `ComposerActive` is true. If a user can lose the key the same way (the caret is shown in the box while the key does nothing), find where the reopen frames drop it (`OpenOrBringBackModalPopup` / the dialog scope's first frames) and fix it; if only the test engine's timing can hit it, close this as a test-timing note.
+
+Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
+Last-reviewed: 2026-12-25
+
+# The Whisper banner's "Download + enable" button has no bucket-E case
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-23
+- **Status**: applied (2026-12-25)
+
+## What happened
+
+`tests/ui/whisper_setup_banner.test.cpp` covers "No thanks", Zen mode and the answered state, but no test clicks "Download + enable". The consent check behind it is unit-tested (`tests/Plugins/Whisper/ModelDownloaderConsent.test.cpp`); what the click does to the config and the banner is not. Clicking it for real starts a model download.
+
+## Concrete next action
+
+Draw the banner through `WhisperPlugin::DrawMainWindowBanner` with an `IAppThreading` that keeps the background task instead of running it, click the button, and check the model, the enabled flag, the consent stamp and the progress state. The downloader is a process-wide static that then stays "running", so it also needs a way for a test to finish or reset it without the network.
+
+Applied 2026-12-25. `WhisperSetupBanner/DownloadStampsConsentAndShowsProgress` draws the banner through the plugin host with an `IAppThreading` that keeps the task, clicks "Enable" and "Download + enable", and checks the model, the enabled flag, the consent stamp, the save request and the progress view. No reset was needed in the product code: the test puts a directory where the `.partial` file belongs, so the real worker, run at the end, stops before any request and the downloader is free again. The driver now also redirects the platform folder, where models are stored.
+
+# No test checks that every field a tracker lets you edit can wait in the offline queue
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: the review of tracker parity slice S4 (#2885).
+- **Status**: applied (2026-12-25)
+
+## What happened
+
+A catalog field without a `Family` keeps `TrackerFieldFamily::Unknown`, and `FieldEditPipelineService::FieldEditSupportsOfflineQueue` then refuses to queue its edits. Linear's new title and description had this fault until the review found it, and GitHub's built-in fields have always had it (#3299). The backend tests check field ids and options, and the queue tests build their own fields, so neither can see it.
+
+## Concrete next action
+
+- Add one test that takes the field catalog of each tracker client from the HTTP fixtures and checks `FieldEditSupportsOfflineQueue` for every field that is not read-only and that `FetchIssueEditMeta` marks editable.
+- In the same test, check that `TryDescribeQueuedFieldValueReadable` finds the queued text in each `BuildFieldPayload` result, which is what the offline conflict dialog shows.
+- Check too that the editor which commits each such field leaves a conflict base, rich or scalar. The long-text editor left none for a tracker without rich text, and only the review of the whole branch saw it.
+
+Applied 2026-12-25. `tests/Core/EditableFieldsQueueOffline.test.cpp` takes the field catalog and the editable set of the four real clients from a loopback server and queues an edit of every editable field through `FieldEditPipelineService`. Jira names its editable fields per issue, so its case has one field of every kind the queue takes. It checks that the queue takes the field, that the row holds a conflict base from each of the two editor captures, and that the conflict dialog can read the queued value. GitHub's five built-in fields, refused until #3299 was fixed, are covered too.
+
+# No UI test creates an issue on a GitHub or Linear pane
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-24
+- **Observed on**: Issue #2882 (tracker parity, slice S1)
+- **Status**: applied (2026-12-25)
+
+## What happened
+
+Creating an issue on GitHub or Linear was refused for lack of an issue type, and no test showed it. S1 fixes the create and pins it with HTTP and pipeline tests. The plan (`docs/plans/active/tracker-parity.md` § Verification) also promised a UI test, which needs the Windows UI-test build and was not written with S1.
+
+## What would close it
+
+A bucket-E case on the second-tracker pane (`tests/ui/two_tracker_panes.h`): fill the new-issue row with a title and no issue type, submit, and check that the create reaches that pane's tracker and the row appears.
+
+Applied 2026-12-25. `GridPanes/SecondTracker_CreatesWithoutAnIssueType` opens a GitHub pane beside the Jira one, types a title into its new-issue row, leaves the issue type empty and presses Create. The create reaches the GitHub client only, and the row appears in that pane. It runs on Linux too.
+
+- 2026-12-25 · code-review · [test] · P3 — Three layer suites report failures instead of skips when Python is missing, and some still delete a variable they never start empty
+  Details: `teardown` in `coderabbit_triage.bats`, `capture_intent.bats` and `required_context_parity.bats`
+  (`agent-layer/tests/bats/`) ends with `[ -n "$X" ] && rm -rf "$X"`. When `setup` skips, that test is false and bats
+  reports the skip as a failure. Several other suites delete a variable that is set after a skip or only inside a test
+  (for example `capture_intent` `PROJ_DIR`, `merge_watcher` `GTMP`), so an inherited value would be deleted. The names are
+  unlikely in an environment; the likely ones were fixed in the-unwilling-agentic-bunch#70.
+  Concrete next action: end those teardowns with `return 0`, start every variable a teardown deletes empty at file level,
+  and add a lint over `agent-layer/tests/bats/*.bats` for both shapes: a `teardown()` whose last command is
+  `[ … ] && rm …`, and a variable deleted in `teardown()` without an empty start at file level. Known bad cases: the three
+  suites above for the first, `capture_intent` and `merge_watcher` for the second, all at layer commit 401e2df.
+  Also reword the host's `.github/workflows/shell-lint.yml`, whose comment and step name still say "5-rule".
+  Status: applied (2026-12-25)
+  Last-reviewed: 2026-12-25
+
+  Applied 2026-12-25. Fixed in two pull requests. The agent layer (the-unwilling-agentic-bunch#73) had 10 suites whose teardown failed after a skip, not three, and 10 that deleted a variable a skipped `setup` never sets; both are fixed there, and rule 11 of `test-shell-lint.sh` refuses both shapes in every bats suite. A `setup` that stops on an ordinary failing command was left to the next entry. That rule reads the suites of this repository too, so its 10 suites with either shape were fixed first, together with the wording of `shell-lint.yml`. With no working Python, the three named suites reported 68 failures before and 68 skips after.
+
+- 2026-12-24 · code-review · [debt] · P3 — text dictated into the Annotate ignore list is not saved
+  Details: the Annotate settings page now draws through `SmatchetLocalizedImGui`, so its ignore list
+  (`DrawAnnotateAnalysisFields`, `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`) accepts dictation. Dictated text
+  reaches the buffer without marking the field as edited, so `IsItemDeactivatedAfterEdit` stays false and leaving the
+  field saves nothing unless a key was typed too. Comparing the list on every exit is no fix by itself: the buffer holds
+  4096 bytes, so a longer saved list would be cut short by a visit.
+  Concrete next action: compare with the buffer's text from when the field was activated, and add a bucket-E case for
+  dictated text saved, an unedited visit saving nothing, and an oversized list surviving.
+  Status: applied 2026-12-25. The shared dictation hook (`HookDictationOnLastItem`) now marks the field edited, so
+  leaving it saves; a visit without a change still saves nothing (`AnnotatePrefs/IgnoreListSavesDictatedText`).
+  Last-reviewed: 2026-12-25
+
+- 2026-12-25 · code-review · [debt] · P3 — Bulk Import does not say its preview is out of date after dictation into the source box
+
+Details:
+An edit in the Bulk Import source box shows "The text changed after this preview was made" (`DrawBulkImportRunControls` in
+`Source/Core/src/Ui/SmatchetBulkTicketsUi.cpp`). Text dictated into the box goes into the buffer through the dictation
+router, which has ImGui reload it, and a reload is not reported as an edit. The line stays away, and Run import sends the
+rows of the old preview.
+
+Concrete next action:
+Compare the source with the text last parsed (or mark the preview out of date when the router reloads this field), with a
+bucket-E case beside `BulkImport/Source_EditMarksThePreviewStale` in `tests/ui/bulk_import_source.test.cpp`.
+
+Status: applied 2026-12-25. The dictated text did not arrive at all: the buffer was always exactly as long as its text,
+and the router kept a pointer into it across a file load. The source is now a `std::string` drawn with
+`SmatchetInput::Multiline`, which takes dictated text and reports it as an edit
+(`BulkImport/Source_DictationMarksThePreviewStale`).
+Last-reviewed: 2026-12-25
+
+- 2026-12-23 · batch/app merge · [debt] · P3 — Dictation still appends in the long-text editor
+
+Details:
+Text fields take dictated text at the caret or over the selection, `std::string` fields included. One kind does not:
+the long-text editor registers its buffer without a caret (`TicketFieldEditor_Modal.cpp`), so dictation there goes to
+the end of the text.
+
+Concrete next action:
+Insert at the editor's caret or selection.
+
+Status: applied 2026-12-26. The long-text editor registers as the owner of the keyboard and puts dictated text in at its
+caret or over its selection, as one undo step (`tests/ui/field_viewer_modal.test.cpp`). The command palette search takes
+it at the caret too (`tests/ui/command_palette_inline_typing.test.cpp`).
+Last-reviewed: 2026-12-26
+
+- 2026-12-25 · code-review · [test] · P3 — Bats teardowns delete an inherited path when setup fails on a command
+  Details: rule 11 of `agent-layer/agents/scripts/core/test-shell-lint.sh` accepts a variable that `setup` sets before its first `skip`, `return` or `exit`. `setup` also stops on any failing command, such as `git rev-parse` in a repository with "dubious ownership", and bats still runs `teardown`. If the environment holds a variable of the same name, `rm -rf "$NAME"` then deletes that path. Reproduced on `git_janitor.bats` with a failing `git` and `WORKDIR` set; that suite is fixed. 51 more layer suites and 22 of this repository's have the shape. It needs a failing command and an inherited name at once, so it is rare.
+  Concrete next action: add `NAME=""` at file level to the 22 suites here, then to the 51 in the layer, then let rule 11 accept only file-level values (and `setup_file`, whose variables an empty start would wipe). To list them, stop the scanner from counting assignments in `setup`.
+  Status: applied (2026-12-26)
+  Last-reviewed: 2026-12-26
+
+  Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.

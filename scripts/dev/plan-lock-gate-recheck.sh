@@ -6,8 +6,9 @@
 # someone re-runs it, and #2213 merged under an override label instead. This re-runs
 # the red gate job; the gate decides again. It never changes a verdict itself.
 #
-# `All checks green` keeps the red it saw, so when it is red too it is re-run after
-# the gate: it waits for the gate's new run and reports the rest as they are.
+# `All checks green` is evaluated again by itself when the gate's new run ends. Only a
+# head from before that carries it as a job, which keeps the red it saw: when red, that
+# job is re-run after the gate.
 #
 # Env: GH_TOKEN (actions: write), GITHUB_REPOSITORY (owner/repo), PLAN_LOCK_RECHECK_BASE
 #      (base branch, default develop).

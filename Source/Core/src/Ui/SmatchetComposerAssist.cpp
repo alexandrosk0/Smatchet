@@ -10,6 +10,7 @@
 #include "OfflineFirstPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/DescriptionTemplatePure.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
@@ -175,8 +176,38 @@ void ClaimMentionKeys(ComposerAssistState& state, bool inputHasCaret) {
     }
 }
 
+KeyboardStamp s_boxCaret; // the last frame any composer box held the caret
+
+// Ctrl+B / Ctrl+I on the box's own text, so ImGui records it as one undo step. Marks that do not fit change nothing.
+void ApplyPendingFormat(ComposerAssistState& state, ImGuiInputTextCallbackData* data) {
+    if (!state.formatPending) {
+        return;
+    }
+    state.formatPending = false;
+    // With nothing selected both ends keep the offset of an older selection: only the caret counts then.
+    const bool selection = data->HasSelection();
+    const FormatEdit edit =
+        ToggleInlineFormat(std::string(data->Buf, static_cast<std::size_t>(data->BufTextLen)),
+                           static_cast<std::size_t>(selection ? data->SelectionStart : data->CursorPos),
+                           static_cast<std::size_t>(selection ? data->SelectionEnd : data->CursorPos), state.format);
+    const std::size_t newLen = static_cast<std::size_t>(data->BufTextLen) - (edit.End - edit.Begin) + edit.Text.size();
+    if (!edit.Changed || newLen >= static_cast<std::size_t>(data->BufSize)) {
+        return;
+    }
+    const int begin = static_cast<int>(edit.Begin);
+    if (edit.End > edit.Begin) {
+        data->DeleteChars(begin, static_cast<int>(edit.End - edit.Begin));
+    }
+    if (!edit.Text.empty()) {
+        data->InsertChars(begin, edit.Text.c_str());
+    }
+    data->SelectionStart = static_cast<int>(edit.SelStart);
+    data->SelectionEnd = data->CursorPos = static_cast<int>(edit.SelEnd);
+}
+
 int ComposerInputCallback(ImGuiInputTextCallbackData* data) {
-    MentionPopupState& m = static_cast<ComposerAssistState*>(data->UserData)->mention;
+    ComposerAssistState& state = *static_cast<ComposerAssistState*>(data->UserData);
+    MentionPopupState& m = state.mention;
     const auto setCaret = [data](int at) { data->CursorPos = data->SelectionStart = data->SelectionEnd = at; };
     if (m.PinCaret) {
         m.PinCaret = false;
@@ -196,6 +227,7 @@ int ComposerInputCallback(ImGuiInputTextCallbackData* data) {
         }
         m.Splice = MentionSplice();
     }
+    ApplyPendingFormat(state, data);
     m.Caret = data->CursorPos;
     m.TriggerFrame = ImGui::GetFrameCount();
     m.Trigger = MentionTrigger();
@@ -355,6 +387,9 @@ void BeginFrame(ComposerAssistState& state) {
     if ((inputHasCaret || previewHasFocus) && ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_P)) {
         TogglePreview(state);
     }
+    const bool bold = ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_B);
+    state.formatPending = inputHasCaret && (bold || ImGui::IsKeyChordPressed(ImGuiMod_Ctrl | ImGuiKey_I));
+    state.format = bold ? InlineFormat::Bold : InlineFormat::Italic;
     ClaimMentionKeys(state, inputHasCaret && !state.previewOn);
 }
 
@@ -381,8 +416,9 @@ bool DrawBar(ComposerAssistState& state, const ComposerOptions& opts, const std:
         ImGui::SameLine();
     }
     ImGui::AlignTextToFramePadding();
-    ImGui::TextDisabled("%s", SmatchetLocalization::T("composer.markdown_hint",
-                                                      "Markdown: **bold**, *em*, # heading, - list, ```code```"));
+    ImGui::TextDisabled(
+        "%s", SmatchetLocalization::T("composer.markdown_hint",
+                                      "Markdown: **bold** (Ctrl+B), *em* (Ctrl+I), # heading, - list, ```code```"));
     return changed;
 }
 
@@ -432,7 +468,12 @@ bool ConsumeFocusInput(ComposerAssistState& state) {
 void NoteInput(ComposerAssistState& state) {
     state.inputId = ImGui::GetItemID();
     state.inputActive = ImGui::IsItemActive();
+    if (state.inputActive) {
+        s_boxCaret.Note(ImGui::GetFrameCount());
+    }
 }
+
+bool AnyBoxHasCaret() { return s_boxCaret.HeldAt(ImGui::GetFrameCount()); }
 
 bool PopupOwnsKey(const ComposerAssistState& state, ImGuiKey key) {
     if (key == ImGuiKey_Escape) {
@@ -536,6 +577,15 @@ void Reset(ComposerAssistState& state) {
     state.focusPreviewPending = false;
     state.focusInputPending = false;
     state.planValid = false;
+    state.formatPending = false;
+}
+
+void ResetForNextText(ComposerAssistState& state) {
+    const std::string pane = state.mention.BackendKey;
+    const bool supported = state.mention.Supported;
+    Reset(state);
+    state.mention.BackendKey = pane;
+    state.mention.Supported = supported;
 }
 
 } // namespace composer

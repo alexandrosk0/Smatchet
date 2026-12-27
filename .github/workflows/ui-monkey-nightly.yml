@@ -289,3 +289,20 @@ jobs:
           else
             gh issue create --title "$title" --label bug --body "$body" || true
           fi
+
+      # The run step is continue-on-error so the report and the issue above are
+      # always written; this step gives the run its true colour. Without it a
+      # crash found here left a green check, and the release gate, which
+      # dispatches this lane against the tag, would have read that as a pass.
+      # An empty value (the evaluation never ran) fails too.
+      - name: Fail the run on a finding
+        if: ${{ !cancelled() }}
+        shell: bash
+        env:
+          FINDING: ${{ steps.eval.outputs.finding }}
+          KIND: ${{ steps.eval.outputs.kind }}
+        run: |
+          if [ "$FINDING" != "0" ]; then
+            echo "::error::UI monkey finding (kind=${KIND:-unknown}, finding=${FINDING:-not evaluated}). See the job summary and the uploaded report."
+            exit 1
+          fi

@@ -56,7 +56,10 @@ SignedUninstaller=yes
 Name: "desktopicon"; Description: "Create a desktop shortcut"; GroupDescription: "Additional icons:"
 
 [Files]
-Source: "{#MySourceDir}\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "{#MySourceDir}\*"; DestDir: "{app}"; Excludes: "\Scripts\*.lua"; Flags: ignoreversion recursesubdirs createallsubdirs
+; The Lua console saves the user's edits into these files, so an upgrade must not replace them and an
+; uninstall leaves them. (Files an installer up to 0.6.9 put there may still be in its uninstall log.)
+Source: "{#MySourceDir}\Scripts\*.lua"; DestDir: "{app}\Scripts"; Flags: ignoreversion onlyifdoesntexist uninsneveruninstall
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"

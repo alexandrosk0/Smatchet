@@ -1,5 +1,10 @@
 name: CR finding gate
 
+# A comment-triggered run belongs to develop's head, not the PR's, so its name is
+# the only link back to the PR. all-checks-green.yml parses this exact form to
+# re-evaluate the PR this run just posted a status on. Empty = GitHub's default.
+run-name: "${{ github.event_name == 'issue_comment' && format('CR finding gate: comment on #{0}', github.event.issue.number) || '' }}"
+
 # Promotes CodeRabbit's "0 actionable findings" semantics to a required
 # server-side StatusContext: `CR findings (0 actionable)`. Plan:
 # gate-enforcement-hardening § Slice 3.
@@ -118,6 +123,40 @@ jobs:
         contains(github.event.comment.body, '@coderabbitai review') ||
         contains(github.event.comment.body, '@coderabbitai full review')))
     steps:
+      # all-checks-green.yml publishes its verdict only when an evaluation gets a runner, so
+      # a green would outlive a change that can turn a check red without a new head: a waiver
+      # taken back, the Intent section removed, a PR reopened, a branch moved back to an
+      # earlier commit. This job is required and runs on every such change: queued, it blocks
+      # the merge at once, with no runner held. Before it can pass, it puts the aggregate back
+      # to pending; its end triggers the evaluation that decides again. A review starts this
+      # job as well, and that run can pass before the one queued for a change has a runner, so
+      # it does the same. A comment's run belongs to develop's head: it neither blocks nor
+      # frees the PR, and its event names no head. First and without
+      # any checked-out code. If the write fails three times, the job fails and the merge
+      # stays blocked. Not on a fork's PR: its token cannot write, so this required job
+      # could never pass.
+      - name: PR opened, changed or reviewed - put the aggregate back to pending
+        if: >-
+          github.event.pull_request.state == 'open' &&
+          github.event.pull_request.head.repo.full_name == github.repository
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SHA: ${{ github.event.pull_request.head.sha }}
+          SELF: All checks green (block-on-any-red)
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          for attempt in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
+              -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
+              -f description='The pull request was opened, changed or reviewed; evaluated again when this gate ends' \
+              --jq '"published pending: status \(.id) by \(.creator.login)"'; then exit 0; fi
+            echo "attempt $attempt of 3 failed" >&2
+            [ "$attempt" = 3 ] || sleep "$(( attempt * 5 ))"
+          done
+          exit 1
+
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:

@@ -153,39 +153,31 @@ setup/action/expected detail is preserved in git history at
 
 Applied 2026-12-22. Worked through V1-V22 against the current code. Covered by existing cases: V1, V5, V6, V9 (`ViewsEditorHeader`, `DialogContract`), V3 for the shared row-reorder code (`ColumnsReorder` drag cases), V11 (`JiraDeterministic/GridHeaderDrag...`, `GridColumnKeys...`), V21/V22 (`JqlSuggestEnginePure` doctests). New here: V2 and V5 with all answers (`GridSpreadsheet/ViewsEditor_FieldTicksSurviveSwitch`), V4 (`ColumnsReorder_AltArrowsMoveOneRow`, which found that one `Alt+Down` carried the row to the end of the list; fixed), V7 (`ViewsEditorHeader/SortTab_KeyAddedSteppedRemoved`), V8 (`ViewsEditorHeader/SidebarSplitter_DragIsSaved`, which found that dragging the sidebar splitter never saved the width; fixed), V10 (`ViewsEditorHeader/Toasts_OnePerActionNamingTheView`). Obsolete: the Fields-pane half of V8 (that splitter is gone; only the unused `views_fields_split_ratio` setting is left) and V12-V20, since layout changes save on their own now and the strip is only for an unsaved query (`SmatchetUI::saveViewsKeepingConfirmedQuery`).
 
-- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — localization tests drive `SetLanguage`, which probes `Locales/<lang>.json` on disk (`localization-test-no-io-seam`)
-  Details: Every fr-FR localization test (`I18nSweepLocalization`, `AboutLocalization`, `AnnotateLocalization`, `PrefsAssistantLocalization`, `UiModeIds`) calls `SmatchetLocalization::SetLanguage("fr-FR")`, whose `LoadOverridesLocked` reads `<runtime-assets>/Locales/fr-FR.json` via `ConfigManager::LoadJsonFile`. In the test rig the file is absent so the override map stays empty and the built-in French column is what's asserted — correct today, but the tests technically violate the tests-no-disk-I/O path rule, and a stray override file on a dev machine could silently change what they verify (flagged by CodeRabbit on PR #1993; skipped there as pre-existing suite-wide pattern).
-  Concrete next action: add a no-I/O seam — e.g. `SetLanguageForTest(code)` that skips `LoadOverridesLocked`, or a settable override-loader hook defaulting to the disk loader — migrate the five test files to it, and keep one out-of-`tests/Core` case covering the real override-file load path. ~1 h.
-  Resolution: `SetLanguageWithoutOverrides` switches the language without reading `Locales/<lang>.json`; the tests in `tests/Core` use it. One case in `tests/Core/LocalizationCoverage.test.cpp` still drives `SetLanguage` with a real override file in a temporary folder.
-  Status: applied
-  Last-reviewed: 2026-12-23
+# Inline grid-cell editor lacks the required-field glyph
 
-- 2026-08-06 · orchestrator · [debt] · P3 — `AnnotateAnalysisUi_Preferences.cpp` preference **body strings are still unlocalized**: the Preferences IA re-segmentation localized the new category/section titles it added but deliberately left every pre-existing widget label in that TU as an English literal
-  Details: The TU is the one prefs page that never adopted `SmatchetLocalization` — it neither
-    `#define ImGui SmatchetLocalizedImGui`s (the implicit English-literal lookup path the other prefs
-    TUs use) nor calls `SmatchetLocalization::T()` explicitly, so its labels are hard English while
-    every sibling category translates. This was scoped out up-front in
-    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope ("Localizing the
-    existing Annotate preference body strings (deferred, backlogged)") and recorded again in that
-    plan's § Deviations from plan, which owes this entry.
-    Second-order effect worth noting: `PreferencesFilter` indexes each setting's *translated* label,
-    so under a non-English `cfg.UiLanguage` the Annotate settings are only findable by their English
-    text (or by the descriptor `Keywords`, which are English by design). The filter is correct; the
-    labels are the gap.
-  Concrete next action: route the TU through `SmatchetLocalizedImGui` the same way
-    `SmatchetPreferencesUi_Local.cpp` does (a `#define ImGui SmatchetLocalizedImGui` at the top plus
-    the `SmatchetLocalization.cpp` rows for each surviving label), rather than sprinkling explicit
-    `T()` calls — the define is the established shape in this family and keeps the diff to the string
-    table. Watch the format-string hazard while doing it: a translated / non-literal string passed as
-    a `Text`-family *fmt* argument routes through `TranslateSourceAsFormat` with an empty va_list, so
-    those call sites need `"%s"`. Est ~2h including the string rows.
-  Cross-ref: `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`;
-    `Source/Core/src/Ui/SmatchetPreferencesUi_Local.cpp` (the reference shape);
-    `Source/Core/include/SmatchetLocalizedImGui.h`; `Source/Core/src/SmatchetLocalization.cpp`;
-    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope + § Deviations.
-  Resolution: the file now draws through `SmatchetLocalizedImGui` like its siblings, with a French row for each label, help line and tooltip, and every Preferences setting label has one too. `tests/Core/LocalizationCoverage.test.cpp` checks the setting labels. The p4 check's lines that carry a path or a version ("File not found: ...") stay in English.
-  Status: applied
-  Last-reviewed: 2026-12-23
+- **Category**: debt · **Priority**: P3 (fold-in) · **Filed**: 2026-08-29 (migrated from
+  `backlog/BACKLOG_CODE_REVIEW.md` A3 residual on ledger retirement)
+- **Where**: `Source/Core/src/TicketFieldEditor.cpp` (inline grid-cell editor).
+
+## Problem
+
+The required-field UI shipped everywhere else: the red-`*` glyph + `field.required_tooltip`
+render in `Source/Core/src/Ui/SmatchetNewIssueDraftUi.cpp` (required-ness fans in from the
+catalog's `IsRequired` and the issue type's `RequiredFieldIds`) and in
+`Source/Core/src/TicketFieldEditor_Modal.cpp`, with blank-required submit gated via the
+`missing` set. The inline grid-cell editor is the one remaining surface with no required
+marker.
+
+## Proposed shape
+
+Fold the same glyph + tooltip into the inline editor the next time
+`TicketFieldEditor.cpp` is touched — a fold-in, not a standalone PR.
+
+Resolution: DrawRequiredMark (Ui/SmatchetRequiredMark.h) replaces the two copies in the create form and the
+long-text editor, and TicketFieldEditor::DispatchEditorByPlan draws it before a required field's editor while that
+cell is being edited.
+Status: applied (2026-12-22; was: open)
+Last-reviewed: 2026-12-22
 
 - 2026-08-20 · orchestrator · [process] · P2 — UI feature sourced from a runtime-populated cache shipped non-functional in its headline flow (#2148 → #2149): trace the cache's producers (incl. empty/error paths), prefer interaction-time data capture, and never merge past an outstanding visual-validation pause on a bare "merge"
   Details: The #2148 `reads as` echo named accountIds only via `GetAvailableUsers()` + session search results; the catalog's user list is legitimately empty (warning-only fetch failure, cache-restored catalog), so the headline flow (select user → see name) rendered nothing. Green everywhere: pure tests stocked the catalog by construction, bucket-C/E goldens don't cover the query editor. The autocomplete row the user clicked carried both id and name the whole time — capture at the interaction point needed no cache and no network (what #2149 does). The visual-validation exception (AGENTS.md pause 5) was flagged open on every status update yet a bare "merge" executed without restating it.
@@ -962,6 +954,62 @@ supply-chain risk and removes a single point of failure from five required jobs.
   Resolution: applied 2026-10-05 (backlog-sweep-2026-10, PR #2296) — the font is committed, so the fetch-fontawesome action now only verifies assets/fonts/fa-solid-900.ttf against the pinned FA_SHA256 (scripts/dev/verify-fontawesome.sh, fails closed with a named ::error); no network, no single source; all six call sites unchanged.
   Status: applied (2026-10-04)
 
+# Comment-cache persistence still writes SQLite on the UI thread
+
+- **Category**: debt · **Priority**: P2 · **Filed**: 2026-08-18 (PR #2123 CodeRabbit finding)
+- **Where**: `AppController::UpdateCachedCommentsFromThread` → `UpdateTicket` → `Cache->SaveTicket`
+  (`Source/Core/src/AppController_CatalogAndFieldEdit.cpp`), reached from the comments modal's
+  main-thread post-back (`SmatchetCommentsModalUi.cpp`) and the Comments-cell lazy tooltip
+  post-back (`SmatchetActiveProjectGridCells.cpp`).
+
+## Problem
+
+`UpdateTicket` runs its SQLite `SaveTicket` synchronously on the UI thread. Under cache
+contention, `LocalCacheManager::RunTxn_` (formerly `RunWriteTxnWithBusyRetry`; the connection is also
+serialized behind `connMutex_`, so this write can wait behind any worker operation, and a UI-thread wait
+over 2 ms is logged by `ConnGuard`) can stall the frame pump (worst case ~25s + sleeps —
+the #1894 ledger entry in `docs/self-improvement/historical-review-findings.md`,
+batch-20-redo, HIGH, `LocalCacheManager.cpp` RunWriteTxnWithBusyRetry, now `RunTxn_`). This PRE-DATES
+PR #2123: the replaced `UpdateCachedCommentCount` used the identical call chain. PR #2123
+added a second caller (the tooltip's lazy fetch) but no new write mechanics.
+
+## Why not fixed in PR #2123
+
+`UpdateTicket`'s key/generation latch (`issue #1081`) is deliberately UI-thread-coupled
+(capture + check + apply on the same latched context). Splitting persistence onto a worker
+while keeping the swap-race guarantees is a threading-contract refactor across
+AppController + LocalCacheManager — out of scope for a tooltip PR (drive-to-green: raise
+larger asks, don't widen).
+
+## Proposed shape
+
+Bound the write by a wall-clock deadline and/or route `SaveTicket` through
+`LaunchBackgroundTask` with the latched key + generation captured at dispatch, posting only
+the ActiveTickets republish back to the UI thread — per the #1894 entry's proposed fix.
+Applies to every `UpdateTicket` UI-thread caller, not just comments.
+
+## Folded duplicate (2026-10-04)
+
+The offline-first sweep filed the same defect from the field-edit side (debt/2026-09-24-updateticket-savesticket-on-ui-thread,
+now in [applied.md](applied.md)): `ApplyFieldEditResult` reaches `UpdateTicket` → `Cache->SaveTicket` through the grid
+pipeline's main-thread post-back, and every queued offline edit applied locally takes the same path. Its proposed
+shape: post only the `SaveTicket` to a worker, keep the issue-#1081 key/generation latch ahead of it and pass the
+latched key into the worker; the in-memory ticket update and `RefreshLocalData()` stay on the UI thread. Note from the
+2026-10-04 triage: `RefreshLocalDataCheckedImpl_` also reads `Cache->GetAllTickets` on the UI thread per edit, so the
+save cannot move alone without that read moving too.
+
+Note (2026-12-22): still true: `UpdateTicket` saves on the calling thread. Moving the save means moving the
+whole-cache read in `RefreshLocalDataCheckedImpl_` too, and it changes which thread may touch what in
+`AppController`. That needs a plan first; `AppController.h` is also held by the plan-lock `att-w3-s7b-comments`.
+
+Resolution: already fixed by #2751; the 2026-12-22 note was wrong. `UpdateTicket` shows the change in the grid on the
+calling thread and posts the SQLite write to the `ticketSaves_` worker with the latched key and generation. The worker
+applies the saved row in memory, so there is no whole-cache read per edit either.
+`tests/Core/AppControllerPaneOwnedPersist.posix.test.cpp` and `AppControllerShutdown.posix.test.cpp` cover it.
+
+Status: applied
+Last-reviewed: 2026-12-25
+
 - 2026-08-18 · claude-code · [tooling] · P1 — shared shell tooling has no Windows lane, so a Windows-only exec-limit regression in the *merge gate itself* shipped green and disabled gate polling on every interactive session for ~5 days
 
   Observed while trying to merge PR #2127. `safe-merge.sh 2127` refused with
@@ -1020,6 +1068,7 @@ supply-chain risk and removes a single point of failure from five required jobs.
   Last-reviewed: 2026-10-04
 
   Resolution (2026-12-22): the Windows lane exists in the layer (`.github/workflows/windows-shell-smoke.yml`, #58). It polls a merged PR through the real `gh.exe`, with jq and without, and runs the platform-sensitive bats cases.
+
 - 2026-08-18 · claude-code · [test] · P2 — `scripts/dev/test-lua-error-log.sh` wedges `test-all.sh` **forever**: the `--spawn` ephemeral child inherits the command-substitution pipe, so `$(...)` never returns after the parent CLI exits
 
   Hit twice on one machine, on two branches, in two worktrees, at the same time:
@@ -1061,6 +1110,7 @@ supply-chain risk and removes a single point of failure from five required jobs.
 Re-scoped 2026-10-04 (backlog-sweep-2026-10): the script-side fix landed for test-lua-error-log.sh and the three timeout-wrapped drivers (backlog-sweep PR #2296: timeout + capture to a file with stdin from /dev/null; a timeout is a FAILED row). Remaining: the other --spawn callers (the remaining test-ui-*.sh RAW_OUTPUT=$(...) captures, test-screenshot-diff.sh, perf-run.sh, and test-all.sh's own $(bash "$script")) still capture through a pipe, and the product-side fix (CliSpawn.cpp not inheriting stdout/stderr into the ephemeral child) is Windows C++.
 
 Applied 2026-12-22. Already fixed at the source by #2709: `LaunchEphemeralInstance` goes through `SpawnDetached`, so the `--spawn` child inherits only its own stdio (a handle list on Windows, a descriptor sweep on POSIX) and cannot hold a caller's `$(...)` pipe open. `tests/Core/ChildProcessSpawn.test.cpp` pins it: a lingering child, and EOF on the parent's pipe while it lives. The callers that still capture through a pipe are therefore safe from this wedge.
+
 - 2026-08-18 · claude-code · [test] · P2 — the About modal has **no** bucket-C golden and **no** bucket-E case, so both About fixes in [PR #2111](https://github.com/alexandrosk0/Smatchet/pull/2111) shipped on a manual eye-check
 
   `Source/Core/src/Ui/SmatchetAboutUi.cpp` is invisible to automated verification:
@@ -1092,6 +1142,7 @@ Applied 2026-12-22. Already fixed at the source by #2709: `LaunchEphemeralInstan
   every UI mode the menu is drawn in) and the copy-to-clipboard round-trip.
 
   Applied 2026-12-22. `tests/ui/dialog_contract_forms.test.cpp` has `AboutCommandShowsFactsAndCopies` (`app.about.open`, the modal stays open, version and dependencies filled, an empty fact shows the placeholder, the report copies, closing drops the cached facts) and `AboutOpensFromHelp`, with the locked menu in `TrackerFirstRun/HelpAboutOpensWhileMenusAreLocked` (Help menu with the first-run lock on and off, Esc closes). There is no golden image: that needs a person to approve it, and the entry asked for a bucket-E case.
+
 # The CR rate-limit pause classifies the whole PR diff as "code", when the only thing CR has not reviewed is one markdown file
 
 - **Category**: process
@@ -1654,6 +1705,7 @@ Action 3 landed 2026-11-04 (the-unwilling-agentic-bunch#17, host pointer bump pl
 - The line is bound to the PR head, and it is enforced by `Independent review (enforcement surface)` in both repos.
 - Same honest limit as the verdict line: it proves a claim was recorded for the head, not that the review ran.
 - Remaining: (1) and (2) above.
+
 # A PR-body rewrite deletes the `lock-slug:` marker and `Plan-lock cleanup` still reports success
 
 - **Category**: tooling
@@ -1730,6 +1782,93 @@ over.
 Re-scoped 2026-10-04 (backlog-sweep-2026-10): fixes 1 and 2 landed (backlog-sweep PR #2296: branch-keyed release at close; agent-layer/agents/scripts/core/lib/pr-body-edit.sh refuses a body that drops a lock-slug:/holds-lock: line, and ship-loops.md routes body rewrites through it). Remaining: fix 3, a closeout-sweep assertion that no refs/locks/* names the merged branch.
 
   Resolution (2026-12-22): item 3 landed in the layer (#58): `git-janitor.sh` warns when the branch it deletes still holds a plan-lock.
+
+# A lock claimed by an unpushed branch has no release path an agent can reach
+
+- **Category**: tooling
+- **Priority**: P1
+- **Date**: 2026-08-17
+- **Found during**: shipping [PR #2085](https://github.com/alexandrosk0/Smatchet/pull/2085) (`fix-ui-perf-batch`)
+
+## Symptom
+
+`refs/locks/pillar2-ui-thread-config-io` was claimed at `2026-08-17T02:06:56Z` by branch
+`claude/build-run-latest-8adc6a`. That branch was **never pushed**, and its
+`originating_plan` — an `active/` plan named for the `pillar2-ui-thread-config-io`
+slug — is not on `develop` either, so the entire claim exists only as the lock ref.
+(That path is deliberately not written out in full below: it names a document that
+does not exist, and `test-plan-ref-integrity.sh` correctly rejects a literal
+`docs/plans/…` reference that cannot resolve.)
+
+Its 24-file write set overlapped `Views.cpp` and `SmatchetViewsDashboardUi.cpp`, so the
+`Plan-lock gate` went red on PR #2085 and stayed red. Shipping needed the
+`plan-lock-out-of-band` override.
+
+Trying to clean it up afterwards:
+
+```
+$ bash agents/scripts/core/lock-release.sh pillar2-ui-thread-config-io
+lock-release: delete of refs/locks/pillar2-ui-thread-config-io failed after 3 attempts:
+error: RPC failed; HTTP 403 curl 22 The requested URL returned error: 403
+```
+
+## Cause
+
+Three mechanisms each exclude this case, and together they leave no agent-reachable path:
+
+| mechanism | why it does not apply |
+|---|---|
+| [`lock-release.sh`](../../../agent-layer/agents/scripts/core/lock-release.sh) | Its header names this exact use — *"meant for abandoned branches or pre-cutover manual housekeeping"* — but the `plan-locks` ruleset ([`setup-locks-ruleset.sh`](../../../agent-layer/agents/scripts/core/setup-locks-ruleset.sh)) restricts `refs/locks/*` deletion to `RepositoryRole/admin` + `Integration/github-actions`. A non-admin agent gets 403. |
+| [`lock-cleanup.yml`](../../../.github/workflows/lock-cleanup.yml) | Fires on `pull_request: closed` and reads `lock-slug:` from the PR body. An unpushed branch has no PR, so no close event will ever occur. |
+| [`lock-staleness.yml`](../../../.github/workflows/lock-staleness.yml) | Opens/updates an Issue only — it **never deletes** — and not until the 14-day threshold. |
+
+So an abandoned reservation from a branch that was never pushed blocks every overlapping
+PR for **14 days**, and then still only produces an Issue for a human.
+
+The asymmetry is the root of it: claiming is cheap and unilateral (any agent, no review),
+while releasing is admin-gated. A cheap-to-take, expensive-to-return lock accumulates.
+
+## Why this is not the entries already on file
+
+[`2026-08-17-pr-body-rewrite-drops-lock-slug-marker.md`](applied-2026-08.md)
+and [`2026-08-16-commented-lock-slug-marker-silently-skips-release.md`](applied.md)
+are both about the marker being **absent or malformed in a PR body**. Both presuppose a
+PR exists. Here there is no PR and never will be — the detection surface those entries
+propose (inspect the body at close time) cannot fire at all.
+
+## Suggested fix
+
+Ordered cheapest-first; the first is probably sufficient.
+
+1. **Make the claim self-invalidating.** `plan-lock-gate.sh` already keys identity on
+   branch. Have it treat a lock whose `branch` does not exist on the remote as
+   non-blocking after a short grace (hours, not days) — the same "unattributable →
+   non-blocking" reasoning the gate already applies to an empty/detached lock branch.
+   This needs no new permissions and no deletion.
+2. **Give the staleness sweep teeth for this shape specifically**: a lock whose claiming
+   branch is absent from the remote is not merely stale, it is void — the sweep runs as
+   `github-actions` and is already on the ruleset bypass list, so it *can* delete.
+3. **A `workflow_dispatch` release workflow** taking a slug, running as `github-actions`.
+   This is the general escape hatch; it wants an audit trail since it can release any lock.
+
+## What was done here
+
+Released via `lock-cleanup.yml` by putting `lock-slug: pillar2-ui-thread-config-io` in
+this PR's body — the one agent-reachable path, and legitimate since this PR *is* the
+disposition of that lock. Recorded for re-creation if that session returns:
+the ref was `6906febefcc8891631e615187477ff015ce5c6e4`, claim
+`{"branch":"claude/build-run-latest-8adc6a","owner":"orchestrator","started":"2026-08-17T02:06:56Z"}`,
+notes *"clear 12 runtime Pillar-2 UI-thread config I/O violations"*.
+
+Note that PR #2085 has since landed part of that write set: in `Views.cpp` and
+`SmatchetViewsDashboardUi.cpp` the inline config writes are now
+`smatchet::config_save::Enqueue*` calls, so the plan's remaining scope is 22 files, not 24.
+
+Re-scoped 2026-10-04 (backlog-sweep-2026-10): option 3 landed (backlog-sweep PR #2296: .github/workflows/lock-release-dispatch.yml releases one slug as github-actions, sharing lock-release-on-close.sh --slug; the stale-lock Issue names it). Remaining: option 1 (plan-lock-gate.sh treating a lock whose branch is absent from the remote as non-blocking after a grace period) and option 2 (the staleness sweep auto-deleting void locks) — option 2 reverses the sweep's never-delete invariant and needs a decision.
+
+  Last-reviewed: 2026-12-22 — option 1 is in the layer's #47 (a lock whose branch is gone no longer blocks). Deleting such a lock automatically needs a user decision: it discards another session's claim.
+
+Applied 2026-12-26. The user decided option 2: a session may delete a lock without asking when its branch is gone and its last claim or update is at least 14 days old. `agents/scripts/core/lock-release-abandoned.sh` in the layer checks both, logs the claim to `docs/self-improvement/plan-lock-releases.jsonl`, and deletes only the commit it checked (layer #72, `tests/bats/lock_release_abandoned.bats`). The staleness sweep still deletes nothing by itself. `lock-release-dispatch.yml` takes `expect_sha`, so an agent without the right to delete can have the workflow delete that same commit.
 
 - 2026-08-16 · orchestrator · [infra] · P2 — four docs still describe the pre-all-gates-blocking world, so a reader planning CI-gating work inherits a blocker that no longer exists
   Details: the all-gates-blocking flip set `MERGE_GATES_BLOCK_ALLOWLIST_RE="."` (`agents/scripts/core/merge-gates.d/00-common.sh:42`) — every check-run blocks unless its NAME contains `advisory` — and neither bucket-C nor bucket-E carries a job-level `continue-on-error` any more (only the two documented step-level masks). Four places still said otherwise: (1) `testing-surface-roadmap.md:275-282` — Slice B's stated blocker false in all three clauses (Mesa exe boots; blanket `continue-on-error` gone; the allow-list itself retired); (2) `docs/guides/testing-surface.md` + (3) `infra.md:14` — "fully advisory to the merge-gate poller"; (4) refs to `infra.md` `bucket-mesa-exe-boot` pointing at the wrong file (entry moved here; premise falsified 2026-06-18 — exe boots ~2 s under llvmpipe, the ~26 s exit was the since-fixed `--spawn` exit-code bug).
@@ -3702,6 +3841,24 @@ cannot be silently reintroduced.
   Status: applied
   Last-reviewed: 2026-08-13
 
+- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — localization tests drive `SetLanguage`, which probes `Locales/<lang>.json` on disk (`localization-test-no-io-seam`)
+  Details: Every fr-FR localization test (`I18nSweepLocalization`, `AboutLocalization`, `AnnotateLocalization`, `PrefsAssistantLocalization`, `UiModeIds`) calls `SmatchetLocalization::SetLanguage("fr-FR")`, whose `LoadOverridesLocked` reads `<runtime-assets>/Locales/fr-FR.json` via `ConfigManager::LoadJsonFile`. In the test rig the file is absent so the override map stays empty and the built-in French column is what's asserted — correct today, but the tests technically violate the tests-no-disk-I/O path rule, and a stray override file on a dev machine could silently change what they verify (flagged by CodeRabbit on PR #1993; skipped there as pre-existing suite-wide pattern).
+  Concrete next action: add a no-I/O seam — e.g. `SetLanguageForTest(code)` that skips `LoadOverridesLocked`, or a settable override-loader hook defaulting to the disk loader — migrate the five test files to it, and keep one out-of-`tests/Core` case covering the real override-file load path. ~1 h.
+  Resolution: `SetLanguageWithoutOverrides` switches the language without reading `Locales/<lang>.json`; the tests in `tests/Core` use it. One case in `tests/Core/LocalizationCoverage.test.cpp` still drives `SetLanguage` with a real override file in a temporary folder.
+  Status: applied
+  Last-reviewed: 2026-12-23
+
+- 2026-08-09 · code-review (PR #1993 CodeRabbit deferrals) · [debt] · P3 — Preferences render path takes the command-registry lock per keybinding-row label (`prefs-render-command-registry-snapshot`)
+  Details: CodeRabbit flagged (then withdrew as pre-existing) the render-thread `std::mutex` acquisitions in the Preferences keybindings surface: `CommandLabel` → `CommandRegistry::FindLocked` runs under the registry lock once per visible row per frame in `DrawKeybindingsSectionBody` (`SmatchetPreferencesUi_Keybindings.cpp`), and the query scan `AnyKeybindingRowMatchesQuery` uses the same path (PR #1993 reduced that scan from every-frame-while-searching to edges only, but did not remove the lock). The `.coderabbit.yaml` path instruction says `Smatchet*Ui*` render paths must not perform synchronous mutex locks; today's acquisitions are brief and uncontended in practice, so this is debt, not a defect.
+  Concrete next action: give `CommandRegistry` an immutable snapshot handle (e.g. `std::shared_ptr<const std::vector<Command>>` swapped on `Register`, or a revision-checked cached copy owned by the UI session) and route `CommandLabel` + `AnyKeybindingRowMatchesQuery` through it; drop the per-row `FindLocked`. ~2 h incl. a doctest that a concurrent `Register` during a scan neither blocks nor invalidates the snapshot.
+  Re-scoped 2026-10-04 (backlog-sweep-2026-10): the premise changed: FindLocked took NO lock, so the UI-thread lookups raced Register calls that debug.lua_eval / debug.lua_log_test can issue from an MCP or automation worker (TSan: 10 reports before, 0 after). FindLocked now takes the registry lock (backlog-sweep PR #2296). What remains is this entry's original cost concern — one uncontended lock per visible keybinding row per frame, in SmatchetPreferencesUi_Keybindings.cpp (a visual-glob file), whose :39-40 comment about a concurrent Register invalidating the pointer is now outdated.
+  Resolution: `CommandRegistry::Revision()` changes on every Register and is read without the lock;
+  `CommandLabelCache` keyed on it serves `CommandLabel`, so the table and the settings search take the registry lock
+  once per command id instead of once per row per frame. The outdated comment is gone. Covered in
+  `tests/Core/CommandRegistryConcurrency.test.cpp` (TSan subset).
+  Status: applied (2026-12-22; was: open)
+  Last-reviewed: 2026-12-22
+
 - 2026-08-07 · claude-code · [tooling] · P1 — `postmortem-owed.sh`'s first dedup probe matches `PR #N` **anywhere** in the ledger, so a prose mention of a PR inside an unrelated entry permanently suppresses that PR's own gate-escape nudge
 
   Observed after PR #1962 merged with `cr-out-of-band` +
@@ -4287,6 +4444,33 @@ Re-scoped 2026-10-04 (backlog-sweep-2026-10): largely covered — tests/ui/dock_
   upstream internal API, so a vendored-ImGui bump is exactly when a regression would land.
 
   Applied 2026-12-22. `tests/ui/window_expand.test.cpp` has `FullTabBarLeavesTheToggleClickable` (17 tabs in one bar, the toggle clicked at its left edge), `McpServerExpandDoesNotArmTheRedock` and `AssistantExpandDoesNotArmTheRedock`. Each failed on a build with its guard removed.
+
+- 2026-08-06 · orchestrator · [debt] · P3 — `AnnotateAnalysisUi_Preferences.cpp` preference **body strings are still unlocalized**: the Preferences IA re-segmentation localized the new category/section titles it added but deliberately left every pre-existing widget label in that TU as an English literal
+  Details: The TU is the one prefs page that never adopted `SmatchetLocalization` — it neither
+    `#define ImGui SmatchetLocalizedImGui`s (the implicit English-literal lookup path the other prefs
+    TUs use) nor calls `SmatchetLocalization::T()` explicitly, so its labels are hard English while
+    every sibling category translates. This was scoped out up-front in
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope ("Localizing the
+    existing Annotate preference body strings (deferred, backlogged)") and recorded again in that
+    plan's § Deviations from plan, which owes this entry.
+    Second-order effect worth noting: `PreferencesFilter` indexes each setting's *translated* label,
+    so under a non-English `cfg.UiLanguage` the Annotate settings are only findable by their English
+    text (or by the descriptor `Keywords`, which are English by design). The filter is correct; the
+    labels are the gap.
+  Concrete next action: route the TU through `SmatchetLocalizedImGui` the same way
+    `SmatchetPreferencesUi_Local.cpp` does (a `#define ImGui SmatchetLocalizedImGui` at the top plus
+    the `SmatchetLocalization.cpp` rows for each surviving label), rather than sprinkling explicit
+    `T()` calls — the define is the established shape in this family and keeps the diff to the string
+    table. Watch the format-string hazard while doing it: a translated / non-literal string passed as
+    a `Text`-family *fmt* argument routes through `TranslateSourceAsFormat` with an empty va_list, so
+    those call sites need `"%s"`. Est ~2h including the string rows.
+  Cross-ref: `Source/Core/src/Ui/AnnotateAnalysisUi_Preferences.cpp`;
+    `Source/Core/src/Ui/SmatchetPreferencesUi_Local.cpp` (the reference shape);
+    `Source/Core/include/SmatchetLocalizedImGui.h`; `Source/Core/src/SmatchetLocalization.cpp`;
+    `docs/plans/shipped/preferences-ia-resegmentation-and-search.md` § Out of scope + § Deviations.
+  Resolution: the file now draws through `SmatchetLocalizedImGui` like its siblings, with a French row for each label, help line and tooltip, and every Preferences setting label has one too. `tests/Core/LocalizationCoverage.test.cpp` checks the setting labels. The p4 check's lines that carry a path or a version ("File not found: ...") stay in English.
+  Status: applied
+  Last-reviewed: 2026-12-23
 
 - 2026-08-06 · orchestrator · [process] · P1 — gate tooling invoked from a long-lived session branch runs a **months-old** copy of the gate logic and manufactures phantom blocks: `merge-gates.sh` run out of the integration tree (branch `claude/peaceful-faraday-6jm1w5` @ `ff0ee7a6`) predated the CR auto-exemption on `develop`, so it hard-blocked a PR that current `develop` passes — and the block was misdiagnosed as a product-gate defect, nearly costing a spurious ledger entry
   Details: While auditing PR #1953 I ran
@@ -5063,6 +5247,7 @@ Open.
   Last-reviewed: 2026-08-06
 
   Resolution (2026-12-22): `agents/scripts/core/review-panel-live-smoke.sh` in the layer (#58) runs one real leg per installed harness on a throwaway clone. It does nothing unless `SMATCHET_LIVE_PANEL_SMOKE=1`. Checked against stub CLIs only; a run with real vendor logins is the operator's to make.
+
 - 2026-08-06 · orchestrator · [test] · P2 — two undocumented bucket-E harness traps cost ~2h each this slice: (a) the **docked Preferences body stops being submitted** unless `g_ui.requestPreferencesFocus` is re-armed from `GuiFunc` on *every* frame, and (b) an open **`Update Available###AppUpdateAvailable`** modal silently blocks hover / nav / item-registration for every widget beneath it — including widgets in unrelated *floating replica* windows
   Details: Surfaced writing `tests/ui/prefs_search_filter.test.cpp` + `prefs_schema_coverage.test.cpp`
     (slice 3 of `preferences-ia-resegmentation-and-search`), and again re-triaging two pre-existing
@@ -5106,6 +5291,7 @@ Open.
   Last-reviewed: 2026-10-04
 
   Applied 2026-12-22. `tests/ui/prefs_test_fixture.h` holds `ArmPreferencesFrame`, `DismissAppUpdateModal` and `OpenPreferences`; `funcsize_preferences_tabs`, `keybindings_editor_rebind`, `prefs_schema_coverage`, `prefs_search_filter` and `tracker_first_run_setup` use it. A few other files still clear `appUpdateModalOpen` by hand, as one line.
+
 # Screenshot scenarios still unwind state inline in `OnFinish`, before the captured frame draws
 
 - **Category**: debt
@@ -5715,6 +5901,7 @@ cases, each field check pinned by a mutation that fails them.
   Last-reviewed: 2026-08-05
 
   Resolution (2026-12-22): fixed in the layer (#58), effective with the agent-layer bump. A compile that failed only on toolchain noise prints `[syntax-check INCONCLUSIVE: ...]` instead of passing in silence (`test-lint-hook-split.sh`, test 13).
+
 # No bucket-E primitive can assert what the app persisted to `imgui.ini` at shutdown
 
 - **Category**: test

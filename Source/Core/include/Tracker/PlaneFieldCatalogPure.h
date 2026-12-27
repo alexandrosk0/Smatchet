@@ -22,7 +22,8 @@ namespace plane {
 /// byte-for-byte (NUMBER/DATE/DATETIME/OPTION/MULTI_SELECT/MEMBER/MULTI_MEMBER/
 /// BOOLEAN and the string+Text default), the OPTION nested-options parse, and the
 /// RawFieldDefinitionJson dump. Returns false (leaving `out` untouched) when the
-/// node has no usable `id`. Marks IsCustom = true.
+/// node has no usable `id`. Marks IsCustom = true and ReadOnly = true: Smatchet
+/// does not write custom values, whatever `is_readonly` says.
 bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out);
 
 /// Append a `{id, value}` option to `field`'s AllowedValueOptions from a Plane row
@@ -31,6 +32,15 @@ bool MapPlanePropertyToField(const nlohmann::json& prop, TrackerField& out);
 /// when skipped) so the caller can build its parallel cache entry.
 std::string AppendPlaneRowOption(const nlohmann::json& row, const char* idKey, const char* nameKey,
                                  TrackerField& field);
+
+/// The person in one row of a project's member list: the row itself, or its `member` / `user` object. The name shown
+/// is the display name, else the full name, the email or the id, without commas (PlanePersonLabel). False when the row
+/// names nobody.
+bool PlaneMemberFromRow(const nlohmann::json& row, TrackerUser& out);
+
+/// The people in the array `rows` whose display name or full name contains `query`, or whose email starts with it,
+/// without regard to ASCII case. Whoever has no account UUID is left out. A blank query finds nobody.
+std::vector<TrackerUser> FindPlaneMembers(const nlohmann::json& rows, const std::string& query);
 
 } // namespace plane
 } // namespace smatchet

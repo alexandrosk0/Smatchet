@@ -13,6 +13,7 @@
 #include "MainThreadDispatcher.h"
 #include "PendingActionTypes.h"
 #include "SmatchetCommentsModalUi.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Types/ConnectivityTypes.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -358,10 +359,8 @@ void RegisterDropUnsupported(ImGuiTestEngine* engine) {
         ImVec2 at;
         IM_CHECK_NO_RET(PointOnThread(at));
         smatchet::ui::PostFileDrop({"C:/x/notes.md"}, at.x, at.y);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&toasts] { return !toasts.History().empty(); }, 30));
-        if (!toasts.History().empty()) {
-            IM_CHECK_NO_RET(toasts.History().back().Message.find("does not accept attachments") != std::string::npos);
-        }
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [] { return toast_ui_test::FindToast("does not accept attachments") != nullptr; }, 30));
         IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
         IM_CHECK_EQ_NO_RET(GetCommentsModalSnapshotForTests().AttachedFiles, static_cast<std::size_t>(0));
         toasts.DismissAllLive();
@@ -476,9 +475,9 @@ void RegisterRefusedFile(ImGuiTestEngine* engine) {
         ctx->ItemClick("**/Post Comment");
         IM_CHECK_NO_RET(YieldUntil(
             ctx,
-            [&toasts] {
-                return !GetCommentsModalSnapshotForTests().PostInFlight && !toasts.History().empty() &&
-                       toasts.History().back().Message.find("refused.txt") != std::string::npos;
+            [] {
+                return !GetCommentsModalSnapshotForTests().PostInFlight &&
+                       toast_ui_test::FindToast("refused.txt") != nullptr;
             },
             600));
         IM_CHECK_EQ_NO_RET(fx.Fake().AddCommentCallCount(), postsBefore);
@@ -520,9 +519,9 @@ void RegisterPartlyRefused(ImGuiTestEngine* engine) {
         ctx->ItemClick("**/Post Comment");
         IM_CHECK_NO_RET(YieldUntil(
             ctx,
-            [&toasts] {
-                return !GetCommentsModalSnapshotForTests().PostInFlight && !toasts.History().empty() &&
-                       toasts.History().back().Message.find("second.txt") != std::string::npos;
+            [] {
+                return !GetCommentsModalSnapshotForTests().PostInFlight &&
+                       toast_ui_test::FindToast("second.txt") != nullptr;
             },
             600));
         IM_CHECK_EQ_NO_RET(fx.Fake().AddCommentCallCount(), postsBefore);
@@ -624,7 +623,7 @@ void RegisterEscAsksWithOnlyFiles(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(3);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
-        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep writing"));
+        IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
         ctx->Yield(3);
         IM_CHECK_EQ_NO_RET(GetCommentsModalSnapshotForTests().AttachedFiles, static_cast<std::size_t>(1));
         CloseComments(ctx);
@@ -1557,7 +1556,7 @@ void RegisterPasteImage(ImGuiTestEngine* engine) {
     };
 }
 
-// Esc with an empty box asks while the only file is still being prepared, and Keep writing keeps it.
+// Esc with an empty box asks while the only file is still being prepared, and Keep editing keeps it.
 void RegisterEscWhilePreparing(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentComments", "Esc_AsksWhileAFileIsPrepared");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -1588,7 +1587,7 @@ void RegisterEscWhilePreparing(ImGuiTestEngine* engine) {
         for (int i = 0; i < 2 && !asked; ++i) { // the first Esc may only leave the box
             ctx->KeyPress(ImGuiKey_Escape);
             ctx->Yield(3);
-            asked = ClickInTopModal(ctx, "Keep writing");
+            asked = ClickInTopModal(ctx, "Keep editing");
         }
         IM_CHECK_NO_RET(asked);
         IM_CHECK_NO_RET(GetFieldViewerSnapshotForTests().Active);
