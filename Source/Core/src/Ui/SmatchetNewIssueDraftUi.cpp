@@ -1,5 +1,4 @@
 #include "SmatchetGridUiSupport.h"
-#include "SmatchetDestructiveButton.h"
 #include "SmatchetNewIssueDraftUi_detail.h"
 
 #include "AppController.h"
