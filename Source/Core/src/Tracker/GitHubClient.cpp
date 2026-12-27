@@ -7,6 +7,8 @@
 #include "FieldCatalogCache.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubCommentMappingPure.h"
+#include "GitHubIssueHierarchy.h"
+#include "ParentHierarchyPure.h"
 #include "GitHubIssueSearch.h"
 #include "GitHubIssueSearchMapping.h"
 #include "GitHubMutationPure.h"
@@ -133,7 +135,11 @@ std::string ListedLogin(const TrackerField* field, const std::string& login) {
 namespace smatchet {
 namespace github {
 
-cpr::Header BuildGitHubHeaders(const std::string& pat) { return GitHubRestHeaders(pat, "Smatchet-GitHubClient"); }
+cpr::Header BuildGitHubHeaders(const std::string& pat) {
+    cpr::Header headers = GitHubRestHeaders(pat, "Smatchet-GitHubClient");
+    headers["Content-Type"] = "application/json"; // a body would be labelled as a form otherwise
+    return headers;
+}
 
 } // namespace github
 } // namespace smatchet
@@ -243,7 +249,8 @@ GitHubClient::FetchProjectV2BoardValues(const smatchet::github::GitHubRequestAut
 }
 
 TrackerError GitHubClient::AddProjectV2Values(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
-                                              std::vector<CachedTicket>& tickets) const {
+                                              std::vector<CachedTicket>& tickets,
+                                              const CancelCallback& shouldCancel) const {
     if (tickets.empty() || !ProjectV2Configured(cfg, auth)) {
         return TrackerError::Ok();
     }
@@ -257,7 +264,7 @@ TrackerError GitHubClient::AddProjectV2Values(const smatchet::github::GitHubRequ
     if (keys.empty()) {
         return TrackerError::Ok();
     }
-    const auto board = FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/false, keys, nullptr, nullptr);
+    const auto board = FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/false, keys, nullptr, shouldCancel);
     if (!board) {
         LOG_WARN("GitHubClient: %s",
                  ProjectV2UnavailableText(cfg, " field values unavailable: ", board.error()).c_str());
@@ -452,22 +459,66 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
 
 Result<std::vector<CachedTicket>, TrackerError>
 GitHubClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
-                                 const ViewsStore& /*views*/) {
-    // Single-issue GET loop per key. Credentials resolve from the live cfg
-    // (issue #979); owner/repo aren't consulted because the canonical owner/repo
+                                 const ViewsStore& views) {
+    return FetchIssuesForKeysCancellable(cfg, issueKeys, views, nullptr);
+}
+
+Result<std::vector<CachedTicket>, TrackerError>
+GitHubClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                            const ViewsStore& /*views*/, const CancelCallback& shouldCancel) {
+    using KeysResult = Result<std::vector<CachedTicket>, TrackerError>;
+    // Credentials resolve from the live cfg (issue #979); owner/repo aren't consulted because the canonical owner/repo
     // is already embedded in each key (`owner/repo#N`).
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    if (auth.Pat.empty()) {
+        return KeysResult::Err(TrackerErrorAuth(kPatMissingError));
+    }
+    // Several issues (the parents a view does not hold) are read together, a single one by its own address.
+    smatchet::github::KeyedIssues issues;
+    issues.Unread = issueKeys;
+    if (issueKeys.size() > 1) {
+        auto together = smatchet::github::FetchIssuesTogether(auth, issueKeys, shouldCancel);
+        if (!together) {
+            return KeysResult::Err(together.error());
+        }
+        issues = std::move(together.value());
+    }
+    std::vector<CachedTicket>& rows = issues.Rows;
+    TrackerError skipped = TrackerError::Ok();
+    auto single =
+        smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issues.Unread, shouldCancel, &skipped);
+    if (!single) {
+        // The look-up stopped at one key. The ones after it would look gone, so the rows already read are no answer.
+        return KeysResult::Err(single.error());
+    }
+    smatchet::github::AddParentTitles(auth, single.value(), shouldCancel);
+    rows.insert(rows.end(), std::make_move_iterator(single.value().begin()),
+                std::make_move_iterator(single.value().end()));
+    if (rows.empty() && !skipped.IsOk()) {
+        return KeysResult::Err(std::move(skipped));
+    }
+    // An offline edit of a board field is compared with this answer when it is sent (#2935). A board that cannot be
+    // read must not hide the issue: a save of its assignees reads it first. The rows then have no board field,
+    // which keeps the cached values and makes the offline queue wait.
+    (void)AddProjectV2Values(auth, cfg, rows, shouldCancel);
+    return KeysResult::Ok(std::move(rows));
+}
+
+Result<std::vector<CachedTicket>, TrackerError> GitHubClient::FetchChildrenOfKeysReportingTruncation(
+    const TrackerConfig& cfg, const std::vector<std::string>& parentKeys, const ViewsStore& /*views*/,
+    const CancelCallback& shouldCancel, bool& truncated) {
+    truncated = false;
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return Result<std::vector<CachedTicket>, TrackerError>::Err(TrackerErrorAuth(kPatMissingError));
     }
-    auto fetched = smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issueKeys);
-    if (fetched) {
-        // An offline edit of a board field is compared with this answer when it is sent (#2935). A board that cannot be
-        // read must not hide the issue: a save of its assignees reads it first. The rows then have no board field,
-        // which keeps the cached values and makes the offline queue wait.
-        (void)AddProjectV2Values(auth, cfg, fetched.value());
+    auto children = smatchet::github::FetchSubIssues(auth, parentKeys, shouldCancel);
+    if (!children) {
+        return Result<std::vector<CachedTicket>, TrackerError>::Err(children.error());
     }
-    return fetched;
+    truncated = !children.value().Complete;
+    (void)AddProjectV2Values(auth, cfg, children.value().Rows, shouldCancel); // as in FetchIssuesForKeys
+    return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(children.value().Rows));
 }
 
 Result<std::vector<CachedTicket>, TrackerError>
@@ -502,7 +553,7 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     if (!fullSync || !fetchWarning.empty()) {
         return FetchResult::Err(TrackerErrorUnknown("changed-since probe returned a partial/warned fetch"));
     }
-    const TrackerError boardError = AddProjectV2Values(auth, cfg, results);
+    const TrackerError boardError = AddProjectV2Values(auth, cfg, results, nullptr);
     if (!boardError.IsOk()) {
         return FetchResult::Err(boardError);
     }
@@ -1179,6 +1230,19 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
     if (!milestone.empty()) {
         payload["__target"]["milestone"] = milestone;
     }
+    const std::string parentKey = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
+    if (!parentKey.empty()) {
+        smatchet::github::ParsedIssueKey parent;
+        if (!smatchet::github::ParseGitHubIssueKey(parentKey, parent)) {
+            return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
+                "The parent '" + parentKey + "' is no GitHub issue key (owner/repo#number)."));
+        }
+        if (ToLowerAsciiCopy(parent.Owner) != ToLowerAsciiCopy(owner)) {
+            return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
+                "GitHub takes a parent only from the same owner: " + parentKey + " is not in " + owner + "."));
+        }
+        payload["__target"]["parent"] = parentKey;
+    }
     return Result<nlohmann::json, TrackerError>::Ok(std::move(payload));
 }
 
@@ -1246,6 +1310,16 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
         }
     }
 
+    const std::string parentKey = target.value("parent", std::string());
+    if (!parentKey.empty()) {
+        TrackerError error = smatchet::github::CheckNewParent(auth, parentKey);
+        if (!error.IsOk()) {
+            BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false,
+                                            error.Detail);
+            return Result<std::string, TrackerError>::Err(std::move(error));
+        }
+    }
+
     const std::string url = auth.BaseUrl + "/repos/" + owner + "/" + repo + "/issues";
     const cpr::Response resp = TrackerPostLogged("GitHubClient", url, headers, body.dump());
 
@@ -1269,6 +1343,15 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
         }
         const std::string key = smatchet::github::FormatGitHubIssueKey(owner, repo, number);
         LOG_INFO("GitHubClient: created GitHub issue %s.", key.c_str());
+        if (!parentKey.empty()) {
+            TrackerError error = smatchet::github::AddSubIssue(auth, parentKey, j);
+            if (!error.IsOk()) {
+                error = smatchet::github::NotLinkedError(std::move(error), key, parentKey);
+                LOG_ERROR("GitHubClient::CreateIssue: %s", error.Detail.c_str());
+                BackendAuditTrail::AppendResult("issue_create", "github_client", key, auditOp, false, error.Detail);
+                return Result<std::string, TrackerError>::Err(std::move(error));
+            }
+        }
         BackendAuditTrail::AppendResult("issue_create", "github_client", key, auditOp, true, std::string());
         return Result<std::string, TrackerError>::Ok(key);
     } catch (const std::exception& ex) {

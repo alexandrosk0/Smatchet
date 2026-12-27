@@ -32,6 +32,10 @@ std::wstring Utf8ToWide(const std::string& s);
 
 std::string NormalizeDirectoryPath(const std::string& baseDir);
 
+// Where the user-wide agents.md is by default: in the shared data folder. Always UTF-8, because the loader opens it
+// as that and a save writes it as JSON, which refuses anything else. Empty when no such path can be formed.
+std::string DefaultAgentsMdPath();
+
 // Defense-in-depth: pure, side-effect-free strip of every CR (\r), LF (\n), and NUL (\0) from a
 // config value. Applied at the config PERSIST site (ConfigManager::Save) to the header-bound string
 // fields (API keys, base URLs, MCP auth token) so a value that round-trips through disk — e.g. one

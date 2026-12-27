@@ -84,9 +84,9 @@ ActiveModelView ResolveActiveModel(const TrackerConfig& cfg, AiProvider provider
         m.FieldKey = PrefsFieldKey::kAiModelOllama;
         break;
     case AiProvider::OllamaOpenAiCompat:
-        m.Id = cfg.AiModelOpenAi;
+        m.Id = cfg.AiModelOllama; // the chat request's model for both local providers
         m.Label = "OpenAI-compatible local";
-        m.FieldKey = PrefsFieldKey::kAiModelOpenAi;
+        m.FieldKey = PrefsFieldKey::kAiModelOllama;
         break;
     case AiProvider::DeepSeek:
         m.Id = cfg.AiModelDeepSeek;
@@ -121,7 +121,7 @@ void CheckKeyPresence(PrefsValidation& v, const TrackerConfig& cfg, AiProvider p
 }
 
 // --- Base URL safety (scheme + SSRF denylist + per-provider host pin) ---
-// Route each configured base URL through the SAME pure validator the live
+// Route the base URL the active provider uses through the SAME pure validator the live
 // request (AiAssistantController) and the Test-connection probe use — see
 // AiEndpointPolicy.h, the single source of truth — so Preferences rejects
 // exactly what a real request would and no looser. The previous scheme-only
@@ -142,6 +142,8 @@ void CheckOneBaseUrl(PrefsValidation& v, const std::string& url, const char* fie
     }
 }
 
+// Only the URL BuildClientConfig picks for the active provider: another provider's address is neither shown on
+// the page nor used by the request.
 void CheckBaseUrls(PrefsValidation& v, const TrackerConfig& cfg, AiProvider provider) {
     const pure::EndpointPolicy policy = EndpointPolicyForProvider(cfg, provider);
     // Only the field the provider reads (as in BuildClientConfig): the policy is that provider's, so another
