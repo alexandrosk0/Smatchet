@@ -269,6 +269,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`global-action-keys`](shipped/global-action-keys.md) | 2026-12-16 | App-wide refresh, new-issue, save-view, palette and paste-as-plain-text keys (INPUT_UX_AUDIT #147-#151, #157). |
 | [`shortcut-fixed-keys-help`](shipped/shortcut-fixed-keys-help.md) | 2026-12-17 | Plan — fixed-key table, shortcut guide and Help entry |
 | [`release-gate-r1-r2`](shipped/release-gate-r1-r2.md) | 2026-12-25 | Plan — Release gates R1 and R2 |
+| [`release-gate-r4-release-fixtures`](shipped/release-gate-r4-release-fixtures.md) | 2026-12-26 | Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version |
 <!-- END auto-plan-index -->
 
 ### Notes

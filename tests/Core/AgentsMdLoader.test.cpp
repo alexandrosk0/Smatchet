@@ -341,12 +341,49 @@ TEST_CASE("AgentsMdLoader::LoadLayered — autoDiscoverProject=true re-enables w
     CHECK(out == outAgain);
 }
 
-TEST_CASE("AgentsMdLoader: the text is passed on byte for byte, valid UTF-8 or not (#3128)") {
-    // Pinned bug: a request body with such text cannot be written (AiClientReplyEnd.test.cpp).
+TEST_CASE("AgentsMdLoader: a non-ASCII path loads (#3129)") {
+    TempDir tmp;
+    const fs::path file = tmp.path() / fs::u8path("b\xC3\xBCro") / "agents.md";
+    std::error_code ec;
+    fs::create_directories(file.parent_path(), ec);
+    {
+        fs::ofstream out(file, std::ios::binary);
+        out << "RULES";
+    }
+    CHECK(AgentsMdLoader::LoadOneCapped(file.u8string(), 1024) == "RULES");
+}
+
+TEST_CASE("AgentsMdLoader: the text is always valid UTF-8 (#3128)") {
     TempDir tmp;
     const fs::path file = tmp.path() / "agents.md";
     WriteFile(file, "caf\xC3\xA9 and more"); // the cap falls inside the two-byte character
-    CHECK(Contains(AgentsMdLoader::LoadOneCapped(file.generic_string(), 4), "caf\xC3"));
+    const std::string cut = AgentsMdLoader::LoadOneCapped(file.generic_string(), 4);
+    CHECK(cut.compare(0, 3, "caf") == 0);
+    CHECK_FALSE(Contains(cut, "\xC3"));
     WriteFile(file, "caf\xE9!"); // Latin-1
-    CHECK(AgentsMdLoader::LoadOneCapped(file.generic_string(), 1024) == "caf\xE9!");
+    CHECK(AgentsMdLoader::LoadOneCapped(file.generic_string(), 1024) == "caf\xEF\xBF\xBD!");
+}
+
+TEST_CASE("AgentsMdLoader::LayerStamp changes when a layer is created, edited or deleted (#3130)") {
+    TempDir tmp;
+    const std::string global = (tmp.path() / "global.md").generic_string();
+    const std::string project = (tmp.path() / "project.md").generic_string();
+    const auto stamp = [&] { return AgentsMdLoader::LayerStamp(global, project, false); };
+    const std::string none = stamp();
+    CHECK(none == stamp());
+    WriteFile(global, "one");
+    const std::string created = stamp();
+    CHECK(created != none);
+    CHECK(created == stamp());
+    WriteFile(global, "one, longer");
+    const std::string edited = stamp();
+    CHECK(edited != created);
+    // Same size, later write time.
+    std::error_code ec;
+    fs::last_write_time(global, fs::last_write_time(global, ec) + std::chrono::seconds(2), ec);
+    CHECK(stamp() != edited);
+    WriteFile(project, "p");
+    const std::string both = stamp();
+    fs::remove(project, ec);
+    CHECK(stamp() != both);
 }

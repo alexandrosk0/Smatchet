@@ -10,6 +10,8 @@
 
 #include "Ui/SmatchetAiAssistantUi_detail.h"
 
+#include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -210,4 +212,102 @@ TEST_CASE("Assistant dock side: a stock-layout fallback round-trips without touc
     sideFallback = AiAssistantSideFallbackAfterDock(preference, true);
     CHECK(sideFallback == -1);
     CHECK(AiAssistantEffectiveOnSecondary(preference, sideFallback));
+}
+
+TEST_CASE("AiDecideTailFollow: follows growing content, lets go when the user scrolls up (#3188)") {
+    // At the end, content grew: scroll on.
+    AiTailFollow f = AiDecideTailFollow(true, 700.0f, 760.0f, 700.0f, 20.0f);
+    CHECK(f.armed);
+    CHECK(f.scrollToEnd);
+    // At the end, nothing grew: nothing to do.
+    f = AiDecideTailFollow(true, 700.0f, 700.0f, 700.0f, 20.0f);
+    CHECK(f.armed);
+    CHECK_FALSE(f.scrollToEnd);
+    // One wheel notch up, with and without growth in the same frame.
+    f = AiDecideTailFollow(true, 635.0f, 700.0f, 700.0f, 20.0f);
+    CHECK_FALSE(f.armed);
+    CHECK_FALSE(f.scrollToEnd);
+    f = AiDecideTailFollow(true, 635.0f, 760.0f, 700.0f, 20.0f);
+    CHECK_FALSE(f.armed);
+    // Scrolled up and left alone: stays up.
+    f = AiDecideTailFollow(false, 635.0f, 800.0f, 635.0f, 20.0f);
+    CHECK_FALSE(f.armed);
+    CHECK_FALSE(f.scrollToEnd);
+    // A send arms it from anywhere.
+    f = AiDecideTailFollow(true, 635.0f, 800.0f, 635.0f, 20.0f);
+    CHECK(f.armed);
+    CHECK(f.scrollToEnd);
+    // Content got shorter: ImGui pulls the view to the new end, which is not a scroll up.
+    f = AiDecideTailFollow(true, 400.0f, 400.0f, 700.0f, 20.0f);
+    CHECK(f.armed);
+    // Coming down to just above the end counts as the end; a view left there does not.
+    f = AiDecideTailFollow(false, 790.0f, 800.0f, 635.0f, 20.0f);
+    CHECK(f.armed);
+    CHECK(f.scrollToEnd);
+    CHECK_FALSE(AiDecideTailFollow(false, 790.0f, 800.0f, 790.0f, 20.0f).armed);
+    // Slow scrolling up from the end, a few pixels a frame, is not pulled back.
+    CHECK_FALSE(AiDecideTailFollow(true, 797.0f, 800.0f, 800.0f, 20.0f).armed);
+    // Back at the end by hand, or nothing to scroll: armed again.
+    CHECK(AiDecideTailFollow(false, 799.5f, 800.0f, 635.0f, 20.0f).armed);
+    CHECK(AiDecideTailFollow(false, 0.0f, 0.0f, 0.0f, 20.0f).armed);
+}
+
+TEST_CASE("AiUsePaneRows: the AI context names the rows the pane shows, not the ones a search hid (#3175)") {
+    auto tickets = std::make_shared<std::vector<CachedTicket>>(4);
+    (*tickets)[0].id = "A";
+    (*tickets)[1].id = "B";
+    (*tickets)[2].id = "C";
+    (*tickets)[3].id = "D";
+    GridPane pane;
+    pane.ticketsSnapshot = tickets;
+    pane.cachedSortedIndices = {0, 1, 2, 3};
+    pane.filteredIndices = {2, 3}; // the search box left C and D
+    pane.gridState.RectSel.Rows = {0};
+    pane.gridState.ActiveIssueId = "D";
+
+    AiContextBuilder::Inputs in;
+    AiUsePaneRows(in, pane);
+    in.EnableAuditTrail = false;
+    const std::vector<AiContextBlock> blocks = AiContextBuilder::BuildAll(in);
+    REQUIRE(blocks.size() == 5u);
+    CHECK(blocks[0].Body == "- C\n");
+    CHECK(blocks[1].Body == "- C\n- D\n");
+    CHECK(blocks[2].Body == "id: D\n");
+
+    // A pane that has not drawn yet sends no ticket rows.
+    const GridPane fresh;
+    AiUsePaneRows(in, fresh);
+    const std::vector<AiContextBlock> none = AiContextBuilder::BuildAll(in);
+    CHECK(none[0].Body.empty());
+    CHECK(none[1].Body.empty());
+    CHECK(none[2].Body.empty());
+}
+
+TEST_CASE("AiPinPreview: one line, whole characters (#3228, #3226)") {
+    using smatchet::ai::AiPinPreview;
+    CHECK(AiPinPreview("") == "");
+    CHECK(AiPinPreview("## Root cause\n\nThe lock") == "## Root cause The lock");
+    CHECK(AiPinPreview(std::string(80, 'a')) == std::string(80, 'a'));
+    CHECK(AiPinPreview(std::string(81, 'a')) == std::string(80, 'a') + "...");
+    // The 80-byte cut falls inside a two-byte character.
+    CHECK(AiPinPreview(std::string(79, 'a') + "\xC3\xA9 more") == std::string(79, 'a') + "...");
+}
+
+TEST_CASE("AiAppendUnstoredTurns: turns of a session-only start follow the stored conversation (#3227)") {
+    const auto msg = [](const char* text) {
+        AiMessage m;
+        m.Content = text;
+        return m;
+    };
+    std::vector<AiMessage> loaded{msg("old1"), msg("old2")};
+    std::vector<std::int64_t> ids{11, 12};
+    std::vector<AiMessage> session{msg("q"), msg("a")};
+    session[1].Pinned = true;
+    CHECK(smatchet::ai::AiAppendUnstoredTurns(loaded, ids, session) == 2u);
+    REQUIRE(loaded.size() == 4u);
+    CHECK(loaded[2].Content == "q");
+    CHECK(loaded[3].Pinned);
+    CHECK(ids == std::vector<std::int64_t>{11, 12, -1, -1});
+    CHECK(smatchet::ai::AiAppendUnstoredTurns(loaded, ids, std::vector<AiMessage>()) == 4u);
+    CHECK(ids.size() == 4u);
 }

@@ -97,7 +97,7 @@ const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& err
     if (error.WaitsForSetup) {
         return PendingActionState::kPending;
     }
-    if (!error.IsRetryable()) {
+    if (!error.CanRepeatQueuedWrite()) {
         return "";
     }
     if (kind == PendingActionKind::WatchAdd || error.ProvablyNotApplied()) {
