@@ -12,6 +12,7 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "PendingActionTypes.h"
 #include "SmatchetUiSession.h"
 #include "ToastHistoryTestHelpers.h"
 #include "Ui/SmatchetToast.h"
@@ -40,6 +41,8 @@ const char* const kDestructive = "zztest.dispatch.destructive";
 const char* const kConfirmTitle = "Run this command?###CommandConfirm";
 std::atomic<int> g_destructiveRuns{0};
 std::atomic<bool> g_ranOnUiThread{false};
+std::atomic<bool> g_paneWasConfirmed{false}; // the probe was given the pane focused when Run was clicked
+std::string g_paneAtRun;                     // set before Run
 std::thread::id g_uiThread;
 nlohmann::json g_destructiveData; // set while no run is in flight
 
@@ -72,9 +75,10 @@ void RegisterProbes(AppController& app) {
     destructive.Name = kDestructive;
     destructive.Summary = "Test: destructive";
     destructive.Destructive = true;
-    destructive.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
-        ++g_destructiveRuns;
+    destructive.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext& ctx) {
         g_ranOnUiThread = std::this_thread::get_id() == g_uiThread;
+        g_paneWasConfirmed = ctx.ConfirmedTarget != nullptr && ctx.ConfirmedTarget->PaneId == g_paneAtRun;
+        ++g_destructiveRuns;
         return smatchet::cmd::CommandResult::Success(g_destructiveData);
     };
     app.Commands().Register(std::move(destructive));
@@ -112,6 +116,8 @@ void CheckDestructive(ImGuiTestContext* ctx, AppController& app) {
     ctx->Yield(2);
     IM_CHECK_EQ(g_destructiveRuns.load(), 0);
 
+    g_paneAtRun = app.LatchPendingActionTarget().PaneId;
+    IM_CHECK(!g_paneAtRun.empty());
     Press(app, kDestructive);
     IM_CHECK(WaitForWindow(ctx, kConfirmTitle, true));
     ctx->Yield(3);
@@ -122,6 +128,7 @@ void CheckDestructive(ImGuiTestContext* ctx, AppController& app) {
         ctx->Yield();
     }
     IM_CHECK_EQ_NO_RET(g_destructiveRuns.load(), 1);
+    IM_CHECK_NO_RET(g_paneWasConfirmed.load());
     IM_CHECK_NO_RET(!g_ranOnUiThread.load()); // such a command may wait for the tracker
 }
 

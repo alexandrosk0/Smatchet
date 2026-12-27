@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cfloat>
 #include <exception>
+#include <memory>
 #include <string>
 #include <utility>
 #include <vector>
@@ -22,6 +23,7 @@
 #include "ITrackerConnectivity.h"
 #include "IconsFontAwesome6.h"
 #include "Logger.h"
+#include "PendingActionTypes.h" // PendingActionTarget
 #include "SmatchetLocalization.h"
 #include "SmatchetToolbarUi_detail.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -278,12 +280,15 @@ void RunConfirmedCommand(AppController& app, const PendingCommandConfirm& confir
     }
     SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toolbar.confirm_command.running", "Running command"),
                                           confirmed.Label, ToastType::Info, kCommandRunNoticeMs);
-    app.LaunchBackgroundTask([&app, confirmed, args]() {
+    // Latched here, at the click: the user may focus another pane before the worker starts.
+    const auto target = std::make_shared<const PendingActionTarget>(app.LatchPendingActionTarget());
+    app.LaunchBackgroundTask([&app, confirmed, args, target]() {
         smatchet::cmd::CommandContext ctx;
         ctx.ScenarioHost = &app;
         ctx.Threading = &app;
         ctx.Source = smatchet::cmd::CommandSource::Internal;
         ctx.ConfirmedDestructive = true;
+        ctx.ConfirmedTarget = target;
         const smatchet::cmd::CommandResult r = app.Commands().Dispatch(confirmed.CommandId, args, ctx);
         if (!r.Ok) {
             LOG_WARN("Command \"%s\" failed after the user confirmed it: %s", confirmed.CommandId.c_str(),
