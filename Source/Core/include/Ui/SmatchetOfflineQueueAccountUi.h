@@ -5,10 +5,9 @@
 
 #include "CacheBackendKeyPure.h"
 #include "ISyncCache.h"
-
-#include <cstdint>
 #include "Types/ConnectivityTypes.h"
 
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <vector>

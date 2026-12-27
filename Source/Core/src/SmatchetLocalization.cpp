@@ -1154,6 +1154,7 @@ const TranslationEntry kEntries[] = {
     {"offline.account.issue", "Issue", u8"Ticket"},
     {"offline.account.team", "New issue in team", u8"Nouveau ticket dans l'équipe"},
     {"offline.account.value", "New value", u8"Nouvelle valeur"},
+    {"offline.account.own_team", "the team set in Preferences", u8"l'équipe définie dans les préférences"},
     {"offline.account.content", "Content", u8"Contenu"},
     {"offline.account.empty", "(empty)", u8"(vide)"},
     {"offline.account.watch", "Watch this issue", u8"Suivre ce ticket"},

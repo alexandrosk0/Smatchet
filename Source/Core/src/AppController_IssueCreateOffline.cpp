@@ -587,9 +587,13 @@ void AppController::SendHeldRow(const smatchet::sync::HeldRowSend& send,
             const std::shared_ptr<ISyncCache> cache = SyncCacheShared();
             if (cache) {
                 result = smatchet::sync::ApplyHeldRowSend(*cache, ConfigManager::Load(), send);
+                const char* const queue = send.Queue == SyncQueue::Creates      ? "pending_creates"
+                                          : send.Queue == SyncQueue::FieldEdits ? "pending_field_edits"
+                                                                                : "pending_actions";
                 BackendAuditTrail::AppendResult("offline_queue_send_with_current_key", "ui", std::string(),
                                                 std::to_string(send.Id),
-                                                result == smatchet::sync::HeldRowSendResult::Queued, std::string());
+                                                result == smatchet::sync::HeldRowSendResult::Queued, std::string(),
+                                                nlohmann::json{{"queue", queue}});
                 impl_->RepublishQueueViews(*cache);
             }
         } catch (const std::exception& ex) {

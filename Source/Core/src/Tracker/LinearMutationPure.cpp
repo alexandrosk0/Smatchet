@@ -6,6 +6,8 @@
 #include "LinearClientHelpers.h" // ParseLinearIssueKey
 #include "LinearMentionPure.h"
 #include "ParentHierarchyPure.h"
+#include "StringUtil.h"
+#include "UuidPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -155,6 +157,48 @@ nlohmann::json BuildLabelIdsFromCsv(const std::string& labelsCsv, const TrackerF
 }
 
 const char* const kCreateTeamKeyField = "__teamKey";
+
+bool IsTeamKeyShaped(const std::string& scope) {
+    return !scope.empty() && std::all_of(scope.begin(), scope.end(),
+                                         [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); });
+}
+
+namespace {
+
+// True when `scope` is the name of a project in `catalog` and cannot be a team key (capitals and digits): the Project
+// column of an imported row holds either.
+bool NamesListedProject(const std::vector<TrackerField>& catalog, const std::string& scope) {
+    if (IsTeamKeyShaped(scope)) {
+        return false;
+    }
+    return std::any_of(catalog.begin(), catalog.end(), [&scope](const TrackerField& field) {
+        return field.Id == "project" &&
+               std::any_of(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(),
+                           [&scope](const TrackerFieldOption& option) { return option.Value == scope; });
+    });
+}
+
+} // namespace
+
+CreateTarget ResolveCreateTarget(const IssueDraft& draft, const std::vector<TrackerField>& catalog,
+                                 const std::string& ownTeamId, const std::string& ownTeamKey) {
+    CreateTarget target;
+    target.Draft = draft;
+    const std::string& asked = draft.ProjectKey;
+    const bool ownTeam = asked.empty() || asked == ownTeamId || EqualsIgnoreCaseAscii(asked, ownTeamKey);
+    if (ownTeam || NamesListedProject(catalog, asked)) {
+        target.TeamId = ownTeamId;
+        target.TeamKey = ownTeamKey;
+        if (!ownTeam) {
+            target.Draft.ProjectKey.clear();
+            target.Draft.FieldValues.emplace("project", asked); // a project the row sets itself wins
+        }
+        return target;
+    }
+    target.TeamId = IsUuid(asked) ? asked : std::string();
+    target.TeamKey = asked;
+    return target;
+}
 
 Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
                                                            const std::vector<TrackerField>& catalog,

@@ -104,14 +104,14 @@ bool DescribeEdit(const PendingFieldEditRecord& edit, const std::vector<TrackerF
 
 void DescribeDraft(const std::string& payload, const TrackerConfig& cfg, HeldRow& row) {
     smatchet::sync::DraftWrite write;
-    if (!smatchet::sync::DescribeDraftWrite(payload, s_source.Catalog.get(), write)) {
+    if (!smatchet::sync::DescribeDraftWrite(payload, s_source.Catalog.get(), cfg, write)) {
         return;
     }
     row.NewIssue = write.IssueKey.empty();
-    // A draft without a team goes to the configured one, which can also be named by its id.
-    const bool configured = write.Team.empty() || write.Team == cfg.LinearTeamId;
-    const std::string& team = configured && !cfg.LinearTeamKey.empty() ? cfg.LinearTeamKey : write.Team;
-    row.Subject = row.NewIssue ? team : write.IssueKey;
+    row.Subject = row.NewIssue ? write.Team : write.IssueKey;
+    if (row.Subject.empty()) {
+        row.Subject = SmatchetLocalization::T("offline.account.own_team", "the team set in Preferences");
+    }
     for (const std::string& line : write.Lines) {
         row.Value += (row.Value.empty() ? "" : "\n") + line;
     }

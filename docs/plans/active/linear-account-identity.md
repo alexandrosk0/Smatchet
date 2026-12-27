@@ -2,7 +2,7 @@
 
 > **Slug**: `linear-account-identity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the product owner chose "Remember them" on 2026-12-26; not built yet. Covers #3421. Stress-tested before the first commit.
+> **Status**: `active` — the product owner chose "Remember them" on 2026-12-26; built. Covers #3421. Stress-tested before the first commit.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -323,6 +323,7 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 5: `ReassignPendingRow` on both caches; `LocalCacheManager::MoveQueuedRows` and `AdoptProvenFieldEdits`. Nothing calls them yet (rows 6 to 8).
 - Row 6 (Fixes #3421): the cache key of a Linear pane names its workspace, `#k<key hash>` while it is not known. The client, the field catalog, the pane resync, undo, bulk revert, the change monitor and the cache retention follow that key. A pane keeps the rows of the same workspace across the change of key, and keeps everything while Linear cannot be reached. Each sync moves the queued writes that are proven to belong to the workspace.
 - Row 7: `ClassifyQueuedWrite` decides every queued write, and `HoldsLiveWrite` a write whose settings changed while it waited. New: a live create is checked right before it is sent. The team-id exceptions and `QueuedCreateAccountMark` / `QueuedCreateHoldReason` are gone. The three "waits in the offline queue" texts no longer promise that only the old key helps.
+- Row 8: `HeldRowSend` offers and applies "Send with the current key" on one queued row; `SmatchetOfflineQueueUi_Account.cpp` draws the button, the row menu item, the confirmation and the reasons, and the notice above the grid.
 
 ## Deviations from plan
 
@@ -342,6 +343,9 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 7: when Linear accepts a key and does not name its account, `ConfigManager::ForgetUnnamedLinearKey` drops the entry that an older version's settings gave the key. The pane then gets the key's own cache key and its new writes are sent, as those of a new key are. Without this every write of such a pane waited forever.
 - Row 7: a write whose account is known still waits until its pane has moved to the workspace, because the pane's client refuses the settings until then and each refusal costs an attempt. The move starts a replay pass at once.
 - Row 7, known limits: writes made offline by an older version, or on the first start before the key is identified, wait for row 8's button when nothing proves their workspace. While Linear does not name the account they stay held, and can only be discarded.
+- Row 8: the confirmation of a draft lists every field it writes, not only the title and team (files are left out: the Linear client sends none). The queue of new issues also holds updates of existing ones (bulk import), which are shown with their issue key.
+- Row 8: the button is offered for an action that was certainly not sent (`pending`) only, and not for an edit in conflict. A held row of another workspace does not name that workspace. No notice is shown while Linear refuses the key: the connection banner says so.
+- Row 7, known limits: while Linear does not name the account, the pane's grid is emptied when it moves to the key's own cache key, and stays empty if that first fetch fails. The replay pass started by a move can be missed when another pass is running at that moment; the next regular one sends the writes.
 
 ## Verification (actual)
 

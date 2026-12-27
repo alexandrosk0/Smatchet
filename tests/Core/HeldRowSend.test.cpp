@@ -155,12 +155,13 @@ TEST_CASE("HeldRowSend: the team of a row that names none is part of what was co
 }
 
 TEST_CASE("HeldRowSend: a queued draft is described with everything it writes, or not at all") {
+    const TrackerConfig cfg = KnownUser("key", "org-1", "user-1");
     IssueDraft draft;
     draft.ProjectKey = "ENG";
     draft.FieldValues = {{"summary", "a title"}, {"description", "a text"}, {"priority", "High"},
                          {"project", "ENG"},     {"labels", "one, two"},    {"created", "2026-01-01"}};
     DraftWrite write;
-    REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, write));
+    REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
     CHECK(write.IssueKey.empty());
     CHECK(write.Team == "ENG");
     CHECK(write.Lines ==
@@ -168,20 +169,20 @@ TEST_CASE("HeldRowSend: a queued draft is described with everything it writes, o
 
     SUBCASE("a draft that names an issue changes it") {
         draft.ExistingIssueKey = "ENG-42";
-        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, write));
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
         CHECK(write.IssueKey == "ENG-42");
         CHECK(write.Lines.size() == 5u); // "project" is a field of an existing issue
     }
     SUBCASE("also in the older form, by its key field") {
         draft.FieldValues["key"] = " ENG-43 ";
-        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, write));
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
         CHECK(write.IssueKey == "ENG-43");
     }
     SUBCASE("an id is shown by its name, and nothing is shown when the name is not known") {
         const std::string id = "0f0e0d0c-1111-2222-3333-444455556666";
         draft.FieldValues["status"] = id;
         const DraftWrite before = write;
-        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, write));
+        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
         CHECK(write.Lines == before.Lines);
         TrackerField status;
         status.Id = "status";
@@ -190,22 +191,49 @@ TEST_CASE("HeldRowSend: a queued draft is described with everything it writes, o
         done.Value = "Done";
         status.AllowedValueOptions = {done};
         const std::vector<TrackerField> catalog = {status};
-        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), &catalog, write));
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), &catalog, cfg, write));
         CHECK(std::count(write.Lines.begin(), write.Lines.end(), "status: Done") == 1);
     }
-    SUBCASE("a parent and files are named") {
+    SUBCASE("a parent is named") {
         draft.ParentKey = "ENG-1";
-        StagedAttachment file;
-        file.AbsPath = "/tmp/shot.png"; // a stored draft keeps no file without one
-        file.FileName = "shot.png";
-        draft.StagedAttachments = {file};
-        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, write));
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
         CHECK(std::count(write.Lines.begin(), write.Lines.end(), "parent: ENG-1") == 1);
-        CHECK(std::count(write.Lines.begin(), write.Lines.end(), "attachment: shot.png") == 1);
+    }
+    SUBCASE("a priority known by its number only is not shown") {
+        draft.FieldValues["priority"] = "1";
+        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
+    }
+    SUBCASE("the scope is a team or a project, as the client takes it") {
+        TrackerField project;
+        project.Id = "project";
+        TrackerFieldOption website;
+        website.Id = "0f0e0d0c-1111-2222-3333-444455556666";
+        website.Value = "Website";
+        project.AllowedValueOptions = {website};
+        const std::vector<TrackerField> catalog = {project};
+        draft.FieldValues.erase("project");
+        draft.ProjectKey = "Website";
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), &catalog, cfg, write));
+        CHECK(write.Team == "ENG");
+        CHECK(std::count(write.Lines.begin(), write.Lines.end(), "project: Website") == 1);
+        // Without the list it could be either, and an id names nothing to the user.
+        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
+        draft.ProjectKey = website.Id;
+        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), &catalog, cfg, write));
+        draft.ProjectKey = "OPS";
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
+        CHECK(write.Team == "OPS");
+        // The own team, known by its id only.
+        TrackerConfig byId = cfg;
+        byId.LinearTeamKey.clear();
+        byId.LinearTeamId = website.Id;
+        draft.ProjectKey = website.Id;
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, byId, write));
+        CHECK(write.Team.empty());
     }
     SUBCASE("garbage and an empty draft") {
-        CHECK_FALSE(DescribeDraftWrite("not json", nullptr, write));
-        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(IssueDraft()), nullptr, write));
+        CHECK_FALSE(DescribeDraftWrite("not json", nullptr, cfg, write));
+        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(IssueDraft()), nullptr, cfg, write));
     }
 }
 

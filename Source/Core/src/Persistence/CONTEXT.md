@@ -16,7 +16,7 @@ _Avoid_: ILocalCache (the renamed working title — it overclaimed the whole loc
 The local copy of one tracker issue's field values, namespaced by backend key.
 
 **Backend key**:
-The namespace string that partitions cached rows per tracker site and account (`Jira@<host>#<account hash>`, `Plane@<host>/<workspace>`, …), so a Jira row can never serve a GitHub view or another Jira site.
+The namespace string that partitions cached rows per tracker site and account (`Jira@<host>#<account hash>`, `Plane@<host>/<workspace>`, `Linear@<host>/<team>#<workspace hash>`, …), so a Jira row can never serve a GitHub view or another Jira site.
 _Avoid_: "tracker type" (a config concept; the key is the cache-side namespace)
 
 **Format version**:

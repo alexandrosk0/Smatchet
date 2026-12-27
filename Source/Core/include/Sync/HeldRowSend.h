@@ -48,13 +48,14 @@ HeldRowSendResult ApplyHeldRowSend(ISyncCache& cache, const TrackerConfig& cfg, 
 /// (bulk import).
 struct DraftWrite {
     std::string IssueKey;           ///< the issue it changes; empty for a new one
-    std::string Team;               ///< of a new issue; empty for the configured one
+    std::string Team;               ///< of a new issue; empty for the configured one when only its id is known
     std::vector<std::string> Lines; ///< "<field>: <value>": the title first, the description last
 };
 
 /// False when the draft cannot be read or one of its values has no readable form: a partial list would misstate it.
-/// `catalog` may be null.
-bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerField>* catalog, DraftWrite& out);
+/// `catalog` may be null. Files are left out: the Linear client sends none.
+bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerField>* catalog, const TrackerConfig& cfg,
+                        DraftWrite& out);
 
 } // namespace sync
 } // namespace smatchet

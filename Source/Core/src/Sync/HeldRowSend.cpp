@@ -3,6 +3,7 @@
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "IssueDraft.h"
+#include "LinearMutationPure.h"
 #include "Logger.h"
 #include "PendingActionPolicyPure.h"
 #include "StringUtil.h"
@@ -63,6 +64,22 @@ bool IsDraftOnly(const IssueDraft& draft, const std::string& id, bool newIssue) 
            (IssueDraftHelpers::IsCreateSuppressedFieldId(id) && id != "status");
 }
 
+// Gives `draft` and `team` what the Linear client makes of them. False when that is not certain: a scope that is an id,
+// or one that may be a project this catalog does not list.
+bool PlaceNewIssue(const TrackerConfig& cfg, const std::vector<TrackerField>* catalog, IssueDraft& draft,
+                   std::string& team) {
+    const std::vector<TrackerField> none;
+    linear::CreateTarget target =
+        linear::ResolveCreateTarget(draft, catalog != nullptr ? *catalog : none, cfg.LinearTeamId, cfg.LinearTeamKey);
+    const bool ownTeam = target.TeamId == cfg.LinearTeamId && target.TeamKey == cfg.LinearTeamKey;
+    if (!ownTeam && !linear::IsTeamKeyShaped(target.TeamKey)) {
+        return false;
+    }
+    team = target.TeamKey;
+    draft = std::move(target.Draft);
+    return true;
+}
+
 bool DescribeDraftField(const std::string& id, const std::string& text, const TrackerField* field, std::string& out) {
     if (id == "summary" || id == "description") {
         out = text; // never an id
@@ -70,7 +87,9 @@ bool DescribeDraftField(const std::string& id, const std::string& text, const Tr
     }
     const bool several = id == "labels" || (field != nullptr && field->IsArray);
     nlohmann::json payload = nlohmann::json::object();
-    if (several) {
+    if (id == "priority" && text.size() == 1 && text[0] >= '0' && text[0] <= '9') {
+        payload[id] = text[0] - '0'; // Linear's number for it, not a name
+    } else if (several) {
         payload[id] = TrackerFieldPayloadPure::SplitCommaSeparatedTrimmed(text);
     } else {
         payload[id] = text;
@@ -80,7 +99,8 @@ bool DescribeDraftField(const std::string& id, const std::string& text, const Tr
 
 } // namespace
 
-bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerField>* catalog, DraftWrite& out) {
+bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerField>* catalog, const TrackerConfig& cfg,
+                        DraftWrite& out) {
     IssueDraft draft;
     std::string error;
     if (!IssueDraftHelpers::FromJson(payload, draft, error)) {
@@ -88,8 +108,10 @@ bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerFie
     }
     DraftWrite write;
     write.IssueKey = IssueChangedBy(draft);
-    write.Team = draft.ProjectKey;
     const bool newIssue = write.IssueKey.empty();
+    if (newIssue && !PlaceNewIssue(cfg, catalog, draft, write.Team)) {
+        return false;
+    }
     // Title first, description last, the others by name in between.
     std::map<std::pair<int, std::string>, std::string> lines;
     for (const auto& entry : draft.FieldValues) {
@@ -113,12 +135,8 @@ bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerFie
     if (!TrimCopy(draft.ParentKey).empty()) {
         lines[std::make_pair(1, std::string("parent"))] = draft.ParentKey;
     }
-    for (const StagedAttachment& file : draft.StagedAttachments) {
-        lines[std::make_pair(1, "attachment " + file.FileName)] = file.FileName;
-    }
     for (const auto& line : lines) {
-        const std::string& id = line.first.second;
-        write.Lines.push_back((id.compare(0, 11, "attachment ") == 0 ? "attachment" : id) + ": " + line.second);
+        write.Lines.push_back(line.first.second + ": " + line.second);
     }
     if (write.Lines.empty()) {
         return false;
