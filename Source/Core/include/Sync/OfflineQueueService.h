@@ -344,7 +344,7 @@ class OfflineQueueService {
         int Archived = 0;
         int CacheOpFailures = 0;
         bool RanCreate = false;
-        bool Held = false; ///< a row waits for another setting (site, account)
+        bool Held = false; ///< a row waits: for another setting (site, account), or for a running bulk edit
     };
 
     /// Run a cache mutation under a uniform try/catch, counting failures into `tally`. Returns
@@ -367,6 +367,9 @@ class OfflineQueueService {
     /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
                               const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// Keep a create queued without spending an attempt; `why` is shown as its last error.
+    void LeaveCreateQueued(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
+                           CreateReplayTally& tally);
     /// A replayed create that failed: spends an attempt, or moves the row to the failed list when the create may have
     /// landed or the attempts are used up.
     void RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache, const IssueCreateResult& result,

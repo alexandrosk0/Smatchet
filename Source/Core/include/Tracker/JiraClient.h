@@ -88,6 +88,16 @@ class JiraClient : public ITrackerBackend,
 
     TrackerError AddIssueToSprint(const std::string& issueKey, const std::string& sprintId) override;
 
+    /// Jira Cloud's bulk edit: POST /rest/api/3/bulk/issues/fields, then its background task. For labels, priority,
+    /// assignee, components, versions and select fields, set to a value.
+    // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
+    TrackerBulkLimits BulkFieldEditLimits(const TrackerField& field,
+                                          const std::vector<std::string>& values) const override;
+    std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& field, const std::vector<std::string>& values,
+                                                      const nlohmann::json& payload,
+                                                      const std::vector<std::string>& issueIds,
+                                                      const std::function<bool()>& shouldStop) override;
+
     bool FetchFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey,
                            std::vector<TrackerField>& outFields, std::vector<TrackerComponent>& outComponents,
                            std::vector<TrackerIssueTypeCreateMeta>& outIssueTypeMeta, std::string& outError,
@@ -299,6 +309,12 @@ class JiraClient : public ITrackerBackend,
     // Cancel flag for the in-flight FetchUserActivity run (checked inside the changelog
     // scan loop; raised by ClearUserActivity from any thread).
     std::atomic<bool> activityCancel_{false};
+
+    /// The site and account for which Jira refused a bulk edit (no "Make bulk changes" permission, or no such
+    /// endpoint). Not saved, since an admin can grant it at any time. Any thread, guarded by bulkEditRefusedMutex_.
+    std::string bulkEditRefusedFor_;
+    mutable std::mutex bulkEditRefusedMutex_;
+    bool IsBulkEditRefused(const std::string& siteKey) const;
 
     // Shutdown/abort cancel token shared with AppController. Set via SetMutationCancelToken; when
     // raised, an in-flight UpdateIssueFields HTTP retry loop aborts promptly so an automation

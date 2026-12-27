@@ -1864,6 +1864,16 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
                                     true, std::string(), detail);
 }
 
+void OfflineQueueService::LeaveCreateQueued(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
+                                            CreateReplayTally& tally) {
+    tally.Held = true;
+    LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), why.c_str());
+    if (pc.LastError != why) {
+        (void)RunCreateCacheMutation(
+            "hold_pending_create", pc.Id, [&]() { cache.UpdatePendingCreate(pc.Id, pc.Attempts, why); }, tally);
+    }
+}
+
 void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache,
                                              const IssueCreateResult& result, CreateReplayTally& tally) {
     const int kMaxReplayAttempts = OfflineQueueReplayPolicy::kMaxReplayAttempts;
@@ -1960,13 +1970,8 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(ConfigManager::Load(), backendKey,
                                                                           draft.QueuedAccount, draft.ProjectKey);
     if (!hold.empty()) {
-        LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), hold.c_str());
-        if (pc.LastError != hold) {
-            (void)RunCreateCacheMutation(
-                "hold_pending_create", pc.Id, [&]() { cache->UpdatePendingCreate(pc.Id, pc.Attempts, hold); }, tally);
-        }
-        tally.Held = true;
-        return; // no attempt spent: it is sent once the settings name its site and account again
+        LeaveCreateQueued(pc, *cache, hold, tally);
+        return; // it is sent once the settings name its site and account again
     }
     if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
         LOG_INFO("OfflineQueueService: create id=%lld has files for another Jira site; left queued",
@@ -2001,6 +2006,10 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         return;
     }
     RemoveStagedCopies(depsRef, files.NewStagedIds); // the next attempt copies them again
+    if (result.ErrorWaits) {
+        LeaveCreateQueued(pc, *cache, result.Error, tally);
+        return;
+    }
     RecordFailedCreate(pc, *cache, result, tally);
 }
 
