@@ -75,7 +75,7 @@ jobs:
           # contains only the subbuild CMakeCache, not the downloaded sources — so
           # every perf-full run cold-fetched all deps. Aligned with build-and-test.yml.
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-

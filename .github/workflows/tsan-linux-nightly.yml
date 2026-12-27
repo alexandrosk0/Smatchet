@@ -80,7 +80,7 @@ jobs:
         with:
           path: |
             .fetchcontent-src
-          key: ${{ runner.os }}-tsan-fetchcontent-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-tsan-fetchcontent-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-tsan-fetchcontent-
 
@@ -148,7 +148,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-tsan-app-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-tsan-app-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
