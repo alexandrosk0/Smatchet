@@ -495,6 +495,39 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
     }
 }
 
+TEST_CASE("a draft that updates a GitHub issue waits when its Projects field would go to another owner's project") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("update_draft_owner.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "GitHub");
+    app->SetNoFrameLoop(true); // the replay below only counts
+    IssueDraft draft;
+    draft.ProjectKey = "octo/one";
+    draft.ExistingIssueKey = "octo/one#1";
+    draft.FieldValues["summary"] = "New";
+    bool held = false;
+    SUBCASE("no Projects field") {}
+    SUBCASE("a Projects field") {
+        draft.FieldValues["pv2.sprint"] = "Next";
+        held = true;
+    }
+    LocalCacheManager other(db.Path);
+    other.EnqueuePendingCreate(app->LatchPendingActionTarget().BackendKey, IssueDraftHelpers::ToJson(draft));
+    CHECK(app->ReplayOfflineQueuesNow(true).Creates == 1);
+    cfg.GitHubOwner = "other";
+    ConfigManager::Save(cfg);
+    CHECK(app->ReplayOfflineQueuesNow(true).Creates == (held ? 0 : 1));
+    const IssueCreateResult r = app->CreateIssueAsync(draft).get();
+    CHECK(r.HeldForAccount == held);
+    CHECK((r.Error.find("Not updated") == 0) == held);
+    CHECK(factory->CreatesSent() == 0); // an update in either case
+}
+
 TEST_CASE("a Linear create sent by a team id that is held keeps no account mark, so it goes out after a switch back") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db("held_team_id_create.sqlite");

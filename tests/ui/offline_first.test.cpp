@@ -31,6 +31,7 @@
 #include "Types/ConnectivityTypes.h"
 #include "Types/ProjectComponentsTypes.h"
 #include "Types/TransitionsTypes.h"
+#include "Ui/PendingActionSubmitAsync.h"      // WaitsForSettingsText
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // HeldRowsDrawnForTests
 #include "Ui/SmatchetToast.h"                 // SmatchetToastManager — clear live toasts before a click
 #include "UiTestWriteScope.h"                 // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
@@ -46,6 +47,7 @@
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <future>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -1246,6 +1248,49 @@ bool FindActiveTicket(AppController& app, const char* issueId, CachedTicket& out
 
 } // namespace
 
+// OfflineFirst/QuickCreate_QueuedSaysWhyItWaits: a Quick Create that was not sent is queued. The toast tells an
+// unreachable tracker from settings that were changed before it was sent.
+static void RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "QuickCreate_QueuedSaysWhyItWaits");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        IM_CHECK(app->GetPendingCreates().empty());
+        // No replay takes the row while the test looks at it.
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        for (const bool held : {false, true}) {
+            SmatchetToastManager::Instance().ClearHistory();
+            IssueCreateResult notSent;
+            notSent.Error = "not sent";
+            notSent.ErrorTransient = true;
+            notSent.HeldForAccount = held;
+            std::promise<IssueCreateResult> done;
+            done.set_value(notSent);
+            g_ui.quickCreateFuture = done.get_future();
+            g_ui.quickCreateInFlight = true;
+            IM_CHECK_NO_RET(YieldUntil(ctx, 60, []() { return !g_ui.quickCreateInFlight; }));
+            const std::vector<PendingCreate> rows = app->GetPendingCreates();
+            IM_CHECK_EQ_NO_RET(rows.size(), static_cast<std::size_t>(1));
+            for (const PendingCreate& row : rows) {
+                app->DeletePendingCreates({row.Id});
+            }
+            const auto& toasts = SmatchetToastManager::Instance().History();
+            const char* const text =
+                held ? smatchet::ui::WaitsForSettingsText()
+                     : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
+            const ToastType type = held ? ToastType::Warning : ToastType::Info;
+            IM_CHECK_NO_RET(std::any_of(toasts.begin(), toasts.end(), [text, type](const ToastHistoryEntry& toast) {
+                return toast.Message == text && toast.Type == type;
+            }));
+        }
+    };
+}
+
 // OfflineFirst/UpdateTicket_ShowsNowAndSavesInOrder: UpdateTicket patches the grid row at once and writes
 // the local cache on a worker (Pillar 2: no SQLite on the UI thread). Two quick updates of one ticket land
 // in call order, and the saved row applied to the grid after the last save keeps the latest row.
@@ -1528,6 +1573,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstUserInfoGroupsOfflineOfferRetry(engine);
     RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(engine);
     RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(engine);
+    RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(engine);
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);
     RegisterOfflineFirstBulkPrefetchFailureBacksOff(engine);
     RegisterOfflineFirstPendingCueGridRowShowsPending(engine);

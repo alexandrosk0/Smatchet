@@ -18,6 +18,7 @@
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/QueuedDraftHoldPure.h"
 #include "Sync/QueuedRowDiscards.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
@@ -1949,8 +1950,7 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         }
         return;
     }
-    const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(ConfigManager::Load(), backendKey,
-                                                                          draft.QueuedAccount, draft.ProjectKey);
+    const std::string hold = smatchet::sync::DraftHoldReason(ConfigManager::Load(), backendKey, draft);
     if (!hold.empty()) {
         LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), hold.c_str());
         if (pc.LastError != hold) {

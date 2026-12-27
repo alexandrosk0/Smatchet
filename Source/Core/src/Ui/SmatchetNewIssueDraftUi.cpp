@@ -1065,8 +1065,11 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             FinishSentNewIssueDraft(d, "Created " + r.IssueKey + ".");
             ReportCreatedWithAttachmentFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
-            FinishSentNewIssueDraft(d, r.HeldForAccount ? smatchet::ui::WaitsForSettingsText()
-                                                        : "Offline detected; queued offline.");
+            FinishSentNewIssueDraft(d, r.HeldForAccount ? std::string() : "Offline detected; queued offline.");
+            if (r.HeldForAccount) {
+                SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
+                                                      smatchet::ui::WaitsForSettingsText(), ToastType::Warning);
+            }
         } else {
             s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
             d.newIssueMissingFieldIds = r.MissingFieldIds;

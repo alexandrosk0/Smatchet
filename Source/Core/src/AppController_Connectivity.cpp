@@ -6,6 +6,7 @@
 #include "IssueTransitionsCacheService.h"
 #include "LabelListCacheService.h"
 #include "PendingActionPolicyPure.h" // QueuedAccountOf
+#include "Sync/QueuedDraftHoldPure.h"
 #include "Tracker/IssueDraft.h"
 #include "ProjectComponentsCacheService.h"
 
@@ -111,7 +112,7 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
         IssueDraft draft;
         std::string error;
         return !IssueDraftHelpers::FromJson(row.Payload, draft, error) || // the pass takes it out of the queue
-               keys::QueuedCreateHoldReason(cfg, row.BackendKey, draft.QueuedAccount, draft.ProjectKey).empty();
+               smatchet::sync::DraftHoldReason(cfg, row.BackendKey, draft).empty();
     };
     const auto actionMayGo = [&cfg](const PendingActionRecord& row) {
         const std::string mark = keys::QueuedAccountMark(cfg, row.BackendKey).empty()

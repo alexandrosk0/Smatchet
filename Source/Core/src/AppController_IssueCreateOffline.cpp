@@ -10,6 +10,7 @@
 #include "PendingActionPolicyPure.h"
 #include "Sync/CacheRecreatingMessage.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/QueuedDraftHoldPure.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
 
@@ -123,10 +124,11 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
     }
 }
 
-// A create held back before anything was sent: the caller may save it to the offline queue, where it waits.
-IssueCreateResult NotSentResult() {
+// A draft held back before anything was sent: the caller may save it to the offline queue, where it waits.
+IssueCreateResult NotSentResult(bool isUpdate) {
     IssueCreateResult held;
-    held.Error = "Not created: the tracker site or API key was changed before the issue was sent.";
+    held.Error = std::string(isUpdate ? "Not updated" : "Not created") +
+                 ": the tracker site or API key was changed before the issue was sent.";
     held.ErrorTransient = true;
     held.HeldForAccount = true;
     return held;
@@ -234,10 +236,9 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         }
         // Staged files go through their checked copies, and the files the issue did not get are queued
         // (OfflineQueueService::RunLiveCreate).
-        const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(
-            ConfigManager::Load(), cacheBackendKey, draftCopy.QueuedAccount, draftCopy.ProjectKey);
+        const std::string hold = smatchet::sync::DraftHoldReason(ConfigManager::Load(), cacheBackendKey, draftCopy);
         IssueCreateResult result =
-            !hold.empty() ? NotSentResult()
+            !hold.empty() ? NotSentResult(!draftCopy.ExistingIssueKey.empty())
             : offlineQueue_
                 ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
                 : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
