@@ -387,8 +387,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// can run more than once: it returns its outputs, never writes through a captured reference, and does no
     /// non-SQLite side effect.
     template <typename Body>
-    auto RunTxn_(const char* op, Body&& body)
-        -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
+    auto RunTxn_(const char* op,
+                 Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
 
     /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
     void DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
