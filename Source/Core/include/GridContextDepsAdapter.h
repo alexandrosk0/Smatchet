@@ -185,10 +185,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<const std::vector<CachedTicket>>
     TicketsSnapshotFor(const PendingActionTarget& target) const override;
     void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) override;
-    std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue, const std::string& originalValue,
-                                         bool hasOriginalValue, std::string& outError) override;
+    std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) override;
     bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                             const std::string& fieldId) const override;
 
@@ -214,7 +211,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // struct read + the const OpenUrl / RequestAppQuit forwards the attachment + installer paths use, and
     // the offline check the attachment cache consults.
     const HostCallbacks& Host() const override;
-    void OpenUrl(const std::string& url) const override;
+    bool OpenUrl(const std::string& url) const override;
     void RequestAppQuit() const override;
     bool IsTrackerOffline() const override;
 

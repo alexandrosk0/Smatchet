@@ -80,6 +80,7 @@ void InitFieldEditQueueSchema(const LocalCacheManager::ConnGuard& guard, SQLite:
     // Multi-grid Slice 1c (ADR-0018 decision 4): additive backend namespace for queue rows.
     // Legacy rows land as '' and are backfilled once by RunOneTimePendingQueueBackendKeyStamp.
     AddColumnIfMissing(guard, db, "pending_field_edits", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_field_edits", "queued_account", "TEXT NOT NULL DEFAULT ''");
     db.exec("CREATE TABLE IF NOT EXISTS pending_field_edits_dead ("
             "dead_id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "original_id INTEGER NOT NULL, "
@@ -104,6 +105,7 @@ void InitFieldEditQueueSchema(const LocalCacheManager::ConnGuard& guard, SQLite:
     // Multi-grid Slice 1c: backend-namespace twin on the dead-letter table (carried over on
     // archive so the UI can attribute the row and a restore re-queues under the same backend).
     AddColumnIfMissing(guard, db, "pending_field_edits_dead", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_field_edits_dead", "queued_account", "TEXT NOT NULL DEFAULT ''");
     db.exec("CREATE INDEX IF NOT EXISTS idx_pending_field_edits_dead_archived_at "
             "ON pending_field_edits_dead(archived_at DESC)");
 }

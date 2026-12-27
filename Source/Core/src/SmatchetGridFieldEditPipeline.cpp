@@ -3,6 +3,7 @@
 #include "SmatchetGridUiSupport.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "FieldEditPipelineService.h" // FieldEditCommitRequest / FieldEditCommitOutcome (CommitOrQueueFieldEdit)
 #include "GridListEdit.h"
@@ -158,6 +159,12 @@ bool IsRecordableChange(const TrackerField& field, const std::string& before, co
            smatchet::grid::paste::IsFreeValueField(field);
 }
 
+const char* WaitsForKeyText() {
+    return SmatchetLocalization::T(
+        "toast.field_edit_waits_for_key",
+        "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+}
+
 // The value an undo of `edit` puts back: what the cell held when the edit was committed.
 const std::string& ValueBefore(const PendingFieldEdit& edit) {
     return edit.HasReplacedValue ? edit.ReplacedValue : edit.OriginalValue;
@@ -261,7 +268,7 @@ void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::strin
         const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
             latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);
         if (state == smatchet::grid::undo::TargetState::Rebound && now.Backend) {
-            latched = now;
+            smatchet::grid::undo::Rebind(latched, now);
         }
         if (state != smatchet::grid::undo::TargetState::Switched) {
             return false;
@@ -392,9 +399,11 @@ void ApplyCommitResultOnUiThread(AppController& app, UiDrawSession& d, const Pen
         } else {
             SettleUndoChange(app, d, edit, true);
             PushUnlessBulk(bulkRow, SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
-                           SmatchetLocalization::T("toast.field_edit_will_sync",
-                                                   "Field edit will sync when Tracker is reachable."),
-                           ToastType::Info);
+                           result.HeldForAccount
+                               ? WaitsForKeyText()
+                               : SmatchetLocalization::T("toast.field_edit_will_sync",
+                                                         "Field edit will sync when Tracker is reachable."),
+                           result.HeldForAccount ? ToastType::Warning : ToastType::Info);
             CellWriteFeedback feedback;
             feedback.State = CellWriteState::Success;
             feedback.Message = "Queued";
@@ -457,6 +466,10 @@ void ApplyCommitResultOnUiThread(AppController& app, UiDrawSession& d, const Pen
     d.hasInFlightEdit = false;
 
     if (bulkRow) {
+        const auto job = d.bulkFieldEditJobs.find(edit.BulkJobId);
+        if (result.HeldForAccount && job != d.bulkFieldEditJobs.end()) {
+            job->second.HeldForAccount = true;
+        }
         FoldBulkRowResult(d, edit.BulkJobId, edit.IssueId, bulkState, bulkMessage);
     }
 }
@@ -485,6 +498,7 @@ FieldEditCommitResult CommitOnWorker(AppController& app, const PendingFieldEdit&
         result.Error = std::move(o.Error);
         result.ApplyResult = std::move(o.Apply);
         result.QueuedAfterTransportFailure = o.QueuedAfterTransportFailure;
+        result.HeldForAccount = o.HeldForAccount;
     } catch (const std::exception& ex) {
         LOG_ERROR("GridFieldEdit: commit worker threw issue=%s field=%s: %s", edit.IssueId.c_str(),
                   edit.Field.Id.c_str(), ex.what());
@@ -596,13 +610,15 @@ void EnqueueGridFieldEdits(UiDrawSession& d, const std::vector<PendingFieldEdit>
             EndRedoChains(d, pendingEdits);
             // A recordable edit gets its history entry here, the one choke point every grid write crosses; the
             // stamped copy is what is queued.
-            std::vector<PendingFieldEdit> recorded;
-            const bool anyRecordable = std::any_of(pendingEdits.begin(), pendingEdits.end(), IsRecordable);
-            if (anyRecordable) {
-                recorded = pendingEdits;
-                RecordUndoEntries(d, recorded);
+            std::vector<PendingFieldEdit> stamped = pendingEdits;
+            if (!stamped.empty()) {
+                const TrackerConfig cfg = ConfigManager::Load();
+                smatchet::grid::bulk::StampAccounts(stamped, [&cfg](const std::string& backendKey) {
+                    return smatchet::cache_keys::QueuedAccountMark(cfg, backendKey);
+                });
             }
-            QueueLatestPerCell(d, anyRecordable ? recorded : pendingEdits);
+            RecordUndoEntries(d, stamped);
+            QueueLatestPerCell(d, stamped);
         } else if (!pendingEdits.empty()) {
             d.gridEditSuccess.clear();
             d.gridEditError = "Edit skipped: Tracker is in read-only mode.";
@@ -890,6 +906,10 @@ void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
     if (!firstError.empty()) {
         // A byte-level resize could cut a UTF-8 character in half; this backs off to a character boundary.
         message += "\n" + TruncateUtf8WithEllipsis(firstError, 160);
+    }
+    if (job.HeldForAccount) {
+        message += "\n";
+        message += WaitsForKeyText();
     }
     // Which rows were skipped and why, so nobody has to open the log to find out.
     const std::string skipped = smatchet::grid::bulk::BulkSkippedText(job, kMaxToastSkippedRows);

@@ -4,9 +4,31 @@
 #include "TunableLimits.h"
 #include "Logger.h"
 #include "Persistence/IconDimensionsPolicy.h"
+#include "Persistence/ImageDecodeBudget.h"
 #include "Persistence/UserTextureDestroyPolicy.h"
 #include "imgui_internal.h"
 
+#include <cstddef>
+#include <cstdlib>
+#include <limits>
+
+namespace {
+
+// stb_image's allocator, bounded per block by the ImageDecodeBudget of the calling thread. It treats a null result as
+// "out of memory": it frees what it holds and fails the decode.
+thread_local std::size_t t_decodeBlockCap = std::numeric_limits<std::size_t>::max();
+
+void* StbAllocate(std::size_t bytes) { return bytes <= t_decodeBlockCap ? std::malloc(bytes) : nullptr; }
+
+void* StbReallocate(void* block, std::size_t bytes) {
+    return bytes <= t_decodeBlockCap ? std::realloc(block, bytes) : nullptr;
+}
+
+} // namespace
+
+#define STBI_MALLOC(sz) StbAllocate(sz)
+#define STBI_REALLOC(p, newsz) StbReallocate(p, newsz)
+#define STBI_FREE(p) std::free(p)
 #define STB_IMAGE_IMPLEMENTATION
 #define STBI_NO_FAILURE_STRINGS
 #define STBI_NO_STDIO
@@ -21,7 +43,6 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
-#include <limits>
 #include <list>
 #include <mutex>
 #include <unordered_map>
@@ -221,10 +242,9 @@ static bool DecodeWithStb(const unsigned char* bytes, size_t byteCount, std::vec
         outError = "Image dimensions exceed icon limit.";
         return false;
     }
-    w = 0;
-    h = 0;
-    channels = 0;
-    unsigned char* pix = stbi_load_from_memory(bytes, static_cast<int>(byteCount), &w, &h, &channels, STBI_rgb_alpha);
+    const int headerW = w;
+    const int headerH = h;
+    unsigned char* pix = smatchet::DecodeImageWithinBudget(bytes, byteCount, headerW, headerH, w, h);
     if (pix == nullptr || w <= 0 || h <= 0) {
         if (pix) {
             stbi_image_free(pix);
@@ -475,3 +495,38 @@ std::size_t IconCacheApproxBytes() {
 }
 
 } // namespace SmatchetImageTextureCache
+
+namespace smatchet {
+
+namespace {
+
+// While one is alive, stb_image's allocations on this thread fail above `blockCap` bytes, which ends the decode with an
+// error. Not nestable.
+class ImageDecodeBudget {
+  public:
+    explicit ImageDecodeBudget(std::size_t blockCap) { t_decodeBlockCap = blockCap; }
+    ~ImageDecodeBudget() { t_decodeBlockCap = std::numeric_limits<std::size_t>::max(); }
+    ImageDecodeBudget(const ImageDecodeBudget&) = delete;
+    ImageDecodeBudget& operator=(const ImageDecodeBudget&) = delete;
+};
+
+} // namespace
+
+unsigned char* DecodeImageWithinBudget(const unsigned char* bytes, std::size_t size, int headerWidth, int headerHeight,
+                                       int& width, int& height) {
+    width = 0;
+    height = 0;
+    if (size > static_cast<std::size_t>(std::numeric_limits<int>::max())) {
+        return nullptr;
+    }
+    if (JpegHasTooManyScans(bytes, size)) {
+        LOG_WARN("Image rejected before decode: a %dx%d JPEG with more scans than its kind may have.", headerWidth,
+                 headerHeight);
+        return nullptr;
+    }
+    int channels = 0;
+    const ImageDecodeBudget budget(ImageDecodeBlockCap(headerWidth, headerHeight, size));
+    return stbi_load_from_memory(bytes, static_cast<int>(size), &width, &height, &channels, STBI_rgb_alpha);
+}
+
+} // namespace smatchet

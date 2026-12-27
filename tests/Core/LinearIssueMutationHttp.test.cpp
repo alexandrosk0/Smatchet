@@ -855,7 +855,7 @@ TEST_CASE("Linear holds one assignee, so an assignee edit needs no re-read") {
 
 namespace {
 
-// Two teams: ENG = "team-eng", OPS = "team-ops".
+// Two teams: ENG = "team-eng", OPS = "7c9e6679-7425-40de-944b-e07fc1f90ae7".
 nlohmann::json TwoTeamReply(const std::string& body) {
     const nlohmann::json request = nlohmann::json::parse(body, nullptr, false);
     const std::string doc = request.value("query", std::string());
@@ -867,7 +867,7 @@ nlohmann::json TwoTeamReply(const std::string& body) {
     if (doc.find("teams(") != std::string::npos) {
         nlohmann::json nodes = nlohmann::json::array();
         if (vars.value("key", std::string()) == "OPS") {
-            nodes.push_back({{"id", "team-ops"}, {"key", "OPS"}});
+            nodes.push_back({{"id", "7c9e6679-7425-40de-944b-e07fc1f90ae7"}, {"key", "OPS"}});
         }
         return nlohmann::json{{"data", {{"teams", {{"nodes", nodes}}}}}};
     }
@@ -914,12 +914,12 @@ TEST_CASE("Linear catalog — the requested team's own lists, not the configured
     SUBCASE("the configured team") {}
     SUBCASE("another team is looked up by its key") {
         asked = "OPS";
-        expectedState = "team-ops todo";
+        expectedState = "7c9e6679-7425-40de-944b-e07fc1f90ae7 todo";
         requests = 2;
     }
     SUBCASE("another team by its id") {
-        asked = "team-ops";
-        expectedState = "team-ops todo";
+        asked = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        expectedState = "7c9e6679-7425-40de-944b-e07fc1f90ae7 todo";
     }
     const auto catalog = client.FetchFieldCatalog(cfg, asked);
     REQUIRE(catalog.has_value());
@@ -942,6 +942,28 @@ TEST_CASE("Linear catalog — an unknown team is refused, never answered with th
     const auto catalog = LinearClient(cfg).FetchFieldCatalog(cfg, "NOPE");
     REQUIRE_FALSE(catalog.has_value());
     CHECK(catalog.error().Detail.find("NOPE") != std::string::npos);
+}
+
+TEST_CASE("Linear teams — a name with a hyphen is not taken for a team id") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    HttpRequestCapture capture;
+    InstallTwoTeams(fx, capture);
+    const TrackerConfig cfg = SaveEngTeamConfig(fx);
+    LinearClient client(cfg);
+    const auto catalog = client.FetchFieldCatalog(cfg, "Mobile-App");
+    REQUIRE_FALSE(catalog.has_value());
+    CHECK(catalog.error().Detail.find("Mobile-App") != std::string::npos);
+    IssueDraft draft;
+    draft.ProjectKey = "Mobile-App";
+    draft.FieldValues["summary"] = "hello";
+    const auto payload = client.BuildCreatePayload(draft, std::vector<TrackerField>());
+    REQUIRE(payload.has_value());
+    CHECK_FALSE(payload.value().contains("teamId"));
+    CHECK_FALSE(client.CreateIssue(payload.value()).has_value());
+    for (const std::string& body : capture.Snapshot()) {
+        CHECK(body.find("issueCreate") == std::string::npos);
+    }
 }
 
 TEST_CASE("Linear edit meta — a fixed answer without a request (#2958)") {
@@ -977,7 +999,7 @@ TEST_CASE("Linear create — the draft's own team gets the issue (#2957)") {
     }
     SUBCASE("another team") {
         draft.ProjectKey = "OPS";
-        expected = "team-ops";
+        expected = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     }
     const auto payload = client.BuildCreatePayload(draft, std::vector<TrackerField>());
     REQUIRE(payload.has_value());
@@ -1032,7 +1054,7 @@ TEST_CASE("Linear writes — a client never sends to a team configured after it 
 
     // The user switches to another team while a replay pass still holds the client.
     cfg.LinearTeamKey = "OPS";
-    cfg.LinearTeamId = "team-ops";
+    cfg.LinearTeamId = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
     ConfigManager::Save(cfg);
 
     TrackerError err;

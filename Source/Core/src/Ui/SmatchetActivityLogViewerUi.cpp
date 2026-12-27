@@ -22,11 +22,20 @@ namespace {
 /// as Markdown (the grid tooltip shows the same blob, capped at half the screen).
 class ActivityLogViewerContent final : public IFieldViewerContent {
   public:
-    explicit ActivityLogViewerContent(std::string blob) : m_Blob(std::move(blob)) {}
+    ActivityLogViewerContent(std::string blob, bool loaded) : m_Loaded(loaded), m_Blob(std::move(blob)) {}
 
     std::string Title() const override { return SmatchetLocalization::T("history.title", "History"); }
 
     void DrawBody(AppController& /*app*/, bool /*readOnlyMode*/) override {
+        if (!m_Loaded) {
+            // Pillar 6: "none" only describes a live answer.
+            ImGui::PushTextWrapPos(0.0f);
+            ImGui::TextDisabled("%s", SmatchetLocalization::T("history.not_loaded",
+                                                              "The history of this issue is not loaded, so it is "
+                                                              "not known whether anything changed."));
+            ImGui::PopTextWrapPos();
+            return;
+        }
         if (m_Blob.empty()) {
             ImGui::TextDisabled("%s", SmatchetLocalization::T("history.none", "No history recorded."));
             return;
@@ -82,6 +91,7 @@ class ActivityLogViewerContent final : public IFieldViewerContent {
         }
     }
 
+    bool m_Loaded;      ///< false: the ticket was cached without its history
     std::string m_Blob; ///< copied at open: the ticket snapshot may be rebuilt while the window is open
     std::vector<MarkdownPreviewRender::PreviewPlanPtr> m_EntryPlans;
     /// Last drawn height of each entry (incl. separator + trailing spacing), <= 0 until measured.
@@ -92,6 +102,6 @@ class ActivityLogViewerContent final : public IFieldViewerContent {
 
 } // namespace
 
-std::unique_ptr<IFieldViewerContent> MakeActivityLogViewerContent(std::string blob) {
-    return std::make_unique<ActivityLogViewerContent>(std::move(blob));
+std::unique_ptr<IFieldViewerContent> MakeActivityLogViewerContent(std::string blob, bool loaded) {
+    return std::make_unique<ActivityLogViewerContent>(std::move(blob), loaded);
 }

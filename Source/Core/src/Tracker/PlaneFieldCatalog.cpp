@@ -553,6 +553,7 @@ Result<TrackerFieldCatalogResult, TrackerError> PlaneClient::FetchFieldCatalog(c
     {
         std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
         listsProject_ = ProjectRef{resolvedProjectId, resolvedProjectIdentifier};
+        listsAskedFor_ = projectKey;
         projectRefs_[projectKey] = listsProject_;
         cachedStates_ = std::move(localStates);
         cachedCycles_ = std::move(localCycles);

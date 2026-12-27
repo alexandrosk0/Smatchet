@@ -238,6 +238,7 @@ struct FieldEditCommitResult {
     /// QueuedOffline only: a live request failed with a retryable error first (the tracker just
     /// dropped), so the UI asks for a connectivity probe now.
     bool QueuedAfterTransportFailure = false;
+    bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
 };
 
 struct FieldCatalogFetchResult {
@@ -612,7 +613,7 @@ struct UiDrawSession {
     bool showAuditTrail = false;
     /// Plan-doc viewer window. Toggled from Windows → Plan Docs and via
     /// `view.toggle.plan_doc_viewer`. Read-only markdown viewer backed by
-    /// SmatchetPlanDocViewerUi over docs/design/*.md + docs/adr/*.md, plus
+    /// SmatchetPlanDocViewerUi over docs/plans/{active,shipped}/*.md + docs/adr/*.md, plus
     /// externally opened files (drag-and-drop / "Open..." dialog).
     bool showPlanDocViewer = false;
     /// One-frame focus latch for the Plan-doc viewer. See `requestPreferencesFocus`.

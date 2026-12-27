@@ -1568,6 +1568,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 
 } // namespace
 
+std::uint64_t ConfigManager::ChangeCount() {
+    std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+    return smatchet::config_detail::GetConfigCacheGenerationRef();
+}
+
 TrackerConfig ConfigManager::Load(const CliOverrides& cli) { return LoadImpl(cli, /*forWriteLock=*/false); }
 
 namespace smatchet {

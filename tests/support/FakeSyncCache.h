@@ -307,25 +307,14 @@ class FakeSyncCache : public ISyncCache {
     }
 
     // --- Pending field edits --------------------------------------------------------------
-    // Defaults are IDENTICAL to ISyncCache's + LocalCacheManager's (ADR-0020: default args on
-    // virtuals bind by the call-site's STATIC type — concrete-typed test callers use short arity,
-    // so divergent/missing defaults here would fork or break the API).
-    std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue = std::string(),
-                                         const std::string& originalValue = std::string(),
-                                         bool hasOriginalValue = false) override {
+    std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override {
         std::lock_guard<std::mutex> lk(m_);
-        PendingFieldEditRecord row;
+        PendingFieldEditRecord row = edit;
         row.Id = nextEditId_++;
-        row.IssueKey = issueKey;
-        row.FieldId = fieldId;
-        row.FieldsPayloadJson = fieldsPayloadJson;
-        row.BackendKey = backendKey;
-        row.OriginalRichValue = originalRichValue;
-        row.OriginalValue = originalValue;
-        row.HasOriginalValue = hasOriginalValue;
+        row.HasMergeConflict = false;
+        row.ConflictContextJson.clear();
         row.Attempts = 0;
+        row.LastError.clear();
         row.CreatedAtEpochSec = NowEpochSec();
         edits_.push_back(row);
         return row.Id;
@@ -401,6 +390,7 @@ class FakeSyncCache : public ISyncCache {
         bases.Rich = row->OriginalRichValue;
         bases.Scalar = row->OriginalValue;
         bases.HasScalar = row->HasOriginalValue;
+        bases.Account = row->QueuedAccount;
         parkedBases_[dead.DeadId] = bases;
         EraseById(edits_, id);
     }
@@ -441,6 +431,7 @@ class FakeSyncCache : public ISyncCache {
             row.OriginalRichValue = parked->second.Rich;
             row.OriginalValue = parked->second.Scalar;
             row.HasOriginalValue = parked->second.HasScalar;
+            row.QueuedAccount = parked->second.Account;
             parkedBases_.erase(parked);
         }
         row.Attempts = 0;
@@ -769,6 +760,7 @@ class FakeSyncCache : public ISyncCache {
         std::string Rich;
         std::string Scalar;
         bool HasScalar = false;
+        std::string Account;
     };
 
     static std::int64_t NowEpochSec() {
