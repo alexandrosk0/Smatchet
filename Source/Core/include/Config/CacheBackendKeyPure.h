@@ -30,6 +30,9 @@ std::string TrackerCacheBackendKey(const TrackerConfig& cfg);
 /// attachment: it is keyed by site and account, so another account on the same site never reuses the file.
 std::string JiraSiteCacheKey(const TrackerConfig& cfg, const std::string& domain);
 
+/// The host of the Linear API `cfg` names; the public one when it names none.
+std::string LinearApiHost(const TrackerConfig& cfg);
+
 /// The one-time move from the legacy kind keys ("Jira", "Jira:<host>", "Plane", "GitHub", "Linear") to the
 /// site keys `cfg` gives them, as (legacy key, site key) pairs. Covers every configured tracker, not only the
 /// active one. A legacy key whose tracker has no configured identity maps to itself and is left out.

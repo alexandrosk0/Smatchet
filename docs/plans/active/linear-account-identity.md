@@ -82,7 +82,7 @@ The review of this plan (0 Critical, 3 High, 5 Medium, 5 Low) changed these poin
 - **"Queue offline" in the New Issue form** (`SmatchetNewIssueDraftUi.cpp:492`) must pass the account of the failed create on, as Quick Create does.
 - **The change monitor** (`Sync/MonitorProbeConfigPure.h:34`) copies the API key into its config and must copy the account list too, or it stops after a key rotation.
 - **"Same site, now identified" is not a site change.** One helper, used by `ResetOnCacheSiteChange` (`SmatchetUI.cpp:577`), undo (`GridUndoPure.h:329`) and `ticket.revert_bulk` (`BuiltinCommands_TicketMutations.cpp:811`); otherwise every upgrade clears the field list and the undo history.
-- **The upgrade entry names the key stored in the file**, not one from `SMATCHET_TRACKER_TOKEN`. Nothing is written while a stored key could not be read.
+- **The upgrade entry names the key stored in the file**, not one from `SMATCHET_TRACKER_TOKEN`. A stored key that cannot be read gives an empty first list: the same save drops that key, so waiting would let a later key pass for it.
 - **Without a team** today's key is the bare `Linear`, which names no site; `SiteAuth` refuses it once the key is identified.
 - **Later PR:** a payload preview for a value without a readable form. Until then such a row shows the reason and Discard, no Send button.
 

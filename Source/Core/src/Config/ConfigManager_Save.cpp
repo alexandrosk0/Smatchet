@@ -567,6 +567,7 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     if (!smatchet::config_detail::LoadConfigWriteBase(j)) {
         return false;
     }
+    smatchet::config_detail::StartLinearAccountList(j);
     // Put back any field a capture scenario has temporarily pinned — see RepairedForSave (#2047).
     TrackerConfig config = RepairedForSave(configIn);
     smatchet::jira_backends::PrepareForPersist(config);

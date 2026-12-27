@@ -74,7 +74,7 @@ std::string LinearKey(const TrackerConfig& cfg) {
     if (team.empty()) {
         return "Linear";
     }
-    return "Linear@" + HostOr(cfg.LinearBaseUrl, kLinearDefaultApiHost) + "/" + team;
+    return "Linear@" + LinearApiHost(cfg) + "/" + team;
 }
 
 // The account a Jira site is used with: the live (resolved) email, else the instance's own, else the
@@ -91,6 +91,8 @@ std::string JiraAccountEmail(const TrackerConfig& cfg, const std::string& domain
 }
 
 } // namespace
+
+std::string LinearApiHost(const TrackerConfig& cfg) { return HostOr(cfg.LinearBaseUrl, kLinearDefaultApiHost); }
 
 std::string LiveJiraDomain(const TrackerConfig& cfg) {
     if (!cfg.Domain.empty()) {
@@ -184,8 +186,8 @@ std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) 
     if (CacheBackendKeyKind(key) != "Linear") {
         return std::string();
     }
-    const std::string apiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
-    return apiKey.empty() ? std::string(kNoAccount) : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    return keyHash.empty() ? std::string(kNoAccount) : keyHash;
 }
 
 std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project) {
