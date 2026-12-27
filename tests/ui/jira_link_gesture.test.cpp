@@ -1338,7 +1338,9 @@ void CaseKnownSiteSwitchWaitsForOpenTicks(ImGuiTestContext* ctx, Sandbox& sb) {
     LINK_REQUIRE(YieldUntil(ctx, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }, 600));
     PendingFieldEdit edit;
     edit.IssueId = "LG-1";
-    edit.Field.Id = "labels";
+    TrackerField labels;
+    labels.Id = "labels";
+    edit.Field = labels;
     edit.Values = {"ticked"};
     edit.Target = sb.App()->LatchPendingActionTarget();
     GridListEdit planted;
@@ -1387,9 +1389,11 @@ void CaseKnownSiteSwitchWaitsForEdits(ImGuiTestContext* ctx, Sandbox& sb) {
     // A summary edit for the focused Jira pane; the fixture holds its UpdateIssueFields, so it stays in flight.
     PendingFieldEdit edit;
     edit.IssueId = "LG-1";
-    edit.Field.Id = "summary";
-    edit.Field.Name = "Summary";
-    edit.Field.Type = "string";
+    TrackerField field;
+    field.Id = "summary";
+    field.Name = "Summary";
+    field.Type = "string";
+    edit.Field = field;
     edit.Values = {"Held by the link gesture test"};
     edit.Target = sb.App()->LatchPendingActionTarget();
     g_ui.queuedFieldEdits.push_back(edit);

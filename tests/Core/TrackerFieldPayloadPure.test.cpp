@@ -1134,3 +1134,51 @@ TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload("summary", json{{"summary", "x"}}, nullptr, "y", out) ==
           SpecialPayloadRebuild::NotSpecial);
 }
+
+// #2948: JSON has no nan or inf; both were written as null, which clears the field.
+TEST_CASE("BuildValue: a number field takes plain decimal numbers only") {
+    TrackerField f = MakeField("customfield_points");
+    f.Type = "number";
+    json out;
+    std::string err;
+    for (const char* bad : {"nan", "NaN", "-nan", "inf", "-inf", "infinity", "0x10", "1e999", "1,5", "five", "1 2"}) {
+        INFO("input: " << std::string(bad));
+        err.clear();
+        CHECK_FALSE(BuildValue(f, {bad}, out, err));
+        CHECK_FALSE(err.empty());
+    }
+    const std::pair<const char*, double> good[] = {
+        {"3", 3.0}, {"-2.5", -2.5}, {"+4", 4.0}, {".5", 0.5}, {" 1e3 ", 1000.0}};
+    for (const auto& c : good) {
+        INFO("input: " << std::string(c.first));
+        REQUIRE(BuildValue(f, {c.first}, out, err));
+        CHECK(out.get<double>() == doctest::Approx(c.second));
+    }
+}
+
+// #2949: the new-issue form and ticket.set_field pass the whole text as one value.
+TEST_CASE("BuildValue: a comma-joined value of an array field becomes one item per name") {
+    TrackerField f = MakeField("components");
+    f.IsArray = true;
+    f.ItemsType = "component";
+    f.AllowedValueOptions.push_back(MakeOption("1", "Backend", "{\"id\":\"1\"}"));
+    f.AllowedValueOptions.push_back(MakeOption("2", "Frontend", "{\"id\":\"2\"}"));
+    f.AllowedValueOptions.push_back(MakeOption("3", "Audio, Video", "{\"id\":\"3\"}"));
+    json out;
+    std::string err;
+
+    REQUIRE(BuildValue(f, {"Backend, Frontend"}, out, err));
+    CHECK(out == json::parse(R"([{"id":"1"},{"id":"2"}])"));
+    REQUIRE(BuildValue(f, {"Audio, Video", "Backend"}, out, err));
+    CHECK(out == json::parse(R"([{"id":"3"},{"id":"1"}])"));
+
+    f.AllowedValueOptions.clear(); // no catalog loaded: by name
+    REQUIRE(BuildValue(f, {" Backend ,, Frontend,"}, out, err));
+    CHECK(out == json::parse(R"([{"name":"Backend"},{"name":"Frontend"}])"));
+
+    TrackerField users = MakeField("customfield_reviewers");
+    users.IsArray = true;
+    users.IsUserType = true;
+    REQUIRE(BuildValue(users, {R"({"accountId":"a1","displayName":"Smith, Jo"})"}, out, err));
+    CHECK(out == json::parse(R"([{"accountId":"a1"}])"));
+}

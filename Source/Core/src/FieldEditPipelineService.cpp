@@ -33,7 +33,9 @@
 #include "StringUtil.h" // TruncateForLog, ToLowerAsciiCopy, TrimCopy
 #include "TrackerFieldSchema.h"
 #include "TrackerError.h" // TrackerErrorKind::Cancelled (ClassifyMutationFailure)
+#include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldValueUtils.h"
+#include "TrackerLabelsPure.h"
 
 namespace {
 
@@ -90,6 +92,28 @@ Result<TrackerFieldPayloadPure::TimetrackingEstimateEdit> BuildEstimateEdit(cons
         req.RemainingEstimateSnapshot);
 }
 
+// The document a built payload writes to `fieldId`, in the form the issue mappers cache it: a Jira ADF object as
+// its JSON text, Plane's `<field>_html` as the HTML. Any other payload writes no document.
+void PutRichValueFromPayload(const std::string& fieldId, const nlohmann::json& fieldsPayload,
+                             std::unordered_map<std::string, std::string>& richValues) {
+    if (!fieldsPayload.is_object()) {
+        return;
+    }
+    const auto valueIt = fieldsPayload.find(fieldId);
+    if (valueIt != fieldsPayload.end() && valueIt->is_object()) {
+        const auto typeIt = valueIt->find("type");
+        if (typeIt != valueIt->end() && typeIt->is_string() && typeIt->get_ref<const std::string&>() == "doc") {
+            // Typed text can hold invalid UTF-8; a strict dump would throw on it.
+            richValues[fieldId] = valueIt->dump(-1, ' ', false, nlohmann::json::error_handler_t::replace);
+        }
+        return;
+    }
+    const auto htmlIt = fieldsPayload.find(fieldId + "_html");
+    if (htmlIt != fieldsPayload.end() && htmlIt->is_string() && !htmlIt->get_ref<const std::string&>().empty()) {
+        richValues[fieldId] = htmlIt->get<std::string>();
+    }
+}
+
 // Flattens a failed mutation's kind into `out`: retryable (transport / 5xx / rate limit) or cancelled by the shutdown
 // token before a request or its retry was sent (raised while a quit joins the workers). CommitOrQueue queues both; a
 // rejection is reported.
@@ -121,6 +145,36 @@ bool ReadOtherEstimate(ITrackerBackend& backend, FieldEditCommitRequest& req, Fi
     req.OriginalEstimateSnapshot = row.GetFieldValue("timeoriginalestimate");
     req.RemainingEstimateSnapshot = row.GetFieldValue("timeestimate");
     req.OtherEstimateKnown = true;
+    return true;
+}
+
+// Some values lose part of their meaning on the way to the payload: a pasted parent link is cut to its issue key, which
+// another site can use too, and labels travel as comma-joined text, which cuts a label with a comma in its name.
+// Refuses the edits that would then write something else than the user meant.
+bool ValueMeansTheSameOnSite(const FieldEditCommitRequest& req, const std::string& backendKey, std::string& outError) {
+    if (req.Field.Id == "parent") {
+        const std::vector<std::string> parents = TrackerFieldPayloadPure::NonEmptyValues(req.Values);
+        const std::string link = parents.empty() ? std::string() : TrimCopy(parents.front());
+        if (TrackerParseExplain::LooksLikeUrl(link) && smatchet::cache_keys::LinkIsOnAnotherSite(link, backendKey)) {
+            outError = "This link is on another site, so it cannot be the parent here. Paste an issue of this site.";
+            return false;
+        }
+    }
+    // GitHub's own write reads the issue's labels first and decides this with them.
+    if (req.Field.Id == "labels" && req.HasOriginalValue &&
+        smatchet::cache_keys::CacheBackendKeyKind(backendKey) != "GitHub") {
+        std::vector<std::string> known;
+        known.reserve(req.Field.AllowedValueOptions.size());
+        for (const TrackerFieldOption& option : req.Field.AllowedValueOptions) {
+            known.push_back(option.Value);
+        }
+        std::string label;
+        if (TrackerLabelsPure::EditCutsKnownLabel(known, TrackerLabelsPure::ParseCsv(req.OriginalValue), req.Values,
+                                                  label)) {
+            outError = TrackerLabelsPure::UnclearLabelError(label);
+            return false;
+        }
+    }
     return true;
 }
 
@@ -347,6 +401,10 @@ bool FieldEditPipelineService::TryBuildFieldEditPayloadForNetwork(
         return false;
     }
 
+    if (!ValueMeansTheSameOnSite(req, target.BackendKey, outError)) {
+        return false;
+    }
+
     nlohmann::json valuePayload;
     bool built = false;
     if (backend->Mutations()) {
@@ -434,6 +492,7 @@ FieldEditResult FieldEditPipelineService::SubmitFieldEditNetworkOnly(const Field
 
     result.Ok = true;
     result.UpdatedDisplayValues = std::move(displayValues);
+    PutRichValueFromPayload(req.Field.Id, fieldsPayload, result.UpdatedRichValues);
     deps_.RequestDeferredLiveTrackerBackendSuccessNotify();
     return result;
 }
@@ -581,6 +640,7 @@ bool FieldEditPipelineService::TryPrepareOfflineFieldEdit(const FieldEditCommitR
     }
     outResult.Ok = true;
     outResult.UpdatedDisplayValues = std::move(displayValues);
+    PutRichValueFromPayload(req.Field.Id, fieldsPayload, outResult.UpdatedRichValues);
     return true;
 }
 
@@ -802,6 +862,13 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
     CachedTicket updatedTicket = *ticketIt;
     for (const auto& pair : result.UpdatedDisplayValues) {
         updatedTicket.fieldValues[pair.first] = pair.second;
+        // Readers and the next edit's conflict base prefer the rich value, so the old one must not outlive the edit.
+        const auto richIt = result.UpdatedRichValues.find(pair.first);
+        if (richIt != result.UpdatedRichValues.end()) {
+            updatedTicket.fieldRichValues[pair.first] = richIt->second;
+        } else {
+            updatedTicket.fieldRichValues.erase(pair.first);
+        }
     }
     deps_.UpdateTicketFor(bound, updatedTicket);
     return VoidOk();

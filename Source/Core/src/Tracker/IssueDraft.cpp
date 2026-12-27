@@ -5,6 +5,7 @@
 #include "NewIssueInheritDefaults.h"
 #include "Tracker/ParentHierarchyPure.h"
 #include "StringUtil.h"
+#include "TrackerFieldPayload.h"
 
 #include <nlohmann/json.hpp>
 
@@ -336,15 +337,32 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
     }
 }
 
+std::string UpdatedIssueKey(const IssueDraft& draft) {
+    if (!draft.ExistingIssueKey.empty()) {
+        return draft.ExistingIssueKey;
+    }
+    const auto it = draft.FieldValues.find("key");
+    const std::string value = it != draft.FieldValues.end() ? TrimCopy(it->second) : std::string();
+    const std::string key = value.empty() ? std::string() : TrackerFieldPayload::ExtractIssueKey(value);
+    return key.empty() ? value : key;
+}
+
+void MakeFreshCreate(IssueDraft& draft) {
+    draft.ExistingIssueKey.clear();
+    draft.QueuedAccount.clear();
+    draft.FieldValues.erase("issuekey");
+    draft.FieldValues.erase("key");
+}
+
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError) {
     outParseError.clear();
     IssueDraft draft;
     if (!FromJson(payload, draft, outParseError)) {
         return payload; // verbatim — replay tick terminally dead-letters real garbage
     }
-    draft.ExistingIssueKey.clear();
-    draft.FieldValues.erase("issuekey");
-    draft.FieldValues.erase("key");
+    std::string account = std::move(draft.QueuedAccount);
+    MakeFreshCreate(draft);
+    draft.QueuedAccount = std::move(account); // without it the replay would hold the row for good
     return ToJson(draft);
 }
 

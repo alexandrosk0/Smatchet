@@ -7,11 +7,14 @@
 
 #include <doctest/doctest.h>
 
+#include <ghc/filesystem.hpp>
+
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "GridLiveContext.h"
 #include "GridContextDepsAdapter.h"
@@ -29,7 +32,10 @@
 #include <memory>
 #include <sqlite3.h>
 #include <string>
+#include <system_error>
 #include <thread>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -190,6 +196,7 @@ TEST_CASE("AppController cache recreate: every live pane is emptied and re-armed
         CachedTicket stale;
         stale.id = "OLD-1";
         other->ActiveTickets.push_back(stale);
+        other->syncAppliedIds_.insert("OLD-1"); // loaded by its last sync, and gone with the file all the same (#2987)
         other->activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(other->ActiveTickets);
     }
     other->initialSyncKicked = true;
@@ -631,6 +638,45 @@ TEST_CASE("AppController cache reopen: a Retry whose worker cannot start publish
     CHECK_FALSE(pane->ticketSync_->IsCacheTeardownActive());
 }
 
+TEST_CASE("AppController cache reopen: the Retry reads the config on its worker, not in the button handler (#2986)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.GitHubOwner = "before";
+    cfg.GitHubRepo = "r";
+    ConfigManager::Save(cfg);
+    const std::string dir = ConfigManager::GetUserDataDirectory() + "reopen_config_dir/";
+    const std::string aside = ConfigManager::GetUserDataDirectory() + "reopen_config_aside/";
+    ghc::filesystem::create_directories(aside);
+    // A ticket under the old kind key: the open moves it to the key of the site the config names.
+    CachedTicket ticket;
+    ticket.id = "before/r#1";
+    LocalCacheManager(aside + "cache.sqlite").SaveTicket("GitHub", ticket);
+    AppController app;
+    std::unique_ptr<InFlightBackendFactory> owned = std::make_unique<InFlightBackendFactory>(kInFlightPage);
+    const InFlightBackendFactory& factory = *owned;
+    app.SetBackendFactory(std::move(owned));
+    app.StartStartupCacheOpenForTest(dir + "cache.sqlite", "Jira@test#1");
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::SessionOnly);
+    ghc::filesystem::rename(aside, dir);
+    (void)StartInFlightPaneSync(app, factory, "pane-in-flight");
+
+    REQUIRE(app.StartReopenLocalCache().has_value());
+    // The worker still waits for the request on the wire.
+    cfg.GitHubOwner = "after";
+    ConfigManager::Save(cfg);
+    ConfigManager::InvalidateCache();
+    REQUIRE(app.IsLocalCacheOpening());
+
+    REQUIRE(TickUntil(app, [&]() { return !app.IsLocalCacheOpening(); }));
+    REQUIRE(app.GetLocalCacheStatus().State == smatchet::persistence::LocalCacheState::Ready);
+    const std::string siteOfWorker = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "GitHub");
+    REQUIRE(siteOfWorker.find("/after/r") != std::string::npos);
+    CHECK(GridContextDepsAdapter(app).CacheShared()->GetAllTickets(siteOfWorker).size() == 1u);
+    std::error_code ec;
+    ghc::filesystem::remove_all(dir, ec);
+}
+
 TEST_CASE("AppController cache recreate: shutting down with a parked gate joins its sync threads, no crash") {
     // ~AppController joins what a parked gate holds (a joinable std::thread destroyed would call std::terminate).
     smatchet_tests::OfflineQueueTestEnvGuard env;
@@ -647,4 +693,22 @@ TEST_CASE("AppController cache recreate: shutting down with a parked gate joins 
         REQUIRE_FALSE(app.StartRecreateLocalCacheDatabase(nullptr).has_value());
         REQUIRE(app.IsCacheGateParkedForTest());
     } // a hang or std::terminate here fails the test: the destructor joins the parked threads
+}
+
+TEST_CASE("AppController: an undo is told that an earlier edit may wait when the queue cannot be read") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    const std::shared_ptr<ISyncCache> cache = adapter.CacheShared();
+    REQUIRE(cache);
+    CHECK_FALSE(adapter.HasQueuedFieldEdit("Jira", "PROJ-1", "summary"));
+
+    sqlite3* raw = nullptr;
+    REQUIRE(sqlite3_open(db.Path.c_str(), &raw) == SQLITE_OK);
+    const int dropped = sqlite3_exec(raw, "DROP TABLE pending_field_edits", nullptr, nullptr, nullptr);
+    sqlite3_close(raw);
+    REQUIRE(dropped == SQLITE_OK);
+    CHECK(adapter.HasQueuedFieldEdit("Jira", "PROJ-1", "summary"));
 }
