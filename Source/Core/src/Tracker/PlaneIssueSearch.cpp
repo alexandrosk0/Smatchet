@@ -274,10 +274,7 @@ PlaneIssuePageFetch FetchPlaneIssuePage(const std::string& planeApi, const std::
                    "scopes.";
         }
         out.Error = err;
-        // 2xx-other would map to Ok() in FromHttpStatus (FIX-1 precedent) — wrap Unknown.
-        out.Classified = (response.status_code >= 200 && response.status_code < 300)
-                             ? TrackerErrorUnknown(out.Error, static_cast<int>(response.status_code))
-                             : TrackerErrorFromHttpStatus(static_cast<int>(response.status_code), out.Error);
+        out.Classified = ClassifyRejectedTrackerResponse(response, out.Error);
         return out;
     }
 

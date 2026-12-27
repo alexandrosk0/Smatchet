@@ -95,6 +95,23 @@ struct PlaneSite {
         }
     }
 
+    // A project OPS with the one issue OPS-7.
+    void AddSecondProject() {
+        const std::string other = "22222222-aaaa-bbbb-cccc-000000000002";
+        nlohmann::json projects = nlohmann::json::object();
+        nlohmann::json row = nlohmann::json::object();
+        row["id"] = kProject;
+        row["identifier"] = "SMT";
+        projects["results"].push_back(row);
+        row["id"] = other;
+        row["identifier"] = "OPS";
+        projects["results"].push_back(row);
+        Fixture.ScriptJson(kProjects, projects);
+        nlohmann::json items = nlohmann::json::object();
+        items["results"].push_back(Item(7, 100, 100));
+        Fixture.ScriptJson(kProjects + other + "/work-items/", items);
+    }
+
     void Touch(int number, long long updatedAgo) {
         for (nlohmann::json& item : Items) {
             if (item["sequence_id"] == number) {
@@ -603,7 +620,6 @@ TEST_CASE("Plane refresh: what changed on an issue") {
 }
 
 TEST_CASE("Plane refresh: a refused request for one issue does not make it gone") {
-    const std::string other = "22222222-aaaa-bbbb-cccc-000000000002";
     const std::string byKey = "/api/v1/workspaces/ws/work-items/";
     for (const int status : {403, 400}) {
         // The issue looked for, and then the issue that is asked for as a proof.
@@ -620,18 +636,7 @@ TEST_CASE("Plane refresh: a refused request for one issue does not make it gone"
                 }
             };
             // With a second project in the call, a refused list would leave out the issues of its project.
-            nlohmann::json projects = nlohmann::json::object();
-            nlohmann::json row = nlohmann::json::object();
-            row["id"] = kProject;
-            row["identifier"] = "SMT";
-            projects["results"].push_back(row);
-            row["id"] = other;
-            row["identifier"] = "OPS";
-            projects["results"].push_back(row);
-            plane.Fixture.ScriptJson(kProjects, projects);
-            nlohmann::json items = nlohmann::json::object();
-            items["results"].push_back(Item(7, 100, 100));
-            plane.Fixture.ScriptJson(kProjects + other + "/work-items/", items);
+            plane.AddSecondProject();
             plane.Fixture.ScriptStatus(byKey + refused + "/", status);
 
             const std::string wanted = refused == "SMT-1" ? "SMT-1" : "SMT-900";
@@ -640,5 +645,24 @@ TEST_CASE("Plane refresh: a refused request for one issue does not make it gone"
             CHECK(rows.error().Kind == TrackerErrorKind::Parse); // a sync drops an issue refused with a 400
             CHECK(plane.Fixture.RequestCount(byKey + refused + "/") == 1);
         }
+    }
+}
+
+TEST_CASE("Plane refresh: only a project that may not be read is left out of a read by key") {
+    PlaneSite plane;
+    plane.AddSecondProject();
+    httplib::Headers headers;
+    SUBCASE("refused") {
+        plane.Fixture.ScriptRaw(kItems, 403, "{}", "application/json", "GET", headers);
+        const auto rows = plane.Client.FetchIssuesForKeys(plane.Config, {"SMT-1", "OPS-7"}, plane.Views);
+        REQUIRE(rows.has_value());
+        CHECK(rows.value().size() == 1);
+    }
+    SUBCASE("too many requests, said with the same status") {
+        headers.emplace("Retry-After", "0");
+        plane.Fixture.ScriptRaw(kItems, 403, "{}", "application/json", "GET", headers);
+        const auto rows = plane.Client.FetchIssuesForKeys(plane.Config, {"SMT-1", "OPS-7"}, plane.Views);
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::RateLimited);
     }
 }
