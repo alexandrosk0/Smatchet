@@ -8,7 +8,7 @@
 
 ## Context
 
-`docs/audits/INPUT_UX_AUDIT.md` § 9 lists 30 findings that are Partly done or Open. The user asked for all of them. The scope below was checked against the code on 2026-12-23; about half the findings are smaller than the audit text says. After this lands, § 9 has one open finding, #102 (see § Deviations from plan).
+`docs/audits/INPUT_UX_AUDIT.md` § 9 lists 30 findings that are Partly done or Open. The user asked for all of them. The scope below was checked against the code on 2026-12-23; about half the findings are smaller than the audit text says. Once #102 has landed too, in a pull request of its own (see § Deviations from plan), § 9 has no open finding.
 
 ### Decisions (the user, 2026-12-23: "Yes, all 11")
 
