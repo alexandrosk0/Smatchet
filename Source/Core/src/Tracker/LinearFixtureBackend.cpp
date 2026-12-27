@@ -71,6 +71,10 @@ TrackerReachabilityProbeResult LinearFixtureBackend::ProbeReachability(const Tra
     }
     out.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
     out.Diagnostic = "LinearFixtureBackend (no network)";
+    out.Account.WorkspaceId = "fixture-workspace";
+    out.Account.WorkspaceName = "Acme";
+    out.Account.WorkspaceUrlName = "acme"; // the workspace in the addresses of the fixture's issues
+    out.Account.UserId = "fixture-user";
     return out;
 }
 

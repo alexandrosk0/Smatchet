@@ -10,6 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <cstddef>
 #include <exception>
@@ -227,14 +228,15 @@ bool ConfigManager::AdoptLinearAccounts(TrackerConfig& live) {
     }
     IdentifiedThisRun& run = ThisRunRef();
     std::lock_guard<std::mutex> lock(run.Mutex);
-    bool changed = false;
-    for (const LinearAccount& account : run.Accounts) {
-        const LinearAccount* const known =
-            smatchet::linear_account::Find(live.LinearAccounts, account.KeyHash, account.Host);
-        if (known == nullptr || !SameEntry(*known, account)) {
-            smatchet::linear_account::Remember(live.LinearAccounts, account);
-            changed = true;
-        }
+    // The order counts too: the account used last is at the end.
+    const std::size_t count = run.Accounts.size();
+    if (live.LinearAccounts.size() >= count &&
+        std::equal(run.Accounts.begin(), run.Accounts.end(),
+                   live.LinearAccounts.end() - static_cast<std::ptrdiff_t>(count), SameEntry)) {
+        return false;
     }
-    return changed;
+    for (const LinearAccount& account : run.Accounts) {
+        smatchet::linear_account::Remember(live.LinearAccounts, account);
+    }
+    return true;
 }

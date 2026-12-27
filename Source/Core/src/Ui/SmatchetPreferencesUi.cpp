@@ -1744,9 +1744,11 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
         d.trackerConnectionTouched || TrackerConnectionBuffers(d) != d.trackerConnectionLoaded;
     const std::size_t submittedExtras = d.extraJiraRows.size();
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
+    const std::string previousLinearSiteKey = smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear");
     CopyTrackerBuffersToConfig(d, d.cfg);
     smatchet::jira_backends::ApplyActiveLiveFields(d.cfg);
-    const bool jiraSiteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey;
+    const bool siteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey ||
+                             smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear") != previousLinearSiteKey;
     const std::size_t acceptedExtras = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;
     const std::string firstDomain = d.cfg.JiraBackends.empty() ? d.cfg.Domain : d.cfg.JiraBackends[0].Domain;
     const std::string firstEmail = d.cfg.JiraBackends.empty() ? d.cfg.Email : d.cfg.JiraBackends[0].Email;
@@ -1859,17 +1861,19 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
             d.cfg.SelectedFields = activeView->Fields;
         }
     }
-    if (jiraSiteChanged) {
+    if (siteChanged) {
         // Removing the active extra site, or editing the active site's host or account, moves the active Jira site.
         // Jira lookups that take no configuration read the saved one, so persist before any pane syncs (the debounced
         // save would leave them on the previous site for a while), as switchActiveJiraSite does (#2446).
-        LOG_INFO("Preferences: active Jira site changed on save; saving now and syncing every pane on it (#2446)");
+        // A Linear API key is asked for its account by workers that read the saved settings (#3421).
+        LOG_INFO("Preferences: active Jira or Linear site changed on save; saving now and syncing its panes (#2446)");
         ConfigManager::Save(d.cfg);
     }
     app.SyncWithBackend(&d.cfg, &ViewState.GetStore());
-    if (jiraSiteChanged) {
-        // The focused pane was just synced; every other Jira pane still on the previous site syncs again on this one.
-        app.ResyncPanesOffActiveJiraSite(d.cfg, /*skipFocused=*/true);
+    if (siteChanged) {
+        // The focused pane was just synced; every other Jira or Linear pane still on the previous site syncs again on
+        // this one.
+        app.ResyncPanesOffActiveSite(d.cfg, /*skipFocused=*/true);
     }
 }
 

@@ -523,6 +523,15 @@ std::int64_t AppController::FindQueuedPendingActionId(PendingActionKind kind, co
 
 std::string AppController::FocusedCacheBackendKey() const { return focusedContext().CacheBackendKeyCopy(); }
 
+void AppController::Impl::RepublishQueueViews(ISyncCache& cache) {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->PublishSnapshot(cache);
+    }
+    if (app_.pendingActions_) {
+        app_.pendingActions_->PublishSnapshot(cache);
+    }
+}
+
 void AppController::Impl::InitQueuedDiscards() {
     if (queuedDiscards_) {
         return;
@@ -530,14 +539,7 @@ void AppController::Impl::InitQueuedDiscards() {
     smatchet::sync::QueuedRowDiscards::Deps deps;
     deps.CacheNow = [this]() { return app_.SyncCacheShared(); };
     deps.Launch = [this](std::function<void()> task) { app_.LaunchBackgroundTask(std::move(task)); };
-    deps.Republish = [this](ISyncCache& cache) {
-        if (app_.offlineQueue_) {
-            app_.offlineQueue_->PublishSnapshot(cache);
-        }
-        if (app_.pendingActions_) {
-            app_.pendingActions_->PublishSnapshot(cache);
-        }
-    };
+    deps.Republish = [this](ISyncCache& cache) { RepublishQueueViews(cache); };
     deps.PostToUi = [this](std::function<void()> task) {
         app_.mainThreadDispatcher.PostCompletionToMainThread(std::move(task));
     };

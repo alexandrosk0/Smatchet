@@ -65,16 +65,34 @@ std::string GitHubKey(const TrackerConfig& cfg) {
     return "GitHub@" + HostOr(cfg.GitHubBaseUrl, kGitHubDefaultApiHost) + "/" + owner + "/" + repo;
 }
 
-std::string LinearKey(const TrackerConfig& cfg) {
+// "Linear@<host>/<team>"; "Linear@<host>" without a team.
+std::string LinearTeamSite(const TrackerConfig& cfg) {
     // The team UUID is stable across renames; the team key is the fallback when no id is configured.
     std::string team = LowerTrimmed(cfg.LinearTeamId);
     if (team.empty()) {
         team = LowerTrimmed(cfg.LinearTeamKey);
     }
-    if (team.empty()) {
-        return "Linear";
+    const std::string host = "Linear@" + LinearApiHost(cfg);
+    return team.empty() ? host : host + "/" + team;
+}
+
+// The entry of the API key `cfg` holds. Without an API key (cleared, or it could not be read) the account used last,
+// so that its rows stay in view. Null when that says nothing.
+const linear_account::LinearAccount* CurrentLinearAccount(const TrackerConfig& cfg) {
+    const std::string host = LinearApiHost(cfg);
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    return keyHash.empty() ? linear_account::LastIdentified(cfg.LinearAccounts, host)
+                           : linear_account::Find(cfg.LinearAccounts, keyHash, host);
+}
+
+std::string LinearKey(const TrackerConfig& cfg) {
+    const linear_account::LinearAccount* const account = CurrentLinearAccount(cfg);
+    if (account != nullptr && account->IsIdentified()) {
+        return LinearTeamSite(cfg) + "#" + account->WorkspaceHash;
     }
-    return "Linear@" + LinearApiHost(cfg) + "/" + team;
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    return account != nullptr || keyHash.empty() ? UnprovenLinearCacheKey(cfg)
+                                                 : UnidentifiedLinearCacheKey(cfg, keyHash);
 }
 
 // The account a Jira site is used with: the live (resolved) email, else the instance's own, else the
@@ -93,6 +111,52 @@ std::string JiraAccountEmail(const TrackerConfig& cfg, const std::string& domain
 } // namespace
 
 std::string LinearApiHost(const TrackerConfig& cfg) { return HostOr(cfg.LinearBaseUrl, kLinearDefaultApiHost); }
+
+std::string UnprovenLinearCacheKey(const TrackerConfig& cfg) {
+    const bool hasTeam =
+        !TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() || !TrimCopyAsciiWhitespace(cfg.LinearTeamKey).empty();
+    return hasTeam ? LinearTeamSite(cfg) : std::string("Linear");
+}
+
+std::string CacheKeyForUnstampedRows(const TrackerConfig& cfg, const std::string& resolvedKey) {
+    return CacheBackendKeyKind(resolvedKey) == "Linear" ? UnprovenLinearCacheKey(cfg) : resolvedKey;
+}
+
+std::string UnidentifiedLinearCacheKey(const TrackerConfig& cfg, const std::string& keyHash) {
+    return LinearTeamSite(cfg) + "#k" + keyHash;
+}
+
+std::string LinearIssueUrlPrefix(const TrackerConfig& cfg) {
+    const linear_account::LinearAccount* const account = CurrentLinearAccount(cfg);
+    return account != nullptr && account->IsIdentified() ? linear_account::IssueUrlPrefix(*account) : std::string();
+}
+
+bool IsSameLinearTeam(const TrackerConfig& cfg, const std::string& key) {
+    return key == UnprovenLinearCacheKey(cfg) || key.substr(0, key.find('#')) == LinearTeamSite(cfg);
+}
+
+bool IsSameLinearSiteIdentified(const TrackerConfig& cfg, const std::string& oldKey, const std::string& newKey) {
+    const linear_account::LinearAccount* const now = CurrentLinearAccount(cfg);
+    if (now == nullptr || !now->IsIdentified() || newKey != LinearTeamSite(cfg) + "#" + now->WorkspaceHash) {
+        return false;
+    }
+    const std::string host = LinearApiHost(cfg);
+    const auto sameWorkspace = [&](const linear_account::LinearAccount& account) {
+        return account.WorkspaceHash == now->WorkspaceHash;
+    };
+    if (oldKey == UnprovenLinearCacheKey(cfg)) {
+        // The key names no API key, so every one that is known on this host must be of this workspace.
+        return std::all_of(cfg.LinearAccounts.begin(), cfg.LinearAccounts.end(),
+                           [&](const linear_account::LinearAccount& account) {
+                               return account.Host != host || sameWorkspace(account);
+                           });
+    }
+    return std::any_of(cfg.LinearAccounts.begin(), cfg.LinearAccounts.end(),
+                       [&](const linear_account::LinearAccount& account) {
+                           return account.Host == host && sameWorkspace(account) &&
+                                  oldKey == UnidentifiedLinearCacheKey(cfg, account.KeyHash);
+                       });
+}
 
 std::string LiveJiraDomain(const TrackerConfig& cfg) {
     if (!cfg.Domain.empty()) {
@@ -146,7 +210,7 @@ std::vector<std::pair<std::string, std::string>> LegacyCacheKeyRekeys(const Trac
     }
     add("Plane", PlaneKey(cfg));
     add("GitHub", GitHubKey(cfg));
-    add("Linear", LinearKey(cfg));
+    add("Linear", UnprovenLinearCacheKey(cfg)); // the legacy rows name no workspace either
     return out;
 }
 
@@ -161,6 +225,10 @@ std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& pan
 
 bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
     const std::string kind = CacheBackendKeyKind(key);
+    if (key == "Linear") {
+        const linear_account::LinearAccount* const account = CurrentLinearAccount(cfg);
+        return account == nullptr || !account->IsIdentified();
+    }
     return key == kind || ResolvePaneCacheKey(cfg, kind) == key;
 }
 
@@ -237,7 +305,8 @@ std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
     add(TrackerCacheBackendKey(cfg));
     const std::vector<std::pair<std::string, std::string>> rekeys = LegacyCacheKeyRekeys(cfg);
     for (std::size_t i = 0; i < rekeys.size(); ++i) {
-        add(rekeys[i].second);
+        // Rows of a Linear team from before its workspace was known are only used until it is.
+        add(rekeys[i].first == "Linear" ? ResolvePaneCacheKey(cfg, "Linear") : rekeys[i].second);
         add(rekeys[i].first); // a row still under the legacy kind key belongs to a tracker that is configured
     }
     for (std::size_t i = 0; i < paneKeys.size(); ++i) {
@@ -276,6 +345,13 @@ std::string ActiveJiraSiteCacheKey(const TrackerConfig& cfg) {
 
 bool IsOffActiveJiraSite(const std::string& paneKey, const std::string& activeJiraKey) {
     return !paneKey.empty() && CacheBackendKeyKind(paneKey) == "Jira" && paneKey != activeJiraKey;
+}
+
+bool IsOffActiveSite(const TrackerConfig& cfg, const std::string& paneKey) {
+    if (CacheBackendKeyKind(paneKey) == "Linear") {
+        return paneKey != ResolvePaneCacheKey(cfg, "Linear");
+    }
+    return IsOffActiveJiraSite(paneKey, ActiveJiraSiteCacheKey(cfg));
 }
 
 bool WaitsForWithheldToken(const TrackerConfig& cfg, const std::string& key) {

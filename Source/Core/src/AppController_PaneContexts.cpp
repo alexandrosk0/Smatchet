@@ -396,7 +396,7 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     }
     it->second->initialSyncKicked = true;
     // The site this kick syncs: a Jira site switch re-arms a pane whose last kick named another site even while its
-    // stamp still names the active one (ResyncPanesOffActiveJiraSite).
+    // stamp still names the active one (ResyncPanesOffActiveSite).
     noteRequestedSyncSite_(*it->second, &paneCfg);
     // Capture-then-check token (issue #1081): the kick's main-thread post applies against
     // whatever context state exists at COMPLETION time — a backend swap or context
@@ -593,8 +593,7 @@ void AppController::noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerCo
     }
 }
 
-std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused) {
-    const std::string activeKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(cfg);
+std::size_t AppController::ResyncPanesOffActiveSite(const TrackerConfig& cfg, bool skipFocused) {
     const GridLiveContext* const focused = &focusedContext();
     std::size_t rearmed = 0;
     for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
@@ -604,31 +603,38 @@ std::size_t AppController::ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg
         }
         GridLiveContext& ctx = *it->second;
         const bool isFocused = &ctx == focused;
-        if (resyncPaneForActiveJiraSite_(ctx, activeKey, isFocused, skipFocused)) {
+        if (resyncPaneForActiveSite_(ctx, cfg, isFocused, skipFocused)) {
             ++rearmed;
-            LOG_INFO("AppController::ResyncPanesOffActiveJiraSite pane='%s' re-armed; it syncs again on '%s' (#2446)",
-                     it->first.c_str(), smatchet::cache_keys::DescribeCacheBackendKey(activeKey).c_str());
+            LOG_INFO("AppController::ResyncPanesOffActiveSite pane='%s' re-armed; it syncs again on its tracker's "
+                     "current site (#2446)",
+                     it->first.c_str());
         }
     }
     return rearmed;
 }
 
-bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
-                                                 bool skipFocused) {
-    using smatchet::cache_keys::IsOffActiveJiraSite;
-    const bool offSite = IsOffActiveJiraSite(ctx.CacheBackendKeyCopy(), activeKey);
+bool AppController::resyncPaneForActiveSite_(GridLiveContext& ctx, const TrackerConfig& cfg, bool isFocused,
+                                             bool skipFocused) {
+    using smatchet::cache_keys::IsOffActiveSite;
+    // A Linear workspace that became known is the same site under its full key: the pane syncs to take that key, but
+    // its catalog and a sync already requested stay valid.
+    const auto isAnotherSite = [&cfg](const std::string& key) {
+        return IsOffActiveSite(cfg, key) && !smatchet::cache_keys::IsSameLinearSiteIdentified(
+                                                cfg, key, smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear"));
+    };
+    const std::string paneKey = ctx.CacheBackendKeyCopy();
+    const bool offSite = isAnotherSite(paneKey);
     // The pane's stamp moves only when a sync installs a backend. A sync requested for another site is therefore
     // caught by the site it named, as with a fresh pane that has no stamp yet, or a switch from A to B and back while
     // the pane still runs A with the B sync queued.
-    const bool kickOffSite = IsOffActiveJiraSite(ctx.lastKickSiteKey, activeKey);
+    const bool kickOffSite = isAnotherSite(ctx.lastKickSiteKey);
     if (!isFocused) {
         // The focused pane's catalog is the global one, which its own site-switch path resets and re-fetches.
         GridLiveContext::PaneCatalogFetchState& fetch = ctx.paneCatalogFetch;
         const std::string storedRequestKey =
             fetch.Config != nullptr ? smatchet::cache_keys::TrackerCacheBackendKey(*fetch.Config) : std::string();
         const std::string inFlightKey = fetch.InFlight ? fetch.InFlightSiteKey : std::string();
-        const bool requestOffSite =
-            IsOffActiveJiraSite(storedRequestKey, activeKey) || IsOffActiveJiraSite(inFlightKey, activeKey);
+        const bool requestOffSite = isAnotherSite(storedRequestKey) || isAnotherSite(inFlightKey);
         if (offSite) {
             // The other site's catalog must not answer for the active one: an unscoped view would otherwise keep it
             // as "loaded" and skip the active site's fetch. The same reset the focused pane gets on a site switch
@@ -650,7 +656,7 @@ bool AppController::resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std
             fetch.LastError.clear();
         }
     }
-    if ((isFocused && skipFocused) || !(offSite || kickOffSite)) {
+    if ((isFocused && skipFocused) || !(IsOffActiveSite(cfg, paneKey) || kickOffSite)) {
         return false;
     }
     // Re-armed like a dropped kick (UI thread, the latch's only thread): a visible pane runs EnsurePaneLiveSyncStarted

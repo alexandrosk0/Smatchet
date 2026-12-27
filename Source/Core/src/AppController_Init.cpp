@@ -496,7 +496,7 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
     StartupCacheOpenRequest openRequest;
     openRequest.TargetPath = localCacheDbPath_;
     openRequest.LegacyCandidates = legacyCacheCandidates_;
-    openRequest.FocusedCacheKey = ctx.CacheBackendKeyCopy();
+    openRequest.FocusedCacheKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, ctx.CacheBackendKeyCopy());
     openRequest.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
     openRequest.ActiveTrackerType = activeTrackerType;
     LaunchStartupCacheOpen_(std::move(openRequest));

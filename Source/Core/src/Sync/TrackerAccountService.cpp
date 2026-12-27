@@ -5,12 +5,15 @@
 #include "ITrackerBackend.h"
 #include "ITrackerBackendFactory.h"
 #include "LinearAccount.h"
+#include "LocalCacheManager.h"
 #include "Logger.h"
 #include "StringUtil.h"
 
 #include <exception>
 #include <memory>
+#include <unordered_set>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace sync {
@@ -26,6 +29,22 @@ bool NeedsAccountIdentification(const TrackerConfig& cfg) {
     const linear_account::LinearAccount* const known =
         linear_account::Find(cfg.LinearAccounts, keyHash, cache_keys::LinearApiHost(cfg));
     return known == nullptr || !known->IsIdentified();
+}
+
+// Puts the account of `cfg`'s known key at the end of the saved list, where the one used last belongs. Writes only when
+// another one is there.
+static void NoteAccountInUse(const TrackerConfig& cfg) {
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    if (keyHash.empty() || !EqualsIgnoreCaseAscii(cfg.TrackerType, "Linear")) {
+        return;
+    }
+    const std::string host = cache_keys::LinearApiHost(cfg);
+    const TrackerConfig saved = ConfigManager::Load(); // the caller's list may be older
+    const linear_account::LinearAccount* const last = linear_account::LastIdentified(saved.LinearAccounts, host);
+    const linear_account::LinearAccount* const now = linear_account::Find(saved.LinearAccounts, keyHash, host);
+    if (now != nullptr && now != last && now->IsIdentified()) {
+        (void)ConfigManager::RememberLinearAccount(*now);
+    }
 }
 
 bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account) {
@@ -45,8 +64,53 @@ bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdenti
     return true;
 }
 
+std::size_t AdoptProvenLinearWrites(LocalCacheManager& cache, const TrackerConfig& cfg) {
+    const linear_account::LinearAccount* const now = linear_account::Find(
+        cfg.LinearAccounts, linear_account::KeyHashOf(cfg.LinearApiKey), cache_keys::LinearApiHost(cfg));
+    if (!EqualsIgnoreCaseAscii(cfg.TrackerType, "Linear") || now == nullptr || !now->IsIdentified()) {
+        return 0;
+    }
+    NoteAccountInUse(cfg); // every sync runs this, while only one that lacks the account asks for it
+    const std::string to = cache_keys::TrackerCacheBackendKey(cfg);
+    std::size_t moved = 0;
+    try {
+        for (const linear_account::LinearAccount& account : cfg.LinearAccounts) {
+            if (account.Host == now->Host && account.WorkspaceHash == now->WorkspaceHash) {
+                moved += cache.MoveQueuedRows(cache_keys::UnidentifiedLinearCacheKey(cfg, account.KeyHash), to);
+            }
+        }
+        moved += cache.AdoptProvenFieldEdits(cache_keys::UnprovenLinearCacheKey(cfg), to,
+                                             linear_account::IssueUrlPrefix(*now));
+    } catch (const std::exception& ex) {
+        LOG_WARN("TrackerAccountService: moving queued writes to their workspace failed: %s", ex.what());
+    }
+    if (moved > 0) {
+        LOG_INFO("TrackerAccountService: %zu queued write(s) belong to the workspace of the current API key.", moved);
+    }
+    return moved;
+}
+
+void AddProvenLinearRows(LocalCacheManager& cache, const TrackerConfig& cfg, const std::string& cacheKey,
+                         std::vector<CachedTicket>& rows) {
+    const std::string prefix =
+        cache_keys::CacheBackendKeyKind(cacheKey) == "Linear" ? cache_keys::LinearIssueUrlPrefix(cfg) : std::string();
+    if (prefix.empty() || cacheKey != cache_keys::ResolvePaneCacheKey(cfg, "Linear")) {
+        return;
+    }
+    std::unordered_set<std::string> known;
+    for (const CachedTicket& row : rows) {
+        known.insert(row.id);
+    }
+    for (CachedTicket& row : cache.GetAllTickets(cache_keys::UnprovenLinearCacheKey(cfg))) {
+        if (row.GetFieldValue("url").compare(0, prefix.size(), prefix) == 0 && known.count(row.id) == 0) {
+            rows.push_back(std::move(row));
+        }
+    }
+}
+
 AccountIdentification TrackerAccountService::Identify(TrackerConfig& cfg, ITrackerBackendFactory& factory) {
     if (!NeedsAccountIdentification(cfg)) {
+        NoteAccountInUse(cfg);
         return AccountIdentification::Known;
     }
     std::uint64_t before = 0;

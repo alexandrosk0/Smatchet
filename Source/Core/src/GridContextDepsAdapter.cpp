@@ -251,9 +251,15 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
 
 ITrackerBackendFactory* GridContextDepsAdapter::BackendFactory() { return app_.backendFactory_.get(); }
 
-void GridContextDepsAdapter::IdentifyTrackerAccount(TrackerConfig& cfg) {
-    if (app_.backendFactory_ != nullptr) {
-        (void)app_.impl_->trackerAccounts_.Identify(cfg, *app_.backendFactory_);
+bool GridContextDepsAdapter::IdentifyTrackerAccount(TrackerConfig& cfg) {
+    return app_.backendFactory_ == nullptr || app_.impl_->trackerAccounts_.Identify(cfg, *app_.backendFactory_) !=
+                                                  smatchet::sync::AccountIdentification::Unreachable;
+}
+
+void GridContextDepsAdapter::AdoptProvenQueuedWrites(const TrackerConfig& cfg) {
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache); // a recreate may withdraw it
+    if (cache && smatchet::sync::AdoptProvenLinearWrites(*cache, cfg) > 0) {
+        app_.impl_->RepublishQueueViews(*cache);
     }
 }
 

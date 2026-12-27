@@ -13,6 +13,8 @@
 // definitions (below) since it constructs/derefs them and reads IssueCreateResult from the future.
 #include "Interfaces/IAppTicketMutations.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LaunchClaim.h"
 #include "LocalCacheManager.h"
@@ -808,7 +810,8 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
                                               "Run fields.refresh_catalog first.");
             }
             const PendingActionTarget target = app.LatchPendingActionTarget();
-            if (target.BackendKey != job.BackendKey) {
+            if (target.BackendKey != job.BackendKey && !smatchet::cache_keys::IsSameLinearSiteIdentified(
+                                                           ConfigManager::Load(), job.BackendKey, target.BackendKey)) {
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit ran on another tracker than the focused pane shows.",
                                               "Focus a pane on that tracker, then run it again.");

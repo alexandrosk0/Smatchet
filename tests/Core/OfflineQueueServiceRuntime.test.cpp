@@ -12,6 +12,7 @@
 
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeTrackerClient.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "BackendAuditTrail.h"
@@ -2614,10 +2615,11 @@ void ReplayQueuedNow(OfflineQueueService& svc) {
 TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits when the API key changed" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
+    smatchet_tests::RememberTwoLinearUsers();
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
     cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     FakeOfflineQueueDeps deps;
     PrimeCreatePipelineHappy(deps);
@@ -2625,7 +2627,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
     OfflineQueueService svc(deps);
     REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
 
-    cfg.LinearApiKey = "lin_api_second_workspace"; // may hold another team ENG: the queue key is the same
+    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace: the queue key is the same
     ConfigManager::Save(cfg);
     REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
     ReplayQueuedNow(svc);
@@ -2636,7 +2638,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
     CHECK(rows[0].LastError.find("API key") != std::string::npos); // the queue says why it waits
     CHECK(rows[0].Payload.find("lin_api_") == std::string::npos);
 
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
@@ -2645,7 +2647,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
     IssueDraft failed = MakeBasicCreateDraft();
     failed.QueuedAccount =
         smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl, failed.ProjectKey);
-    cfg.LinearApiKey = "lin_api_second_workspace";
+    cfg.LinearApiKey = "lin_api_second_user";
     ConfigManager::Save(cfg);
     REQUIRE(svc.QueueCreateOffline(failed) > 0);
     ReplayQueuedNow(svc);
@@ -2656,12 +2658,13 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
 TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API key changed (#2922)" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
+    smatchet_tests::RememberTwoLinearUsers();
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
     cfg.LinearTeamKey = "ENG";
     SUBCASE("a team known by its key") {}
     SUBCASE("a team id left as it was") { cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; }
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     FakeOfflineQueueDeps deps;
     deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
@@ -2671,7 +2674,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
     REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", payload, err, std::string()) > 0);
     const std::string firstAccount = smatchet::cache_keys::QueuedAccountMark(cfg, deps.CacheBackendKeyImpl);
 
-    cfg.LinearApiKey = "lin_api_second_workspace"; // may hold another ENG-1: the queue key is the same
+    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace: the queue key is the same
     ConfigManager::Save(cfg);
     REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
     // An edit sent before the switch whose failure is queued after it.
@@ -2687,7 +2690,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
         CHECK(row.QueuedAccount == firstAccount);
     }
 
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
@@ -2697,10 +2700,11 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
 TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as the settings change" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
+    smatchet_tests::RememberTwoLinearUsers();
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
     cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     FakeOfflineQueueDeps deps;
     deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
@@ -2710,7 +2714,7 @@ TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as 
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"x"})", err, std::string()) > 0);
     REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
-    cfg.LinearApiKey = "lin_api_second_workspace";
+    cfg.LinearApiKey = "lin_api_second_user";
     ConfigManager::Save(cfg);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
@@ -2747,7 +2751,7 @@ TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as 
         deps.BackgroundTaskRunner = runner;
         svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
     }
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     svc.TickOfflineFieldEdits();
     svc.TickOfflineCreates();
@@ -2758,17 +2762,18 @@ TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as 
 TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no attempts of other rows" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
+    smatchet_tests::RememberTwoLinearUsers();
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
     cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     FakeOfflineQueueDeps deps;
     deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
     OfflineQueueService svc(deps);
     std::string err;
     REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"held"})", err, std::string()) > 0);
-    cfg.LinearApiKey = "lin_api_second_workspace";
+    cfg.LinearApiKey = "lin_api_second_user";
     ConfigManager::Save(cfg);
     std::size_t sent = 0;
     SUBCASE("a send failed: its backoff stands") {
@@ -2884,28 +2889,29 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear edit queued before accounts were
 TEST_CASE("OfflineQueueServiceRuntime: a Linear create for another team than the configured id waits for its API key" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
+    smatchet_tests::RememberTwoLinearUsers();
     TrackerConfig cfg = ConfigManager::Load();
     cfg.TrackerType = "Linear";
     cfg.LinearTeamKey = "ENG";
     cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     FakeOfflineQueueDeps deps;
     PrimeCreatePipelineHappy(deps);
     deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
     OfflineQueueService svc(deps);
     IssueDraft draft = MakeBasicCreateDraft();
-    draft.ProjectKey = "OPS"; // looked up by key, and the other workspace can have an OPS too
+    draft.ProjectKey = "OPS"; // looked up by key
     REQUIRE(svc.QueueCreateOffline(draft) > 0);
 
-    cfg.LinearApiKey = "lin_api_second_workspace"; // the team id is left as it was: the queue key is the same
+    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace: the queue key is the same
     ConfigManager::Save(cfg);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
     CHECK(deps.CacheImpl->LoadPendingCreates()[0].Attempts == 0);
 
-    cfg.LinearApiKey = "lin_api_first_workspace";
+    cfg.LinearApiKey = "lin_api_first_user";
     ConfigManager::Save(cfg);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);

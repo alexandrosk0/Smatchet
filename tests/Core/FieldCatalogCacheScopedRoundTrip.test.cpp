@@ -4,6 +4,7 @@
 #include "FieldCatalogCache.h"
 #include "TrackerFieldSchema.h"
 
+#include "../support/LinearTestAccounts.h"
 #include "../support/TestEnvGuard.h"
 
 #include <cstdint>
@@ -590,4 +591,26 @@ TEST_CASE("FieldCatalogCache: saved components and issue types stand in only for
         REQUIRE(fetched.IssueTypeMeta.size() == 1);
         CHECK(fetched.IssueTypeMeta[0].IssueTypeName == "Story");
     }
+}
+
+TEST_CASE("FieldCatalogCache (#3421): teams of the same name in two Linear workspaces have their own catalogs") {
+    const auto identified = [](const std::string& apiKey, const std::string& workspace) {
+        return smatchet_tests::KnownLinearAccount(apiKey, workspace, "user-1");
+    };
+    TrackerConfig first;
+    first.TrackerType = "Linear";
+    first.LinearTeamKey = "ENG";
+    first.LinearApiKey = "first";
+    first.LinearAccounts = {identified("first", "org-1"), identified("rotated", "org-1"),
+                            identified("second", "org-2")};
+    TrackerConfig rotated = first;
+    rotated.LinearApiKey = "rotated";
+    TrackerConfig second = first;
+    second.LinearApiKey = "second";
+    using FieldCatalogCache::BuildFieldCatalogCacheKey;
+    using FieldCatalogCache::BuildFieldCatalogIndexIdentity;
+    CHECK(BuildFieldCatalogCacheKey(first, "") == BuildFieldCatalogCacheKey(rotated, ""));
+    CHECK(BuildFieldCatalogCacheKey(first, "") != BuildFieldCatalogCacheKey(second, ""));
+    CHECK(BuildFieldCatalogIndexIdentity(first).endpoint == BuildFieldCatalogIndexIdentity(rotated).endpoint);
+    CHECK(BuildFieldCatalogIndexIdentity(first).endpoint != BuildFieldCatalogIndexIdentity(second).endpoint);
 }

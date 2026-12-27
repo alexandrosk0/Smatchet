@@ -56,6 +56,24 @@ inline const LinearAccount* Find(const std::vector<LinearAccount>& accounts, con
     return it == accounts.end() ? nullptr : &*it;
 }
 
+/// The identified entry of a host that was used last, or null.
+inline const LinearAccount* LastIdentified(const std::vector<LinearAccount>& accounts, const std::string& host) {
+    const auto it = std::find_if(accounts.rbegin(), accounts.rend(), [&host](const LinearAccount& account) {
+        return account.Host == host && account.IsIdentified();
+    });
+    return it == accounts.rend() ? nullptr : &*it;
+}
+
+/// The start of the web address of every issue of the account's workspace, closing slash included ("acme" must not
+/// match "acme-two"); "" when it is not known.
+inline std::string IssueUrlPrefix(const LinearAccount& account) {
+    const std::string& name = account.WorkspaceUrlName;
+    const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
+        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+    });
+    return plain ? "https://linear.app/" + name + "/" : std::string();
+}
+
 /// Puts `account` last, in place of an older entry of the same key, and drops the oldest entries over the limit.
 inline void Remember(std::vector<LinearAccount>& accounts, LinearAccount account) {
     accounts.erase(std::remove_if(accounts.begin(), accounts.end(),

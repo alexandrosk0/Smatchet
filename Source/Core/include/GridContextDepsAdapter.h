@@ -124,7 +124,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void SetBackend(std::unique_ptr<ITrackerBackend> backend);
     ITrackerBackendFactory* BackendFactory() override;
     void SetCacheBackendKey(const std::string& key) override;
-    void IdentifyTrackerAccount(TrackerConfig& cfg) override;
+    bool IdentifyTrackerAccount(TrackerConfig& cfg) override;
+    void AdoptProvenQueuedWrites(const TrackerConfig& cfg) override;
     /// Sibling-pane retention set — forwards to AppController, which walks the other live
     /// contexts sharing this cache namespace (see ITicketSyncDeps for why).
     std::vector<std::string> TicketIdsRetainedByOtherContexts() const override;

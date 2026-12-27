@@ -12,6 +12,7 @@
 #include "LookupPayloadsPure.h"       // lookup_cache kinds + the user roster codec (Pillar 6).
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
+#include "Sync/TrackerAccountService.h"
 #include "TimeNowPure.h"
 #include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
 #include "LabelListCacheService.h"
@@ -722,6 +723,8 @@ AppController::PaneRosterReadResult AppController::ReadPaneRosterFromCache_(Loca
     switch (mode) {
     case smatchet::PaneRosterRead::WholeNamespace:
         result.Rows = cache.GetAllTickets(cacheKey);
+        // Until the first sync after a Linear workspace became known, its rows are saved under the older key only.
+        smatchet::sync::AddProvenLinearRows(cache, ConfigManager::Load(), cacheKey, result.Rows);
         break;
     case smatchet::PaneRosterRead::OwnedIds:
         if (!admitId.empty()) {

@@ -606,11 +606,12 @@ VoidResult AppController::StartReopenLocalCache() {
     request.IsReopen = true;
     request.TargetPath = localCacheDbPath_;
     request.LegacyCandidates = legacyCacheCandidates_;
-    request.FocusedCacheKey = focusedContext().CacheBackendKeyCopy();
-    request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
+    const TrackerConfig cfg = ConfigManager::Load();
+    request.FocusedCacheKey =
+        smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, focusedContext().CacheBackendKeyCopy());
+    request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
     ITrackerBackend* const backend = focusedContext().Backend.get();
-    request.ActiveTrackerType =
-        backend != nullptr ? backend->Connectivity().GetTrackerType() : ConfigManager::Load().TrackerType;
+    request.ActiveTrackerType = backend != nullptr ? backend->Connectivity().GetTrackerType() : cfg.TrackerType;
     LaunchStartupCacheOpen_(std::move(request));
     return VoidOk();
 }

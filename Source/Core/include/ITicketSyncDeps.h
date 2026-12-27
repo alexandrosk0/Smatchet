@@ -156,9 +156,14 @@ class ITicketSyncDeps {
     }
 
     /// Ask the tracker whose API key `cfg` holds, when the settings do not say (Sync/TrackerAccountService.h), and put
-    /// the answer in `cfg.LinearAccounts`. Worker only: it may wait for the network. Defaulted to nothing so test
+    /// the answer in `cfg.LinearAccounts`. Worker only: it may wait for the network. False when the tracker could not
+    /// be reached, so that nobody knows yet; true when there is nothing left to ask. Defaulted to nothing so test
     /// fakes need no stub.
-    virtual void IdentifyTrackerAccount(TrackerConfig& /*cfg*/) {}
+    virtual bool IdentifyTrackerAccount(TrackerConfig& /*cfg*/) { return true; }
+
+    /// Move the queued writes that are proven to belong to the workspace `cfg` names to its cache key (they were
+    /// written before it was known). Worker only: a database write. Defaulted to nothing so test fakes need no stub.
+    virtual void AdoptProvenQueuedWrites(const TrackerConfig& /*cfg*/) {}
 
     // ---- Connectivity + sync-warning banner -------------------------------------------
     /// `transient` = the warning stems from a transport-shaped failure (offline / DNS / timeout /

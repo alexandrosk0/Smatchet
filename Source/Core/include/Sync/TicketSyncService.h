@@ -267,7 +267,11 @@ class TicketSyncService {
         smatchet::sync::TrackerTrafficSample TrafficAtStart;
     };
 
-    void StartStreamingSync(const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy, smatchet::sync::SyncMode mode);
+    /// `accountUnreachable`: Linear could not be asked whose API key `cfgCopy` holds. A pane that shows the same team
+    /// then keeps its rows and its client. That client refuses the unknown API key, so nothing is sent and the session
+    /// ends like any that could not reach the tracker, and is tried again.
+    void StartStreamingSync(const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy, smatchet::sync::SyncMode mode,
+                            bool accountUnreachable = false);
 
     // StartStreamingSync phases. Each mutates the member FSM state in place; lock scopes match
     // the original inline body (same mutexes, same points).
@@ -277,6 +281,12 @@ class TicketSyncService {
     /// False when a backend was needed but no factory can build it: the sync warning is set and the session must not
     /// start (it would run against the old tracker).
     bool SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy);
+    /// The kind of client `cfg` needs, "" when the live one already serves its tracker and `cacheKey`. `siteChange`: it
+    /// is the same kind for another site, account or workspace.
+    std::string BackendKindToCreate_(const TrackerConfig& cfg, const std::string& cacheKey, bool& siteChange);
+    /// Takes the rows of the site the pane left off the grid. A move inside one Linear team keeps the rows whose web
+    /// address names the workspace `cfg` names: they are the same issues.
+    void DropRowsOfPreviousSite_(const TrackerConfig& cfg, const std::string& previousKey);
 
     /// Background streaming-fetch worker body. Coordinates with the UI thread via FSM atomics
     /// + `QueueMutex`.
@@ -419,9 +429,10 @@ class TicketSyncService {
                                       smatchet::sync::SyncMode mode);
     /// The body of SyncWithBackend, without counting a new request (the UI-thread post of a finished files read is
     /// the request it was made for).
-    /// `accountAsked`: the worker has asked for the API key's account, whatever came of it, so do not go back to it.
+    /// `account` other than NotAsked: the worker has asked for the API key's account, so do not go back to it.
+    enum class AccountQuestion { NotAsked, Settled, Unreachable };
     void SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                             smatchet::sync::SyncMode mode, bool accountAsked = false);
+                             smatchet::sync::SyncMode mode, AccountQuestion account = AccountQuestion::NotAsked);
     /// A files read finished after a newer request was made: its sync is not started. A Full mode is kept (queued
     /// behind a running session, else folded into the next request) so dropping it never downgrades to Delta, unless a
     /// newer request already applied a Full (that one covers it; keeping it would turn the next request into a second
@@ -473,6 +484,7 @@ class TicketSyncService {
     std::string LoadSessionMeta();
     TrackerConfig pendingConfig_;
     ViewsStore pendingViews_;
+    bool pendingAccountUnreachable_ = false; ///< StartStreamingSync's argument for the pending request
 
     /// The sync request that arrived while the cache-recreate gate was up, replayed by `EndCacheTeardown`. Latest
     /// config and views win (a null override stays null: the saved ones are read at replay); the mode combines, so

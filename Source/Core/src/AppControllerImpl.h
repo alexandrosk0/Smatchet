@@ -66,6 +66,8 @@ struct AppController::Impl {
     /// services that read it through their deps.
     std::unique_ptr<smatchet::sync::QueuedRowDiscards> queuedDiscards_;
     void InitQueuedDiscards();
+    /// Rereads what the offline-queue views show from `cache`. Worker: a database read.
+    void RepublishQueueViews(ISyncCache& cache);
     /// Worker. Adds the staged ids the queues refer to (the leased ones are the caller's to add). False when they
     /// cannot be read in full (no cache, a session-only one, one that is damaged, being replaced or not this user-data
     /// folder's default): nothing may then be deleted.

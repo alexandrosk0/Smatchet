@@ -321,6 +321,7 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Open: no test covers the `AdoptLinearAccounts` call in `SmatchetUI.cpp`. Without it, each sync takes one more worker hop and then finds the account in the settings.
 
 - Row 5: `ReassignPendingRow` on both caches; `LocalCacheManager::MoveQueuedRows` and `AdoptProvenFieldEdits`. Nothing calls them yet (rows 6 to 8).
+- Row 6 (Fixes #3421): the cache key of a Linear pane names its workspace, `#k<key hash>` while it is not known. The client, the field catalog, the pane resync, undo, bulk revert, the change monitor and the cache retention follow that key. A pane keeps the rows of the same workspace across the change of key, and keeps everything while Linear cannot be reached. Each sync moves the queued writes that are proven to belong to the workspace.
 
 ## Deviations from plan
 
@@ -329,6 +330,12 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - The accounts identified since the start stay in memory for the whole run, tied to their settings file: loads and the live settings take them from there.
 
 - Row 5: the planned `AdoptProvenLinearRows` is two functions, so that "move without proof" can never be reached with an empty address by mistake. Only field edits can be proven; comments, other actions and creates of an older version ask, as decided in the stress-test. `ReassignPendingRow` compares and writes the payload of a field edit too, so a row that was changed while the confirmation is open is not sent.
+
+- Row 6: while the account of a new key is unknown because Linear cannot be reached, the sync still starts and the client refuses to send for the unknown key. The planned "skip the fetch" would have needed a second way to end a session. The hook is `AdoptProvenQueuedWrites(cfg)`, run by the worker of each sync, and `IdentifyTrackerAccount` changes `cfg` in place and returns whether the question is settled.
+- Row 6: tests that switched between two unknown API keys under one cache key now use two known users of one workspace, the only case where the key stays the same.
+- Row 6: cached rows are not moved, but until the first sync of a workspace that became known has saved its own, the grid also reads the rows of the older key whose address names the workspace (`AddProvenLinearRows`). Without it, a failed first sync would leave an empty grid after a refresh or an offline restart.
+- Row 6: a client without a team also checks that the API key is the one it was made with, because its cache key `Linear` names no site.
+- Row 6: each sync with a known key puts its account last in the saved list when another one is there, so that a cleared key shows the rows of the account used last.
 
 ## Verification (actual)
 

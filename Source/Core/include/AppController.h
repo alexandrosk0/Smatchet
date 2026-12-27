@@ -1962,19 +1962,20 @@ class AppController : public IAppThreading,
     /// path: a sync-live pane's data is already fresh from its OWN context, so adopting its
     /// view on focus must not kick a redundant SyncWithBackend (Slice-3 follow-up).
     bool IsPaneSyncLive(const std::string& paneId) const;
-    /// UI thread. After the active Jira site switched to the one `cfg` names (#2446): re-arm the first-sync latch of
-    /// every pane context still on another Jira site or account, so the frame loop syncs it again on the active site.
-    /// The Jira client sends every request to the active site, so until it does such a pane shows one site's rows
-    /// while its writes reach the other. The sync's backend swap replaces its rows with the active site's cached ones;
-    /// no rows or snapshots are cleared here. The focused context is left out when `skipFocused` (the caller syncs it
-    /// itself); a hidden pane syncs when it is shown. Returns how many contexts were re-armed.
+    /// UI thread. After the active Jira site switched to the one `cfg` names (#2446), or the workspace of the Linear
+    /// API key changed or became known (#3421): re-arm the first-sync latch of every Jira or Linear pane context still
+    /// on another site, account or workspace, so the frame loop syncs it again on the active one. The Jira client sends
+    /// every request to the active site, so until it does such a pane shows one site's rows while its writes reach the
+    /// other. The sync's backend swap replaces its rows with the active site's cached ones; no rows or snapshots are
+    /// cleared here. The focused context is left out when `skipFocused` (the caller syncs it itself); a hidden pane
+    /// syncs when it is shown. Returns how many contexts were re-armed.
     ///
     /// Race guards (#2446 follow-up): a pane whose last kick named another site is re-armed too, even while its stamp
     /// already names the active one (a fresh pane, or A -> B -> A with B's sync queued), and every re-arm advances the
     /// pane's sync-kick epoch so a kick prepared for another site is dropped at apply. A non-focused pane on another
     /// site has its in-memory field catalog reset, and a catalog request (stored, parked or in flight) for another site
     /// is superseded. The saved snapshots are untouched.
-    std::size_t ResyncPanesOffActiveJiraSite(const TrackerConfig& cfg, bool skipFocused);
+    std::size_t ResyncPanesOffActiveSite(const TrackerConfig& cfg, bool skipFocused);
     /// UI thread. The JQL the pane context's most-recent kicked sync used (empty when the
     /// pane has no live context or its sync failed — the session-end deps hook clears it).
     /// The focus-switch path compares it against the adopted view's saved JQL: a mismatch
@@ -2141,9 +2142,8 @@ class AppController : public IAppThreading,
     /// under a new epoch. No-op for the default pane and for an id with no context. UI thread.
     void resetLeftoverPaneContext_(const std::string& paneId);
 
-    /// ResyncPanesOffActiveJiraSite's per-pane step (UI thread); true when the pane's first-sync latch was re-armed.
-    bool resyncPaneForActiveJiraSite_(GridLiveContext& ctx, const std::string& activeKey, bool isFocused,
-                                      bool skipFocused);
+    /// ResyncPanesOffActiveSite's per-pane step (UI thread); true when the pane's first-sync latch was re-armed.
+    bool resyncPaneForActiveSite_(GridLiveContext& ctx, const TrackerConfig& cfg, bool isFocused, bool skipFocused);
     /// Records the site a sync request for `ctx` names (`cfg`; a null configuration names none and records nothing)
     /// in GridLiveContext::lastKickSiteKey. UI thread.
     static void noteRequestedSyncSite_(GridLiveContext& ctx, const TrackerConfig* cfg);

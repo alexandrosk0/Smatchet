@@ -581,8 +581,14 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
     const bool sameKindNewSite =
         !last.empty() && siteKey != last &&
         smatchet::cache_keys::CacheBackendKeyKind(siteKey) == smatchet::cache_keys::CacheBackendKeyKind(last);
+    const bool sameSiteNowKnown =
+        sameKindNewSite && smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, last, siteKey);
     last = siteKey;
     if (!sameKindNewSite) {
+        return;
+    }
+    if (sameSiteNowKnown) {
+        d.triggerCatalogRefetch = true; // all stays in view; the catalog is to be saved under the new key too
         return;
     }
     LOG_INFO("SmatchetUI: tracker site changed to '%s' — resetting site-specific session state",
@@ -700,7 +706,9 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
         SMATCHET_UI_PERF_SCOPE("MainThreadDispatcher::Drain");
         app.mainThreadDispatcher.Drain();
     }
-    (void)ConfigManager::AdoptLinearAccounts(g_ui.cfg);
+    if (ConfigManager::AdoptLinearAccounts(g_ui.cfg)) {
+        app.ResyncPanesOffActiveSite(g_ui.cfg, /*skipFocused=*/false); // the panes of the key that is known now
+    }
     // After the drain (dictation post-backs splice there) and before the panels draw (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
     {

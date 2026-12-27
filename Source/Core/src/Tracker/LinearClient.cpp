@@ -1,6 +1,7 @@
 #include "LinearClient.h"
 
 #include "CacheBackendKeyPure.h"
+#include "LinearAccount.h"
 #include "ConfigManager.h"
 #include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
@@ -144,10 +145,14 @@ LinearClient::LinearClient(const TrackerConfig& cfg) : LinearClient(cfg.LinearBa
 
 Result<smatchet::linear::LinearRequestAuth, TrackerError> LinearClient::SiteAuth(const TrackerConfig& cfg) const {
     using AuthResult = Result<smatchet::linear::LinearRequestAuth, TrackerError>;
-    if (!smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
-        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team.",
+    // The bare key names no site: only the API key the client was made with is known to be of it.
+    const bool otherKey = siteKey_ == "Linear" && smatchet::linear_account::KeyHashOf(cfg.LinearApiKey) !=
+                                                      smatchet::linear_account::KeyHashOf(apiKey_);
+    if (otherKey || !smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
+        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team or workspace.",
                  smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-        TrackerError other = TrackerErrorTransport("The configured Linear team has changed; nothing was sent.");
+        TrackerError other = TrackerErrorTransport("The configured Linear team or workspace has changed, or its API "
+                                                   "key is not checked yet; nothing was sent.");
         other.RequestNotSent = true;
         return AuthResult::Err(std::move(other));
     }

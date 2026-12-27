@@ -1,4 +1,4 @@
-// AppController::ResyncPanesOffActiveJiraSite (#2446): after the active Jira site switches, every pane context still on
+// AppController::ResyncPanesOffActiveSite (#2446): after the active Jira site switches, every pane context still on
 // the previous Jira site is re-armed to sync again on the new one, so no pane keeps one site's rows while its field
 // catalog and lookups follow the other. Panes of another tracker, panes
 // already on the active site and (when asked) the focused pane are left alone, and nothing is cleared here: the
@@ -92,7 +92,7 @@ TEST_CASE("Jira site switch (#2446): a non-focused pane on the previous Jira sit
     // The stale pane's last session failed on the old site: its retry window must not delay the new site's sync.
     stale->syncRetryAfter = std::chrono::steady_clock::now() + std::chrono::hours(1);
 
-    CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/true) == 1u);
+    CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/true) == 1u);
 
     // The pane on the previous site syncs again next frame (EnsurePaneLiveSyncStarted kicks an un-latched pane).
     CHECK_FALSE(stale->initialSyncKicked);
@@ -119,7 +119,7 @@ TEST_CASE("Jira site switch (#2446): the focused pane is left to its caller's ow
         GridLiveContext* const focused = SyncedPane(app, "focused-jira", "Jira", oldSite);
         app.SetFocusedPane("focused-jira");
         // The caller syncs the focused pane itself (switchActiveJiraSite's SyncWithBackend): not re-armed twice.
-        CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/true) == 0u);
+        CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/true) == 0u);
         CHECK(focused->initialSyncKicked);
     }
     {
@@ -127,7 +127,7 @@ TEST_CASE("Jira site switch (#2446): the focused pane is left to its caller's ow
         GridLiveContext* const focused = SyncedPane(app, "focused-jira", "Jira", oldSite);
         app.SetFocusedPane("focused-jira");
         // A switch that does not sync the focused pane (it was not a Jira pane when asked) re-arms it like the rest.
-        CHECK(app.ResyncPanesOffActiveJiraSite(cfg, /*skipFocused=*/false) == 1u);
+        CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/false) == 1u);
         CHECK_FALSE(focused->initialSyncKicked);
     }
 }
