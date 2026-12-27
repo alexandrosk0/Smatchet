@@ -11,9 +11,11 @@
 #include "AppController.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/IAppThreading.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "ConfigManager.h"
 #include "IAiClient.h"
+#include "ThrowawayProfile.h"
 #include "Ui/SmatchetToast.h"
 
 #include "imgui_te_context.h"
@@ -25,6 +27,7 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <thread>
@@ -40,16 +43,21 @@ std::atomic<int> g_stubCalls{0};
 std::atomic<int> g_stubCallsOnUiThread{0};
 std::thread::id g_uiThread; // written in GuiFunc before the dispatch that starts the worker
 
-void EnterStub() {
+// Returns once the test lets the provider answer, or `cancel` is set (then true).
+bool EnterStub(const AiCancelToken& cancel) {
     if (std::this_thread::get_id() == g_uiThread) {
         g_stubCallsOnUiThread.fetch_add(1);
         g_stubRelease.store(true); // a regression fails the test instead of hanging the frame loop
     }
     g_stubCalls.fetch_add(1);
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(8);
     while (!g_stubRelease.load() && std::chrono::steady_clock::now() < deadline) {
+        if (cancel && cancel->load()) {
+            return true;
+        }
         std::this_thread::sleep_for(std::chrono::milliseconds(2));
     }
+    return false;
 }
 
 // A provider that answers with an error once the test lets it.
@@ -57,15 +65,15 @@ class HeldAiClient : public IAiClient {
   public:
     std::string GetProviderName() const override { return "stub"; }
     std::string ProbeReachability(const AiClientConfig& /*cfg*/) override {
-        EnterStub();
+        (void)EnterStub(nullptr);
         return "stub refused";
     }
     void SendStreaming(const AiClientConfig& /*cfg*/, const AiChatRequest& /*req*/, const DeltaCallback& /*onDelta*/,
-                       const ErrorCallback& onError, const CancelToken& /*cancel*/) override {
-        EnterStub();
+                       const ErrorCallback& onError, const CancelToken& cancel) override {
         AiStreamError err;
-        err.HttpStatus = 500;
-        err.Message = "stub refused";
+        err.WasCancelled = EnterStub(cancel);
+        err.HttpStatus = err.WasCancelled ? 0 : 500;
+        err.Message = err.WasCancelled ? "stub cancelled" : "stub refused";
         onError(err);
     }
 };
@@ -183,6 +191,36 @@ void CheckSendsNothingUnread(ImGuiTestContext* ctx, const char* name) {
     IM_CHECK_EQ_NO_RET(g_stubCalls.load(), 0);
 }
 
+// The app as a worker sees it while it shuts down.
+class QuittingApp final : public IAppThreading {
+  public:
+    bool IsOnUiThread() const override { return false; }
+    void PostToMainThread(std::function<void()> /*fn*/) override {}
+    void LaunchBackgroundTask(std::function<void()> /*task*/) override {}
+    bool AcceptsPosts() const override { return false; }
+};
+
+// A quit waits for the workers, so a provider that does not answer must not hold it for the whole timeout.
+void RegisterQuitCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "AiCommands_QuitEndsTheRequest");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* const app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const StubScope stub;
+        QuittingApp quitting;
+        CommandContext cmdCtx;
+        cmdCtx.ScenarioHost = app;
+        cmdCtx.Threading = &quitting;
+        nlohmann::json args = nlohmann::json::object();
+        args["provider"] = "ollama-native";
+        args["prompt"] = "hi";
+        const CommandResult r = app->Commands().Dispatch("ai.send-once", args, cmdCtx);
+        IM_CHECK_EQ_NO_RET(g_stubCalls.load(), 1);
+        IM_CHECK(r.Data != nullptr);
+        IM_CHECK_STR_EQ_NO_RET(r.Data->value("error", std::string()).c_str(), "stub cancelled");
+    };
+}
+
 void RegisterCase(ImGuiTestEngine* engine, const char* testName, void (*check)(ImGuiTestContext*, const char*)) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", testName);
     t->UserData = reinterpret_cast<void*>(check);
@@ -190,6 +228,7 @@ void RegisterCase(ImGuiTestEngine* engine, const char* testName, void (*check)(I
     t->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* const app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
+        IM_CHECK(BucketE::InThrowawayProfile()); // the unreadable case writes to the settings file
         g_run.App = app;
         const auto run = reinterpret_cast<void (*)(ImGuiTestContext*, const char*)>(ctx->Test->UserData);
         run(ctx, "ai.probe");
@@ -204,6 +243,7 @@ void RegisterCase(ImGuiTestEngine* engine, const char* testName, void (*check)(I
 extern "C" void SmatchetRegisterAiCommandsOffUiThreadTests(ImGuiTestEngine* engine) {
     RegisterCase(engine, "AiCommands_AskTheProviderOnAWorker", CheckLeavesUiThread);
     RegisterCase(engine, "AiCommands_SendNothingWhileSettingsAreUnreadable", CheckSendsNothingUnread);
+    RegisterQuitCase(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_AI

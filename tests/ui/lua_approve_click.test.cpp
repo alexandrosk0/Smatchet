@@ -7,6 +7,7 @@
 #include "AppController.h"
 #include "LuaScriptConsent.h"
 #include "SmatchetUiSession.h"
+#include "ThrowawayProfile.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -16,7 +17,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cstdio>
-#include <cstdlib>
 #include <cstring>
 #include <fstream>
 #include <string>
@@ -54,17 +54,7 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred) {
 }
 
 /// The rig writes to the profile's config, so it runs only in the throwaway profile the drivers set up.
-bool CanRun() {
-#ifdef _MSC_VER
-#pragma warning(push)
-#pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
-#endif
-    const char* profile = std::getenv("SMATCHET_USER_DATA");
-#ifdef _MSC_VER
-#pragma warning(pop)
-#endif
-    return profile != nullptr && profile[0] != '\0' && SmatchetActiveUiTestAppController() != nullptr;
-}
+bool CanRun() { return BucketE::InThrowawayProfile() && SmatchetActiveUiTestAppController() != nullptr; }
 
 ImGuiWindow* EditorWindow() {
     for (ImGuiWindow* w : GImGui->Windows) {

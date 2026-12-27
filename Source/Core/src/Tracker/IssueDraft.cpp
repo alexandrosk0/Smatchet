@@ -4,6 +4,7 @@
 #include "Logger.h"
 #include "NewIssueInheritDefaults.h"
 #include "Tracker/ParentHierarchyPure.h"
+#include "Tracker/TrackerFieldPayloadPure.h"
 #include "StringUtil.h"
 
 #include <nlohmann/json.hpp>
@@ -188,6 +189,18 @@ IssueDraft FromCachedTicket(const CachedTicket& ticket, const std::vector<Tracke
     }
 
     return draft;
+}
+
+std::string UpdatedIssueKey(const IssueDraft& draft) {
+    if (!draft.ExistingIssueKey.empty()) {
+        return draft.ExistingIssueKey;
+    }
+    const auto it = draft.FieldValues.find("key");
+    if (it == draft.FieldValues.end()) {
+        return std::string();
+    }
+    std::string key = TrackerFieldPayloadPure::ExtractIssueKey(it->second);
+    return key.empty() ? TrimCopy(it->second) : key;
 }
 
 std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const RequiredFieldSet& required) {

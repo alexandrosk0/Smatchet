@@ -516,6 +516,13 @@ TEST_CASE("a draft that updates a GitHub issue waits when its Projects field wou
         draft.FieldValues["pv2.sprint"] = "Next";
         held = true;
     }
+    SUBCASE("a Projects field in a draft that names the issue in its key field, as old rows do") {
+        draft.ExistingIssueKey.clear();
+        draft.FieldValues["key"] = "octo/one#1";
+        draft.FieldValues["pv2.sprint"] = "Next";
+        held = true;
+    }
+    SUBCASE("an empty Projects field, which an update does not send") { draft.FieldValues["pv2.sprint"] = " "; }
     LocalCacheManager other(db.Path);
     other.EnqueuePendingCreate(app->LatchPendingActionTarget().BackendKey, IssueDraftHelpers::ToJson(draft));
     CHECK(app->ReplayOfflineQueuesNow(true).Creates == 1);

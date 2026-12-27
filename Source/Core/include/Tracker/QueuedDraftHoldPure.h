@@ -1,29 +1,33 @@
-#ifndef SMATCHET_SYNC_QUEUED_DRAFT_HOLD_PURE_H
-#define SMATCHET_SYNC_QUEUED_DRAFT_HOLD_PURE_H
+#ifndef SMATCHET_TRACKER_QUEUED_DRAFT_HOLD_PURE_H
+#define SMATCHET_TRACKER_QUEUED_DRAFT_HOLD_PURE_H
 
 #include "Config/CacheBackendKeyPure.h"
+#include "StringUtil.h"
 #include "Tracker/IssueDraft.h"
 
 #include <string>
 
 namespace smatchet {
-namespace sync {
+namespace cache_keys {
 
 /// Why a draft must wait before it is sent with `cfg`; empty when it may go. A draft that updates an issue is asked for
 /// each of its fields, like a field edit: a Projects v2 field goes to the configured owner's project.
 inline std::string DraftHoldReason(const TrackerConfig& cfg, const std::string& key, const IssueDraft& draft) {
-    if (!draft.ExistingIssueKey.empty()) {
+    if (!IssueDraftHelpers::UpdatedIssueKey(draft).empty()) {
         for (const auto& field : draft.FieldValues) {
-            std::string hold = cache_keys::QueuedSiteHoldReason(cfg, key, field.first);
+            if (TrimCopy(field.second).empty()) {
+                continue; // an update leaves out an empty value
+            }
+            std::string hold = QueuedSiteHoldReason(cfg, key, field.first);
             if (!hold.empty()) {
                 return hold;
             }
         }
     }
-    return cache_keys::QueuedCreateHoldReason(cfg, key, draft.QueuedAccount, draft.ProjectKey);
+    return QueuedCreateHoldReason(cfg, key, draft.QueuedAccount, draft.ProjectKey);
 }
 
-} // namespace sync
+} // namespace cache_keys
 } // namespace smatchet
 
-#endif // SMATCHET_SYNC_QUEUED_DRAFT_HOLD_PURE_H
+#endif // SMATCHET_TRACKER_QUEUED_DRAFT_HOLD_PURE_H

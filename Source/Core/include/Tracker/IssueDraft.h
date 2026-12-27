@@ -87,6 +87,10 @@ std::string ResolveIssueTypeIdFromTicket(const CachedTicket& ticket, const std::
  */
 std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const RequiredFieldSet& required);
 
+/** The issue a draft updates: its `ExistingIssueKey`, else a "key" field value (older queued rows). Empty for a create.
+ */
+std::string UpdatedIssueKey(const IssueDraft& draft);
+
 /** JSON (de)serialization for the offline queue + JSON bulk import. */
 std::string ToJson(const IssueDraft& draft);
 /// A stored draft for showing or listing: without the account mark, which only the queue needs.

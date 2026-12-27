@@ -2737,6 +2737,44 @@ TEST_CASE("OfflineQueueServiceRuntime: a GitHub edit waits only while the settin
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: an update draft waits while its Projects field would go to another owner" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    deps.BackendImpl->SetBuildUpdatePayloadResult(true, nlohmann::json{{"summary", "New"}});
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft("New");
+    draft.ProjectKey = "octo/one";
+    draft.FieldValues["pv2.sprint"] = "Next";
+    SUBCASE("the issue named by the draft") { draft.ExistingIssueKey = "octo/one#1"; }
+    SUBCASE("the issue named by the key field, as in old rows") { draft.FieldValues["key"] = "octo/one#1"; }
+    REQUIRE(deps.CacheImpl->EnqueuePendingCreate(deps.CacheBackendKeyImpl, IssueDraftHelpers::ToJson(draft)) > 0);
+    const auto replay = [&svc]() {
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineCreates();
+    };
+    const TrackerConfig first = cfg;
+    cfg.GitHubOwner = "other";
+    ConfigManager::Save(cfg);
+    replay();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rows[0].LastError.find("another site") != std::string::npos);
+
+    ConfigManager::Save(first);
+    replay();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as the settings change" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;

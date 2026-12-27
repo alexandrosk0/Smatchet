@@ -64,7 +64,7 @@ The CLI attaches to a **running** Smatchet instance over its MCP HTTP endpoint. 
 | `instance.json` | `<userData>/instance.json` written once the MCP server has its port, unless another running Smatchet of the profile is named in it (this one then stays unlisted until its MCP server restarts); PID is verified alive before the port is trusted |
 | Default | `127.0.0.1:42360` |
 
-**The saved MCP token.** When the profile has an MCP token (`mcp_auth_token`), the CLI sends it only to `127.0.0.1` (or `localhost`), and only when the port comes from `instance.json` or you named it with a flag or environment variable. On the default port it is withheld, because any program may listen there. For another host, or to send it anyway, add `--mcp-send-token`: it travels over plain HTTP. If the server then refuses the call, the error hint says that the token was withheld. A port you name is not checked for who listens on it.
+**The saved MCP token.** When the profile has an MCP token (`mcp_auth_token`), the CLI sends it only to `127.0.0.1` (or `localhost`), and only when the port comes from `instance.json` or you named it with a flag or environment variable. On the default port it is withheld, because any program may listen there. For another host, or to send it anyway, add `--mcp-send-token`: it travels over plain HTTP. If the server then refuses the call, the error hint says that the token was withheld. Name only a port that you know is Smatchet's.
 
 **Enable MCP in the app** by setting `"mcp_enabled": true` in `smatchet_config.json`, or via:
 
