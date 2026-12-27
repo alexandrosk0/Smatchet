@@ -8,7 +8,7 @@ Sets are kept forever. A set is never edited, regenerated or deleted: it is the 
 
 1. **A set is written by the released binary.** Never by current code writing an old format, never by hand. A file that did not come out of `capture-release-fixtures.py capture` does not belong in a set.
 2. **A captured file is never changed**, not even to remove something. If a capture holds machine or account data, the capture fails and the cause is fixed (a scratch path that names nobody, an input without the data); the file is not rewritten.
-3. **No private data.** The tracker data is the synthetic [`_capture-input/linear-backend.json`](_capture-input/linear-backend.json), served by the Linear fixture backend that ships in release builds. No tracker account, token, user name or machine path is involved, and the capture scans for them.
+3. **No private data.** The tracker data is the synthetic [`_capture-input/linear-backend.json`](_capture-input/linear-backend.json), served by the Linear fixture backend that ships in release builds. No tracker account, token, user name or machine path is involved, and the capture scans for them. The scan is a backstop, not proof: it skips machine and account values shorter than five characters and knows a fixed list of token shapes, so read a new set's files before committing them.
 4. **Every set is listed in [`index.json`](index.json).** The test and `verify` both fail when a directory is not in the index, or an index entry has no directory.
 
 ## Layout

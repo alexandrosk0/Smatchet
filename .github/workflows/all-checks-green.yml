@@ -59,6 +59,8 @@ name: All checks green
 #     heads with no workflow run left to finish whose verdict is missing, pending or
 #     older than another check's or status's result, and `evaluate` judges those once.
 #     It holds a runner for seconds.
+# While runners are short these jobs wait up to hours for one; all-checks-green-sweep.yml
+# then judges the finished heads first.
 # To re-evaluate at once: toggle any PR label, or run this workflow with the head SHA.
 #
 # Known limit: re-running a NON-required check after the verdict went green is judged
@@ -196,10 +198,11 @@ jobs:
       fail-fast: false
       matrix:
         sha: ${{ fromJSON(needs.resolve.outputs.shas || format('["{0}"]', inputs.sha || github.event.check_run.head_sha || github.event.sha || github.event.workflow_run.head_sha)) }}
-    # One evaluation per commit at a time, so an older read can never be published
-    # last. GitHub keeps the newest waiting one and cancels the others; the newest
-    # reads the live state, so it covers them. An event the `if:` above ignores gets
-    # its own group, so it cannot displace a waiting one.
+    # One evaluation per commit at a time in this workflow, so an older read can never be
+    # published last (all-checks-green-sweep.yml is outside the group; see its header).
+    # GitHub keeps the newest waiting one and cancels the others; the newest reads the
+    # live state, so it covers them. An event the `if:` above ignores gets its own group,
+    # so it cannot displace a waiting one.
     concurrency:
       group: >-
         all-checks-green-${{

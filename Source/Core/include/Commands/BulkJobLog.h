@@ -31,6 +31,7 @@ struct BulkJobRow {
 struct BulkJobRecord {
     std::uint64_t Id = 0;
     std::string BackendKey; ///< the tracker the job wrote to
+    std::string Account;    ///< the mark of its account there (PendingActionTarget::QueuedAccount)
     std::string FieldId;
     std::vector<BulkJobRow> Rows;
     bool Running = true;
@@ -59,11 +60,12 @@ class BulkJobLog {
     enum class Lookup { Found, Unknown, Running };
 
     /// Opens a running job and returns its id (ids start at 1 and never repeat).
-    std::uint64_t Open(const std::string& backendKey, const std::string& fieldId) {
+    std::uint64_t Open(const std::string& backendKey, const std::string& account, const std::string& fieldId) {
         std::lock_guard<std::mutex> lock(mutex_);
         BulkJobRecord record;
         record.Id = ++lastId_;
         record.BackendKey = backendKey;
+        record.Account = account;
         record.FieldId = fieldId;
         jobs_.push_back(std::move(record));
         Trim();

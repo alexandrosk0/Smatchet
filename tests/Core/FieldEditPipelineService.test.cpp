@@ -385,6 +385,30 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
         CHECK(refused.Error.find("API key") != std::string::npos);
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
     }
+    SUBCASE("the API key changes between a refused send and its retry: the retry is not sent") {
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsFailure("HTTP 400 Bad Request");
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) {
+            if (rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1) { // the read after the refusal
+                cfg.LinearApiKey = "lin_api_second_workspace";
+                ConfigManager::Save(cfg);
+            }
+        });
+        const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline));
+        CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK(held.HeldForAccount);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+    }
+    SUBCASE("the API key changed and the app quits before the edit is sent") {
+        FieldEditCommitRequest request = MakeCommit(MakeTextField("summary"), {"x"}, kOnline);
+        request.Target = rig.fieldDeps.FocusedTarget();
+        request.Target.QueuedAccount = account;
+        cfg.LinearApiKey = "lin_api_second_workspace";
+        ConfigManager::Save(cfg);
+        UnsentFieldEdits edits;
+        edits.Waiting.push_back(request);
+        CHECK(QueueUnsentFieldEdits(rig.svc, edits).Queued == 1);
+    }
     REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
     CHECK(rig.fieldDeps.Enqueued.front().QueuedAccount == account);
 }
@@ -1151,7 +1175,7 @@ TEST_CASE("QueueUnsentFieldEdits queues a never-started in-flight edit first, th
     Rig rig;
     UnsentFieldEdits unsent;
     unsent.InFlightStarted = std::make_shared<const std::atomic<bool>>(false); // its worker never ran
-    unsent.InFlight = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    unsent.InFlight.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2"));
     unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
     unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-3", "2"));
 
@@ -1169,7 +1193,7 @@ TEST_CASE("QueueUnsentFieldEdits leaves a started in-flight commit to its own wo
     Rig rig;
     UnsentFieldEdits unsent;
     unsent.InFlightStarted = std::make_shared<const std::atomic<bool>>(true); // it sent or queued itself
-    unsent.InFlight = MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2");
+    unsent.InFlight.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-1", "2"));
     unsent.Waiting.push_back(MakeUnsentStatusEdit(rig.fieldDeps, "ABC-2", "2"));
 
     const UnsentFieldEditsSummary summary = QueueUnsentFieldEdits(rig.svc, unsent);

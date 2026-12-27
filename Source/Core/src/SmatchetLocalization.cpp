@@ -371,13 +371,13 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.reasoning_effort.short", "OpenAI `reasoning_effort` request parameter.",
      u8"Paramètre de requête OpenAI « reasoning_effort »."},
     {"prefs.assistant.reasoning_effort.help",
-     "OpenAI `reasoning_effort` body parameter for o-series / reasoning-tuned "
-     "models. LM Studio + LocalAI pass it through to local reasoning models "
-     "(Qwen3, gemma-3, etc.). Providers that don't understand the parameter "
-     "ignore it.",
-     u8"Paramètre de corps OpenAI « reasoning_effort » pour les modèles de raisonnement "
-     u8"(série o). LM Studio + LocalAI le transmettent aux modèles locaux (Qwen3, gemma-3, "
-     u8"etc.). Les fournisseurs qui ne le comprennent pas l'ignorent."},
+     "How long a reasoning model thinks (OpenAI `reasoning_effort`). Sent to OpenAI "
+     "reasoning models (o-series, GPT-5 and later), DeepSeek and local "
+     "OpenAI-compatible servers. Not sent to other OpenAI models, Anthropic or "
+     "native Ollama.",
+     u8"Durée de réflexion d'un modèle de raisonnement (« reasoning_effort » d'OpenAI). Envoyé "
+     u8"aux modèles de raisonnement d'OpenAI (série o, GPT-5 et suivants), à DeepSeek et aux "
+     u8"serveurs locaux compatibles OpenAI. Pas aux autres modèles OpenAI, à Anthropic ni à Ollama natif."},
     {"prefs.assistant.agents_md.help",
      "Layered system prompt injected into every Assistant turn. Global layer "
      "defaults to %LOCALAPPDATA%/Smatchet/agents.md when blank. Each layer "
@@ -681,10 +681,12 @@ const TranslationEntry kEntries[] = {
     {"ai.turn_effort.short", "Per-turn OpenAI `reasoning_effort` override.",
      u8"Surcharge `reasoning_effort` OpenAI pour ce tour."},
     {"ai.turn_effort.help",
-     "Per-turn reasoning effort. Applied as the OpenAI `reasoning_effort` parameter; "
-     "providers that don't understand the param ignore it.",
-     u8"Effort de raisonnement pour ce tour. Appliqué comme paramètre OpenAI "
-     u8"`reasoning_effort` ; les fournisseurs qui ne le comprennent pas l'ignorent."},
+     "How long a reasoning model thinks, for the next messages. Sent to OpenAI reasoning "
+     "models (o-series, GPT-5 and later), DeepSeek and local OpenAI-compatible "
+     "servers; other models do not get it.",
+     u8"Durée de réflexion d'un modèle de raisonnement, pour les prochains messages. Envoyé aux modèles de "
+     u8"raisonnement d'OpenAI (série o, GPT-5 et suivants), à DeepSeek et aux serveurs locaux compatibles "
+     u8"OpenAI ; les autres modèles ne le reçoivent pas."},
 
     // Bug-report screenshot redaction — (?) help body.
     {"bugreport.screenshot_redaction.help",
@@ -809,6 +811,10 @@ const TranslationEntry kEntries[] = {
      u8"aussi télécharger les versions depuis la page GitHub."},
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
+    {"fieldedit.unconfirmed",
+     "Not confirmed. The tracker may still apply this change. Check the issue after the next sync.",
+     u8"Non confirmé. Le suivi peut encore appliquer cette modification. Vérifiez le ticket après la prochaine "
+     u8"synchronisation."},
     {"fieldedit.cache_unavailable",
      "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
      "-> General -> Local database.",
@@ -1067,6 +1073,8 @@ const TranslationEntry kEntries[] = {
     {"comments.none", "No comments yet.", u8"Aucun commentaire pour l'instant."},
     {"history.title", "History", u8"Historique"},
     {"history.none", "No history recorded.", u8"Aucun historique enregistré."},
+    {"history.not_loaded", "The history of this issue is not loaded, so it is not known whether anything changed.",
+     u8"L'historique de ce ticket n'est pas chargé : on ne sait pas s'il y a eu des changements."},
     {"comments.fetch_failed", "Failed to load comments.", u8"Impossible de charger les commentaires."},
     {"freshness.refreshing", "Refreshing\xE2\x80\xA6", u8"Actualisation…"},
     {"freshness.cached_offline", "Offline \xE2\x80\x94 showing saved data",
@@ -1138,6 +1146,10 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.waits_for_key",
+     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
+     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
+     u8"retour de cette clé."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 
@@ -1745,6 +1757,7 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_saved", "Saved:", u8"Enregistrées :"},
     {"grid.bulk.toast_queued", "Queued:", u8"En file d'attente :"},
     {"grid.bulk.toast_failed", "Failed:", u8"En échec :"},
+    {"grid.bulk.toast_unconfirmed", "Not confirmed:", u8"Non confirmées :"},
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
@@ -1762,6 +1775,7 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.n_saved", "%d saved", u8"%d enregistrées"},
     {"grid.bulk.n_queued", "%d queued", u8"%d en file d'attente"},
     {"grid.bulk.n_failed", "%d failed", u8"%d en échec"},
+    {"grid.bulk.n_unconfirmed", "%d not confirmed", u8"%d non confirmées"},
     {"grid.bulk.n_skipped", "%d skipped", u8"%d ignorées"},
     {"grid.bulk.done_title", "Bulk edit: %s", u8"Modification en masse : %s"},
     {"grid.bulk.job_id", "Job id: %s", u8"Numéro de tâche : %s"},
@@ -1956,13 +1970,20 @@ const TranslationEntry kEntries[] = {
     {"toast.attachment.open", "Open attachment", u8"Ouvrir la pièce jointe"},
     {"attachment.open.url_fallback", "Download failed (%s) - opened \"%s\" in your browser instead.",
      u8"Téléchargement échoué (%s) - « %s » a été ouvert dans votre navigateur à la place."},
-    {"attachment.open.launch_failed", "Downloaded \"%s\" but couldn't open it: %s",
-     u8"« %s » a été téléchargé mais n'a pas pu être ouvert : %s"},
+    {"attachment.open.failed", "Couldn't open \"%s\": %s", u8"Impossible d'ouvrir « %s » : %s"},
+    {"attachment.open.unmarked",
+     "\"%s\" could not be marked as a download, so opening it would skip the usual security warnings. Its folder is "
+     "shown instead. Check the file before you open it.",
+     u8"« %s » n'a pas pu être marqué comme téléchargé : l'ouvrir éviterait les avertissements de sécurité habituels. "
+     u8"Son dossier est affiché à la place. Vérifiez le fichier avant de l'ouvrir."},
     {"attachment.open.revealed",
      "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. Check the file before you run it.",
      u8"« %s » n'est pas un type que Smatchet ouvre directement : son dossier est affiché à la place. "
      u8"Vérifiez le fichier avant de l'exécuter."},
     {"attachment.open.downloading", "Downloading \"%s\"...", u8"Téléchargement de « %s »..."},
+    {"attachment.open.download_failed",
+     "The download failed (%s), and the link could not be opened in your browser either.",
+     u8"Le téléchargement a échoué (%s) et le lien n'a pas pu être ouvert dans votre navigateur non plus."},
     {"bugreport.preview_stale",
      "The preview is out of date - description changes since it was built won't be sent. Edit the preview "
      "(or reopen it) to include them.",
@@ -2255,6 +2276,8 @@ const TranslationEntry kEntries[] = {
     {"plandoc.drop.rejected.one", "Only .md and .markdown files open here.",
      u8"Seuls les fichiers .md et .markdown s'ouvrent ici."},
     {"plandoc.drop.rejected.title", "File not opened", u8"Fichier non ouvert"},
+    {"plandoc.none", "No plan docs found under docs/plans or docs/adr.",
+     u8"Aucun document trouvé sous docs/plans ou docs/adr."},
     {"tabs.only_one.body", "This is the only tab.", u8"C'est le seul onglet."},
     {"tabs.only_one.title", "Tab not closed", u8"Onglet non fermé"},
     {"toolbar.bad_args.body", "Its args are not a valid JSON object. Fix them in Customize Toolbar.",
@@ -2425,25 +2448,43 @@ const TranslationEntry kEntries[] = {
     {"p4v.fail.not_a_path", "P4V was not started: this is not a file path or changelist.",
      u8"P4V n'a pas été lancé : ce n'est ni un chemin de fichier ni une changelist."},
     {"p4v.fail.unsafe_value",
-     "The command was not run: this file or changelist has a double quote or ends in a backslash, which would break "
-     "the command line. Use the default p4vc command, or open the item in P4V yourself.",
-     u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un guillemet double ou "
-     u8"se termine par une barre oblique inverse, ce qui casserait la ligne de commande. Utilisez la commande p4vc par "
-     u8"défaut, ou ouvrez l'élément vous-même dans P4V."},
+     "The command was not run: this file or changelist has a character in it that would break the command line. Open "
+     "the item in P4V yourself.",
+     u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un caractère qui "
+     u8"casserait la ligne de commande. Ouvrez l'élément vous-même dans P4V."},
+    {"p4v.fail.batch_path",
+     "The command was not run: Windows cannot start this batch file safely from its folder. Use the .exe, or move the "
+     "file to a folder without % in its name.",
+     u8"La commande n'a pas été exécutée : Windows ne peut pas lancer ce fichier batch sans risque depuis son dossier. "
+     u8"Utilisez le .exe, ou déplacez le fichier dans un dossier sans % dans son nom."},
+    {"p4v.fail.downloaded",
+     "The command was not run: this batch file was downloaded from the internet. If you trust it, open its Properties "
+     "in Windows, select Unblock and try again.",
+     u8"La commande n'a pas été exécutée : ce fichier batch a été téléchargé depuis Internet. Si vous lui faites "
+     u8"confiance, ouvrez ses Propriétés dans Windows, cochez Débloquer et réessayez."},
     {"p4v.fail.line_break",
      "The command was not run: it has a line break in it. Fix the command under Preferences > Connections > Perforce "
      "so it is on one line.",
      u8"La commande n'a pas été exécutée : elle contient un saut de ligne. Corrigez-la dans Préférences > Connexions > "
      u8"Perforce pour qu'elle tienne sur une ligne."},
     {"p4v.fail.parse",
-     "The command was not run: it must start with a program, like p4vc.exe timelapse {file}. Fix it under Preferences "
-     "> Connections > Perforce.",
+     "The command was not run: it must start with a program, like p4vc.exe timelapse \"{file}\". Fix it under "
+     "Preferences > Connections > Perforce.",
      u8"La commande n'a pas été exécutée : elle doit commencer par un programme, par exemple p4vc.exe timelapse "
-     u8"{file}. Corrigez-la dans Préférences > Connexions > Perforce."},
+     u8"\"{file}\". Corrigez-la dans Préférences > Connexions > Perforce."},
     {"p4v.fail.start_custom",
      "Could not start \"%s\". Check the program name in the command under Preferences > Connections > Perforce.",
      u8"Impossible de démarrer « %s ». Vérifiez le nom du programme dans la commande, sous Préférences > Connexions > "
      u8"Perforce."},
+    {"p4v.fail.relative_path",
+     "The command was not run: \"%s\" is not a full path. Under Preferences > Connections > Perforce, write the whole "
+     "path from the drive on, or only the program name.",
+     u8"La commande n'a pas été exécutée : « %s » n'est pas un chemin complet. Sous Préférences > Connexions > "
+     u8"Perforce, "
+     u8"écrivez le chemin entier à partir du lecteur, ou seulement le nom du programme."},
+    {"p4v.fail.web",
+     "The link in the command could not be opened. Check it under Preferences > Connections > Perforce.",
+     u8"Le lien de la commande n'a pas pu être ouvert. Vérifiez-le sous Préférences > Connexions > Perforce."},
     {"p4v.fail.windows_only", "Opening P4V from here only works on Windows.",
      u8"L'ouverture de P4V depuis ici ne fonctionne que sous Windows."},
     {"p4v.fail.generic", "P4V did not start. Check the P4V settings under Preferences > Connections > Perforce.",

@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ITrackerBackend.h"
@@ -188,6 +189,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) override;
     bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                             const std::string& fieldId) const override;
+    std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                              const std::string& fieldId) const override;
 
     // ---- IConnectivityDeps ------------------------------------------------------------
     // IsShuttingDown() is shared with IEditMetaDeps (same signature) — the override above
@@ -211,7 +214,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // struct read + the const OpenUrl / RequestAppQuit forwards the attachment + installer paths use, and
     // the offline check the attachment cache consults.
     const HostCallbacks& Host() const override;
-    void OpenUrl(const std::string& url) const override;
+    bool OpenUrl(const std::string& url) const override;
     void RequestAppQuit() const override;
     bool IsTrackerOffline() const override;
 

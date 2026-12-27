@@ -98,6 +98,14 @@ def read_json(path):
         return json.load(handle)
 
 
+def read_json_object(path):
+    """`read_json` for a file whose top level must be an object; anything else is a ValueError, as bad JSON is."""
+    value = read_json(path)
+    if not isinstance(value, dict):
+        raise ValueError("the top level is not a JSON object")
+    return value
+
+
 def write_json(path, value):
     with open(path, "w", encoding="utf-8", newline="\n") as handle:
         json.dump(value, handle, indent=2, sort_keys=True)
@@ -454,7 +462,7 @@ TICKET_WAIT_S = int(os.environ.get("SMATCHET_CAPTURE_TICKET_WAIT_S", "120"))
 
 
 def input_issue_ids(fixture):
-    document = read_json(fixture)
+    document = read_json_object(fixture)
     nodes = (document.get("data") or {}).get("issues", {}).get("nodes") or document.get("nodes") or []
     return sorted(node["identifier"] for node in nodes if isinstance(node, dict) and "identifier" in node)
 
@@ -585,10 +593,12 @@ def copy_database_for_reading(found, scratch):
 
 
 def layout_schema_version(config_path):
+    """The config's layout version, or None when a well-formed config names none. A config that is not a JSON object
+    is an error: recording None for it would let a damaged config pass as one without a layout version."""
     try:
-        value = read_json(config_path).get("layout_schema_version")
-    except (ValueError, OSError):
-        return None
+        value = read_json_object(config_path).get("layout_schema_version")
+    except ValueError as error:
+        raise CaptureError("smatchet_config.json is not a JSON object (%s)" % error)
     return value if isinstance(value, int) else None
 
 
@@ -785,7 +795,7 @@ def verify_set(root, version, problems):
         problems.append("%s: no manifest.json" % version)
         return
     try:
-        manifest = read_json(manifest_path)
+        manifest = read_json_object(manifest_path)
     except ValueError as error:
         problems.append("%s: manifest.json is not JSON (%s)" % (version, error))
         return
@@ -842,7 +852,11 @@ def verify_expectations(set_dir, version, manifest, present, problems):
         except sqlite3.Error as error:
             problems.append("%s: the database cannot be read (%s)" % (version, error))
             return
-    actual = expectations(database, os.path.join(set_dir, "smatchet_config.json"))
+    try:
+        actual = expectations(database, os.path.join(set_dir, "smatchet_config.json"))
+    except CaptureError as error:
+        problems.append("%s: %s" % (version, error))
+        return
     for key in sorted(actual):
         if expect.get(key) != actual[key]:
             problems.append("%s: manifest expect.%s does not match the captured files" % (version, key))
@@ -856,7 +870,7 @@ def verify(args):
     index_path = os.path.join(root, "index.json")
     if not os.path.isfile(index_path):
         raise CaptureError("no index.json under %s" % root)
-    index = read_json(index_path)
+    index = read_json_object(index_path)
     if index.get("schema") != INDEX_SCHEMA:
         problems.append("index.json schema is %r, expected %d" % (index.get("schema"), INDEX_SCHEMA))
     indexed = index.get("sets")

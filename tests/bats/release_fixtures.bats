@@ -363,6 +363,43 @@ PY
     [[ "$output" != *"ghp_0123456789"* ]]
 }
 
+@test "verify: a manifest or index whose top level is not an object is reported, not a traceback" {
+    cp -R "$REPO_ROOT/tests/fixtures/releases" "$WORK/sets"
+    printf '[]' > "$WORK/sets/v0.6.9/manifest.json"
+    run "$PY" "$SCRIPT" verify --root "$WORK/sets"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"v0.6.9: manifest.json is not JSON"* ]]
+    [[ "$output" != *"Traceback"* ]]
+    [[ "$output" != *"v0.7.0"* ]]
+    printf '[]' > "$WORK/sets/index.json"
+    run "$PY" "$SCRIPT" verify --root "$WORK/sets"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "verify: "* ]]
+    [[ "$output" != *"Traceback"* ]]
+}
+
+@test "verify: a config whose top level is not an object is a problem, not a set without a layout version" {
+    cp -R "$REPO_ROOT/tests/fixtures/releases" "$WORK/sets"
+    "$PY" - "$WORK/sets/v0.7.0" <<'PY'
+import hashlib, json, os, sys
+set_dir = sys.argv[1]
+config = os.path.join(set_dir, "smatchet_config.json")
+open(config, "wb").write(b"[]\n")
+path = os.path.join(set_dir, "manifest.json")
+manifest = json.load(open(path))
+for entry in manifest["files"]:
+    if entry["name"] == "smatchet_config.json":
+        entry["size"] = os.path.getsize(config)
+        entry["sha256"] = hashlib.sha256(open(config, "rb").read()).hexdigest()
+manifest["expect"]["layout_schema_version"] = None
+json.dump(manifest, open(path, "w"))
+PY
+    run "$PY" "$SCRIPT" verify --root "$WORK/sets"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"v0.7.0: smatchet_config.json is not a JSON object"* ]]
+    [[ "$output" != *"Traceback"* ]]
+}
+
 @test "verify: an index that is not JSON is one filtered error, not a traceback" {
     mkdir -p "$WORK/broken"
     printf '{not json' > "$WORK/broken/index.json"

@@ -7,10 +7,8 @@ and the toolbar editor migrated. These surfaces were left on raw `InputText` bec
 held by another branch's plan-lock when it was written (no lock override was used):
 
 - Suggestion popup for fields other than the view JQL editor (#10): `SmatchetViewsDashboardUi_widgets.cpp`.
-- Every buffer that lives in `Source/Core/include/Ui/SmatchetUiSession.h` still goes through
-  `SmatchetInput::TextBuf` (fixed buffer, byte counter, select-all, trim), not `std::string`: the
-  tracker credential buffers.
-- Offline conflict resolver: `conflictResolveBuf` (64 KiB / 8 KiB, #112) is in `SmatchetUiSession.h`.
+- The tracker address and account buffers in `Source/Core/include/Ui/SmatchetUiSession.h` still go through
+  `SmatchetInput::TextBuf` (fixed buffer, byte counter, select-all, trim), not `std::string`.
 
 Concrete next action:
 When those files are free, migrate each surface above to `SmatchetInput::Text` and delete the matching bullet here.
@@ -28,10 +26,7 @@ focus (#3) and the suggestion popup (#10): no open PR touches their files.
 (`docs/plans/shipped/input-ux-w2-surface-leftovers.md`); their bullets are gone. `SmatchetUiSession.h` is held by
 the `bulk-status-allowed-transitions` plan-lock and `tests/CMakeLists.txt`, `tests/ui/CMakeLists.txt` and
 `tests/ui/ui_tests_registry.cpp` by `input-ux-w3-grid-s2`, so the test moves and the session buffers still wait;
-the grid inline edit (#36) stayed here then: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out. When `SmatchetUiSession.h` is
-free, also move the view-rename start latch (`s_titleWasEditing`, a static in `drawViewsEditorHeader`) onto
-`UiDrawSession` beside `viewsTitleEditing` and reset both in `LoadBuffersFromView` (CodeRabbit nitpick on the
-lock-deferrals PR #2463).
+the grid inline edit (#36) stayed here then: Wave 3 (`docs/plans/shipped/input-ux-w3-grid-spreadsheet.md`) left it out.
 
 2026-12-22 review: dictation no longer stands in the way: `SmatchetInput::Text` and `Multiline` take dictated text
 (`DictationInsertionRouter::RegisterStringTarget`). So the composers still on a fixed buffer can move too: the
@@ -46,14 +41,26 @@ long-text editor and the command palette search.
 setup helpers it needs), so the notes above about them are history. The grid inline edit (#36) is done too: it edits a
 `std::string` of any length, and its bullet is gone. No open PR edits the file of the suggestion popup (#10).
 
-2026-12-25, part C of `docs/plans/active/input-ux-leftover-30.md`: these keep a `std::string` of any length now: the
-four lists of inherited fields, the Git commit repositories, the name of a new view and the command palette's arguments.
-These moved to the shared field but keep their fixed buffer, and show a byte count near its end: the extra Jira domain and
-email, the Linear workspace URL, the production keyword, the assistant's addresses and `agents.md` paths, the changelist
-box in Annotate and the bulk export path. Left on a fixed buffer on purpose, because nothing
-is lost there: the Quick Create summary (1,024 bytes), the other search boxes, the assistant's model names and the bulk import
-path. The conflict resolver takes a long text whole (#112). Findings #1, #2, #9 and #10 are Done in the audit with that
-scope; what is left here is the composers listed in the 2026-12-22 review.
+2026-12-26, after part C of `docs/plans/active/input-ux-leftover-30.md`: these are a growing `std::string` now: the
+four lists of inherited fields, the Git commit repositories, the name of a view, the production keyword, the
+Preferences search box and the command palette's arguments. The conflict resolver takes a long text whole (#112), so
+its bullet is gone.
+
+These use the shared field but keep a fixed buffer, and show a byte count near its end: the trackers' addresses and
+account names, the assistant's addresses and `agents.md` paths, the changelist box in Annotate and the bulk export
+path. Values that long are not expected there. A tracker field longer than its buffer does lose text: a Linear
+workspace URL over 255 bytes in `config.json`, for example, is cut when Preferences opens, reads as unsaved, and Save
+& Sync writes the cut one.
+
+Also still on a fixed buffer: the tokens and API keys, the Quick Create summary (1,024 bytes), the assistant's model
+names, the bulk import path and the other search boxes.
+
+Also left: a rename can stay open without the caret when a key or a command brings another window of the same dock to
+the front. Rename... on another row then focuses the window but not the field, because the field was already on screen
+(`focusOnAppear`, `drawViewsEditorHeader`).
+
+Findings #1, #2, #9 and #10 are Done in the audit with that scope. Of the composers in the 2026-12-22 review, the
+comment box, the AI composer, and the Quick Create and new-issue descriptions are left.
 
 Status: open
-Last-reviewed: 2026-12-25
+Last-reviewed: 2026-12-26
