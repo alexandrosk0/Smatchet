@@ -900,6 +900,9 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     SUBCASE("an answer that cannot be read, as a captive portal gives") {
         deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
     }
+    SUBCASE("a redirect to a sign-in page") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorFromHttpStatus(302, "sign-in page"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;
@@ -2833,7 +2836,8 @@ TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no 
     CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
 }
 
-TEST_CASE("OfflineQueueServiceRuntime: an unreadable answer before the send is tried again, one after it is not" *
+TEST_CASE("OfflineQueueServiceRuntime: an edit is tried again after an unreadable lookup or a sign-in redirect, not "
+          "after an unreadable answer to the send" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
     FakeOfflineQueueDeps deps;
@@ -2844,9 +2848,11 @@ TEST_CASE("OfflineQueueServiceRuntime: an unreadable answer before the send is t
     unread.RequestNotSent = true;
     deps.BackendImpl->EnqueueUpdateIssueFieldsError(unread);
     ReplayQueuedNow(svc);
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorFromHttpStatus(302, "sign-in page"));
+    ReplayQueuedNow(svc);
     const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
     REQUIRE(rows.size() == 1u);
-    CHECK(rows[0].Attempts == 1);
+    CHECK(rows[0].Attempts == 2);
     CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
 
     unread.RequestNotSent = false; // the tracker may have applied it
