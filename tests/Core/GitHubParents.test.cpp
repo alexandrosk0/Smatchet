@@ -393,6 +393,23 @@ TEST_CASE("GitHub parents: sub-issues that were not all read are reported") {
     CHECK(truncated);
 }
 
+TEST_CASE("GitHub parents: a parent deleted after its sub-issues were counted has none") {
+    GitHubSite github;
+    github.Answer = [](const nlohmann::json& request) {
+        if (Asks(request, "subIssuesSummary")) {
+            return PerIssue(request, [](int) { return Count(1); });
+        }
+        nlohmann::json answer = PerIssue(request, [](int) { return nlohmann::json(); });
+        answer["errors"] = nlohmann::json::parse(R"([{"type":"NOT_FOUND","path":["i0","issueOrPullRequest"]}])");
+        return answer;
+    };
+    bool truncated = true;
+    const auto children = github.Children({"o/r#1"}, truncated);
+    REQUIRE(children.has_value());
+    CHECK(children.value().empty());
+    CHECK_FALSE(truncated);
+}
+
 TEST_CASE("GitHub parents: a sub-issue the user may not see is left out") {
     GitHubSite github;
     github.Answer = [](const nlohmann::json& request) {
