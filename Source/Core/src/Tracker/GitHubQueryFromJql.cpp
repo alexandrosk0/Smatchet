@@ -20,7 +20,7 @@ namespace {
 enum class TokKind {
     Word,   // bareword (identifier or keyword)
     String, // quoted string (quotes stripped)
-    Op,     // =, !=, ~
+    Op,     // =, !=, ~, :, >=, <=
     LParen,
     RParen,
     Comma,
@@ -78,6 +78,15 @@ std::string ScanBareword(const std::string& src, std::size_t& i) {
     return src.substr(start, i - start);
 }
 
+// Scan the unquoted value that follows an operator, up to a space, a parenthesis, a comma or a quote. GitHub
+// label and user names hold more than identifier characters (`kind/bug`, `C++`, `area:ui`, non-ASCII letters).
+// '(' ends it so `currentUser()` still parses as a call.
+std::string ScanValue(const std::string& src, std::size_t& i) {
+    const std::size_t start = i;
+    i = std::min(src.find_first_of(" \t\r\n\v\f(),\"'", start), src.size());
+    return src.substr(start, i - start);
+}
+
 // Tokenize the input. Returns false + sets error on unterminated quoted string.
 bool Tokenize(const std::string& src, std::vector<Tok>& out, std::string& error) {
     std::size_t i = 0;
@@ -130,6 +139,14 @@ bool Tokenize(const std::string& src, std::vector<Tok>& out, std::string& error)
             i += 2;
             continue;
         }
+        const bool afterOp = !out.empty() && out.back().Kind == TokKind::Op;
+        if (afterOp && c != '=' && c != '~') { // `==` and `=~` are no operators here; do not read them as a value
+            Tok t;
+            t.Kind = TokKind::Word;
+            t.Text = ScanValue(src, i);
+            out.push_back(t);
+            continue;
+        }
         if (c == '=' || c == '~' || c == ':') {
             // Accept `:` as an operator so the JQL-shorthand `type:pr`
             // tokenizes as Word("type") + Op(":") + Word("pr"). Only the
@@ -140,6 +157,15 @@ bool Tokenize(const std::string& src, std::vector<Tok>& out, std::string& error)
             t.Text = std::string(1, static_cast<char>(c));
             out.push_back(t);
             ++i;
+            continue;
+        }
+        // `>=` / `<=` stay whole operators, so a field handler rejects them instead of reading `=`.
+        if ((c == '>' || c == '<') && i + 1 < src.size() && src[i + 1] == '=') {
+            Tok t;
+            t.Kind = TokKind::Op;
+            t.Text = src.substr(i, 2);
+            out.push_back(t);
+            i += 2;
             continue;
         }
         // Bareword: identifier chars + dots/dashes (for fields), plus `@` so a
@@ -216,14 +242,18 @@ void AppendWarning(std::string& w, const std::string& msg) {
     w.append(msg);
 }
 
-// Quote a value if it contains whitespace, otherwise emit bare. GitHub's
-// search-qualifier syntax accepts both `label:bug` and `label:"needs review"`.
-// When wrapping, embedded `"` and `\` are backslash-escaped so a value carrying
-// a quote can't terminate the qualifier early (and can't inject a second one).
-std::string MaybeQuote(const std::string& v) {
-    const bool needs =
-        std::any_of(v.begin(), v.end(), [](char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; });
-    if (!needs) {
+// Quote a value unless it is a plain word. GitHub's search-qualifier syntax
+// accepts both `label:bug` and `label:"needs review"`. Punctuation is quoted as
+// well as a space: unquoted, `is:closed` typed as a text to search for would be
+// a qualifier, and `-foo` an exclusion. Embedded `"` and `\` are
+// backslash-escaped so a value carrying a quote can't terminate the qualifier
+// early (and can't inject a second one).
+std::string QuoteUnlessPlain(const std::string& v) {
+    const bool plain = v.empty() || (v.front() != '-' && std::all_of(v.begin(), v.end(), [](char c) {
+                                         return std::isalnum(static_cast<unsigned char>(c)) != 0 || c == '-' ||
+                                                c == '_' || c == '.' || c == '/' || c == '@';
+                                     }));
+    if (plain || v == "*") { // `assignee:*` means "assigned to anyone"
         return v;
     }
     std::string out;
@@ -258,23 +288,39 @@ void StripOrderByClause(std::vector<Tok>& tokens, std::string& warning) {
     }
 }
 
+// Every spelling of the open/closed filter goes through here.
+void AppendStateTerm(bool open, std::string& body, JqlToGitHubResult& result) {
+    AppendQueryTerm(body, open ? "is:open" : "is:closed");
+    result.HasStateFilter = true;
+}
+
 // status = "Open" → is:open, status != "Closed" → is:open, etc. Maps a small
 // set of common JQL statuses to GitHub's binary open/closed state.
-void HandleStatusClause(const std::string& op, const std::string& value, std::string& body, std::string& warning) {
+void HandleStatusClause(const std::string& op, const std::string& value, std::string& body, JqlToGitHubResult& result) {
     const std::string lowerVal = ToLower(value);
     bool isOpenLike =
         (lowerVal == "open" || lowerVal == "to do" || lowerVal == "in progress" || lowerVal == "reopened");
     bool isClosedLike = (lowerVal == "closed" || lowerVal == "done" || lowerVal == "resolved");
-    if (op == "=" && isOpenLike) {
-        AppendQueryTerm(body, "is:open");
-    } else if (op == "=" && isClosedLike) {
-        AppendQueryTerm(body, "is:closed");
-    } else if (op == "!=" && isClosedLike) {
-        AppendQueryTerm(body, "is:open");
-    } else if (op == "!=" && isOpenLike) {
-        AppendQueryTerm(body, "is:closed");
+    if ((op == "=" && isOpenLike) || (op == "!=" && isClosedLike)) {
+        AppendStateTerm(true, body, result);
+    } else if ((op == "=" && isClosedLike) || (op == "!=" && isOpenLike)) {
+        AppendStateTerm(false, body, result);
     } else {
-        AppendWarning(warning, "status '" + value + "' has no direct GitHub equivalent (dropped)");
+        AppendWarning(result.Warning, "status '" + value + "' has no direct GitHub equivalent (dropped)");
+    }
+}
+
+// Native GitHub-search `state:` qualifier. It says what `is:open` / `is:closed` say, so it is emitted in that
+// form. It takes GitHub's two values only; the JQL workflow names belong to `status`.
+void HandleStateClause(const std::string& op, const std::string& value, std::string& body, JqlToGitHubResult& result) {
+    const std::string lowerVal = ToLower(value);
+    if (op != "=" && op != "!=") {
+        AppendWarning(result.Warning, "Unsupported operator '" + op + "' on state");
+    } else if (lowerVal != "open" && lowerVal != "closed") {
+        AppendWarning(result.Warning, "Unknown 'state:' value '" + value + "' — ignored (use 'open' or 'closed')");
+    } else {
+        const bool wantsOpen = (lowerVal == "open") == (op == "=");
+        AppendStateTerm(wantsOpen, body, result);
     }
 }
 
@@ -327,10 +373,8 @@ void HandleIsClause(const std::string& op, const std::string& value, std::string
         result.IncludePullRequests = true;
     } else if (lowerVal == "issue") {
         AppendQueryTerm(body, "is:issue");
-    } else if (lowerVal == "open") {
-        AppendQueryTerm(body, "is:open");
-    } else if (lowerVal == "closed") {
-        AppendQueryTerm(body, "is:closed");
+    } else if (lowerVal == "open" || lowerVal == "closed") {
+        AppendStateTerm(lowerVal == "open", body, result);
     } else if (lowerVal == "merged" || lowerVal == "unmerged" || lowerVal == "draft" || lowerVal == "public" ||
                lowerVal == "private") {
         // Other GitHub-native is: qualifiers are PR/repo scoped — these imply PRs,
@@ -357,7 +401,7 @@ void HandleAssigneeClause(const std::string& op, const std::string& value, bool 
     } else if (op == "!=") {
         AppendWarning(warning, "Unsupported negation 'assignee != ...' dropped");
     } else {
-        AppendQueryTerm(body, std::string("assignee:") + (isCurrentUser ? "@me" : MaybeQuote(value)));
+        AppendQueryTerm(body, std::string("assignee:") + (isCurrentUser ? "@me" : QuoteUnlessPlain(value)));
     }
 }
 
@@ -367,7 +411,7 @@ void HandleReporterClause(const std::string& op, const std::string& value, bool 
     if (op != "=") {
         AppendWarning(warning, "Unsupported operator '" + op + "' on reporter");
     } else {
-        AppendQueryTerm(body, std::string("author:") + (isCurrentUser ? "@me" : MaybeQuote(value)));
+        AppendQueryTerm(body, std::string("author:") + (isCurrentUser ? "@me" : QuoteUnlessPlain(value)));
     }
 }
 
@@ -379,7 +423,7 @@ void HandleLabelsClause(const std::string& op, const std::string& value, std::st
     } else if (value.empty()) {
         AppendWarning(warning, "Empty label value dropped");
     } else {
-        AppendQueryTerm(body, std::string("label:") + MaybeQuote(value));
+        AppendQueryTerm(body, std::string("label:") + QuoteUnlessPlain(value));
     }
 }
 
@@ -390,7 +434,7 @@ void HandleTextClause(const std::string& field, const std::string& op, const std
     if (op != "~" && op != "=") {
         AppendWarning(warning, "Unsupported operator '" + op + "' on " + field);
     } else {
-        AppendQueryTerm(body, MaybeQuote(value));
+        AppendQueryTerm(body, QuoteUnlessPlain(value));
     }
 }
 
@@ -406,7 +450,9 @@ void HandleFieldClause(const std::string& field, const std::string& op, const st
     } else if (EqualsIgnoreCaseAscii(field, "reporter") || EqualsIgnoreCaseAscii(field, "author")) {
         HandleReporterClause(op, value, isCurrentUser, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "status")) {
-        HandleStatusClause(op, value, body, result.Warning);
+        HandleStatusClause(op, value, body, result);
+    } else if (EqualsIgnoreCaseAscii(field, "state")) {
+        HandleStateClause(op, value, body, result);
     } else if (EqualsIgnoreCaseAscii(field, "labels") || EqualsIgnoreCaseAscii(field, "label")) {
         HandleLabelsClause(op, value, body, result.Warning);
     } else if (EqualsIgnoreCaseAscii(field, "type")) {
@@ -428,6 +474,7 @@ void HandleFieldClause(const std::string& field, const std::string& op, const st
                           "key value '" + value + "' is not a canonical owner/repo#N GitHub issue key — dropped");
         } else {
             result.KeyFilter = FormatGitHubIssueKey(parsed.Owner, parsed.Repo, parsed.Number);
+            result.IncludePullRequests = true; // the number can be a pull request's: do not drop the row it names
         }
     } else {
         AppendWarning(result.Warning, std::string("Unsupported JQL field '") + field + "' dropped");
@@ -543,6 +590,10 @@ JqlToGitHubResult TranslateJqlToGitHubSearch(const std::string& jql, const std::
 
     std::string body; // accumulator for the translated terms (excluding repo: prefix)
     TranslateClauses(tokens, body, result);
+    // Checked after the walk so the clause order does not matter.
+    if (result.HasStateFilter && !result.IncludeIssuesOrPullRequests) {
+        AppendWarning(result.Warning, "open/closed state does not filter commit rows");
+    }
 
     result.Query = ComposeQuery(owner, repo, body);
     return result;

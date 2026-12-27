@@ -85,12 +85,21 @@ class WhisperAiAssistantAutosendScenario : public IScenario {
   public:
     std::string Name() const override { return "whisper-ai-assistant-autosend"; }
 
+    bool LocalUserOnly() const override { return true; } // it presses the dictation key
+
     void OnStart(IAppScenarioHost& app, const nlohmann::json& args, std::string& outErr) override {
+        // clang-format off
+        // SMATCHET_DEVIATION(rule=duplication; reason=the two whisper scenarios read the same press and release arguments with their own defaults, and the reads are older than this marker; owner=orchestrator; revisit=2027-03-25)
+        // clang-format on
         expectedText_ = args.value("text", std::string(kDefaultAutosendText));
         delayMs_ = (std::max)(0, args.value("delayMs", 50));
         frameLimit_ = (std::max)(120, args.value("frames", 360));
         pressFrame_ = (std::max)(1, args.value("pressFrame", 1));
         releaseFrame_ = (std::max)(pressFrame_ + 1, args.value("releaseFrame", pressFrame_ + 3));
+        if (g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing()) {
+            outErr = "a dictation is in progress"; // the scenario's key press would end it
+            return;
+        }
 
         // Snapshot + force the auto-send-on-punctuation pref so the
         // post-insertion gate fires. Restored in Teardown so user prefs are
@@ -155,7 +164,6 @@ class WhisperAiAssistantAutosendScenario : public IScenario {
                  "pressFrame=%d, releaseFrame=%d)",
                  expectedText_.c_str(), delayMs_, pressFrame_, releaseFrame_);
         state_ = State::Initial;
-        (void)outErr;
         (void)app;
     }
 

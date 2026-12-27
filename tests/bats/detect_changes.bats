@@ -26,6 +26,9 @@
 # Requires: bash, git, awk, bats.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+SANDBOX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     SUT="$REPO_ROOT/scripts/ci/detect-changes.sh"
@@ -48,7 +51,7 @@ setup() {
 }
 
 teardown() {
-    [ -n "${SANDBOX:-}" ] && rm -rf "$SANDBOX"
+    [ -z "${SANDBOX:-}" ] || rm -rf "$SANDBOX"
 }
 
 # commit_path <path> — create or append to <path> on the feature branch and commit.

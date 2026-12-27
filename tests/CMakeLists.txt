@@ -74,7 +74,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # --- Pure-logic units (no threads) — prove the subset compiles + links
         #     under -fsanitize=thread end-to-end on the runner (pipeline de-risk).
         Core/TrackerLabelsPure.test.cpp
+        Core/TrackerLabelListPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelsPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelListPure.cpp"
         Core/TrackerDateTimePure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerDateTimePure.cpp"
         # Input UX Wave 2 piece 4.5: the parse-and-explain layer (durations, dates, issue references,
@@ -103,6 +105,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/GridFacetChipsPure.test.cpp
         # The line under the grid search box: which message shows, and the tracker-refusal watch (header-only).
         Core/GridSearchBoxPure.test.cpp
+        # Which system fonts hold the Chinese, Japanese and Korean glyphs, in which order (header-only).
+        Core/CjkFontFilesPure.test.cpp
         # Preferences save: trim + site-URL normalisation (the helpers are inline in a private header).
         Core/PreferencesCredentialTrim.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp"
@@ -289,6 +293,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_LeftViewHistory.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueDiscards.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
@@ -358,7 +363,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     the service-test TU links in the TSan rig too. cpr/ImGui/SQLite-free (header-only
         #     FakeFieldEditDeps / FakeEditMetaDeps / FakeTrackerClient).
         Core/FieldEditPipelineService.test.cpp
+        Core/FieldEditBulkCommit.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditBulkCommit.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
         # Offline lookups (offline-first S11): EditMetaCacheService saves per-type permissions
@@ -367,6 +374,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LabelListCacheService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
         # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
         "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
@@ -492,6 +500,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/FieldOptionsJsonPure.test.cpp
         Core/LookupPayloadsPure.test.cpp
         Core/ProjectComponentsCacheService.test.cpp
+        Core/LabelListCacheService.test.cpp
         Core/ProjectListLookup.test.cpp
         Core/KnownJiraProjects.test.cpp
         # Which saved lookup rows are served, and which are kept (header-only).
@@ -528,6 +537,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/IssueCreatePipelineIntegration.test.cpp
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
+        Core/QueuedRowDiscards.test.cpp
         Core/PendingActionPolicyPure.test.cpp
         Core/PendingActionSubmitAsync.test.cpp
         Core/AnnotateContextCommentPure.test.cpp
@@ -537,7 +547,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
         # Pending-action queue (Pillar 6 offline comments): service + its pure policy.
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/QueuedRowDiscards.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/PendingActionPolicyPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/AnnotateContextCommentPure.cpp"
         # OfflineQueueService link closure: the audit pair (BackendAuditTrail +
         # FieldEditAuditSource), 3-way rich-text merge (TextMerge), markdown<->ADF/HTML for
@@ -803,6 +815,8 @@ add_executable(SmatchetTests
     # a worker holding a raw controller pointer + cancel token, torn down mid-scan. Asserts
     # UAF-clean + fast (signal-then-join) teardown. Header-only (CancelToken.h).
     Core/UserInfoActivityCancelUaf.test.cpp
+    # What the User Info window does with a finished, failed, cancelled or outdated activity load. Header-only.
+    Core/UserActivityPayload.test.cpp
     Core/JqlProjectScope.test.cpp
     # Per-project Jira component dropdowns (PR #672) — pure coverage of issue-key-prefix
     # extraction, distinct-project collection, and per-project option-map lookup.
@@ -841,6 +855,10 @@ add_executable(SmatchetTests
     # to const std::vector<TrackerField>& (away from AppController) makes the field-catalog
     # helpers bucket-A-testable; the TU pulls only StringUtil (header-inline) + TrackerFieldSchema.
     Core/TrackerQuerySuggestCommon.test.cpp
+    # The per-frame reuse of the suggestion list (#2965); header-only.
+    Core/QuerySuggestMemo.test.cpp
+    # Which web address a double-click on an issue key opens (#2956); header-only.
+    Core/IssueWebAddress.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerQuerySuggestCommon.cpp"
     # Fix C of jira-components-multiselect (PR #672) — scoped catalog save→load round-trip
     # asserting `components.AllowedValueOptions` survive under the project-scoped cache key
@@ -1169,6 +1187,7 @@ add_executable(SmatchetTests
     Core/P4ChangeQueriesResult.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/P4Annotate.cpp"
     Core/TrackerLabelsPure.test.cpp
+    Core/TrackerLabelListPure.test.cpp
     # WS2 / Issue #1068 — runtime TLS-trust seam (ResolveSslConfig + process-global CA-path
     # holder). Pure + cpr-free; links Source/Core/src/Tracker/TrackerHttpPure.cpp below.
     Core/TrackerHttpSslPure.test.cpp
@@ -1196,6 +1215,10 @@ add_executable(SmatchetTests
     # when nothing is configured. Header-only pure decision; no extra production .cpp to link.
     Core/LuaScriptsRootPure.test.cpp
     Core/TicketFieldEditorDurationPopupPure.test.cpp
+    # Growing text fields, the duration suggestions list, the worklog dialog's recent values. Header-only.
+    Core/TextCapPure.test.cpp
+    Core/DurationSuggestionsPure.test.cpp
+    Core/WorklogRecentsPure.test.cpp
     # Time-tracking sort comparator lifted from TicketGridModel.cpp (TEST_COVERAGE_GAP_MAP.md
     # Tier 1 #1) — dependency-light, so tests link it without the grid model's heavy deps.
     Core/TicketGridDurationSortPure.test.cpp
@@ -1223,6 +1246,9 @@ add_executable(SmatchetTests
     Core/GridCursorPure.test.cpp
     # Grid undo history (Ui/GridUndoPure.h), header-only; no extra production .cpp.
     Core/GridUndoPure.test.cpp
+    # The run of edits one "saved" toast stands for, and why a grid cell is read-only. Header-only.
+    Core/SavedToastRunPure.test.cpp
+    Core/GridReadOnlyPure.test.cpp
     # Edit menu enabled state (Ui/EditMenuPure.h): which Edit items are on (audit #159). Header-only.
     Core/EditMenuPure.test.cpp
     # ViewDefinition::Columns — the ordered-column-list model replacing ColumnOrder +
@@ -1266,6 +1292,7 @@ add_executable(SmatchetTests
     # AppController/ImGui/cpr/SQLite. Production TU added to the prod-src block below; the audit
     # pair (BackendAuditTrail + FieldEditAuditSource) it links is already in this target.
     Core/FieldEditPipelineService.test.cpp
+    Core/FieldEditBulkCommit.test.cpp
     # ConnectivityMonitorService (AppController god-object decomposition Phase 3) — the tracker
     # connectivity-probe FSM: the banner-formatter matrix (error-priority / session-note / both-
     # warnings / snapshot-catalog / suffix-dedup / truncation — first-ever banner coverage), the
@@ -1290,6 +1317,7 @@ add_executable(SmatchetTests
     Core/TrackerBackendFactoryConfig.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
     Core/PendingActionQueueService.test.cpp
+    Core/QueuedRowDiscards.test.cpp
     Core/PendingActionPolicyPure.test.cpp
     Core/PendingActionSubmitAsync.test.cpp
     Core/AnnotateContextCommentPure.test.cpp
@@ -1300,6 +1328,8 @@ add_executable(SmatchetTests
     Core/ConfigManager.test.cpp
     Core/DescriptionTemplatePure.test.cpp
     Core/ComposerMentionPure.test.cpp
+    Core/MarkdownFormatPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownFormatPure.cpp"
     Core/JiraBackendInstancesPure.test.cpp
     Core/CacheBackendKeyPure.test.cpp
     # TestEnvGuard extras persist. Same contract as ConfigManager.test.cpp and
@@ -1361,6 +1391,7 @@ add_executable(SmatchetTests
     # pull <cpr/cpr.h>; the fixture pulls <httplib.h>, both already linked below).
     Core/AiClientCancel.test.cpp
     Core/AiClientErrorRedact.test.cpp
+    Core/AiClientReplyEnd.test.cpp
     # PR #991 — pure Ollama stream-error message formatting (transport + non-2xx
     # HTTP) extracted from OllamaClient::SendStreaming. OllamaStreamError.cpp is
     # cpr-free (delegates body redaction to AiErrorRedact), linked in the CORE
@@ -1396,6 +1427,10 @@ add_executable(SmatchetTests
     Core/AiLuaPromptRateLimit.test.cpp
     Core/CliArgCoercion.test.cpp
     Core/CliExitCodes.test.cpp
+    # Header-only (Source/Standalone/CliMcpCallFailure.h), against a loopback httplib server.
+    Core/CliMcpCallFailure.test.cpp
+    # Header-only (Source/Standalone/FrameLoopException.h); CrashSink.cpp is linked below.
+    Core/FrameLoopException.test.cpp
     Core/CliSpawnExit.test.cpp
     # EmitEnvelope flushes stdout before returning (the Bucket-E lane read an unflushed, lost envelope as a collapse).
     Core/CliEnvelopeEmit.test.cpp
@@ -1437,6 +1472,7 @@ add_executable(SmatchetTests
     Core/DictationInsertionRouter.test.cpp
     Core/AiAssistantInputSeedDecision.test.cpp
     Core/AiAssistantSendButton.test.cpp
+    Core/AiComposerPure.test.cpp
     # Pure layout-arithmetic + picker-resolution helpers extracted from
     # SmatchetAiAssistantUi.cpp during the function-size decomposition. Header-only
     # (Source/Core/include/Ui/SmatchetAiAssistantUi_detail.h); no extra .cpp source.
@@ -1521,6 +1557,7 @@ add_executable(SmatchetTests
     # SQLite-free. No threading surface, so the TSan rig loses nothing.
     Core/LinearMutationPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMutationPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
     # pure grid-search input classifier
     # (Jql | TicketKey | TitleSearch). Header-only (Source/Core/include/Ui/
     # GridSearchInputClassifier.h); reuses ExtractIssueKeyPrefix (ProjectResolver.cpp)
@@ -1532,6 +1569,8 @@ add_executable(SmatchetTests
     # The line under the grid search box (header-only Ui/GridSearchBoxPure.h): line priority, the re-validation
     # key and the tracker-refusal watch. IsBlockingQueryError comes from JqlQueryValidatePure.cpp, linked above.
     Core/GridSearchBoxPure.test.cpp
+    # Which system fonts hold the Chinese, Japanese and Korean glyphs, in which order (header-only).
+    Core/CjkFontFilesPure.test.cpp
     # docs/plans/shipped/log-a-bug-github.md Slice 2 — pure half of the bug-report
     # service (target/PAT resolution + markdown body) + redaction + censor. The
     # heavy half (BugReportService.cpp: cpr/host/AppController) is NOT linked here.
@@ -1582,6 +1621,8 @@ add_executable(SmatchetTests
     # SECURITY_AUDIT_2026-06-13 LOW — Logger file sink now redacts on the persist
     # path (Logger.cpp + TextRedaction.cpp already linked into this rig below).
     Core/LoggerFileSinkRedaction.test.cpp
+    # The file sink stops every time it is told to (#3154).
+    Core/LoggerFileSinkStop.test.cpp
     # PR5 of docs/design/github-tracker-backend.md — JQL → GitHub-search translator.
     Core/GitHubQueryFromJql.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
@@ -1633,6 +1674,7 @@ add_executable(SmatchetTests
     Core/FieldOptionsJsonPure.test.cpp
     Core/LookupPayloadsPure.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
+    Core/LabelListCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     Core/AttachmentCachePure.test.cpp
@@ -1772,6 +1814,16 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/MarkdownPreviewRender.cpp"
     Core/SubprocessCapturePure.test.cpp
     Core/SubprocessCapture.test.cpp
+    # Where a program named without a folder may be started from on Windows: never the current directory (#3157).
+    Core/ExecutableSearchPure.test.cpp
+    # The memory one image decode may take, whatever its data inflates to (#3059).
+    Core/ImageDecodeBudget.test.cpp
+    # Which documents the Plan Docs viewer lists (#3260), and reading one with a non-ASCII path (#3262).
+    Core/PlanDocIndex.test.cpp
+    # Android: bringing the drawing surface back on a context lost in the background (#3142).
+    Core/SurfaceBringUpPure.test.cpp
+    # Unreal overlay: the characters a WM_CHAR stream types (#3286).
+    Core/UnrealTextInputPure.test.cpp
     # Detached-spawn handle isolation (infra 2026-12-11-bucket-e-timeout-520-does-not-bound-
     # spawn-child): the child inherits only its stdio, never the parent's capture pipe.
     Core/ChildProcessSpawn.test.cpp
@@ -1779,6 +1831,12 @@ add_executable(SmatchetTests
     # CommandLineToArgvW backslash-run doubling (trailing-backslash + embedded-
     # quote injection fix). Header-only pure helper, no production .cpp to link.
     Core/P4vLaunchArgQuotePure.test.cpp
+    # The launcher's App Paths lookup and the open-file dialog's options. Bodies under _WIN32 (empty elsewhere).
+    # P4vLaunch.cpp opens links through the stand-in in MarkdownPreviewPlan.test.cpp.
+    Core/P4vLaunchAppPaths.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/P4vLaunch.cpp"
+    Core/Win32PickFiles.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Win32PickFiles.cpp"
     # Shared http/https/mailto policy for every link handed to the OS open verb (Markdown preview,
     # AppController::OpenUrl, Unreal host callback). Header-only pure helper, no production .cpp to link.
     Core/ExternalUrlPolicyPure.test.cpp
@@ -1817,6 +1875,10 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpDispatch.test.cpp
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
+    Plugins/Mcp/McpAuthFailureLimit.test.cpp
+    Core/SecureRandom.test.cpp
+    Core/P4ArgumentPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/SecureRandom.cpp"
     Plugins/LuaConsole/LuaAutocompletePure.test.cpp
     Plugins/LuaConsole/LuaConsoleSelection.test.cpp
     Plugins/LuaConsole/LuaConsoleSelectionByPath.test.cpp
@@ -1824,6 +1886,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/CallstackParser.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/P4AnnotateParse.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelsPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLabelListPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerDateTimePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplain.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldValueParseExplainText.cpp"
@@ -1872,6 +1935,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_LeftViewHistory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingActions.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueDiscards.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
@@ -1912,6 +1976,7 @@ add_executable(SmatchetTests
     # TrackerFieldSchema — all already in this target. cpr/ImGui/SQLite-free;
     # Core/FieldEditPipelineService.test.cpp drives it via header-only fakes.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditPipelineService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldEditBulkCommit.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/IssueTransitionsCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/LearnedWorkflowPure.cpp"
     # Offline lookups (offline-first S11): the lookup payload codecs (EditMetaCacheService, the
@@ -1920,6 +1985,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LookupPayloadsPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/FieldOptionsJsonPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/ProjectComponentsCacheService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LabelListCacheService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/ProjectListLookup.cpp"
     # Which configured Jira site has which project, for bare issue keys (work item 02, design C10).
     "${CMAKE_SOURCE_DIR}/Source/Core/src/KnownJiraProjects.cpp"
@@ -1972,6 +2038,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/NetworkUsageTracker.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/OfflineQueueService.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/QueuedRowDiscards.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/PendingActionPolicyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/AnnotateContextCommentPure.cpp"
     # ticket-change-monitor S1a (docs/plans/ticket-change-monitor.md) — three
@@ -2197,16 +2264,19 @@ add_executable(SmatchetTests
     # LinearIssueSearch.cpp is free functions — no LinearClient vtable — and its helper TUs
     # (LinearClientHelpers / LinearIssueMappingPure / LinearQueryFromJql) are linked above.
     Core/PlaneIssueSearchHttp.test.cpp
+    # The per-issue half of the Plane activity feed: which failures end the feed and which skip one issue.
+    Core/PlaneActivityFeedHttp.test.cpp
     Core/LinearIssueSearchHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalog.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneActivityFeed.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearGraphQl.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueSearch.cpp"
     # Slice 2 (same plan) — the GitHub shells. GitHubIssueSearch.cpp is free functions;
     # GitHubClientHttp.test.cpp instantiates GitHubClient, whose vtable spans
-    # GitHubClient.cpp + GitHubActivityFeed.cpp (both linked here). Their pure/support
+    # GitHubClient.cpp + GitHubBrowseUrls.cpp + GitHubActivityFeed.cpp (all linked here). Their pure/support
     # deps (GitHubClientHelpers, GitHubQueryFromJql, GitHubFetchPlan,
     # GitHubIssueSearchMapping, GitHubCommentMappingPure, GitHubActivityFeedPure,
     # GitHubCommitsParse, LabelEditDiffPure, BackendAuditTrail) are all already linked.
@@ -2217,6 +2287,8 @@ add_executable(SmatchetTests
     # with the loopback config saved (JiraIssueMutationHttp precedent); the pure
     # plan builder (GitHubMutationPure.cpp) is linked above.
     Core/GitHubIssueMutationHttp.test.cpp
+    # The user search and what mention tokens look like on the wire (same rig).
+    Core/GitHubPeople.test.cpp
     # github-projects-v2-fields.md — the projects-v2 GraphQL shell (catalog / items /
     # item-id / field-value mutations) GitHubClient.cpp now links against. Its pure
     # seam (GitHubProjectsV2Pure.cpp) is linked above; the loopback fixture routes
@@ -2225,6 +2297,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
@@ -2232,6 +2306,8 @@ add_executable(SmatchetTests
     # elsewhere in this target.
     Core/GitHubCommitsHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Vcs/GitHubCommits.cpp"
+    # A 200 answer that cannot be read is an error in the GitHub and Jira clients, never "no data".
+    Core/TrackerUnreadableAnswer.test.cpp
     # Slice 3 (same plan) — the Plane/Linear WRITE shells (the audit's data-loss class).
     # PlaneIssueMutation.cpp is already linked above (PlaneClient vtable); the LinearClient
     # vtable spans LinearClient.cpp + LinearIssueMutation.cpp (both here). Their deps
@@ -2240,10 +2316,22 @@ add_executable(SmatchetTests
     # paths load ConfigManager per request, so these suites run under TestEnvGuard.
     Core/PlaneIssueMutationHttp.test.cpp
     Core/LinearIssueMutationHttp.test.cpp
+    # One value for many Linear issues (docs/plans/bulk-edit-one-request.md).
+    Core/LinearIssueBatchHttp.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearBatchPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueBatchMutation.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerBulkEditWait.cpp"
+    Core/LinearParents.test.cpp
+    # The user search and what mention tokens look like on the wire (same rig).
+    Core/LinearPeople.test.cpp
+    # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
+    Core/EditableFieldsQueueOffline.test.cpp
+    Core/OfflineReplayJiraReread.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
     # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearPeople.cpp"
     # build-quality-velocity-hardening #32 — flaky-test quarantine mechanism self-test.
     # Demonstrates SMATCHET_QUARANTINED_TEST_CASE / SMATCHET_QT_CHECK env-flip behaviour.
     # Header-only (QuarantineTestCase.h in tests/support/); no extra .cpp source.
@@ -2432,9 +2520,13 @@ if(SMATCHET_WITH_WHISPER)
         # Preferences page presence cache: stat off the UI thread (debt 2026-11-29) + draw-path source guard.
         Plugins/Whisper/ModelPresenceCache.test.cpp
         Core/WhisperConsentGate.test.cpp
+        Core/WhisperHotkeyTapLatch.test.cpp
         Core/WhisperModeRouter.test.cpp
         # Phase E — pure hotkey-descriptor parser.
         Core/HotkeyParse.test.cpp
+        # The push-to-talk hook thread itself, not the fake. Windows only.
+        Plugins/Whisper/GlobalHotkeyRealHook.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Whisper/GlobalHotkey_Win32.cpp"
         # Phase F — silence-trim helper + config-fields round-trip.
         Core/SilenceTrim.test.cpp
         Core/WhisperPrefsFields.test.cpp
@@ -2584,15 +2676,18 @@ endif()
 add_executable(subproc_helper_exit _helpers/subproc_helper_exit.cpp)
 add_executable(subproc_helper_sleep _helpers/subproc_helper_sleep.cpp)
 add_executable(subproc_helper_flood _helpers/subproc_helper_flood.cpp)
+add_executable(subproc_helper_env _helpers/subproc_helper_env.cpp)
 target_compile_features(subproc_helper_exit PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_sleep PRIVATE cxx_std_14)
 target_compile_features(subproc_helper_flood PRIVATE cxx_std_14)
+target_compile_features(subproc_helper_env PRIVATE cxx_std_14)
 if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     target_link_options(subproc_helper_exit PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_sleep PRIVATE -static-libgcc -static-libstdc++ -static)
     target_link_options(subproc_helper_flood PRIVATE -static-libgcc -static-libstdc++ -static)
+    target_link_options(subproc_helper_env PRIVATE -static-libgcc -static-libstdc++ -static)
 endif()
-add_dependencies(SmatchetTests subproc_helper_exit subproc_helper_sleep subproc_helper_flood)
+add_dependencies(SmatchetTests subproc_helper_exit subproc_helper_sleep subproc_helper_flood subproc_helper_env)
 target_compile_definitions(SmatchetTests PRIVATE
     "SMATCHET_TEST_HELPER_DIR=\"$<TARGET_FILE_DIR:subproc_helper_exit>\"")
 
@@ -2641,6 +2736,7 @@ set(_smatchet_pure_sync_test_files
     Core/BackendSwitchRace1081.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
     Core/PendingActionQueueService.test.cpp
+    Core/QueuedRowDiscards.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
     Core/OfflineQueueBackendSwap.test.cpp
     Core/OfflineQueueBackendKey.test.cpp
@@ -2656,6 +2752,7 @@ set(_smatchet_pure_sync_test_files
     # FieldEditPipelineService (Phase 2) + its fake stay SQLite-free too (HasCache() is a
     # predicate, not the raw Cache* — ADR-0020 sync-cache purity).
     Core/FieldEditPipelineService.test.cpp
+    Core/FieldEditBulkCommit.test.cpp
     # ConnectivityMonitorService (Phase 3) + its fake stay SQLite-free — the FSM is plain in-memory
     # state + a std::async probe future; no LocalCacheManager. Replay-timer pushes route through the
     # deps interface (recorded in the fake), never a Cache*.
@@ -2664,6 +2761,7 @@ set(_smatchet_pure_sync_test_files
     # project-list lookup (S12) reach their lookup store through ILookupCache/FakeLookupCache only.
     Core/IssueTransitionsCacheService.test.cpp
     Core/ProjectComponentsCacheService.test.cpp
+    Core/LabelListCacheService.test.cpp
     Core/ProjectListLookup.test.cpp
     Core/KnownJiraProjects.test.cpp
     support/FakeEditMetaDeps.h
@@ -2798,6 +2896,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
+        # A refresh whose option lists partly failed fills them from the saved copy and keeps that copy (#2933).
+        Core/AppControllerIncompleteCatalog.posix.test.cpp
         # A refresh started for a worker fills the pane it was started in, not the one focused when it runs.
         Core/AppControllerCatalogRefreshPane.posix.test.cpp
         # A settings file that cannot be read at startup: saved recent picks survive, and the toast text (#2646).
@@ -2814,6 +2914,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
+        # An activity scan ended by its closing window is neither logged as a failure nor counted as a live answer.
+        Core/AppControllerUserActivityCancel.posix.test.cpp
+        # Annotate's assign keeps the people already assigned where a tracker writes the whole list.
+        Core/AppControllerAssignPerson.posix.test.cpp
         # File-backed by design (named in .coderabbit.yaml's test rules): the cache recreate deletes and reopens
         # the database file, so this TU opens a real file inside the test env's temp directory.
         Core/AppControllerCacheRecreate.posix.test.cpp
@@ -2846,6 +2950,15 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # The real Annotate window in a headless ImGui context: no UI-thread wait on a loading file (#3194), a stale
+        # day lookup is dropped (#3200), Esc closes only the dialog (#3201).
+        Core/AnnotateAnalysisUi.posix.test.cpp
+        # User Info: a load a close cut short is loaded again (#3278); groups come from the pane's tracker (#3280).
+        Core/UserInfoWindow.posix.test.cpp
+        # Plan Docs: only the blocks in view are drawn (#3261); opening the shown document reads it again (#3263).
+        Core/PlanDocViewer.posix.test.cpp
+        # History: "none" only when the tracker answered (#3225).
+        Core/HistoryViewer.posix.test.cpp
     )
     target_include_directories(SmatchetCommandsTests PRIVATE
         "${CMAKE_SOURCE_DIR}/Source/Core/include"

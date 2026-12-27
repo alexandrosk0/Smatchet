@@ -15,7 +15,9 @@
 #include "AppControllerImpl.h"
 #include <nlohmann/json.hpp>
 #include "Json/LuaJsonConvert.h" // JsonToLua / LuaToJson — shared inline leaf
+#include "Lua/LuaArgCheck.h"
 #include "Lua/LuaHookGuard.h"
+#include "Lua/LuaMemoryLimit.h"
 #include "Lua/LuaSandboxEnv.h"
 #include <cmath>
 #include <stdexcept>
@@ -148,7 +150,7 @@ void LuaUiInvalidateWindowGlue(sol::this_state L, const std::string& name);
 void LuaUiInvalidateFieldCacheGlue(sol::this_state L, sol::optional<std::string> ticketId,
                                    sol::optional<std::string> fieldId);
 void LuaUiUnregisterWindowGlue(sol::this_state L, const std::string& name);
-void LuaRegisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::table map,
+void LuaRegisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::object map,
                                  sol::optional<bool> byName);
 void LuaUnregisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::optional<bool> byName);
 void LuaImGuiTextGlue(sol::this_state L, const std::string& s);
@@ -157,7 +159,7 @@ bool LuaImGuiImageGlue(sol::this_state L, const std::string& path, float w, floa
 void LuaUiRegisterWindowGlue(sol::this_state L, const std::string& name, sol::function drawFn);
 void LuaUiRegisterTicketActionGlue(sol::this_state L, const std::string& name, const std::string& cb);
 void LuaUiRegisterGlobalActionGlue(sol::this_state L, const std::string& name, const std::string& cb);
-void LuaAiAddContextGlue(sol::this_state L, sol::table blockTbl);
+void LuaAiAddContextGlue(sol::this_state L, sol::object block);
 void LuaAiClearContextGlue(sol::this_state L);
-void LuaAiPromptGlue(sol::this_state L, const std::string& prompt, sol::optional<sol::table> extraBlocks);
+void LuaAiPromptGlue(sol::this_state L, const std::string& prompt, sol::object extraBlocks);
 } // namespace smatchet_lua_init_detail

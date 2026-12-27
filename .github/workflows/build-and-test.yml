@@ -86,11 +86,25 @@ on:
           first. See #2099.
         type: boolean
         default: false
+      full_run:
+        description: >-
+          Run every lane on this ref, whatever the last commit touched, including
+          the develop-only high-integrity lanes. The release gate dispatches this
+          against a tag when the commit's own run skipped a lane
+          (scripts/publish/release-gate.py); use it by hand to prove a commit.
+        type: boolean
+        default: false
 
-# Cancel in-flight runs for the same branch on a new push.
+# A pull request's superseded run is cancelled: only the newest push to the PR
+# matters. Every other run (a push to develop, a merge-queue entry, a manual or
+# release-gate dispatch) gets a group of its own and always finishes. Develop
+# used to share one group with cancel-in-progress, so a second merge within the
+# run's ~40 minutes cancelled the after-merge lanes of the first, and most
+# develop commits never got a complete verdict; the release gate now needs one
+# for the exact commit it releases.
 concurrency:
-  group: ci-${{ github.ref }}
-  cancel-in-progress: true
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
   # Fast gate: did any NON-docs path change? Build jobs key off this so a
@@ -117,6 +131,8 @@ jobs:
       - name: Detect non-docs changes
         id: detect
         shell: bash
+        env:
+          INPUT_FULL_RUN: ${{ inputs.full_run }}
         run: |
           set -uo pipefail
           # Merge-queue: a queued merge MUST report both MSVC required contexts
@@ -136,8 +152,12 @@ jobs:
           # be docs-only would compute code=false, skip windows-msvc, and silently
           # skip the bootstrap job the operator explicitly asked for. Force the
           # build, same shape as the merge_group forcing above (#2099).
-          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && [ "${{ inputs.bootstrap_goldens }}" = "true" ]; then
-            echo "golden bootstrap requested — forcing full build (code=true)."
+          #
+          # full_run (the release gate, or a maintainer proving a commit) asks for
+          # the same thing outright: every lane, no path-based skipping. It arrives
+          # through the environment, never written into this script.
+          if [ "${{ github.event_name }}" = "workflow_dispatch" ] && { [ "${{ inputs.bootstrap_goldens }}" = "true" ] || [ "${INPUT_FULL_RUN:-}" = "true" ]; }; then
+            echo "golden bootstrap or full_run requested — forcing full build (code=true, source_core_cpp=true)."
             echo "code=true" >> "$GITHUB_OUTPUT"
             echo "source_core_cpp=true" >> "$GITHUB_OUTPUT"
             echo "android_only=false" >> "$GITHUB_OUTPUT"
@@ -643,7 +663,7 @@ jobs:
     # installer (release-github.sh --arch arm64 -> ninja-publish-msvc-arm64 LTO
     # publish + iscc with ArchitecturesAllowed=arm64) and smoke it (silent install
     # + launch under DX12/WARP). Kept SEPARATE from windows-arm64-native because it
-    # needs Inno Setup provisioning (choco) and a heavier LTO publish build; the
+    # needs Inno Setup provisioning and a heavier LTO publish build; the
     # atomics-gate job shouldn't carry that. BLOCKING (all-gates-blocking flip:
     # bring-up completed, the lane runs green — masks removed so a red is a real
     # installer/DX12-WARP regression); dormant behind ENABLE_WIN_ARM64_RUNNER like
@@ -713,15 +733,8 @@ jobs:
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
         uses: ./.github/actions/fetch-fontawesome
 
-      - name: Install Inno Setup 6 (ISCC.exe)
-        shell: pwsh
-        run: |
-          # release-github.sh requires Inno Setup's ISCC.exe (x86 binary, runs under
-          # emulation on ARM64). Not present on the windows-11-arm image by default.
-          choco install innosetup -y --no-progress
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if ($iscc) { Write-Host "iscc: $($iscc.Source)" }
-          else { Write-Host "::warning::ISCC.exe not on PATH after choco; release-github.sh also searches fixed install dirs + the uninstall registry." }
+      - name: Install Inno Setup 6 (pinned + checksum-verified)
+        uses: ./.github/actions/install-innosetup
 
       - name: Build ARM64 installer (release-github.sh --arch arm64)
         shell: bash
@@ -797,7 +810,8 @@ jobs:
     # it on a topic branch before merging via the Actions "Run workflow" button.
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Build (~25 min) + the shipped-binary checks below (~20 min).
+    timeout-minutes: 90
     permissions:
       contents: read
 
@@ -841,14 +855,8 @@ jobs:
       - name: Fetch Font Awesome 6 Solid TTF (pinned + checksum-verified)
         uses: ./.github/actions/fetch-fontawesome
 
-      - name: Install Inno Setup 6 (ISCC.exe)
-        shell: pwsh
-        run: |
-          # release-github.sh requires Inno Setup's ISCC.exe to compile the installer.
-          choco install innosetup -y --no-progress
-          $iscc = Get-Command ISCC.exe -ErrorAction SilentlyContinue
-          if ($iscc) { Write-Host "iscc: $($iscc.Source)" }
-          else { Write-Host "::warning::ISCC.exe not on PATH after choco; release-github.sh also searches fixed install dirs + the uninstall registry." }
+      - name: Install Inno Setup 6 (pinned + checksum-verified)
+        uses: ./.github/actions/install-innosetup
 
       - name: Build x64 installer (release-github.sh)
         shell: bash
@@ -864,6 +872,22 @@ jobs:
             --tag x64-installer-smoke --allow-dirty \
             --skip-unreal --skip-light-standalone --skip-source-zip --skip-fab-bundle \
             --out-dir out/x64-installer
+
+      # The same checks release.yml runs on the signed packages before a
+      # release becomes public, here on every develop commit so they fail long
+      # before a tag: the package file lists against the previous release
+      # (the check that would have caught v0.7.0 shipping without its Lua
+      # scripts), install / upgrade / uninstall, and the command-line probes,
+      # scenarios and screenshots against the LTO exe on DX12. First on the
+      # clean runner: the steps below leave the app installed.
+      - name: Test the packages and the shipped exe (verify-shipped-binaries.sh)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          bash scripts/publish/verify-shipped-binaries.sh \
+            --release-dir out/x64-installer --repo "$GITHUB_REPOSITORY" \
+            --skip-light-standalone --skip-source-zip
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
@@ -924,7 +948,11 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: smatchet-x64-installer-${{ github.run_id }}
-          path: out/x64-installer/assets/*windows-setup.exe
+          path: |
+            out/x64-installer/assets/*windows-setup.exe
+            out/x64-installer/*.log
+            out/x64-installer/scenario-runs/
+            out/x64-installer/screenshots/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -1440,22 +1468,24 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45 -> 50 -> 65: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
+    # 30 -> 45 -> 50 -> 65 -> 80: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # up to ~540 s typical, <= ~830 s worst case, capped by `timeout -k 5 840`: the 720 s --timeout deadline plus the
-    # spawn's ready/dispatch/quit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
+    # ~600-700 s on PR runs and ~790 s or more on a slow runner, capped by `timeout -k 5 1080`: the 960 s --timeout
+    # deadline plus the spawn's ready/quit/exit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
     # 50m let all 3 retry attempts complete on the software-GL slow path. The
-    # deadline has since gone to 720 s: three worst-case attempts (~42m) on a
-    # ~20m pre-test path come to ~62m, so the cap is 65m. Coverage unchanged.
+    # deadline has since gone to 960 s: three attempts killed at the outer bound
+    # (3 x 1085 s, ~54m) on a ~20m pre-test path plus ~1m after it come to ~75.3m,
+    # so the cap is 80m. The pre-test path took 16m at the median and 19m at most
+    # over 78 runs (24-26 December 2026). Coverage unchanged.
     # tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 65
+    timeout-minutes: 80
 
     steps:
       - name: Checkout
@@ -1622,18 +1652,22 @@ jobs:
             # (job 158017597912), and the UI tests added since need up to ~100 s more:
             # --timeout=560000 kept ~30% headroom over ~430 s. The suite then grew to 752 tests,
             # which used 523 s of it on develop (run 51777254598, job 160077070088), and about 20
-            # more followed: --timeout=720000 keeps ~33% headroom over ~540 s. Every attempt prints its
+            # more followed: --timeout=720000 kept ~33% headroom over ~540 s. The suite then grew to
+            # ~845 tests, which used 602-705 s on PR runs, and a slower develop runner hit the 720 s
+            # deadline with the suite unfinished (job 160400370244). About 917 tests need at least ~790 s
+            # on such a runner: --timeout=960000 keeps ~20% headroom over that. Every attempt prints its
             # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 840 s (`timeout -k 5`, so the parent is KILLed by 845 s): worst
-            # case for one attempt is the deadline plus the spawn's ready wait (30 s), dispatch
-            # (32 s), quit POST (32 s) and exit wait (10 s), ~830 s, plus a few seconds of probe slack (attach
-            # probe, ready-probe overshoot). It stays above that deadline so the harness, not
-            # coreutils, reports the failure. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~42 min.
-            attempt_bound_secs=840
-            deadline_ms=720000
+            # The outer bound is 1080 s (`timeout -k 5`, so the parent is KILLed by 1085 s): an
+            # attempt that trips the deadline takes the deadline plus the spawn's ready wait (30 s), quit POST
+            # (32 s) and exit wait (10 s), ~1032 s, plus a few seconds of probe slack (attach probe,
+            # ready-probe overshoot). It stays above that so the harness, not coreutils, reports the
+            # failure. The dispatch POST normally answers at once; its own limit is the deadline plus 5 s
+            # (McpCallReadTimeoutSec), so only this bound covers a slow dispatch on top. `timeout` kills only the parent; the taskkill after
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~54 min.
+            attempt_bound_secs=1080
+            deadline_ms=960000
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1707,7 +1741,7 @@ jobs:
             fi
             # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
             # runner is worth a retry; a second trip means the suite no longer fits, and a third
-            # attempt would only spend another twelve minutes on the same answer.
+            # attempt would only spend another sixteen minutes on the same answer.
             if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
               status=timeout
               late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
@@ -2733,7 +2767,8 @@ jobs:
     # the committed snapshot diverged. CI stays read-only against develop — it
     # never auto-commits; the remediation is for a contributor to refresh + commit.
     # See docs/plans/shipped/high-integrity-cpp-enforcement.md § CI baseline-refresh policy.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    # Also on a full_run dispatch, so the release gate can get this verdict for a tagged commit.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'workflow_dispatch' && inputs.full_run)
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -2760,7 +2795,8 @@ jobs:
     # Windows-only. Mirrors high-integrity-baseline-drift: develop-push gated,
     # read-only, fails forward post-merge rather than blocking every PR on a clang
     # configure. See docs/plans/shipped/high-integrity-cpp-enforcement.md § Deviations.
-    if: github.event_name == 'push' && github.ref == 'refs/heads/develop'
+    # Also on a full_run dispatch, so the release gate can get this verdict for a tagged commit.
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/develop') || (github.event_name == 'workflow_dispatch' && inputs.full_run)
     runs-on: windows-2022
     timeout-minutes: 30
     steps:
@@ -3058,8 +3094,9 @@ jobs:
         # skips on develop pushes, so the android-gradle-cache-warm workflow seeds the
         # develop entry every PR restores (backlog: infra/2026-12-11-android-gradle-cold-
         # cache-maven-429). Key, restore-keys and paths live in the shared action.
-        # The prefix is per lane: this one also runs testDebugUnitTest, whose classpath the
-        # emulator lane's assembleDebug-only entry lacks.
+        # The prefix is per lane: this one also runs testDebugUnitTest, whose classpath an
+        # entry saved by the emulator lane's assembleDebug lacks. When this lane's entry is
+        # gone it restores the emulator lane's, and Gradle downloads what is missing.
         uses: ./.github/actions/android-gradle-cache
         with:
           prefix: apk

@@ -41,6 +41,33 @@ inline std::string FingerprintLuaScript(const std::string& scriptBytes) {
     return smatchet::hashing::Sha256Hex(scriptBytes);
 }
 
+// What the Scripting editor held for a script when the user clicked its Approve and run.
+struct EditorScriptVersion {
+    enum class Kind {
+        NotOpen,    // the editor shows another script, or none: the held-back version decides
+        LoadedFile, // Sha256 is the fingerprint of the raw file bytes the editor text came from
+        SavedText   // the editor wrote SavedBytes to the file itself; hashed on the worker
+    };
+    Kind Source = Kind::NotOpen;
+    std::string ScriptName; // the script the editor shows; may be another spelling of the one clicked
+    std::string Sha256;     // empty with LoadedFile: the editor shows the new-file text, so no file matches
+    std::string SavedBytes;
+};
+
+// The one fingerprint an Approve and run click may approve. Hashes SavedBytes, so call it off the UI
+// thread. The editor text itself is never hashed after a load: the editor drops '\r'.
+inline std::string VersionToApprove(const EditorScriptVersion& editor, const std::string& heldBackVersion) {
+    switch (editor.Source) {
+    case EditorScriptVersion::Kind::LoadedFile:
+        return editor.Sha256;
+    case EditorScriptVersion::Kind::SavedText:
+        return FingerprintLuaScript(editor.SavedBytes);
+    case EditorScriptVersion::Kind::NotOpen:
+        break;
+    }
+    return heldBackVersion;
+}
+
 // True iff `path` is approved with exactly `sha256`. A path present with a
 // DIFFERENT hash is NOT approved (content changed → must be re-approved).
 inline bool IsLuaScriptApproved(const std::vector<LuaScriptApproval>& approvals, const std::string& path,

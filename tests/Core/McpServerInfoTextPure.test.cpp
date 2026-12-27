@@ -62,6 +62,16 @@ TEST_CASE("BuildMcpServerInfoText LAN bind with token does not warn") {
     CHECK_FALSE(Contains(info, "Warning: LAN bind with no token"));
 }
 
+TEST_CASE("BuildMcpServerInfoText warns about a token too short for the LAN bind") {
+    const std::string shortest(SmatchetDefaults::Mcp::kMinLanTokenLength, 'k');
+    const std::string tooShort = shortest.substr(1);
+    const char warning[] = "Warning: the auth token is shorter than 16 characters";
+    CHECK(Contains(BuildMcpServerInfoText(MakeCfg(true, 42360, true, tooShort.c_str()), nullptr), warning));
+    CHECK_FALSE(Contains(BuildMcpServerInfoText(MakeCfg(true, 42360, true, shortest.c_str()), nullptr), warning));
+    CHECK_FALSE(Contains(BuildMcpServerInfoText(MakeCfg(true, 42360, false, tooShort.c_str()), nullptr), warning));
+    CHECK_FALSE(Contains(BuildMcpServerInfoText(MakeCfg(true, 42360, true, ""), nullptr), warning));
+}
+
 TEST_CASE("BuildMcpServerInfoText running server emits endpoints from runtime port") {
     const TrackerConfig cfg = MakeCfg(true, 42360, false, "");
     McpServerStatus st;

@@ -30,16 +30,16 @@ Settings live in `smatchet_config.json` in the user's data folder (`%LOCALAPPDAT
 |---|---|---|
 | `read_only_mode` | on at first launch, then the user's choice | Keep **on** for users who only need to read. No command, script or agent can change the tracker while it is on, and only the person at the keyboard can turn it off |
 | `mcp_enabled` | `false` | Leave off unless the user works with a local AI agent or tool that needs it |
-| `mcp_auth_token` | empty | If MCP is used: a long random value (32+ characters from a password generator). Treat it like a password: whoever has it can drive the application |
+| `mcp_auth_token` | empty | If MCP is used: a long random value (the **Generate** button in Preferences makes one). Treat it like a password: whoever has it can drive the application |
 | `mcp_require_token_on_loopback` | `true` | Keep `true` |
-| `mcp_allow_remote` | `false` | Keep `false`. `true` binds the server to all network interfaces |
+| `mcp_allow_remote` | `false` | Keep `false`. `true` binds the server to all network interfaces; other machines are refused unless the token has at least 16 characters |
 | `mcp_allow_lua_execution` | `false` | Keep `false` unless an agent must run scripts |
 | `lua_script_consent_enforced` | `true` | Keep `true`: every script file must be approved by the user before it loads |
 | `log_tracker_http_bodies` | `false` | Keep `false`. When on, tracker responses (ticket content) are written to the log |
 | `annotate_allow_custom_commands` | `false` | Keep `false`. When on, configured annotate commands run arbitrary programs |
 | `update_check_enabled` | `true` | Set `false` if you distribute updates yourself (section 5) |
 | `update_github_repo` | `alexandrosk0/Smatchet` | Leave unchanged |
-| `ai_allow_custom_endpoint_openai`, `ai_allow_custom_endpoint_anthropic` | `false` | Keep `false`: requests to those providers go only to their official hosts |
+| `ai_allow_custom_endpoint_openai`, `ai_allow_custom_endpoint_anthropic`, `ai_allow_custom_endpoint_deepseek`, `ai_allow_custom_endpoint_ollama` | `false` | Keep `false`: requests to those providers go only to their official hosts, and to a local AI provider only on this machine |
 | `whisper_enabled` | `false` | Leave off, or set `whisper_mode` to `local` so recordings never leave the machine |
 | `bugreport_persist_pat` | `false` | Keep `false` |
 

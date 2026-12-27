@@ -12,6 +12,9 @@
 # paths as plain files), which is the gate's no-mount layout.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     GATE="$REPO_ROOT/scripts/dev/test-no-new-ps1.sh"

@@ -3,6 +3,7 @@
 #include "TunableLimits.h"
 #include "Privacy/TextRedaction.h"
 #include "StringUtil.h"
+#include "WorkerStopFlag.h"
 
 #include <algorithm>
 #include <cctype>
@@ -274,7 +275,7 @@ void Logger::StopFileSinkWorkerLocked() {
         m_fileSinkQueue.clear();
         return;
     }
-    m_fileSinkShutdown.store(true, std::memory_order_release);
+    smatchet::SetWorkerStopFlag(m_fileSinkMutex, m_fileSinkShutdown);
     m_fileSinkCv.notify_all();
     m_fileSinkAckCv.notify_all();
     m_fileSinkThread.join();

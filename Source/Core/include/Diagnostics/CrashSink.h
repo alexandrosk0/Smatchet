@@ -47,6 +47,10 @@ void CrashSinkAppendBreadcrumbLine(const char* prefix, const char* text) noexcep
 /// crash happened). `reason` MUST be a short string literal. Never allocates.
 void CrashSinkWriteMarkerAsyncSafe(const char* reason) noexcept;
 
+/// Normal context. For an exception that ends the app but was caught, so no crash handler runs (#3325):
+/// writes the crash marker, adds `what` to the breadcrumb, logs it and flushes the log file. Never throws.
+void CrashSinkRecordFatalException(const char* what) noexcept;
+
 /// Pre-built absolute path the crash handler should write the minidump to
 /// (stable buffer; valid after Init). Returns "" before Init.
 const char* CrashSinkPendingDumpPath() noexcept;

@@ -249,6 +249,8 @@ jobs:
       # The script publishes pending itself when a read fails, but not when it is missing,
       # cannot start, is cut off or is cancelled: an earlier green would then stand. Uses
       # nothing from the checkout. A lost runner is left to the next event or the sweep.
+      # A status event can name any commit. One that is surely no open PR's head gets nothing;
+      # if that cannot be read, pending is posted, which can only block.
       - name: Not evaluated - put the aggregate back to pending
         if: failure() || cancelled()
         env:
@@ -259,6 +261,12 @@ jobs:
           DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           set -euo pipefail
+          heads="$(timeout 15 gh api "repos/$REPO/pulls?state=open&base=develop&per_page=100" \
+            --jq 'if length >= 100 then "unknown" else map(select(.head.sha == env.SHA)) | length end')" || heads=unknown
+          if [ "$heads" = 0 ]; then
+            echo "$SHA is not the head of an open PR into develop; nothing to put back"
+            exit 0
+          fi
           for attempt in 1 2 3; do
             if timeout 30 gh api -X POST "repos/$REPO/statuses/$SHA" \
               -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \

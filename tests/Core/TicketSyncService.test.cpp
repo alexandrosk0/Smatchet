@@ -383,6 +383,30 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack carries the saved comment thre
     CHECK(got.GetFieldValue("comment").empty());
 }
 
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack keeps the board values when the board was not read (#2934)") {
+    const auto withBoard = [](CachedTicket t, const std::string& priority) {
+        t.fieldValues["pv2.priority"] = priority;
+        return t;
+    };
+    FakeTicketSyncDeps deps;
+    deps.ActiveTicketsImpl.push_back(withBoard(MakeTicket("ABC-1"), "High"));
+    deps.ActiveTicketsImpl.push_back(withBoard(MakeTicket("ABC-2"), "Low"));
+    TicketSyncService svc(deps);
+
+    TrackerIssueFetchPack pack;
+    pack.Tickets.push_back(MakeTicket("ABC-1", "renamed"));     // no board field at all: not read
+    pack.Tickets.push_back(withBoard(MakeTicket("ABC-2"), "")); // read, and cleared on the board
+    pack.FullSyncCompleted = false;
+    svc.ApplyIssueFetchPack(pack);
+
+    CachedTicket got;
+    REQUIRE(deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
+    CHECK(got.fieldValues["summary"] == "renamed");
+    CHECK(got.GetFieldValue("pv2.priority") == "High");
+    REQUIRE(deps.CacheImpl->TryGetTicket("Jira", "ABC-2", got));
+    CHECK(got.GetFieldValue("pv2.priority").empty());
+}
+
 TEST_CASE("TicketSyncService streaming apply carries the saved comment thread into cache and memory") {
     FakeTicketSyncDeps deps;
     deps.ActiveTicketsImpl.push_back(WithComments(MakeTicket("STREAM-1"), "1", "blob-1", "[\"thread-1\"]"));

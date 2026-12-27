@@ -1,18 +1,20 @@
 #ifndef SMATCHET_ISSUE_CREATE_PIPELINE_HELPERS_H
 #define SMATCHET_ISSUE_CREATE_PIPELINE_HELPERS_H
 
+#include "ITrackerIssueMutations.h"
 #include "IssueDraft.h"
 
 #include <nlohmann/json.hpp>
 
 #include <string>
+#include <vector>
 
 /**
  * Pure-logic helpers extracted from IssueCreatePipeline.cpp so they can be unit-tested
- * without standing up an ITrackerBackend or LocalCacheManager. These are the deterministic
- * cache-merge decisions that run after a successful PUT — no I/O, no network, no DB.
+ * without standing up an ITrackerBackend or LocalCacheManager: the update payload of a draft, and the
+ * cache merge that runs after a successful PUT — no I/O, no network, no DB.
  *
- * The matching `.cpp` definitions live in IssueCreatePipeline.cpp.
+ * The matching `.cpp` definitions live in IssueCreatePipelineHelpers.cpp.
  */
 namespace IssueCreatePipelineHelpers {
 
@@ -25,6 +27,15 @@ namespace IssueCreatePipelineHelpers {
  */
 CachedTicket MergeDraftIntoCachedTicketForUpdate(const CachedTicket& existing, const IssueDraft& draft,
                                                  const std::string& issueKey, const nlohmann::json& putFieldsSucceeded);
+
+/**
+ * The update of an existing issue for a tracker whose UpdateIssueFields takes several BuildFieldPayload results merged
+ * into one object. Only values the draft sets are included, `status` too. A field the tracker cannot edit, or a parent,
+ * is refused instead of dropped; server-managed columns (created, updated) and an issue type are left out.
+ */
+Result<nlohmann::json, TrackerError> BuildUpdatePayloadFromFields(ITrackerIssueMutations& client,
+                                                                  const IssueDraft& draft,
+                                                                  const std::vector<TrackerField>& catalog);
 
 } // namespace IssueCreatePipelineHelpers
 

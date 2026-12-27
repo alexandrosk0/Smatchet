@@ -54,6 +54,14 @@ std::string DescribeParseMessage(const ParseMessage& msg) {
     case ParseMessageId::DateYearRange:
         return Format("parse.date.year_range", "%s is outside the years 1900 to 3000. Check the year.", arg);
 
+    case ParseMessageId::TimeMissing:
+        return T("parse.time.missing", "Type a time, like 14:30 or 2:30 pm.");
+    case ParseMessageId::TimeUnrecognised:
+        return Format("parse.time.unrecognised", "Cannot read \"%s\" as a time. Try 14:30, 2:30 pm or 9.", arg);
+    case ParseMessageId::TimeOutOfRange:
+        return Format("parse.time.out_of_range",
+                      "%s is not a time on the clock. Use 0 to 23 hours, or 1 to 12 with am or pm.", arg);
+
     case ParseMessageId::IssueRefNoKeyInUrl:
         return T("parse.issue.no_key_in_url",
                  "That link has no issue key in it. Paste the issue's own link, or its key.");
@@ -101,12 +109,13 @@ std::string DescribeParseMessage(const ParseMessage& msg) {
                       WithoutFinalStop(msg.Arg).c_str());
 
     case ParseMessageId::ConflictValueRejectedSprint:
-        return T("parse.conflict.sprint", "That sprint was not found. Enter a sprint's name or its id.");
+        return T("parse.conflict.sprint",
+                 "That sprint was not found, or several have that name. Enter a sprint's name or its id.");
     case ParseMessageId::ConflictValueRejectedEstimate:
         return T("parse.conflict.estimate", "That estimate cannot be used. Enter a time like 3d or 2h 30m.");
     case ParseMessageId::ConflictValueRejectedGeneric:
-        return T("parse.conflict.generic",
-                 "That value cannot be used for this field. Enter one of the field's own values.");
+        return T("parse.conflict.generic", "That value cannot be used for this field. Enter one of the field's own "
+                                           "values, or its id if several share that name.");
     }
     return std::string();
 }

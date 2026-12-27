@@ -1,0 +1,30 @@
+# Approved changes to what the release packages hold, relative to the baseline release.
+# Read by scripts/publish/package-contents.py; format and rules are in its header and in
+# scripts/publish/INSTALLER_SMOKE_TEST.md § Package contents.
+#
+# After a release is published: set `baseline:` to its tag and delete every line below.
+#
+# v0.7.0 shipped without the Lua scripts (Issue #3288), the third-party notices (#3304) and
+# the icon font (#3024). The packages hold them again.
+baseline: v0.7.0
+
+portable + Scripts/Automation.lua
+portable + Scripts/LuaRecorderFuzz.lua
+portable + Scripts/RunLua.lua
+portable + Scripts/SmatchetHooks.lua
+portable + THIRD_PARTY_LICENSES.md
+portable + fa-solid-900.ttf
+
+light + Scripts/Automation.lua
+light + Scripts/LuaRecorderFuzz.lua
+light + Scripts/RunLua.lua
+light + Scripts/SmatchetHooks.lua
+light + THIRD_PARTY_LICENSES.md
+light + fa-solid-900.ttf
+
+installer + Scripts/Automation.lua
+installer + Scripts/LuaRecorderFuzz.lua
+installer + Scripts/RunLua.lua
+installer + Scripts/SmatchetHooks.lua
+installer + THIRD_PARTY_LICENSES.md
+installer + fa-solid-900.ttf

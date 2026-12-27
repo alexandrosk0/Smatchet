@@ -1,9 +1,9 @@
 // RedactLogLine's hand-written scans (#2304) checked against the std::regex pipeline they replaced,
 // plus long-token inputs that made that pipeline quadratic or throw.
 //
-// The oracle below is the previous implementation verbatim. On a standard library whose matcher has
-// a complexity budget (MSVC STL 14.51+) the oracle itself can throw on a long sample; such a sample
-// is skipped, and the generated lines are kept short so that stays rare.
+// The oracle below is the previous implementation, plus the token-prefix shape in the same notation. On a standard
+// library whose matcher has a complexity budget (MSVC STL 14.51+) the oracle itself can throw on a long sample; such a
+// sample is skipped, and the generated lines are kept short so that stays rare.
 
 #include "TextRedaction.h"
 
@@ -55,6 +55,12 @@ const std::regex& UuidRe() {
                                std::regex::optimize);
     return re;
 }
+const std::regex& PrefixedTokenRe() {
+    static const std::regex re(
+        R"((^|[^A-Za-z0-9])(?:lin_api_|lin_oauth_|plane_api_|github_pat_|gh[pousr]_|sk-|ATATT)[A-Za-z0-9_=\-]{16,})",
+        std::regex::optimize);
+    return re;
+}
 const std::regex& ControlAndAnsiRe() {
     static const std::regex re(R"(\x1b\[[0-9;?]*[ -/]*[@-~]|\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)?|[\x00-\x1f\x7f])",
                                std::regex::optimize);
@@ -84,6 +90,7 @@ std::string RedactLogLine(const std::string& line) {
     s = std::regex_replace(s, SecretParamRe(), std::string("$1") + kRedacted);
     s = std::regex_replace(s, UserInfoRe(), std::string("$1") + kRedacted + "$3");
     s = std::regex_replace(s, EmailRe(), "<redacted-email>");
+    s = std::regex_replace(s, PrefixedTokenRe(), std::string("$1") + kRedacted);
     s = std::regex_replace(s, UuidRe(), kRedacted);
     return RedactLongTokens(s);
 }
@@ -146,6 +153,13 @@ const char* const kFragments[] = {
     "+",
     ".",
     "0123abcd",
+    "lin_api_",
+    "lin_oauth_",
+    "plane_api_",
+    "ghp_",
+    "github_pat_",
+    "sk-",
+    "ATATT",
     "-1234-",
     "5678",
     "ABCDEF",
@@ -256,6 +270,21 @@ TEST_CASE("RedactLogLine pins the leftmost-match choices the scans reproduce") {
     CHECK(RedactLogLine(sha) == sha);
     CHECK(RedactLogLine("0123456789ABCDEF0123456789ABCDEF01234567") == "<redacted>");
     CHECK(RedactLogLine(sha + "8") == "<redacted>");
+}
+
+TEST_CASE("RedactLogLine redacts the keys of the services the app signs in to, by prefix") {
+    const std::string body = "abcd1234EFGH5678"; // 16 characters, the shortest that counts
+    for (const char* prefix : {"lin_api_", "lin_oauth_", "plane_api_", "github_pat_", "ghp_", "gho_", "ghu_", "ghs_",
+                               "ghr_", "sk-", "sk-ant-", "ATATT"}) {
+        CAPTURE(prefix);
+        CHECK(RedactLogLine(prefix + body) == "<redacted>");
+        CHECK(RedactLogLine("key: \"" + (prefix + body) + "\", next") == "key: \"<redacted>\", next");
+    }
+    // Too short to be a key, inside a word, or not the prefix's own letter case.
+    CHECK(RedactLogLine("sk-abcd1234EFGH567") == "sk-abcd1234EFGH567");
+    CHECK(RedactLogLine("task-with-a-long-name-x") == "task-with-a-long-name-x");
+    CHECK(RedactLogLine("LIN_API_abcd1234EFGH5678") == "LIN_API_abcd1234EFGH5678");
+    CHECK(RedactLogLine("smatchet::sk-") == "smatchet::sk-");
 }
 
 TEST_CASE("RedactLogLine stays linear and does not throw on long unbroken tokens (#2304)" *

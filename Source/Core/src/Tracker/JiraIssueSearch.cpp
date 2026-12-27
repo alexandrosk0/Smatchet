@@ -98,10 +98,23 @@ struct JiraSearchPageOutcome {
     std::string FetchError;     // populated only when HadFetchError
     TrackerError Error;         // the failure's kind, classified where it happened; Detail == FetchError
     std::string NextToken;      // next-page cursor; always empty when Stop
+    std::size_t Unreadable = 0; // issues of the page that could not be mapped to a row
 };
 
 // The banner text for a search page whose body did not parse; the parser detail stays in the log.
 const char* const kJiraUnreadableSearchPage = "the Tracker returned an unreadable response (invalid JSON)";
+
+const char* const kJiraUnreadableIssue = "The Tracker returned an unreadable response for this issue — try again.";
+
+// Maps the body of one issue GET onto `outTickets`; false when it cannot be read.
+bool AppendIssueFromBody(const std::string& body, const std::vector<std::string>& selectedFields,
+                         const std::function<bool(const std::string&, nlohmann::json&)>& fetchIssueComments,
+                         std::vector<CachedTicket>& outTickets) {
+    std::string parseErr;
+    const nlohmann::json issue = smatchet::json_safe::ParseBounded(body, parseErr);
+    return parseErr.empty() &&
+           smatchet::jira::AppendCachedTicketFromJiraSearchIssue(issue, selectedFields, fetchIssueComments, outTickets);
+}
 
 // Ends the page walk on a failure: the loop stops, the walk is not clean, and the failure keeps the
 // kind its producer gave it (a bad response body is Parse; a local cache failure is not a tracker one).
@@ -155,8 +168,8 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
             // Parser detail stays in the log line above; the banner shows actionable text.
             return FailJiraSearchPage(TrackerErrorParse(kJiraUnreadableSearchPage));
         }
-        if (!json.contains("issues")) {
-            LOG_WARN("JiraClient: page %d response has no 'issues' key. Body (truncated):\n%s", page,
+        if (!json.contains("issues") || !json["issues"].is_array()) {
+            LOG_WARN("JiraClient: page %d response has no 'issues' array. Body (truncated):\n%s", page,
                      RedactHttpBodyForLog(responseText).c_str());
             return FailJiraSearchPage(TrackerErrorParse("Jira search response missing 'issues' array."));
         }
@@ -171,7 +184,7 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
                 const std::string issueKey = issue.is_object() ? JsonGetStringIfString(issue, "key") : std::string();
                 LOG_ERROR("JiraClient: JSON error on page %d while parsing issue %s", page,
                           issueKey.empty() ? "(unknown key)" : issueKey.c_str());
-                outcome.EndedCleanly = false;
+                ++outcome.Unreadable;
             }
         }
 
@@ -182,6 +195,9 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
         }
 
         size_t added = pageTickets.size();
+        if (added == 0 && outcome.Unreadable != 0) {
+            return FailJiraSearchPage(TrackerErrorParse("the Tracker returned issues that cannot be read"));
+        }
         summary.FetchedCount += added;
         LOG_INFO("JiraClient: fetched page %d with %zu issues (total=%zu).", page, added, summary.FetchedCount);
 
@@ -219,11 +235,14 @@ ProcessJiraSearchPage(int page, const std::string& responseText, const std::stri
 // Phase: when a 200-OK sync yields zero issues with no error, confirm which account the API sees.
 // Distinguishes authenticated-vs-anonymous 200 responses. Logs a WARN; no state mutation.
 void JiraDiagnoseZeroIssueResult(const TrackerConfig& cfg, const std::string& base, const cpr::Header& headers,
-                                 int fetchedPages) {
+                                 int fetchedPages, const std::function<bool()>& cancelled) {
     std::string who = cfg.Email;
     bool verifiedIdentity = false;
     std::string myselfUrl = base + "/rest/api/3/myself";
-    auto myselfResp = TrackerGetLogged("JiraClient", myselfUrl, headers);
+    auto myselfResp = TrackerGetLogged("JiraClient", myselfUrl, headers, cancelled);
+    if (cancelled && cancelled()) {
+        return; // the sync was told to stop: whatever came back says nothing about the account
+    }
     if (myselfResp.status_code == 200) {
         try {
             std::string parseErr;
@@ -318,7 +337,11 @@ std::string LogAndBuildPageFetchError(int page, const cpr::Response& response) {
         LOG_WARN("JiraClient: login failed. Check Email and API Token under Preferences → Tracker → Backend & "
                  "credentials.");
     }
-    LOG_DEBUG("JiraClient: response error message: %s", response.error.message.c_str());
+    // Jira explains a refused query in the body; an HTTP error leaves the transport message empty.
+    const std::string reason = response.error.message.empty()
+                                   ? smatchet::jira::ExtractJiraErrorMessage(response.status_code, response.text)
+                                   : response.error.message;
+    LOG_WARN("JiraClient: page %d failed: %s", page, RedactHttpBodyForLog(reason).c_str());
     std::string msg = "HTTP " + std::to_string(response.status_code);
     // Promote the auth hint into the user-facing summary — it was log-only, leaving the
     // banner a bare status code with no next step on the most common failure.
@@ -373,6 +396,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
                       const JiraClient::BatchCallback& onBatch, const JiraClient::CancelCallback& shouldCancel,
                       TrackerIssueFetchSummary& summary, const smatchet::search_guards::LoopCaps& caps) {
     JiraPageLoopResult result;
+    std::size_t unreadable = 0;
     std::string nextPageToken;
     const int kMaxPages = caps.maxPages;
     const size_t kMaxTotalFetchBytes = caps.maxTotalFetchBytes;
@@ -402,6 +426,10 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
         // backoff/retry window is honoured immediately, not only at the next page boundary.
         auto response = TrackerGetLogged("JiraClient", pageUrl, headers, shouldCancel);
         const std::string lastResponseBody = response.text;
+        if (response.status_code != 200 && shouldCancel && shouldCancel()) {
+            result.endedCleanly = false; // the sync was told to stop: no failure to report
+            break;
+        }
         if (response.status_code != 200) {
             summary.FetchError = LogAndBuildPageFetchError(page, response);
             // 2xx-other would map to Ok() in FromHttpStatus (FIX-1 precedent) — wrap Unknown.
@@ -426,6 +454,7 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
 
         JiraSearchPageOutcome outcome = ProcessJiraSearchPage(page, response.text, lastResponseBody, selectedFields,
                                                               fetchIssueComments, onBatch, shouldCancel, summary);
+        unreadable += outcome.Unreadable;
         if (outcome.HadFetchError) {
             // The kind travels from the producer: a body-shape problem is Parse, a local cache write
             // failure is not a tracker failure and must not be reported as one.
@@ -460,6 +489,12 @@ JiraRunSearchPageLoop(const std::string& baseSearchUrl, const cpr::Header& heade
     if (result.fetchedPages >= kMaxPages && result.tokenLeftover) {
         AppendJiraTruncationWarning(summary, "Jira pagination page cap (" + std::to_string(kMaxPages) +
                                                  ") reached; remaining issues not fetched. Narrow the view's JQL.");
+    }
+    if (unreadable != 0) {
+        // The walk does not know every row of the view, so the rows it did not see must stay cached.
+        AppendJiraTruncationWarning(summary, std::to_string(unreadable) +
+                                                 " Jira issue(s) could not be read; the rows saved before are kept.");
+        result.endedCleanly = false;
     }
     return result;
 }
@@ -524,8 +559,9 @@ TrackerIssueFetchSummary JiraClient::FetchIssuesStreamed(const BatchCallback& on
 
     summary.FullSyncCompleted = loop.endedCleanly && loop.fetchedPages > 0 && (!shouldCancel || !shouldCancel());
 
-    if (summary.FetchedCount == 0 && summary.FetchError.empty()) {
-        JiraDiagnoseZeroIssueResult(cfg, base, headers, loop.fetchedPages);
+    // A cancelled sync also ends with no issues and no error, but there is nothing to diagnose.
+    if (summary.FetchedCount == 0 && summary.FetchError.empty() && (!shouldCancel || !shouldCancel())) {
+        JiraDiagnoseZeroIssueResult(cfg, base, headers, loop.fetchedPages, shouldCancel);
     }
 
     return summary;
@@ -592,8 +628,7 @@ JiraClient::FetchIssuesForKeysCancellable(const TrackerConfig& callerCfg, const 
             auto json = smatchet::json_safe::ParseBounded(response.text, parseErr);
             if (!parseErr.empty()) {
                 LOG_ERROR("JiraClient: fetch-by-key parse failed: %s", parseErr.c_str());
-                outError = "The Tracker returned an unreadable response for this issue — try again.";
-                return FetchResult::Err(TrackerErrorParse(outError));
+                return FetchResult::Err(TrackerErrorParse(kJiraUnreadableIssue));
             }
             if (!json.contains("issues") || !json["issues"].is_array()) {
                 outError = "Fetch by key: response missing issues array.";
@@ -601,16 +636,11 @@ JiraClient::FetchIssuesForKeysCancellable(const TrackerConfig& callerCfg, const 
             }
             std::unordered_set<std::string> fetchedKeys;
             for (const auto& issue : json["issues"]) {
-                if (issue.is_object()) {
-                    const std::string fetchedKey = JsonGetStringIfString(issue, "key");
-                    if (!fetchedKey.empty()) {
-                        fetchedKeys.insert(fetchedKey);
-                    }
-                }
-                if (!smatchet::jira::AppendCachedTicketFromJiraSearchIssue(issue, selectedFields, fetchIssueComments,
-                                                                           outTickets)) {
-                    const std::string issueKey =
-                        issue.is_object() ? JsonGetStringIfString(issue, "key") : std::string();
+                const std::string issueKey = issue.is_object() ? JsonGetStringIfString(issue, "key") : std::string();
+                if (smatchet::jira::AppendCachedTicketFromJiraSearchIssue(issue, selectedFields, fetchIssueComments,
+                                                                          outTickets)) {
+                    fetchedKeys.insert(issueKey);
+                } else {
                     LOG_WARN("JiraClient::FetchIssuesForKeys: failed to parse issue %s",
                              issueKey.empty() ? "(unknown)" : issueKey.c_str());
                 }
@@ -624,27 +654,20 @@ JiraClient::FetchIssuesForKeysCancellable(const TrackerConfig& callerCfg, const 
                     if (shouldCancel && shouldCancel()) {
                         return FetchResult::Err(TrackerErrorCancelled());
                     }
-                    if (issueResp.status_code == 200) {
-                        std::string issueParseErr;
-                        auto issueJson = smatchet::json_safe::ParseBounded(issueResp.text, issueParseErr);
-                        if (issueParseErr.empty()) {
-                            // Best-effort fallback hydration only: a throw from
-                            // AppendCachedTicketFromJiraSearchIssue must stay local (skip this
-                            // one issue) rather than propagate to the outer catch and abort the
-                            // whole FetchIssuesForKeys — preserves the pre-sweep inner-catch.
-                            try {
-                                (void)smatchet::jira::AppendCachedTicketFromJiraSearchIssue(
-                                    issueJson, selectedFields, fetchIssueComments, outTickets);
-                            } catch (const std::exception&) { // catch-all-ok: best-effort fallback hydration
-                            }
+                    // Among several keys the unreadable one is only skipped. Alone it is an error: an empty answer
+                    // would say that the issue is gone.
+                    if (issueResp.status_code == 200 &&
+                        !AppendIssueFromBody(issueResp.text, selectedFields, fetchIssueComments, outTickets)) {
+                        LOG_WARN("JiraClient::FetchIssuesForKeys: unreadable answer for %s", requestedKey.c_str());
+                        if (keys.size() == 1) {
+                            return FetchResult::Err(TrackerErrorParse(kJiraUnreadableIssue));
                         }
                     }
                 }
             }
         } catch (const std::exception& ex) {
             LOG_ERROR("JiraClient: fetch-by-key parse failed: %s", ex.what());
-            outError = "The Tracker returned an unreadable response for this issue — try again.";
-            return FetchResult::Err(TrackerErrorParse(outError));
+            return FetchResult::Err(TrackerErrorParse(kJiraUnreadableIssue));
         }
     }
     return FetchResult::Ok(std::move(outTickets));
@@ -747,6 +770,8 @@ JiraClient::FetchChildrenOfKeysReportingTruncation(const TrackerConfig& cfg, con
                             issue.is_object() ? JsonGetStringIfString(issue, "key") : std::string();
                         LOG_WARN("JiraClient::FetchChildrenOfKeys: failed to parse issue %s",
                                  issueKey.empty() ? "(unknown)" : issueKey.c_str());
+                        // The child exists: an incomplete result keeps its cached row.
+                        truncated = true;
                     }
                 }
                 const bool isLast = json.value("isLast", true);
@@ -1026,7 +1051,7 @@ JiraClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<s
         }
         const nlohmann::json body = smatchet::json_safe::ParseBoundedOrDiscarded(response.text);
         if (!body.is_object() || !body.contains("issues") || !body["issues"].is_array()) {
-            return ChangesResult::Err(TrackerErrorUnknown("field-change search returned an unexpected body"));
+            return ChangesResult::Err(TrackerErrorParse("field-change search returned an unexpected body"));
         }
         for (const nlohmann::json& issue : body["issues"]) {
             std::vector<TrackerFieldChange> rows = JiraChangelogDeltaPure::AllChangesFromIssueJson(issue);

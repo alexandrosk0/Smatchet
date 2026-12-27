@@ -4,12 +4,15 @@
 #include "Logger.h"
 #include "P4Annotate.h"
 #include "Tracker/TrackerInputNormalisePure.h"
+#include "Ui/AsyncLoadGatePure.h"
 #include "Ui/P4ClPreview.h"
 
 #include <chrono>
 #include <utility>
 
 namespace AnnotateInternal {
+
+const char* const kBeforeClResolvingStatus = "Resolving first submitted changelist for that day...";
 
 void JoinWorkerIfNeeded() {
     if (State().worker.Thread.joinable() && !State().worker.Running.load()) {
@@ -26,13 +29,32 @@ void MirrorWorkerToDisplay() {
     State().displayRows = State().worker.Rows;
 }
 
+namespace {
+
+/// Stops the p4 calls that hold `flag`; the next ones get a flag of their own.
+void CancelAndRenew(P4CancelFlag& flag) {
+    flag->store(true);
+    flag = std::make_shared<std::atomic<bool>>(false);
+}
+
+} // namespace
+
+void DetachDetailLoadsLocked() {
+    if (State().detailFuts.empty()) {
+        return; // a closed window comes here every frame
+    }
+    CancelAndRenew(State().detailCancel);
+    smatchet::async_load::DetachAllAndClear(State().detailFuts, State().detachedDetailFuts);
+}
+
 void ResetDetailAfterRunComplete() {
     if (!State().worker.PendingPublish.exchange(false)) {
         return;
     }
     std::lock_guard<std::mutex> lkD(State().displayMutex);
     const size_t n = State().displayRows.size();
-    State().detailFuts.assign(n, std::shared_future<DetailPack>());
+    DetachDetailLoadsLocked();
+    State().detailFuts.resize(n);
     State().detailPhase.assign(n, 0);
     State().detailData.assign(n, DetailPack{});
     State().detailScrolled.assign(n, false);
@@ -42,6 +64,8 @@ void WorkerThreadMain(size_t n) {
     AnnotateAnalysisConfig cfg = State().worker.Cfg;
     const std::string atCl = State().worker.AtChangelist;
     P4ChangelistDescribeCache* cache = State().worker.Cache.get();
+    // Not an owner: whoever ends the state joins this thread first.
+    const P4CancelFlag cancel(P4CancelFlag(), &State().worker.Cancel);
     LOG_INFO("Annotate worker: started rows=%zu atCl=\"%s\" p4_exe=\"%s\"", n, atCl.c_str(), cfg.P4Executable.c_str());
     try {
         int failures = 0;
@@ -58,14 +82,17 @@ void WorkerThreadMain(size_t n) {
                 }
                 row = State().worker.Rows[i];
             }
-            P4LineAnnotate b = P4AnnotateLine(cfg, row.PathForP4, row.Parsed.LineNumber, atCl);
+            P4LineAnnotate b = P4AnnotateLine(cfg, row.PathForP4, row.Parsed.LineNumber, atCl, cancel);
+            if (cancel->load()) {
+                break; // the row was not looked up to the end: it stays as it was
+            }
             if (!b.Error.empty()) {
                 LOG_WARN("Annotate worker: row=%zu path=%s line=%d err=%s", i + 1, row.PathForP4.c_str(),
                          row.Parsed.LineNumber, b.Error.c_str());
                 ++failures;
             }
             if (!b.Changelist.empty() && cache) {
-                P4ChangelistDetails d = cache->GetOrFetch(cfg, b.Changelist);
+                P4ChangelistDetails d = cache->GetOrFetch(cfg, b.Changelist, cancel);
                 if (!d.Date.empty()) {
                     b.Date = d.Date;
                 }
@@ -114,7 +141,8 @@ void StartWorker(std::vector<AnnotateRow> rows, AnnotateAnalysisConfig cfg, std:
         std::lock_guard<std::mutex> lkW(State().worker.Mutex);
         std::lock_guard<std::mutex> lkD(State().displayMutex);
         State().displayRows = State().worker.Rows;
-        State().detailFuts.assign(n, std::shared_future<DetailPack>());
+        DetachDetailLoadsLocked();
+        State().detailFuts.resize(n);
         State().detailPhase.assign(n, 0);
         State().detailData.assign(n, DetailPack{});
         State().detailScrolled.assign(n, false);
@@ -160,7 +188,7 @@ void RunAnnotateProcessFromBuffers() {
     {
         std::lock_guard<std::mutex> lk(State().displayMutex);
         State().displayRows.clear();
-        State().detailFuts.clear();
+        DetachDetailLoadsLocked();
         State().detailPhase.clear();
         State().detailData.clear();
         State().detailScrolled.clear();
@@ -183,9 +211,10 @@ void EnsureDetailLoading(size_t idx, const AnnotateAnalysisConfig& cfg, const st
     State().detailPhase[idx] = 1;
     const std::string path = State().displayRows[idx].PathForP4;
     LOG_DEBUG("Annotate detail: async load start idx=%zu path=%s", idx, path.c_str());
-    std::future<DetailPack> fut = std::async(std::launch::async, [cfg, path, atCl]() {
+    const P4CancelFlag cancel = State().detailCancel;
+    std::future<DetailPack> fut = std::async(std::launch::async, [cfg, path, atCl, cancel]() {
         DetailPack p;
-        Result<std::vector<P4AnnotatedLine>> annotated = P4AnnotateFile(cfg, path, atCl);
+        Result<std::vector<P4AnnotatedLine>> annotated = P4AnnotateFile(cfg, path, atCl, cancel);
         if (annotated.has_value()) {
             p.Lines = std::move(annotated.value());
         } else {
@@ -193,7 +222,7 @@ void EnsureDetailLoading(size_t idx, const AnnotateAnalysisConfig& cfg, const st
         }
         for (auto& ln : p.Lines) {
             if (!ln.Changelist.empty()) {
-                P4ChangelistDetails d = P4ClPreview::Cache().GetOrFetch(cfg, ln.Changelist);
+                P4ChangelistDetails d = P4ClPreview::Cache().GetOrFetch(cfg, ln.Changelist, cancel);
                 if (!d.Date.empty()) {
                     ln.Date = d.Date;
                 }
@@ -207,31 +236,26 @@ void EnsureDetailLoading(size_t idx, const AnnotateAnalysisConfig& cfg, const st
     State().detailFuts[idx] = fut.share();
 }
 
-void PollDetails() {
-    for (size_t i = 0; i < State().detachedDetailFuts.size();) {
-        if (!State().detachedDetailFuts[i].valid() ||
-            State().detachedDetailFuts[i].wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-            State().detachedDetailFuts.erase(
-                State().detachedDetailFuts.begin() +
-                static_cast<std::vector<std::shared_future<DetailPack>>::difference_type>(i));
-        } else {
-            ++i;
-        }
+void AbandonBeforeClResolve() {
+    if (State().beforeClFut.valid()) {
+        CancelAndRenew(State().beforeClCancel);
     }
-    P4ClPreview::ReapDetached();
+    smatchet::async_load::DetachSlot(State().beforeClFut, State().detachedBeforeClFuts);
+    if (!State().beforeClResolving) {
+        return;
+    }
+    State().beforeClResolving = false;
+    if (State().lastUiStatus == kBeforeClResolvingStatus) {
+        State().lastUiStatus.clear();
+    }
+}
 
-    // Issue #1459 — reap day→CL resolve futures detached on calendar re-confirm. Drop only ready
-    // ones (wait_for(0) never blocks) so an unready scan's blocking destructor never runs here.
-    for (size_t i = 0; i < State().detachedBeforeClFuts.size();) {
-        if (!State().detachedBeforeClFuts[i].valid() ||
-            State().detachedBeforeClFuts[i].wait_for(std::chrono::milliseconds(0)) == std::future_status::ready) {
-            State().detachedBeforeClFuts.erase(
-                State().detachedBeforeClFuts.begin() +
-                static_cast<std::vector<std::shared_future<std::pair<std::string, std::string>>>::difference_type>(i));
-        } else {
-            ++i;
-        }
-    }
+void PollDetails() {
+    // Futures parked by an overwrite, a close or a new run: dropped here once their task has finished, so an
+    // unready one's blocking destructor never runs on this thread (#1459, #3194).
+    smatchet::async_load::ReapReady(State().detachedDetailFuts);
+    smatchet::async_load::ReapReady(State().detachedBeforeClFuts);
+    P4ClPreview::ReapDetached();
 
     std::lock_guard<std::mutex> lk(State().displayMutex);
     for (size_t i = 0; i < State().detailFuts.size(); ++i) {

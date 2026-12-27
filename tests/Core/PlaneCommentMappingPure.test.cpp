@@ -42,7 +42,7 @@ TEST_CASE("MapPlaneIssueComments — happy path maps id/author/stripped body + p
     c1["updated_at"] = "2021-01-02T00:00:00Z";
     arr.push_back(c1);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 2);
 
     CHECK(out[0].Id == "00000000-0000-0000-0000-000000001001");
@@ -66,7 +66,7 @@ TEST_CASE("MapPlaneIssueComments — Body is comment_html converted to Markdown"
     c["comment_html"] = "<p class=\"editor-paragraph-block\"><strong>rich</strong> markup</p>";
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].Body == "**rich** markup");
 }
@@ -79,12 +79,12 @@ TEST_CASE("MapPlaneIssueComments — HTML outside the converter allowlist falls 
     c["comment_html"] = "<mention-component id=\"u1\">plain</mention-component> text only";
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].Body == "plain text only");
 }
 
-TEST_CASE("MapPlaneIssueComments — absent actor_detail falls back to created_by") {
+TEST_CASE("MapPlaneIssueComments — without actor_detail the member behind the id is named (#2969)") {
     nlohmann::json arr = nlohmann::json::array();
     nlohmann::json c = nlohmann::json::object();
     c["id"] = "x2";
@@ -93,12 +93,17 @@ TEST_CASE("MapPlaneIssueComments — absent actor_detail falls back to created_b
     // no actor_detail
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
-    REQUIRE(out.size() == 1);
-    CHECK(out[0].Author == "creator-uuid-1234");
+    const std::vector<TrackerIssueComment> named = MapPlaneIssueComments(arr, {{"creator-uuid-1234", "Alice"}});
+    REQUIRE(named.size() == 1);
+    CHECK(named[0].Author == "Alice");
+    const std::vector<TrackerIssueComment> unknown = MapPlaneIssueComments(arr, {{"someone-else", "Bob"}});
+    REQUIRE(unknown.size() == 1);
+    CHECK(unknown[0].Author == "(unknown)");
+    arr[0]["actor"] = "someone-else"; // who wrote it wins over who created the row
+    CHECK(MapPlaneIssueComments(arr, {{"creator-uuid-1234", "Alice"}, {"someone-else", "Bob"}})[0].Author == "Bob");
 }
 
-TEST_CASE("MapPlaneIssueComments — actor_detail present but display_name missing falls back to created_by") {
+TEST_CASE("MapPlaneIssueComments — actor_detail present but display_name missing never shows an id") {
     nlohmann::json arr = nlohmann::json::array();
     nlohmann::json c = nlohmann::json::object();
     c["id"] = "x3";
@@ -107,9 +112,9 @@ TEST_CASE("MapPlaneIssueComments — actor_detail present but display_name missi
     c["created_by"] = "fallback-uuid";
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
-    CHECK(out[0].Author == "fallback-uuid");
+    CHECK(out[0].Author == "(unknown)");
 }
 
 TEST_CASE("MapPlaneIssueComments — no author fields at all yields empty Author") {
@@ -120,7 +125,7 @@ TEST_CASE("MapPlaneIssueComments — no author fields at all yields empty Author
     // no actor_detail, no created_by
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].Author.empty());
     CHECK(out[0].Body == "anon");
@@ -135,7 +140,7 @@ TEST_CASE("MapPlaneIssueComments — absent updated_at defaults UpdatedAtSec to 
     // no updated_at
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].CreatedAtSec == kEpoch2021_01_01);
     CHECK(out[0].UpdatedAtSec == kEpoch2021_01_01);
@@ -151,7 +156,7 @@ TEST_CASE("MapPlaneIssueComments — later updated_at yields UpdatedAtSec > Crea
     c["updated_at"] = "2021-01-02T00:00:00Z";
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].CreatedAtSec == kEpoch2021_01_01);
     CHECK(out[0].UpdatedAtSec == kEpoch2021_01_02);
@@ -167,7 +172,7 @@ TEST_CASE("MapPlaneIssueComments — missing comment_stripped yields empty Body"
     // no comment_stripped
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].Body.empty());
     CHECK(out[0].Author == "ada");
@@ -180,7 +185,7 @@ TEST_CASE("MapPlaneIssueComments — missing id yields empty Id") {
     c["comment_stripped"] = "no id";
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].Id.empty());
 }
@@ -192,7 +197,7 @@ TEST_CASE("MapPlaneIssueComments — non-string id (number/null) yields empty Id
         c["id"] = 12345;
         c["comment_stripped"] = "x";
         arr.push_back(c);
-        const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+        const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
         REQUIRE(out.size() == 1);
         CHECK(out[0].Id.empty());
     }
@@ -202,7 +207,7 @@ TEST_CASE("MapPlaneIssueComments — non-string id (number/null) yields empty Id
         c["id"] = nullptr;
         c["comment_stripped"] = "x";
         arr.push_back(c);
-        const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+        const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
         REQUIRE(out.size() == 1);
         CHECK(out[0].Id.empty());
     }
@@ -218,7 +223,7 @@ TEST_CASE("MapPlaneIssueComments — malformed timestamps leave epochs at 0 with
     arr.push_back(c);
 
     std::vector<TrackerIssueComment> out;
-    CHECK_NOTHROW(out = MapPlaneIssueComments(arr));
+    CHECK_NOTHROW(out = MapPlaneIssueComments(arr, {}));
     REQUIRE(out.size() == 1);
     CHECK(out[0].CreatedAtSec == 0);
     CHECK(out[0].UpdatedAtSec == 0);
@@ -233,7 +238,7 @@ TEST_CASE("MapPlaneIssueComments — bad updated_at falls back to a valid Create
     c["updated_at"] = "garbage";
     arr.push_back(c);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 1);
     CHECK(out[0].CreatedAtSec == kEpoch2021_01_01);
     CHECK(out[0].UpdatedAtSec == kEpoch2021_01_01);
@@ -243,25 +248,25 @@ TEST_CASE("MapPlaneIssueComments — non-array input yields an empty vector (Pil
     SUBCASE("object") {
         nlohmann::json obj = nlohmann::json::object();
         obj["id"] = "1";
-        CHECK(MapPlaneIssueComments(obj).empty());
+        CHECK(MapPlaneIssueComments(obj, {}).empty());
     }
     SUBCASE("null") {
         nlohmann::json n = nlohmann::json();
-        CHECK(MapPlaneIssueComments(n).empty());
+        CHECK(MapPlaneIssueComments(n, {}).empty());
     }
     SUBCASE("number") {
         nlohmann::json num = 42;
-        CHECK(MapPlaneIssueComments(num).empty());
+        CHECK(MapPlaneIssueComments(num, {}).empty());
     }
     SUBCASE("string") {
         nlohmann::json s = "comments";
-        CHECK(MapPlaneIssueComments(s).empty());
+        CHECK(MapPlaneIssueComments(s, {}).empty());
     }
 }
 
 TEST_CASE("MapPlaneIssueComments — empty array yields an empty vector") {
     nlohmann::json arr = nlohmann::json::array();
-    CHECK(MapPlaneIssueComments(arr).empty());
+    CHECK(MapPlaneIssueComments(arr, {}).empty());
 }
 
 TEST_CASE("MapPlaneIssueComments — non-object array elements are skipped, others mapped") {
@@ -286,7 +291,7 @@ TEST_CASE("MapPlaneIssueComments — non-object array elements are skipped, othe
     good1["comment_stripped"] = "another real one";
     arr.push_back(good1);
 
-    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr);
+    const std::vector<TrackerIssueComment> out = MapPlaneIssueComments(arr, {});
     REQUIRE(out.size() == 2);
     CHECK(out[0].Id == "100");
     CHECK(out[0].Author == "alice");

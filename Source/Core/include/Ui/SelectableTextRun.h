@@ -81,6 +81,11 @@ struct Context {
 // Begin clears per-frame segment state but preserves the selection range.
 Context& Begin(const char* strId);
 
+// True while the selection needs every segment of the text, seen or not: there is a selection, the context menu is
+// open, or the left button (a drag may start) or Ctrl (Ctrl+A / Ctrl+C) is down with this window hovered or focused.
+// Otherwise a caller may leave out the text outside the clip rect. Call between Begin and End, in the same window.
+bool NeedsWholeText(const Context&);
+
 // Optional block-boundary marker. Bumps `currentBlockId` so `GetSelectedText`
 // can insert `\n` between segments crossing this boundary. Call after each
 // markdown block (paragraph, heading, list item, code block, table row).

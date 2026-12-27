@@ -89,6 +89,19 @@ inline void AppendUtf8(std::string& out, char32_t cp) {
     }
 }
 
+/// False when any byte of `s` is not part of a well-formed UTF-8 sequence.
+inline bool IsValidUtf8(const std::string& s) {
+    std::size_t i = 0;
+    while (i < s.size()) {
+        std::size_t len = 1;
+        if (DecodeUtf8(s.data() + i, s.size() - i, len) >= kInvalidByteBase) {
+            return false;
+        }
+        i += len;
+    }
+    return true;
+}
+
 /// `n` cut to at most `cap` bytes without splitting a valid UTF-8 sequence: when the cut would land inside one,
 /// it moves back to that sequence's lead byte. Malformed bytes are single characters and are never moved over.
 inline std::size_t CapAtCharBoundary(const char* s, std::size_t n, std::size_t cap) {

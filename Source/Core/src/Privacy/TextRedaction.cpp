@@ -3,6 +3,7 @@
 #include "AsciiCharClass.h"
 
 #include <cstddef>
+#include <cstring>
 #include <exception>
 
 // Each pass below is one forward scan that reproduces one shape pattern exactly. The pattern is
@@ -390,6 +391,52 @@ void RedactUuids(std::string& s) {
     rewriter.Finish(s);
 }
 
+// One past the token prefix at `pos`, or kNpos.
+std::size_t MatchTokenPrefix(const std::string& s, std::size_t pos) {
+    static const char* const kPrefixes[] = {"lin_api_", "lin_oauth_", "plane_api_", "github_pat_", "ghp_", "gho_",
+                                            "ghu_",     "ghs_",       "ghr_",       "sk-",         "ATATT"};
+    const char first = s[pos];
+    if (first != 'l' && first != 'p' && first != 'g' && first != 's' && first != 'A') {
+        return kNpos;
+    }
+    for (const char* prefix : kPrefixes) {
+        const std::size_t length = std::strlen(prefix);
+        if (s.compare(pos, length, prefix) == 0) {
+            return pos + length;
+        }
+    }
+    return kNpos;
+}
+
+bool IsPrefixedTokenChar(char c) { return IsAlnum(c) || c == '_' || c == '=' || c == '-'; }
+
+// A known token prefix not preceded by a letter or digit, then at least 16 token characters.
+// The keys of the services this app signs in to. Most are longer than the long-token minimum, but not all, and one cut
+// short by a truncated message is not. A prefix inside a word ("task-...") is not one.
+void RedactPrefixedTokens(std::string& s) {
+    const std::size_t n = s.size();
+    SpanRewriter rewriter(s);
+    std::size_t i = 0;
+    while (i < n) {
+        const std::size_t bodyBegin = (i == 0 || !IsAlnum(s[i - 1])) ? MatchTokenPrefix(s, i) : kNpos;
+        if (bodyBegin == kNpos) {
+            ++i;
+            continue;
+        }
+        std::size_t end = bodyBegin;
+        while (end < n && IsPrefixedTokenChar(s[end])) {
+            ++end;
+        }
+        if (end - bodyBegin < 16) {
+            ++i;
+            continue;
+        }
+        rewriter.Replace(i, kRedacted, end);
+        i = end;
+    }
+    rewriter.Finish(s);
+}
+
 bool IsLongTokenChar(char c) { return IsAlnum(c) || c == '+' || c == '/' || c == '=' || c == '_' || c == '-'; }
 
 // [A-Za-z0-9+/=_\-]{40,}  ->  <redacted>, except a run of exactly 40 lowercase hex digits (a git
@@ -432,6 +479,7 @@ std::string RedactLogLine(const std::string& line) {
         RedactSecretParams(s);
         RedactUrlPasswords(s);
         RedactEmails(s);
+        RedactPrefixedTokens(s);
         RedactUuids(s);
         RedactLongTokens(s);
         return s;
