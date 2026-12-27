@@ -1092,8 +1092,7 @@ void ResolveRowValues(BulkFieldKind kind, BulkMode mode, const BulkRowInput& inp
                       std::vector<std::string>& newValues) {
     const std::vector<std::string>& base = queued != nullptr ? *queued : row.BeforeValues;
     newValues = smatchet::grid::bulk::NewValuesForRow(kind, mode, base, input.Values);
-    const bool baseKnown = queued != nullptr || !ambiguous;
-    if (baseKnown && smatchet::grid::bulk::IsRowUnchanged(kind, base, newValues)) {
+    if (!ambiguous && smatchet::grid::bulk::IsRowUnchanged(kind, base, newValues)) {
         row.State = BulkRowState::Skipped;
         row.Message = SmatchetLocalization::T("grid.bulk.skip_unchanged", "already has this value");
     }

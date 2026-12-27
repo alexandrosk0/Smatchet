@@ -1979,6 +1979,50 @@ static void RegisterUndoRowsThatLeft(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/SharedName_IsSentAndNotUndoable (#3206): two options have the name a row shows, so the row may hold
+// either. Setting one of them is sent, not skipped as "already has this value", and no undo guesses the old one.
+static void RegisterSharedNameIsSent(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "SharedName_IsSentAndNotUndoable");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        smatchet::grid::bulk::BulkRowInput row;
+        std::string shown;
+        for (const int index : EditableRows(kFixtureRows)) {
+            const std::string name = PriorityOf(*env.App, IdAtRow(index));
+            for (const TrackerFieldOption& option : priority->AllowedValueOptions) {
+                if (option.Value == name) { // a row saved by an earlier test shows the id
+                    row.IssueId = IdAtRow(index);
+                    row.Values = {option.Id};
+                    shown = name;
+                }
+            }
+        }
+        BULK_REQUIRE(!shown.empty());
+        IM_CHECK_NO_RET(StartBulkFieldEdit(*env.App, g_ui, Pane().id, *priority, {row}, false) == 0); // unchanged
+
+        TrackerField shared = *priority;
+        TrackerFieldOption twin;
+        twin.Id = "9001";
+        twin.Value = shown;
+        shared.AllowedValueOptions.push_back(twin);
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t job = StartBulkFieldEdit(*env.App, g_ui, Pane().id, shared, {row}, false);
+        BULK_REQUIRE(job != 0);
+        BULK_REQUIRE(FindJob(job) != nullptr);
+        IM_CHECK_NO_RET(FindJob(job)->UndoEntryId == 0);
+        BULK_REQUIRE(WaitJobDone(ctx, job));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(job)).Saved == 1);
+    };
+}
+
 // BulkFieldEdit/Undo_ToastButtonWaitsForAnUnsavedUndo (#2893): the toast's Undo button acts on one entry. While
 // another undo of the pane is still being saved it sends nothing and the entry stays.
 static void RegisterUndoToastButtonWaits(ImGuiTestEngine* engine) {
@@ -3842,6 +3886,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterLabelsSecondAdd(engine);
     RegisterLabelsAddDuringBatch(engine);
     RegisterUndoRowsThatLeft(engine);
+    RegisterSharedNameIsSent(engine);
     RegisterUndoToastButtonWaits(engine);
     RegisterLongTextSaveDraft(engine);
     RegisterLabelsOfTheField(engine);
