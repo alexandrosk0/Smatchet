@@ -361,6 +361,51 @@ PY
     [[ "$output" != *"upgrade-matrix: OK"* ]]
 }
 
+@test "a candidate installer that an older installer changed on disk fails: the rows are not about that file" {
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n"%s" "%s" install --version 0.6.9 "$@" || exit $?\nprintf "# touched\\n" >> "%s"\n' "$PY" "$STUB" "$CANDIDATE" \
+        > "$W/published/Smatchet-v0.6.9-windows-setup.exe"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"the candidate: the installer is the file the run began with -- Smatchet-candidate-windows-setup.exe changed on disk during the run, or is gone"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"the candidate installer changed on disk during the run"* ]]
+    [[ "$output" == *"upgrade-matrix: FAILED"* ]]
+}
+
+@test "a candidate installer changed after its last install fails, though every row passed" {
+    # The candidate is installed four times (two upgrades, and twice in the downgrade row); it changes itself after the fourth.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 4 ] || printf "# touched\\n" >> "$0"\n' \
+        "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" != *"FAIL  "* ]] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+    [[ "$output" == *"the candidate installer changed on disk during the run"* ]]
+    [[ "$output" == *"upgrade-matrix: FAILED"* ]]
+    grep -q '"candidate_unchanged": false' "$W/work/upgrade-matrix-report.json"
+}
+
+@test "a candidate installer changed by the release it is downgraded to fails before it is installed again" {
+    # v0.7.0 leaves the file alone on a clean machine (its upgrade row) and touches it when it installs over the candidate.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n[ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ] || printf "# touched\\n" >> "%s"\nexec "%s" "%s" install --version 0.7.0 "$@"\n' \
+        "$CANDIDATE" "$PY" "$STUB" > "$W/published/Smatchet-v0.7.0-windows-setup.exe"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"the candidate again: the installer is the file the run began with -- "* ]] || { echo "$output"; false; }
+}
+
+@test "the report names the candidate installer by its SHA-256" {
+    _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    want="$(sha256sum "$CANDIDATE" | cut -d' ' -f1)"
+    [[ "$output" == *"sha256 $want"* ]]
+    grep -q "\"candidate_sha256\": \"$want\"" "$W/work/upgrade-matrix-report.json"
+    grep -q '"candidate_unchanged": true' "$W/work/upgrade-matrix-report.json"
+}
+
 @test "a release without the Lua hooks script fails unless it is listed as one" {
     # The stub's 0.6.9 installer ships the script; removing it from the installed tree is a release that lost it.
     # shellcheck disable=SC2016

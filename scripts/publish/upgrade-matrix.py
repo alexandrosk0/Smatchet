@@ -587,8 +587,14 @@ def user_data_files(machine, stable_only):
 # --------------------------------------------------------------------------- the steps of a row
 
 
-def install_build(row, machine, installer, label, expect_version):
+def install_build(row, machine, installer, label, expect_version, expect_sha256=None):
     log = os.path.join(row.work, "install-%s.log" % re.sub(r"[^A-Za-z0-9.]+", "-", label))
+    if expect_sha256:
+        # Older installers and builds have run on this machine since the file was hashed; a changed file is
+        # not the candidate, and nothing it shows may count for it.
+        row.require("%s: the installer is the file the run began with" % label,
+                    os.path.isfile(installer) and capture.sha256_file(installer) == expect_sha256,
+                    "%s changed on disk during the run, or is gone" % os.path.basename(installer))
     try:
         code = machine.install(installer, log)
     except (OSError, subprocess.TimeoutExpired) as error:
@@ -947,7 +953,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         # What the candidate's installer adds is what is new after it ran; a file a build wrote beside the
         # program (the old builds' cache) was there before and stays the user's.
         present = machine.installed_files()
-        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version)
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
         installer_files |= machine.installed_files() - present
         row.check("the candidate replaced Smatchet.exe", capture.sha256_file(machine.exe) != old_exe,
                   "the exe is the old one")
@@ -985,7 +992,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
     backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         row.require("the machine is clean before the row", not machine.wipe(), "could not remove a previous install")
-        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version)
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
         setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
         before, control = create_data(row, machine, "candidate", backend, options.renderer)
         before_disk = snapshot_disk(row, machine, "the candidate")
@@ -1040,7 +1048,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
         row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
 
-        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version)
+        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version,
+                      options.candidate_sha256)
         label = "candidate -> %s -> candidate" % old_tag
         after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
                                           options.candidate_version, len(before["tickets"]),
@@ -1145,6 +1154,9 @@ def run(options):
         print("upgrade-matrix: no candidate installer at %s" % options.candidate_installer, file=sys.stderr)
         return 1
     options.candidate_installer = os.path.abspath(options.candidate_installer)
+    options.candidate_sha256 = capture.sha256_file(options.candidate_installer)
+    print("upgrade-matrix: candidate installer %s sha256 %s"
+          % (os.path.basename(options.candidate_installer), options.candidate_sha256))
     work = os.path.abspath(options.work)
     if os.path.exists(work) and os.listdir(work):
         print("upgrade-matrix: --work must be an empty or missing directory: %s" % work, file=sys.stderr)
@@ -1174,9 +1186,14 @@ def run(options):
     except (OSError, subprocess.TimeoutExpired) as error:
         leftovers = ["%s: %s" % (type(error).__name__, error)]
 
-    report = {"candidate_installer": os.path.basename(options.candidate_installer), "releases": tags,
+    try:
+        same_candidate = capture.sha256_file(options.candidate_installer) == options.candidate_sha256
+    except OSError:
+        same_candidate = False
+    report = {"candidate_installer": os.path.basename(options.candidate_installer),
+              "candidate_sha256": options.candidate_sha256, "candidate_unchanged": same_candidate, "releases": tags,
               "leftovers": leftovers, "rows": [row.report() for row in rows],
-              "ok": bool(rows) and all(row.ok for row in rows) and not leftovers}
+              "ok": bool(rows) and all(row.ok for row in rows) and not leftovers and same_candidate}
     capture.write_json(os.path.join(work, "upgrade-matrix-report.json"), report)
     print("")
     for row in rows:
@@ -1185,11 +1202,15 @@ def run(options):
                                                  "" if row.finished else "  -- did not run to its end"))
         for entry in failed:
             print("      %s -- %s" % (entry["name"], entry["detail"]))
+    if not same_candidate:
+        print("upgrade-matrix: the candidate installer changed on disk during the run, or cannot be read; the rows "
+              "above do not speak for the file that was handed in.", file=sys.stderr)
     if leftovers:
         print("upgrade-matrix: could not clean up after the last row: %s" % ", ".join(leftovers), file=sys.stderr)
     if not report["ok"]:
         print("upgrade-matrix: FAILED. The candidate is not fit to publish: an upgrade from a published release "
-              "loses or changes data, or a row could not run. Fix the cause; do not publish the draft.", file=sys.stderr)
+              "loses or changes data, a row could not run, or the installer is not the file that was handed in. "
+              "Fix the cause; do not publish the draft.", file=sys.stderr)
         return 1
     print("upgrade-matrix: OK (%d rows)" % len(rows))
     return 0
