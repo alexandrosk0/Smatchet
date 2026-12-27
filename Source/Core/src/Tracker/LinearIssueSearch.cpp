@@ -76,6 +76,8 @@ query Issues($filter: IssueFilter, $first: Int, $after: String) {
 }
 )GQL";
 
+// Without orderBy Linear lists by creation date, and its cursor names a row. An issue that is edited or leaves the view
+// between two pages therefore moves no other one past the walk. Do not order a list of keys by updatedAt.
 const char* const kIssueKeysQuery = R"GQL(
 query IssueKeys($filter: IssueFilter, $first: Int, $after: String) {
   issues(filter: $filter, first: $first, after: $after) {
