@@ -316,11 +316,15 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 
 ## Implementation log
 
-- (none yet)
+- Rows 2 and 3 of the handoff, one commit: the settings list and the account in the reachability answer.
+- Row 4: `TrackerAccountService`, asked by the first sync with a new key and by the connection check. A sync goes ahead whatever comes of the question; the results `Unreachable` and `Refused` get their effect in row 6. A check of a Linear key now has the short time limits and the single attempt the other trackers' checks have, and a new pane keeps its cached rows when it gets its first client after the question. So a Linear that answers slower than 5 s, or one lost connection, now counts as offline until the next check, as with the other trackers.
+- Open: no test covers the `AdoptLinearAccounts` call in `SmatchetUI.cpp`. Without it, each sync takes one more worker hop and then finds the account in the settings.
 
 ## Deviations from plan
 
-- (none yet)
+- Rows 2 and 3 are one commit: they were built and reviewed together.
+- The marks and hold rules of row 1 already have tests (`tests/Core/CacheBackendKeyPure.test.cpp:364` and `:395`, `tests/Core/OfflineQueueServiceRuntime.test.cpp:2614` and `:2656`, `tests/Core/PendingActionQueueService.test.cpp:776`). The missing ones (kept rows, undo, change monitor across a key change) land with the commits that change that behaviour, before the product change.
+- The accounts identified since the start stay in memory for the whole run, tied to their settings file: loads and the live settings take them from there.
 
 ## Verification (actual)
 

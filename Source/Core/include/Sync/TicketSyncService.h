@@ -419,8 +419,9 @@ class TicketSyncService {
                                       smatchet::sync::SyncMode mode);
     /// The body of SyncWithBackend, without counting a new request (the UI-thread post of a finished files read is
     /// the request it was made for).
+    /// `accountAsked`: the worker has asked for the API key's account, whatever came of it, so do not go back to it.
     void SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                             smatchet::sync::SyncMode mode);
+                             smatchet::sync::SyncMode mode, bool accountAsked = false);
     /// A files read finished after a newer request was made: its sync is not started. A Full mode is kept (queued
     /// behind a running session, else folded into the next request) so dropping it never downgrades to Delta, unless a
     /// newer request already applied a Full (that one covers it; keeping it would turn the next request into a second

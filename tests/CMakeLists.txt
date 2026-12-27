@@ -333,6 +333,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerBackendFactoryConfig.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/GridLiveContext.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerAccountService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
         # parent-issue-hierarchy: TicketSyncService.cpp + IssueDraft.cpp resolve
         # ParentHierarchyPure::ParentKeyOf (missing-parent fetch) — pure, ImGui-free.
@@ -751,6 +752,7 @@ add_executable(SmatchetTests
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
     Core/LinearAccountSettings.test.cpp
+    Core/TrackerAccountService.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
     Core/CacheEvictionPolicy.test.cpp
@@ -1962,6 +1964,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/RecentSelections.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetTheme.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerAccountService.cpp"
     # EditMetaCacheService (AppController god-object decomposition Phase 1). Pulls
     # GridLiveContext / ConfigManager / TrackerFieldValueUtils / TrackerFieldValueParser /
     # ProjectResolver (ExtractIssueKeyPrefix) — all already linked into this target. cpr/ImGui/
@@ -2907,6 +2910,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # A Linear pane's first sync with a key nobody identified: one question, cached rows kept offline.
+        Core/AppControllerLinearAccount.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.
         Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.

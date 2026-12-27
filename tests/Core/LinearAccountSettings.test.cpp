@@ -290,10 +290,33 @@ TEST_CASE("Linear accounts: an account that could not be written is known until 
     CHECK_FALSE(ConfigManager::RememberLinearAccount(Identified("old-key", "w-1", "u-1")));
     REQUIRE(Listed(ConfigManager::Load(), "old-key") != nullptr);
     CHECK(Listed(ConfigManager::Load(), "old-key")->IsIdentified());
-
     ghc::filesystem::resize_file(ConfigManager::GetConfigPath(), size);
     REQUIRE(ConfigManager::RememberLinearAccount(Identified("new-key", "w-2", "u-1")));
     CHECK(FileOnDisk().at("linear_accounts").size() == 2u);
     REQUIRE(Listed(ConfigManager::Load(), "old-key") != nullptr);
     CHECK(Listed(ConfigManager::Load(), "old-key")->IsIdentified());
+}
+
+TEST_CASE("Linear accounts: the live settings take over an identified account once") {
+    smatchet_tests::TestEnvGuard env;
+    WriteFile(OlderFile("old-key"));
+    TrackerConfig live = ConfigManager::Load();
+    REQUIRE(ConfigManager::RememberLinearAccount(Identified("old-key", "w-1", "u-1")));
+    CHECK_FALSE(live.LinearAccounts.at(0).IsIdentified());
+    CHECK(ConfigManager::AdoptLinearAccounts(live));
+    REQUIRE(live.LinearAccounts.size() == 1u);
+    CHECK(live.LinearAccounts[0].IsIdentified());
+    CHECK_FALSE(ConfigManager::AdoptLinearAccounts(live));
+}
+
+TEST_CASE("Linear accounts: another settings file does not get the accounts identified for the first one") {
+    {
+        smatchet_tests::TestEnvGuard env;
+        REQUIRE(ConfigManager::RememberLinearAccount(Identified("old-key", "w-1", "u-1")));
+        REQUIRE(ConfigManager::Load().LinearAccounts.size() == 1u);
+    }
+    smatchet_tests::TestEnvGuard other;
+    CHECK(ConfigManager::Load().LinearAccounts.empty());
+    REQUIRE(ConfigManager::RememberLinearAccount(Identified("new-key", "w-2", "u-2")));
+    CHECK(ConfigManager::Load().LinearAccounts.size() == 1u);
 }

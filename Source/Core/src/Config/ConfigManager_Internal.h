@@ -163,8 +163,8 @@ bool WriteLayoutFile(const std::string& path, const nlohmann::json& content);
 // Reads the list. A file without one was written by an older version: it gives one unidentified entry, for the Linear
 // key in the file. So call it after the secrets are loaded and before the environment overrides them.
 void LoadLinearAccounts(const nlohmann::json& j, TrackerConfig& cfg);
-// Adds the accounts that could not be written yet.
-void AddUnsavedLinearAccounts(TrackerConfig& cfg);
+// Adds the accounts identified since the start, whether they could be written or not.
+void AddLinearAccountsOfThisRun(TrackerConfig& cfg);
 // Gives a file without a list its first one, from the key in the file. Call it before the image's key is written.
 void StartLinearAccountList(nlohmann::json& j);
 

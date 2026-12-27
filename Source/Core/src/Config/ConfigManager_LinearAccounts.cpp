@@ -10,7 +10,7 @@
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
+#include <atomic>
 #include <cstddef>
 #include <exception>
 #include <mutex>
@@ -41,15 +41,21 @@ const Field kFields[] = {
     {"workspace_url_name", &LinearAccount::WorkspaceUrlName, true},
 };
 
-// Accounts whose write failed. Loads add them, so a file that cannot be written costs one question per start, not one
-// per sync.
-std::mutex& UnsavedMutexRef() {
-    static std::mutex mutex;
-    return mutex;
+// The accounts identified since the start. Loads add them, so a file that cannot be written costs one question per
+// start, not one per sync, and the live settings take them over without a file read.
+struct IdentifiedThisRun {
+    std::mutex Mutex;
+    std::string ConfigPath; // whose accounts these are: another settings file starts without them
+    std::vector<LinearAccount> Accounts;
+};
+IdentifiedThisRun& ThisRunRef() {
+    static IdentifiedThisRun identified;
+    return identified;
 }
-std::vector<LinearAccount>& UnsavedRef() {
-    static std::vector<LinearAccount> unsaved; // guarded by UnsavedMutexRef()
-    return unsaved;
+// Not zero once an account was identified: lets the frame skip the lock until then.
+std::atomic<bool>& AnyThisRunRef() {
+    static std::atomic<bool> any{false};
+    return any;
 }
 
 std::string TextOf(const nlohmann::json& entry, const char* key) {
@@ -112,8 +118,8 @@ bool SameEntry(const LinearAccount& a, const LinearAccount& b) {
 }
 
 // The accounts a file gives, or the first list for a file without one. A stored key that cannot be read gives an empty
-// first list: the save that writes it drops the unreadable key too, so waiting would only make a later key, or one from
-// the environment, pass for the older version's.
+// first list: a whole save drops the unreadable key, so waiting for it would only make a later key, or one from the
+// environment, pass for the older version's.
 std::vector<LinearAccount> ReadAccounts(const nlohmann::json& j) {
     TrackerConfig file;
     if (!j.contains(kAccountsKey)) {
@@ -151,9 +157,17 @@ void LoadLinearAccounts(const nlohmann::json& j, TrackerConfig& cfg) {
     }
 }
 
-void AddUnsavedLinearAccounts(TrackerConfig& cfg) {
-    std::lock_guard<std::mutex> lock(UnsavedMutexRef());
-    for (const LinearAccount& account : UnsavedRef()) {
+void AddLinearAccountsOfThisRun(TrackerConfig& cfg) {
+    if (!AnyThisRunRef().load(std::memory_order_acquire)) {
+        return;
+    }
+    const std::string path = ConfigManager::GetConfigPath();
+    IdentifiedThisRun& run = ThisRunRef();
+    std::lock_guard<std::mutex> lock(run.Mutex);
+    if (run.ConfigPath != path) {
+        return;
+    }
+    for (const LinearAccount& account : run.Accounts) {
         linear_account::Remember(cfg.LinearAccounts, account);
     }
 }
@@ -179,36 +193,48 @@ bool ConfigManager::RememberLinearAccount(const LinearAccount& account) {
     if (kept.WorkspaceUrlName.size() > kMaxTextBytes) {
         kept.WorkspaceUrlName.clear();
     }
-    std::vector<LinearAccount> unsaved;
+    const std::string path = GetConfigPath();
+    std::vector<LinearAccount> identified;
     {
-        std::lock_guard<std::mutex> lock(UnsavedMutexRef());
-        smatchet::linear_account::Remember(UnsavedRef(), std::move(kept));
-        unsaved = UnsavedRef();
+        IdentifiedThisRun& run = ThisRunRef();
+        std::lock_guard<std::mutex> lock(run.Mutex);
+        if (run.ConfigPath != path) {
+            run.ConfigPath = path;
+            run.Accounts.clear();
+        }
+        smatchet::linear_account::Remember(run.Accounts, std::move(kept));
+        identified = run.Accounts;
+        AnyThisRunRef().store(true, std::memory_order_release);
     }
     InvalidateCache(); // from here on a load gives the account, whatever becomes of the write
-    bool written = false;
     try {
-        written = UpdateConfigJson([&unsaved](nlohmann::json& j) {
+        return UpdateConfigJson([&identified](nlohmann::json& j) {
             std::vector<LinearAccount> accounts = ReadAccounts(j);
-            for (const LinearAccount& entry : unsaved) {
+            for (const LinearAccount& entry : identified) { // all of them: the write of an earlier one may have failed
                 smatchet::linear_account::Remember(accounts, entry);
             }
             j[kAccountsKey] = AccountsToJson(accounts);
         });
     } catch (const std::exception& ex) {
         LOG_WARN("ConfigManager: the Linear account list could not be saved: %s", ex.what());
-    }
-    if (!written) {
         return false;
     }
-    std::lock_guard<std::mutex> lock(UnsavedMutexRef());
-    std::vector<LinearAccount>& left = UnsavedRef();
-    left.erase(std::remove_if(left.begin(), left.end(),
-                              [&unsaved](const LinearAccount& entry) {
-                                  return std::any_of(
-                                      unsaved.begin(), unsaved.end(),
-                                      [&entry](const LinearAccount& other) { return SameEntry(entry, other); });
-                              }),
-               left.end());
-    return true;
+}
+
+bool ConfigManager::AdoptLinearAccounts(TrackerConfig& live) {
+    if (!AnyThisRunRef().load(std::memory_order_acquire)) {
+        return false;
+    }
+    IdentifiedThisRun& run = ThisRunRef();
+    std::lock_guard<std::mutex> lock(run.Mutex);
+    bool changed = false;
+    for (const LinearAccount& account : run.Accounts) {
+        const LinearAccount* const known =
+            smatchet::linear_account::Find(live.LinearAccounts, account.KeyHash, account.Host);
+        if (known == nullptr || !SameEntry(*known, account)) {
+            smatchet::linear_account::Remember(live.LinearAccounts, account);
+            changed = true;
+        }
+    }
+    return changed;
 }

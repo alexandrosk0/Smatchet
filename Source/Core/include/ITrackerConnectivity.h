@@ -29,7 +29,7 @@ struct TrackerAccountIdentity {
 
 struct TrackerReachabilityProbeResult {
     TrackerReachabilityProbeKind Kind = TrackerReachabilityProbeKind::TransportDown;
-    std::string Diagnostic; ///< shown and logged, so it never names the user
+    std::string Diagnostic; ///< shown and logged: the state, or the tracker's error text without credentials
     TrackerAccountIdentity Account{};
 };
 

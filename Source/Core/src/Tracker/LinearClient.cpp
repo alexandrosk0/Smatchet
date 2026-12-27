@@ -84,8 +84,9 @@ TrackerAccountIdentity ReadViewerAccount(const nlohmann::json& parsed) {
 
 ViewerAnswer AskViewer(const smatchet::linear::LinearRequestAuth& auth, const char* query) {
     ViewerAnswer answer;
-    answer.Response = TrackerPostLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey),
-                                        smatchet::linear::BuildGraphQLBody(query, nlohmann::json::object()));
+    answer.Response = TrackerPostQueryLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey),
+                                             smatchet::linear::BuildGraphQLBody(query, nlohmann::json::object()),
+                                             TrackerProbeConnectTimeoutMs(), TrackerProbeOverallTimeoutMs());
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     const nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(answer.Response.text);
     answer.HasErrors = !parsed.is_discarded() && smatchet::linear::LinearResponseHasErrors(parsed, answer.ErrorMessage);

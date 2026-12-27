@@ -155,6 +155,11 @@ class ITicketSyncDeps {
         }
     }
 
+    /// Ask the tracker whose API key `cfg` holds, when the settings do not say (Sync/TrackerAccountService.h), and put
+    /// the answer in `cfg.LinearAccounts`. Worker only: it may wait for the network. Defaulted to nothing so test
+    /// fakes need no stub.
+    virtual void IdentifyTrackerAccount(TrackerConfig& /*cfg*/) {}
+
     // ---- Connectivity + sync-warning banner -------------------------------------------
     /// `transient` = the warning stems from a transport-shaped failure (offline / DNS / timeout /
     /// 5xx-style), classified at the fetch seam that composed it (N12 slice 1). Consumers (the

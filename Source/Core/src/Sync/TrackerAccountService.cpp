@@ -1,0 +1,110 @@
+#include "Sync/TrackerAccountService.h"
+
+#include "CacheBackendKeyPure.h"
+#include "ConfigManager.h"
+#include "ITrackerBackend.h"
+#include "ITrackerBackendFactory.h"
+#include "LinearAccount.h"
+#include "Logger.h"
+#include "StringUtil.h"
+
+#include <exception>
+#include <memory>
+#include <utility>
+
+namespace smatchet {
+namespace sync {
+
+bool NeedsAccountIdentification(const TrackerConfig& cfg) {
+    if (!EqualsIgnoreCaseAscii(cfg.TrackerType, "Linear")) {
+        return false;
+    }
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    if (keyHash.empty()) {
+        return false;
+    }
+    const linear_account::LinearAccount* const known =
+        linear_account::Find(cfg.LinearAccounts, keyHash, cache_keys::LinearApiHost(cfg));
+    return known == nullptr || !known->IsIdentified();
+}
+
+bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account) {
+    if (!account.IsKnown()) {
+        return false;
+    }
+    linear_account::LinearAccount entry;
+    entry.KeyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    entry.Host = cache_keys::LinearApiHost(cfg);
+    entry.WorkspaceHash = linear_account::IdHashOf("workspace", account.WorkspaceId);
+    entry.UserHash = linear_account::IdHashOf("user", account.UserId);
+    entry.WorkspaceName = account.WorkspaceName;
+    entry.WorkspaceUrlName = account.WorkspaceUrlName;
+    if (!ConfigManager::RememberLinearAccount(entry)) {
+        LOG_WARN("TrackerAccountService: the Linear account is known for this run only; it could not be saved.");
+    }
+    return true;
+}
+
+AccountIdentification TrackerAccountService::Identify(TrackerConfig& cfg, ITrackerBackendFactory& factory) {
+    if (!NeedsAccountIdentification(cfg)) {
+        return AccountIdentification::Known;
+    }
+    std::uint64_t before = 0;
+    {
+        std::lock_guard<std::mutex> lock(lastMutex_);
+        before = lastNumber_;
+    }
+    std::lock_guard<std::mutex> ask(askMutex_);
+    // The caller's list may be older than the file, and another pane may have asked while this one waited.
+    cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+    if (!NeedsAccountIdentification(cfg)) {
+        return AccountIdentification::Known;
+    }
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    const std::string host = cache_keys::LinearApiHost(cfg);
+    {
+        std::lock_guard<std::mutex> lock(lastMutex_);
+        if (lastNumber_ != before && lastKeyHash_ == keyHash && lastHost_ == host) {
+            return lastResult_; // it failed a moment ago: do not make every pane wait for its own time-out
+        }
+    }
+    const AccountIdentification result = Ask(cfg, factory);
+    if (result == AccountIdentification::Known) {
+        cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+    }
+    std::lock_guard<std::mutex> lock(lastMutex_);
+    ++lastNumber_;
+    lastKeyHash_ = keyHash;
+    lastHost_ = host;
+    lastResult_ = result;
+    return result;
+}
+
+AccountIdentification TrackerAccountService::Ask(const TrackerConfig& cfg, ITrackerBackendFactory& factory) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 300ms - one small Linear request, up to the tracker time-out when offline
+    TrackerReachabilityProbeResult probe;
+    try {
+        const std::unique_ptr<ITrackerBackend> backend = factory.Create(cfg.TrackerType, cfg);
+        if (!backend) {
+            return AccountIdentification::Unreachable;
+        }
+        probe = backend->Connectivity().ProbeReachability(cfg);
+    } catch (const std::exception& ex) {
+        LOG_WARN("TrackerAccountService: asking Linear for the account of the API key failed: %s", ex.what());
+        return AccountIdentification::Unreachable;
+    }
+    if (probe.Kind == TrackerReachabilityProbeKind::TransportDown ||
+        probe.Kind == TrackerReachabilityProbeKind::ServiceUnavailable) {
+        LOG_INFO("TrackerAccountService: Linear cannot be reached; the API key's account is asked for later.");
+        return AccountIdentification::Unreachable;
+    }
+    if (!RememberTrackerAccount(cfg, probe.Account)) {
+        LOG_WARN("TrackerAccountService: Linear did not name the account of the API key.");
+        return AccountIdentification::Refused;
+    }
+    LOG_INFO("TrackerAccountService: the Linear API key's account is known now.");
+    return AccountIdentification::Known;
+}
+
+} // namespace sync
+} // namespace smatchet

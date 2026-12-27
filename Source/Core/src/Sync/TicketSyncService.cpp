@@ -13,6 +13,7 @@
 #include "StringUtil.h"
 #include "TimeNowPure.h"
 #include "TrackerError.h"                        // TrackerError is only forward-declared by TicketSyncService.h
+#include "Sync/TrackerAccountService.h"          // whose Linear key it is, asked before its first sync
 #include "Sync/RemoteVersionPure.h"              // never persist a row older than the cached version
 #include "TicketSyncMeta.h"                      // BuildSyncMeta: the tracker version stored beside each saved row
 #include "Sync/RefusalIsolatingFetchPure.h"      // refusal-isolating key-batch download (shared with the monitor)
@@ -1007,7 +1008,7 @@ void TicketSyncService::SyncWithBackend(const TrackerConfig* configOverride, con
 }
 
 void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                                            smatchet::sync::SyncMode mode) {
+                                            smatchet::sync::SyncMode mode, bool accountAsked) {
     if (startsBlocked_.load()) {
         LOG_INFO("TicketSyncService::SyncWithBackend held back: the local cache is being recreated; it runs when the "
                  "recreate finishes.");
@@ -1023,9 +1024,11 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
     }
     LOG_INFO("TicketSyncService::SyncWithBackend started (asynchronous streaming refresh).");
 
-    if (configOverride == nullptr || viewsOverride == nullptr) {
-        // The config file and the views file are read on a worker (Pillar 2): a recreate's follow-up, sync.full and
-        // the view.* commands pass no config (or no views), and parsing them here would run on the frame.
+    if (configOverride == nullptr || viewsOverride == nullptr ||
+        (!accountAsked && smatchet::sync::NeedsAccountIdentification(*configOverride))) {
+        // A new Linear key is asked for its account before anything is read with it. The config file and the views file
+        // are read on a worker (Pillar 2): a recreate's follow-up, sync.full and the view.* commands pass no config (or
+        // no views), and parsing them here would run on the frame.
         SyncWithBackendLoadingViews_(configOverride, viewsOverride, mode);
         return;
     }
@@ -1097,9 +1100,16 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
     deps_.LaunchBackgroundTask([self, deps, alive, haveCfg, haveViews, cfgGiven, viewsGiven, mode, seq, counted]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - config + views file read and parse, off the UI thread
         // A missing config file loads as the defaults, the same as sync.full.
-        const TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
+        TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
         ViewsStore views = haveViews ? viewsGiven : ConfigManager::LoadViewsOrBootstrap(cfg);
         if (alive->load()) { // a destroyed service has nothing to sync, and its deps may be gone
+            try {
+                deps->IdentifyTrackerAccount(cfg); // may wait for the network
+            } catch (const std::exception& ex) {   // the sync goes ahead whatever comes of the question
+                LOG_WARN("TicketSyncService: asking for the API key's account failed: %s", ex.what());
+            }
+        }
+        if (alive->load()) {
             deps->PostToMainThread([self, alive, cfg, views, mode, seq, counted]() {
                 if (!alive->load()) {
                     return; // the pane's service was destroyed while the files were read
@@ -1111,7 +1121,8 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
                     self->FoldDroppedRequest_(mode, seq);
                     return;
                 }
-                self->SyncWithBackendNow_(&cfg, &views, mode); // not a new request: it keeps its place
+                self->SyncWithBackendNow_(&cfg, &views, mode,
+                                          /*accountAsked=*/true); // not a new request: it keeps its place
             });
         }
     });
@@ -1172,6 +1183,8 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
         siteChange = true;
     }
     bool backendSwapped = false;
+    // A new pane gets its first client here, and may show this site's cached rows by now: keep them.
+    const bool firstClientOfSite = deps_.BackendConnectivity() == nullptr && deps_.CacheBackendKey() == newCacheKey;
     if (!createKind.empty()) {
         ITrackerBackendFactory* const factory = deps_.BackendFactory();
         if (!factory) {
@@ -1214,6 +1227,8 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
     // hydrate path.
     if (backendSwapped) {
         refusedKeys_.Clear(); // another tracker or site: what the old one refused says nothing about this one
+    }
+    if (backendSwapped && !firstClientOfSite) {
         {
             // Clear + publish under ONE ActiveTicketsMutex scope (issue #1081). Publishing
             // outside the lock raced worker-thread writers (offline-replay RefreshLocalData,

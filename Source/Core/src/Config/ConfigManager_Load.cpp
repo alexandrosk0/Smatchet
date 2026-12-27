@@ -1562,7 +1562,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
         cfg.JiraBackends[0].ApiToken = cfg.ApiToken;
     }
     smatchet::jira_backends::ApplyActiveLiveFields(cfg);
-    smatchet::config_detail::AddUnsavedLinearAccounts(cfg);
+    smatchet::config_detail::AddLinearAccountsOfThisRun(cfg);
 
     if (canUseCache) {
         KeepLoadedImage(cfg, cacheGeneration);

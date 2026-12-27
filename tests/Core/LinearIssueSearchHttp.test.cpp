@@ -13,12 +13,15 @@
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
 #include "LinearIssueSearch.h"
+#include "ScopedLimits.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -465,6 +468,17 @@ TEST_CASE("Linear reachability — the answer names the key's account, and the l
         CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
         CHECK(fx.RequestCount(kGraphQlPath) == 1);
     }
+    SUBCASE("a key refused in the errors is asked once, and the log text holds no key") {
+        fx.ScriptRaw(
+            kGraphQlPath, 400,
+            R"({"errors":[{"message":"No access with Bearer abc123def456","extensions":{"code":"AUTHENTICATION_ERROR"}}]})",
+            "application/json", "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("No access") != std::string::npos);
+        CHECK(r.Diagnostic.find("abc123def456") == std::string::npos);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
     SUBCASE("Linear is down: one request") {
         fx.ScriptStatus(kGraphQlPath, 503, "POST");
         const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
@@ -494,6 +508,23 @@ TEST_CASE("Linear reachability — the answer names the key's account, and the l
         const TrackerReachabilityProbeResult r = offline.ProbeReachability(cfg);
         CHECK(r.Kind == TrackerReachabilityProbeKind::TransportDown);
         CHECK_FALSE(r.Account.IsKnown());
+    }
+    SUBCASE("a silent Linear is given the short limit of a check, once") {
+        const smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) {
+            l.TrackerProbeOverallTimeoutMs = 500; // a sync's own limit stays far longer
+        });
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [](const httplib::Request&) {
+                std::this_thread::sleep_for(std::chrono::seconds(3));
+                return nlohmann::json::object();
+            },
+            "POST");
+        const auto start = std::chrono::steady_clock::now();
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2500));
+        CHECK(r.Kind == TrackerReachabilityProbeKind::TransportDown);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
     }
     SUBCASE("a refused key is asked once and names no account") {
         fx.ScriptStatus(kGraphQlPath, 401, "POST");

@@ -251,6 +251,12 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
 
 ITrackerBackendFactory* GridContextDepsAdapter::BackendFactory() { return app_.backendFactory_.get(); }
 
+void GridContextDepsAdapter::IdentifyTrackerAccount(TrackerConfig& cfg) {
+    if (app_.backendFactory_ != nullptr) {
+        (void)app_.impl_->trackerAccounts_.Identify(cfg, *app_.backendFactory_);
+    }
+}
+
 void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().SetCacheBackendKey(key); }
 
 std::vector<std::string> GridContextDepsAdapter::TicketIdsRetainedByOtherContexts() const {

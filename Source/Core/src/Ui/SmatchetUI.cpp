@@ -700,6 +700,7 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
         SMATCHET_UI_PERF_SCOPE("MainThreadDispatcher::Drain");
         app.mainThreadDispatcher.Drain();
     }
+    (void)ConfigManager::AdoptLinearAccounts(g_ui.cfg);
     // After the drain (dictation post-backs splice there) and before the panels draw (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
     {
