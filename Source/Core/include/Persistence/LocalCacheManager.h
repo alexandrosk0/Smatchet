@@ -187,6 +187,19 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
      * next start retries). @return rows moved. */
     size_t RunOneTimeCacheIdentityRekey(const std::vector<std::pair<std::string, std::string>>& fromTo);
 
+    /// Moves every queued write under `from`, archived ones and the left-view history included, to `to`. For a key
+    /// that only the account behind `to` can have written under. Can run at any time and again; nothing is dropped.
+    /// @return rows moved.
+    std::size_t MoveQueuedRows(const std::string& from, const std::string& to);
+
+    /// Moves the queued field edits under `from`, archived ones included, whose issue is proven to belong to `to`: the
+    /// issue's cached ticket under `from` has a `url` that starts with `urlPrefix` (the whole address of the
+    /// workspace, closing slash included), and the edit recorded the value it was changing, so that the send still
+    /// checks for a conflict. Every other row stays. An empty prefix, or one without its closing slash, proves
+    /// nothing. The address proves where the issue is, not who wrote the edit: its account mark stays as it is and
+    /// still decides whether it may be sent. Can run at any time and again. @return rows moved.
+    std::size_t AdoptProvenFieldEdits(const std::string& from, const std::string& to, const std::string& urlPrefix);
+
     /// What the corrupt-file rebuild of THIS open did (`Rebuilt` is false when the file opened normally).
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
     /// True once a write transaction on this connection failed with a corruption code (`SQLITE_CORRUPT` /
@@ -256,6 +269,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool UndoDiscardedRow(SyncQueue queue, std::int64_t id) override;
     bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) override;
     bool HasPendingRow(SyncQueue queue, std::int64_t id) override;
+    bool ReassignPendingRow(SyncQueue queue, std::int64_t id, const PendingRowAccount& from,
+                            const PendingRowAccount& to) override;
     std::vector<DeadPendingCreate> LoadDeadPendingCreates() override;
     size_t GetDeadPendingCreateCount() override;
 
@@ -365,8 +380,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// can run more than once: it returns its outputs, never writes through a captured reference, and does no
     /// non-SQLite side effect.
     template <typename Body>
-    auto RunTxn_(const char* op, Body&& body)
-        -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
+    auto RunTxn_(const char* op,
+                 Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
 
     /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
     void DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);

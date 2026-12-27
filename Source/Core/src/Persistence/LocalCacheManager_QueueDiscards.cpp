@@ -10,9 +10,10 @@
 #include <exception>
 #include <string>
 
-// LocalCacheManager's discard-with-Undo operations, the same for the three offline queues: each has a live table and a
-// dead-letter twin that stores the live row's columns under `original_id`. A discarded row waits in the twin with the
-// reason kDiscardedByUserReason until it is put back or deleted (Sync/QueuedRowDiscards.h). No schema of its own.
+// LocalCacheManager's discard-with-Undo operations and the change of a row's account, the same for the three offline
+// queues: each has a live table and a dead-letter twin that stores the live row's columns under `original_id`. A
+// discarded row waits in the twin with the reason kDiscardedByUserReason until it is put back or deleted
+// (Sync/QueuedRowDiscards.h). No schema of its own.
 
 namespace {
 
@@ -121,6 +122,37 @@ bool LocalCacheManager::HasPendingRow(SyncQueue queue, std::int64_t id) {
         SQLite::Statement query(conn(guard), std::string("SELECT 1 FROM ") + TablesOf(queue).Live + " WHERE id = ?1");
         query.bind(1, id);
         return query.executeStep();
+    });
+}
+
+bool LocalCacheManager::ReassignPendingRow(SyncQueue queue, std::int64_t id, const PendingRowAccount& from,
+                                           const PendingRowAccount& to) {
+    const bool edit = queue == SyncQueue::FieldEdits;
+    const std::string payload = queue == SyncQueue::Creates ? "payload" : edit ? "fields_payload_json" : "payload_json";
+    std::string sql = std::string("UPDATE ") + TablesOf(queue).Live + " SET backend_key = ?2, " + payload +
+                      " = ?3, attempts = 0, last_error = ''";
+    std::string where = " WHERE id = ?1 AND backend_key = ?4 AND " + payload + " = ?5";
+    if (edit) {
+        sql += ", queued_account = ?6";
+        where += " AND queued_account = ?7";
+    } else if (queue == SyncQueue::Actions) {
+        where += " AND state <> 'sending'";
+    }
+    sql += where;
+    return lcm_detail::LoggedQueueOp("ReassignPendingRow", id, [&]() {
+        return RunTxn_("ReassignPendingRow", [&](const ConnGuard&, SQLite::Database& db) -> bool {
+            SQLite::Statement update(db, sql);
+            update.bind(1, id);
+            update.bind(2, to.BackendKey);
+            update.bind(3, to.Payload);
+            update.bind(4, from.BackendKey);
+            update.bind(5, from.Payload);
+            if (edit) {
+                update.bind(6, to.Account);
+                update.bind(7, from.Account);
+            }
+            return update.exec() > 0;
+        });
     });
 }
 
