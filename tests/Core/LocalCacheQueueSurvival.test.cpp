@@ -1120,6 +1120,74 @@ TEST_CASE("queue survival: an inherited record speaks only about rows of the fil
     CHECK(Access::QueryInt(cache, kDead) == 1);
 }
 
+TEST_CASE("queue survival: an edit keeps its account, and a discarded one is never queued, wherever they go") {
+    TempDir dir;
+    const std::string source = dir.File("old.sqlite");
+    const std::string target = dir.File("new.sqlite");
+    std::int64_t kept = 0;
+    std::int64_t discarded = 0;
+    {
+        LocalCacheManager old(source);
+        kept = old.EnqueuePendingFieldEdit("Linear@x#1", "ABC-1", "summary", "{}", "", "", false, "account");
+        discarded = old.EnqueuePendingFieldEdit("Linear@x#1", "ABC-2", "summary", "{}", "", "", false, "account");
+        REQUIRE(old.DiscardPendingRow(SyncQueue::FieldEdits, discarded));
+    }
+    const auto check = [&](LocalCacheManager& cache) {
+        const std::vector<PendingFieldEditRecord> live = cache.LoadPendingFieldEdits();
+        REQUIRE(live.size() == 1);
+        CHECK(live[0].IssueKey == "ABC-1");
+        CHECK(live[0].QueuedAccount == "account");
+        const std::vector<DeadPendingFieldEdit> dead = cache.LoadDeadPendingFieldEdits();
+        REQUIRE(dead.size() == 1);
+        CHECK(dead[0].IssueKey == "ABC-2");
+        CHECK(dead[0].TerminalReason == kDiscardedByUserReason);
+        CHECK(Access::QueryInt(cache, "SELECT COUNT(*) FROM pending_field_edits_dead WHERE queued_account = "
+                                      "'account'") == 1);
+    };
+    SUBCASE("a repair") {
+        LocalCacheManager cache(source, Repair());
+        REQUIRE(cache.RecoveryReport().Rebuilt);
+        check(cache);
+    }
+    SUBCASE("a new location, and back") {
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
+        {
+            LocalCacheManager cache(target);
+            check(cache);
+        }
+        {
+            LocalCacheManager old(source);
+            check(old);
+        }
+        LocalCacheManager cache(target);
+        CHECK(cache.LoadPendingFieldEdits().empty());
+        CHECK(cache.LoadDeadPendingFieldEdits().empty());
+    }
+    SUBCASE("discarded at the new location") {
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
+        {
+            LocalCacheManager cache(target);
+            REQUIRE(cache.DiscardPendingRow(SyncQueue::FieldEdits, cache.LoadPendingFieldEdits().at(0).Id));
+        }
+        LocalCacheManager old(source);
+        CHECK(old.LoadPendingFieldEdits().empty());
+        const std::vector<DeadPendingFieldEdit> dead = old.LoadDeadPendingFieldEdits();
+        REQUIRE(dead.size() == 2);
+        CHECK(dead[0].TerminalReason == kDiscardedByUserReason);
+        CHECK(dead[1].TerminalReason == kDiscardedByUserReason);
+    }
+    SUBCASE("a new location that cannot say what it sent") {
+        REQUIRE(ImportLegacyLocalCacheIfNeeded(target, {source}, Quick()).Kind == LegacyCacheImportKind::Imported);
+        Write(target, std::string(4096, 'x'));
+        LocalCacheManager old(source);
+        CHECK(old.LoadPendingFieldEdits().empty());
+        CHECK(old.LoadDeadPendingFieldEdits().size() == 2);
+        REQUIRE(old.RestoreDeadPendingFieldEdit(kept)); // the user checked the tracker
+        REQUIRE(old.LoadPendingFieldEdits().size() == 1);
+        CHECK(old.LoadPendingFieldEdits()[0].QueuedAccount == "account");
+    }
+}
+
 TEST_CASE("queue survival: column names of an imported file never become SQL") {
     TempDir dir;
     const std::string source = dir.File("old.sqlite");
