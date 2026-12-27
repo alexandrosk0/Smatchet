@@ -532,33 +532,35 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     // Commit rows are left out: a commit does not change, and the window cannot narrow the commit list.
     // A view of commits only therefore has nothing to probe and is refused below as an incomplete fetch.
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
-    if (auth.Pat.empty()) {
-        return FetchResult::Err(TrackerErrorAuth(kPatMissingError));
-    }
     const std::string sinceIso =
         smatchet::IsoSinceFromWindow(TimeNowPure::NowUnixSeconds(), static_cast<std::int64_t>(window.count()));
     const std::string qualifier = std::string("updated:>=") + sinceIso;
 
-    bool fullSync = false;
-    std::string fetchError;
-    std::string fetchWarning;
-    TrackerError structured;
-    std::vector<CachedTicket> results = smatchet::github::FetchIssuesViaRestApi(
-        auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &fullSync, &fetchError, &fetchWarning,
-        /*onPage=*/nullptr, &structured, qualifier);
-    if (!fetchError.empty()) {
-        return FetchResult::Err(structured.IsOk() ? TrackerErrorUnknown(fetchError) : structured);
+    FetchResult results = smatchet::github::FetchWholeView(auth, cfg, qualifier, /*keysOnly=*/false);
+    if (!results) {
+        return results;
     }
-    // A capped (warning) or incomplete walk is not an authoritative changed-since snapshot — refuse
-    // it so the membership reconcile never acts on a truncated view (mirrors the default impl).
-    if (!fullSync || !fetchWarning.empty()) {
-        return FetchResult::Err(TrackerErrorUnknown("changed-since probe returned a partial/warned fetch"));
-    }
-    const TrackerError boardError = AddProjectV2Values(auth, cfg, results, nullptr);
+    const TrackerError boardError = AddProjectV2Values(auth, cfg, results.value(), nullptr);
     if (!boardError.IsOk()) {
         return FetchResult::Err(boardError);
     }
-    return FetchResult::Ok(std::move(results));
+    return results;
+}
+
+Result<std::vector<std::string>, TrackerError> GitHubClient::FetchIssueKeysForView(const TrackerConfig& cfg,
+                                                                                   const ViewsStore& /*views*/) {
+    return smatchet::tracker::KeysOfRows(
+        smatchet::github::FetchWholeView(ResolveAuth(&cfg), cfg, std::string(), /*keysOnly=*/true));
+}
+
+Result<std::vector<TrackerFieldChange>, TrackerError>
+GitHubClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                     const CancelCallback& shouldCancel) {
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    if (auth.Pat.empty()) {
+        return Result<std::vector<TrackerFieldChange>, TrackerError>::Err(TrackerErrorAuth(kPatMissingError));
+    }
+    return smatchet::github::FetchFieldChanges(auth, issueKeys, shouldCancel);
 }
 
 Result<bool, TrackerError> GitHubClient::ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) {

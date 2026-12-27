@@ -1,13 +1,15 @@
 #ifndef SMATCHET_GITHUB_ISSUE_HIERARCHY_H
 #define SMATCHET_GITHUB_ISSUE_HIERARCHY_H
 
-// Private header: parents and sub-issues on GitHub. A GitHub Enterprise server without sub-issues refuses a query that
-// names them; that is no error here, its issues just have none.
+// Private header: what is read of several GitHub issues in one request: parents, sub-issues and history. A GitHub
+// Enterprise server without sub-issues refuses a query that names them; that is no error here, its issues just have
+// none.
 
 #include "CachedTicketTypes.h"
 #include "GitHubClientHelpers.h"
 #include "SmatchetResult.h"
 #include "TrackerError.h"
+#include "TrackerFieldChange.h"
 
 #include <nlohmann/json.hpp>
 
@@ -18,7 +20,8 @@
 namespace smatchet {
 namespace github {
 
-/// True when the server refused the whole query (an answer without data) because it does not know a field in it.
+/// True when the server refused the whole query (an answer without data) because it does not know a field, a type or a
+/// value in it.
 bool IsUnknownFieldAnswer(const nlohmann::json& answer);
 
 /// True when the answer has data and lists errors only about parents the user may not see. Those issues then come
@@ -47,6 +50,12 @@ struct KeyedIssues {
 Result<KeyedIssues, TrackerError> FetchIssuesTogether(const GitHubRequestAuth& auth,
                                                       const std::vector<std::string>& issueKeys,
                                                       const std::function<bool()>& shouldCancel);
+
+/// The latest changes of these issues and pull requests, from their timelines. One that is gone, or a key that is no
+/// issue (a commit), has none. An error is never about single keys.
+Result<std::vector<TrackerFieldChange>, TrackerError> FetchFieldChanges(const GitHubRequestAuth& auth,
+                                                                        const std::vector<std::string>& issueKeys,
+                                                                        const std::function<bool()>& shouldCancel);
 
 /// Adds the parent's title to rows that were looked up by key and know only its key. One that cannot be read leaves the
 /// key alone, which is all the tree needs.

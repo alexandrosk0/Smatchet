@@ -1,5 +1,6 @@
 #include "GitHubIssueHierarchy.h"
 
+#include "GitHubHistoryPure.h"
 #include "GitHubIssueSearch.h" // GitHubIssueSelection
 #include "GitHubIssueSearchMapping.h"
 #include "GitHubProjectsV2.h" // RunGraphQlQuery
@@ -28,10 +29,14 @@ namespace github {
 namespace {
 
 constexpr std::size_t kIssuesPerRequest = 100;
+constexpr std::size_t kTimelinesPerRequest = 25;
 constexpr std::size_t kParentsPerRequest = 10;     // whose sub-issues are read at once
 constexpr std::int64_t kSubIssuesPerRequest = 100; // as many rows as a page of the search has
 
-const char* const kUnknownFieldCode = "undefinedField";
+// What GitHub calls a name in a query that it does not know: a field, a type, or a value of an enum.
+bool IsUnknownNameCode(const std::string& code) {
+    return code == "undefinedField" || code == "undefinedType" || code == "argumentLiteralsIncompatible";
+}
 
 std::string StringMember(const nlohmann::json& object, const char* key) {
     const auto it = object.is_object() ? object.find(key) : object.end();
@@ -66,7 +71,7 @@ bool IsHiddenOrGone(const nlohmann::json& error, std::vector<std::string>& path)
 std::string RedactedErrors(const nlohmann::json& answer) { return RedactHttpBodyForLog(ExtractGraphQlErrors(answer)); }
 
 // What the errors beside the data mean for the issues that were asked for. False when one is more than an issue that is
-// gone (then its alias goes into `gone`), or a sub-issue or a parent the user may not see.
+// gone (then its alias goes into `gone`), or a sub-issue, a parent or a part of an event the user may not see.
 bool OnlyHarmlessErrors(const nlohmann::json& answer, std::unordered_set<std::string>& gone) {
     const auto listed = answer.find("errors");
     if (listed != answer.end() && !listed->is_null() && !listed->is_array()) {
@@ -86,7 +91,9 @@ bool OnlyHarmlessErrors(const nlohmann::json& answer, std::unordered_set<std::st
         }
         const bool subIssue = path.size() >= 5 && path[2] == "subIssues" && path[3] == "nodes";
         const bool parent = path[2] == "parent" || (subIssue && path.size() > 5 && path[5] == "parent");
-        if (!parent && !(subIssue && path.size() == 5)) {
+        // Something an event names, as its label or the parent it is about; not the whole timeline.
+        const bool inEvent = path.size() > 5 && path[2] == "timelineItems" && path[3] == "nodes";
+        if (!parent && !inEvent && !(subIssue && path.size() == 5)) {
             return false;
         }
     }
@@ -107,25 +114,28 @@ std::vector<ParsedIssueKey> IssueKeys(const std::vector<std::string>& keys) {
 
 struct IssuesAnswer {
     bool Supported = true;
-    std::vector<nlohmann::json> Issues; // one for each key: null when it is gone, empty for a pull request
+    std::vector<nlohmann::json> Issues; // one for each key: null when it is gone, empty when nothing was selected of it
 };
 
-// `selection` of the issues keys[begin, end), in one request.
+// `selection` of the issues keys[begin, end), in one request, and `ofPullRequests` of the pull requests among them.
 Result<IssuesAnswer, TrackerError> ReadIssues(const GitHubRequestAuth& auth, const std::vector<ParsedIssueKey>& keys,
                                               std::size_t begin, std::size_t end, const std::string& selection,
-                                              const std::function<bool()>& shouldCancel) {
+                                              const std::function<bool()>& shouldCancel,
+                                              const std::string& ofPullRequests = std::string()) {
     using AnswerResult = Result<IssuesAnswer, TrackerError>;
     if (shouldCancel && shouldCancel()) {
         return AnswerResult::Err(TrackerErrorCancelled());
     }
+    const std::string fragments = "... on Issue{" + selection + "}" +
+                                  (ofPullRequests.empty() ? "" : " ... on PullRequest{" + ofPullRequests + "}");
     std::string declarations;
     std::string body;
     nlohmann::json variables = nlohmann::json::object();
     for (std::size_t i = begin; i < end; ++i) {
         const std::string n = std::to_string(i - begin);
         declarations += "$o" + n + ":String!,$r" + n + ":String!,$n" + n + ":Int!,";
-        body += "i" + n + ":repository(owner:$o" + n + ",name:$r" + n + "){issueOrPullRequest(number:$n" + n +
-                "){... on Issue{" + selection + "}}}\n";
+        body += "i" + n + ":repository(owner:$o" + n + ",name:$r" + n + "){issueOrPullRequest(number:$n" + n + "){" +
+                fragments + "}}\n";
         variables["o" + n] = keys[i].Owner;
         variables["r" + n] = keys[i].Repo;
         variables["n" + n] = keys[i].Number;
@@ -133,7 +143,7 @@ Result<IssuesAnswer, TrackerError> ReadIssues(const GitHubRequestAuth& auth, con
     const std::string document = "query(" + declarations + "){\n" + body + "}";
     // One issue that is gone is an error beside the data of the others.
     Result<nlohmann::json, TrackerError> answer = RunGraphQlQuery(auth.BaseUrl, auth.Pat, document.c_str(), variables,
-                                                                  "sub-issues", /*tolerateErrors=*/true, shouldCancel);
+                                                                  "issues", /*tolerateErrors=*/true, shouldCancel);
     if (!answer) {
         TrackerError error = answer.error();
         if (error.Kind == TrackerErrorKind::InvalidRequest || error.Kind == TrackerErrorKind::NotFound) {
@@ -255,7 +265,7 @@ bool IsUnknownFieldAnswer(const nlohmann::json& answer) {
     const nlohmann::json& errors = ErrorsOf(answer);
     return std::any_of(errors.begin(), errors.end(), [](const nlohmann::json& error) {
         const auto extensions = error.is_object() ? error.find("extensions") : error.end();
-        return error.is_object() && extensions != error.end() && StringMember(*extensions, "code") == kUnknownFieldCode;
+        return error.is_object() && extensions != error.end() && IsUnknownNameCode(StringMember(*extensions, "code"));
     });
 }
 
@@ -346,6 +356,42 @@ Result<KeyedIssues, TrackerError> FetchIssuesTogether(const GitHubRequestAuth& a
     std::copy_if(issueKeys.begin(), issueKeys.end(), std::back_inserter(out.Unread),
                  [&read](const std::string& key) { return read.count(key) == 0; });
     return KeyedResult::Ok(std::move(out));
+}
+
+// SMATCHET_DEVIATION(rule=duplication; reason=same signature as the Linear history fetch, an independent client; owner=tracker; revisit=never)
+Result<std::vector<TrackerFieldChange>, TrackerError> FetchFieldChanges(const GitHubRequestAuth& auth,
+                                                                        const std::vector<std::string>& issueKeys,
+                                                                        const std::function<bool()>& shouldCancel) {
+    using ChangesResult = Result<std::vector<TrackerFieldChange>, TrackerError>;
+    const std::vector<ParsedIssueKey> keys = IssueKeys(issueKeys);
+    const std::string ofPullRequests = GitHubTimelineSelection(/*pullRequest=*/true, /*withParent=*/false);
+    bool withParent = true;
+    std::vector<TrackerFieldChange> changes;
+    for (std::size_t begin = 0; begin < keys.size(); begin += kTimelinesPerRequest) {
+        const std::size_t end = (std::min)(keys.size(), begin + kTimelinesPerRequest);
+        const auto read = [&]() {
+            return ReadIssues(auth, keys, begin, end, GitHubTimelineSelection(/*pullRequest=*/false, withParent),
+                              shouldCancel, ofPullRequests);
+        };
+        Result<IssuesAnswer, TrackerError> answer = read();
+        if (answer && !answer.value().Supported && withParent) {
+            withParent = false;
+            answer = read();
+        }
+        if (!answer) {
+            return ChangesResult::Err(answer.error());
+        }
+        if (!answer.value().Supported) {
+            return ChangesResult::Err(TrackerErrorUnknown("This GitHub server cannot say what changed."));
+        }
+        for (std::size_t i = begin; i < end; ++i) {
+            const std::string key = FormatGitHubIssueKey(keys[i].Owner, keys[i].Repo, keys[i].Number);
+            for (TrackerFieldChange& change : FieldChangesFromGitHubTimeline(answer.value().Issues[i - begin], key)) {
+                changes.push_back(std::move(change));
+            }
+        }
+    }
+    return ChangesResult::Ok(std::move(changes));
 }
 
 void AddParentTitles(const GitHubRequestAuth& auth, std::vector<CachedTicket>& rows,

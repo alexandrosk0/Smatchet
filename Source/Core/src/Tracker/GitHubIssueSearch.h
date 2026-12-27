@@ -8,6 +8,7 @@
 // docs/plans/shipped/github-tracker-backend.md.
 
 #include "CachedTicketTypes.h"
+#include "GitHubClientHelpers.h"
 #include "SmatchetResult.h"
 #include "TrackerError.h"
 
@@ -17,6 +18,8 @@
 #include <functional>
 #include <string>
 #include <vector>
+
+struct TrackerConfig;
 
 namespace smatchet {
 namespace github {
@@ -92,13 +95,22 @@ std::vector<CachedTicket> FetchIssuesViaRestApi(const std::string& baseUrl, cons
 /// It cannot narrow the commit list, so a call with a qualifier fetches no commit rows.
 /// `shouldCancel` (optional) is polled before each page and inside its retry wait; when it fires, no further
 /// page is requested, no error is set and `*outFullSyncCompleted` stays false.
+/// `keysOnly` asks GitHub for no more of an issue than its key.
+/// A list that changed between two pages, or an answer that is unclear, gives its rows but is not a full sync: what is
+/// missing may only not have been served.
 std::vector<CachedTicket>
 FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const std::string& owner,
                       const std::string& repo, const std::string& jqlQueryOrEmpty, bool* outFullSyncCompleted,
                       std::string* outFetchError, std::string* outWarning,
                       const std::function<void(const std::vector<CachedTicket>& page, bool isLast)>& onPage,
                       TrackerError* outFetchErrorStructured = nullptr, const std::string& extraSearchQualifier = {},
-                      const std::function<bool()>& shouldCancel = nullptr);
+                      const std::function<bool()>& shouldCancel = nullptr, bool keysOnly = false);
+
+/// The whole view of `cfg` for the ticket monitor, or an Err when it was not a full sync: a missing row would pass for
+/// one that left. A warning alone is no reason to refuse it: the grid leaves out the same parts of the query (#2941).
+/// `extraSearchQualifier` as above; with `keysOnly` the rows have their id and nothing else to rely on.
+Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubRequestAuth& auth, const TrackerConfig& cfg,
+                                                               const std::string& extraSearchQualifier, bool keysOnly);
 
 /// Single-issue lookup loop used by GitHubClient::FetchIssuesForKeys.
 /// For each key in `issueKeys` (canonical `owner/repo#N` shape), issues a
