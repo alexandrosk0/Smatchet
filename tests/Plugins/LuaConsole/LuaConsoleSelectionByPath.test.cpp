@@ -254,6 +254,15 @@ bool ShownWithEscapes(const std::string& raw) {
 }
 } // namespace
 
+TEST_CASE("The file list shows the whole script name") {
+    using lua_console_detail::ScriptPickerLabel;
+    CHECK(ScriptPickerLabel("a.lua") == "a.lua");
+    CHECK(ScriptPickerLabel("c#.lua") == "c#.lua");
+    CHECK(ScriptPickerLabel("a.lua##b.lua") == "a.lua# #b.lua");
+    CHECK(ScriptPickerLabel("###a.lua") == "# # #a.lua");
+    CHECK(ScriptPickerLabel("").empty());
+}
+
 TEST_CASE("The editor shows a line break wherever Lua ends a line") {
     CHECK(Shown("-- note\rrun()") == "-- note\nrun()");
     CHECK(Shown("a\r\nb\n") == "a\nb\n");
@@ -301,6 +310,8 @@ TEST_CASE("Bytes the editor cannot draw are shown as escapes, and nothing after 
     };
     const Case cases[] = {
         {std::string("a\0b", 3), "a\\x00b"},
+        {"a\x01\x08\tb", "a\\x01\\x08\tb"}, // control characters, but not the tab
+        {"\x0B\x0C\x1B[0m\x1F\x7F", "\\x0B\\x0C\\x1B[0m\\x1F\\x7F"},
         {"\xF0xyz", "\\xF0xyz"},                        // lead byte with no continuation
         {"\xE2\x82x", "\\xE2\\x82x"},                   // cut short in the line
         {"ab\xE0", "ab\\xE0"},                          // cut short at the end of the file

@@ -6,6 +6,7 @@
 
 #include "AppController.h"
 #include "LuaScriptConsent.h"
+#include "SmatchetDefaults.h"
 #include "SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -805,6 +806,125 @@ void RowsMoveUnderHeldButton(ImGuiTestContext* ctx) {
     }
 }
 
+// ImGui IDs ignore what comes before a "###", and a file name can hold one: each row still needs its own button.
+void RowsWithSameIdSuffix(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    AppController& app = *SmatchetActiveUiTestAppController();
+    const std::vector<std::string> rows = {"smatchet_ui_test_a###same.lua", "smatchet_ui_test_b###same.lua"};
+    for (const std::string& name : rows) {
+        app.NotePendingLuaScriptApproval(name);
+    }
+    ctx->Yield(2);
+    ImGuiTestItemList items;
+    ctx->GatherItems(&items, EditorWindow()->ParentWindow->ID);
+    int buttons = 0;
+    for (const ImGuiTestItemInfo& item : items) { // one entry per ID
+        buttons += std::strcmp(item.DebugLabel, "Approve and run") == 0 ? 1 : 0;
+    }
+    for (const std::string& name : rows) {
+        app.ClearPendingLuaScriptApproval(name);
+    }
+    IM_CHECK_EQ(buttons, 2);
+}
+
+/// Scrolls the pane to its end; true when at least two lines of the editor are in view.
+bool ShowEditor(ImGuiTestContext* ctx) {
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    ImGui::SetScrollY(pane, pane->ScrollMax.y);
+    ctx->Yield(2);
+    return EditorWindow()->InnerClipRect.GetHeight() >= 2.0f * ImGui::GetTextLineHeightWithSpacing();
+}
+
+// The editor is in view, but only blank lines of the script are.
+void OnlyBlankLinesInView(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.Write(std::string(300, '\n') + kVersionB));
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    IM_CHECK(approve != 0);
+    g_ui.gridEditSuccess.clear();
+    ctx->ItemClick("**/Reload from disk");
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.gridEditSuccess.empty(); }));
+
+    IM_CHECK(ShowEditor(ctx));
+    g_ui.gridEditError.clear();
+    ctx->ItemClick(approve);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("not on screen") != std::string::npos);
+    IM_CHECK(!rig.IsApproved());
+
+    IM_CHECK(ShowEditor(ctx));
+    ImGui::SetScrollY(EditorWindow(), EditorWindow()->ScrollMax.y);
+    ctx->Yield(2);
+    ctx->ItemClick(approve);
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+/// Puts the font size back, also when a check fails.
+class FontSizeGuard {
+  public:
+    FontSizeGuard() : before_(g_ui.cfg.FontSizePt) {}
+    ~FontSizeGuard() { g_ui.cfg.FontSizePt = before_; }
+    FontSizeGuard(const FontSizeGuard&) = delete;
+    FontSizeGuard& operator=(const FontSizeGuard&) = delete;
+
+  private:
+    int before_;
+};
+
+// Approval rows fill the pane, so the editor has its minimum height: text must still fit at the largest font.
+void EditorFitsTextAtLargestFont(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    float textHeight = 0.0f;
+    float editorHeight = 0.0f;
+    {
+        const FillerRows rows(*SmatchetActiveUiTestAppController());
+        const FontSizeGuard font;
+        g_ui.cfg.FontSizePt = SmatchetDefaults::kFontSizeMaxPt;
+        ctx->Yield(3);
+        textHeight = 2.0f * ImGui::GetTextLineHeightWithSpacing();
+        editorHeight = EditorWindow()->Size.y;
+    }
+    ctx->Yield(3);                  // the usual layout again, for the rig's cleanup
+    IM_CHECK_GT(textHeight, 60.0f); // the larger font was in use
+    IM_CHECK_GE(editorHeight, textHeight + ImGui::GetStyle().ScrollbarSize - 1.0f);
+}
+
+/// A second script, removed also when a check fails.
+class ExtraScript {
+  public:
+    ExtraScript(AppController& app, const char* name, const char* text) : path_(app.ResolveLuaScriptPath(name)) {
+        std::ofstream out(path_, std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    ~ExtraScript() { std::remove(path_.c_str()); }
+    ExtraScript(const ExtraScript&) = delete;
+    ExtraScript& operator=(const ExtraScript&) = delete;
+
+  private:
+    std::string path_;
+};
+
+// The list and the closed picker show the whole name: ImGui would drop what follows "##".
+void FileListShowsWholeName(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    const ExtraScript script(*SmatchetActiveUiTestAppController(), "smatchet_ui_test_a.lua##b.lua", "-- whole name");
+    rig.WaitForRescan();
+    rig.Pick("smatchet_ui_test_a.lua# #b.lua"); // finds the row by its label
+    IM_CHECK(rig.EditorShows("-- whole name"));
+}
+
 // No second row for the version just approved, also when the editor loaded another one before the user's Save.
 void ApprovedVersionHeldBackAgainMeanwhile(ImGuiTestContext* ctx) {
     IM_CHECK(CanRun());
@@ -849,6 +969,10 @@ extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
     RegisterCase(engine, "ApproveClick_ApprovedVersionHeldBackAgainMeanwhile", ApprovedVersionHeldBackAgainMeanwhile);
     RegisterCase(engine, "ApproveClick_OtherVersionReviewed", OtherVersionReviewed);
     RegisterCase(engine, "ApproveClick_RowsMoveUnderHeldButton", RowsMoveUnderHeldButton);
+    RegisterCase(engine, "ApproveClick_RowsWithSameIdSuffix", RowsWithSameIdSuffix);
+    RegisterCase(engine, "ApproveClick_OnlyBlankLinesInView", OnlyBlankLinesInView);
+    RegisterCase(engine, "ApproveClick_EditorFitsTextAtLargestFont", EditorFitsTextAtLargestFont);
+    RegisterCase(engine, "FileList_ShowsWholeName", FileListShowsWholeName);
     RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
     RegisterCase(engine, "EditorText_Escaped", EscapedText);
     RegisterCase(engine, "ApproveClick_EditorOutOfView", EditorOutOfView);

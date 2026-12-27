@@ -86,7 +86,8 @@ class LuaScriptLibraryService {
     /// script approves only that version, whatever a reload or a refused click holds back later. Empty: it showed text
     /// that is no loaded version (no file, or edited or saved since the load); that keeps the version recorded before,
     /// and with none recorded no held-back version is approved. Names match without case, as in the editor.
-    /// Thread-safe, no file I/O.
+    /// Where two such names are two files, opening one can block the other until it is opened again; the version last
+    /// shown decides. Thread-safe, no file I/O.
     void NoteVersionInEditor(const std::string& scriptName, const std::string& sha256);
     /// The setup gate: IsLuaScriptBytesConsented (non-interactive), and on a refusal records `bytes` as
     /// the version held back for the user to review, replacing any earlier one. Approve and run

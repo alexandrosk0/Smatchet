@@ -2,7 +2,7 @@
 // autocomplete, audit #105): the replacement must be ONE undo step, so Ctrl+Z after accepting a completion
 // restores the typed prefix instead of undoing an earlier keystroke over the completed word.
 // Anchors: Source/Core/ThirdParty/ImGuiColorTextEdit/TextEditor.cpp (ReplaceTextBeforeCaret).
-// Only the render case at the end needs an ImGui context.
+// Only the render cases at the end need an ImGui context.
 
 #include "TextEditor.h"
 
@@ -172,8 +172,9 @@ TEST_CASE("A line that ends inside a UTF-8 sequence is edited within its own byt
 }
 
 namespace {
-// Draws the editor for a few frames and returns the vertex count of the last one.
-int DrawFrames(TextEditor& ed, unsigned int typed = 0) {
+// Draws the editor for a few frames, with the window around it scrolled down by `hostScrollY`, and returns the vertex
+// count of the last one.
+int DrawFrames(TextEditor& ed, unsigned int typed = 0, float hostHeight = 500.0f, float hostScrollY = 0.0f) {
     ImGuiContext* const previous = ImGui::GetCurrentContext();
     ImGuiContext* const context = ImGui::CreateContext();
     ImGui::SetCurrentContext(context);
@@ -186,8 +187,9 @@ int DrawFrames(TextEditor& ed, unsigned int typed = 0) {
     for (int frame = 0; frame < 3; ++frame) {
         ImGui::NewFrame();
         ImGui::SetNextWindowPos(ImVec2(0.0f, 0.0f));
-        ImGui::SetNextWindowSize(ImVec2(700.0f, 500.0f));
+        ImGui::SetNextWindowSize(ImVec2(700.0f, hostHeight));
         ImGui::Begin("editor host");
+        ImGui::SetScrollY(hostScrollY);
         if (typed != 0) {
             ImGui::SetNextWindowFocus();
             if (frame == 1) {
@@ -234,6 +236,26 @@ TEST_CASE("A long quoted string in a Lua script is drawn") {
     }
     CheckDraws("s = \"" + escapes + "\"\nt = \"" + std::string(5000, 'a')); // closed, then never closed
     CheckDraws("L\"" + escapes + "\"");                                     // a call without parentheses
+}
+
+TEST_CASE("Text counts as visible only when some of it is inside the visible area") {
+    TextEditor ed;
+    const auto visible = [&ed](const std::string& text, float hostScrollY) {
+        ed.SetText(text);
+        DrawFrames(ed, 0, 300.0f, hostScrollY); // the editor is 400 high
+        return ed.WasTextVisibleAtLastRender();
+    };
+    const std::string blankLines(100, '\n');
+    CHECK(visible("one\ntwo", 0.0f));
+    CHECK_FALSE(visible("one\ntwo", 100.0f)); // only the empty rest of the editor is in view
+    CHECK(visible("one" + blankLines + "two", 0.0f));
+    CHECK_FALSE(visible(blankLines + "one", 0.0f));
+    CHECK_FALSE(visible(" \t" + blankLines + "one", 0.0f));
+    CHECK_FALSE(visible(std::string(500, ' ') + "one", 0.0f)); // past the right edge
+    CHECK(visible("    one", 0.0f));
+    CHECK(visible("", 0.0f)); // nothing to see: all of it is in view
+    CHECK(visible(blankLines, 0.0f));
+    CHECK_FALSE(visible("", 100.0f));
 }
 
 TEST_CASE("A typed character past U+FFFF is stored as valid UTF-8") {

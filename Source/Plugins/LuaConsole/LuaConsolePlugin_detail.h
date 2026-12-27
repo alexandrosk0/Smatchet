@@ -94,6 +94,19 @@ inline int ResolveSelectedScriptIndex(const std::vector<std::string>& scriptList
     return static_cast<int>(it - scriptList.begin());
 }
 
+/// The whole script name as an ImGui label. ImGui does not show what follows "##", so a space splits each pair.
+inline std::string ScriptPickerLabel(const std::string& name) {
+    std::string label;
+    label.reserve(name.size());
+    for (const char c : name) {
+        if (c == '#' && !label.empty() && label.back() == '#') {
+            label += ' ';
+        }
+        label += c;
+    }
+    return label;
+}
+
 /// True when the editor buffer is the buffer that was actually loaded FOR `selectedName`, and may
 /// therefore be written back to it. `editorContentName` is the buffer's PROVENANCE — the name whose
 /// read landed in the editor — and is empty whenever the editor holds the blank placeholder that
@@ -212,7 +225,8 @@ inline size_t Utf8CharLengthAt(const std::string& s, size_t i) {
 /// - Lua ends a line at "\n", "\r", "\r\n" or "\n\r", but the editor drops every '\r': each is shown as one line break.
 /// - The loader skips a first line that starts with '#', and ends it only at '\n' (LuaChunkTextForLoad): a lone '\r' in
 ///   that line is shown as `\x0D`.
-/// - The editor cannot draw a NUL or a byte that is not valid UTF-8: shown as `\xHH`, as in a Lua string.
+/// - A control character (other than a tab) and a byte that is not valid UTF-8 are not text the editor can draw: shown
+///   as `\xHH`, as in a Lua string.
 ///
 /// `outHasEscapes` is set when a byte was shown as an escape. The text is then not the file's content, so it
 /// must not be saved over the file.
@@ -232,9 +246,10 @@ inline std::string EditorTextForScript(const std::string& raw, bool& outHasEscap
             i += pair ? 2 : 1;
             continue;
         }
-        const size_t length = raw[i] == '\0' || lineEnd ? 0 : Utf8CharLengthAt(raw, i);
+        const unsigned byte = static_cast<unsigned char>(raw[i]);
+        const bool control = (byte < 0x20 && byte != '\t') || byte == 0x7F; // also the '\r' of a skipped first line
+        const size_t length = control ? 0 : Utf8CharLengthAt(raw, i);
         if (length == 0) {
-            const unsigned byte = static_cast<unsigned char>(raw[i]);
             text += "\\x";
             text += kHex[byte >> 4];
             text += kHex[byte & 0x0F];

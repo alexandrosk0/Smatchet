@@ -509,12 +509,18 @@ void LuaConsolePlugin::HandleAutocompleteKeys() {
     acState_.navigated = out.navigated;
     acScrollToSelected_ = out.action == lua_console_ac::KeyAction::Move;
     if (out.action == lua_console_ac::KeyAction::Accept) {
-        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(out.selected)]);
-        shownText_.OnTextReplaced();
-        lua_console_ac::Dismiss(acState_);
+        AcceptCompletion(static_cast<size_t>(out.selected));
     } else if (out.action == lua_console_ac::KeyAction::Dismiss) {
         lua_console_ac::Dismiss(acState_);
     }
+}
+
+void LuaConsolePlugin::AcceptCompletion(size_t row) {
+    if (!luaEditor_.IsReadOnly()) { // a read-only editor keeps its text, which is still the text on screen
+        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[row]);
+        shownText_.OnTextReplaced();
+    }
+    lua_console_ac::Dismiss(acState_);
 }
 
 void LuaConsolePlugin::DrawAutocompletePopup() {
@@ -590,9 +596,7 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
     }
     ImGui::EndPopup();
     if (accepted >= 0) {
-        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(accepted)]);
-        shownText_.OnTextReplaced();
-        lua_console_ac::Dismiss(acState_);
+        AcceptCompletion(static_cast<size_t>(accepted));
     }
 }
 
@@ -889,7 +893,8 @@ void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
     // decision to make, not a wall of red Lua errors. The approve + re-run runs off the UI thread.
     const std::vector<std::string> pending = ctx.app.PendingLuaScriptApprovals();
     for (const std::string& name : pending) {
-        ImGui::PushID(name.c_str()); // by name: the list can change while a button is held down
+        // By name: the list can change while a button is held down. Not PushID: it ignores what comes before a "###".
+        ImGui::PushOverrideID(ImHashData(name.data(), name.size(), ImGui::GetCurrentWindow()->IDStack.back()));
         ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.", name.c_str());
         // Own line, not SameLine: after a wrapped message SameLine would place the button past the
         // pane's right edge.
@@ -910,7 +915,10 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete(AppController& app) {
         ImGui::TextWrapped("Read-only: this file has bytes that are not text. They are shown as \\xHH. A \\xHH written "
                            "in the file itself looks the same.");
     }
-    const float editorH = (std::max)(80.0f, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing());
+    // At least two lines at any font size: a script can be approved only after some of its text was visible.
+    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+    const float minEditorH = (std::max)(80.0f, 2.0f * lineH + ImGui::GetStyle().ScrollbarSize);
+    const float editorH = (std::max)(minEditorH, ImGui::GetContentRegionAvail().y - lineH);
     // Refresh palette every frame so a SmatchetTheme switch (driven by
     // SmatchetUI::Draw -> SmatchetTheme::ApplyStyle) propagates instantly.
     // See SmatchetThemedTextEditorPalette.h for the per-frame-cost
@@ -921,13 +929,9 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete(AppController& app) {
     if (luaEditor_.IsTextChanged()) {
         shownText_.OnTextReplaced();
     }
-    // The approval rows above can push the editor out of the pane: count its text as shown only when a line fits
-    // above the horizontal scrollbar.
-    const ImVec2 clipMin = ImGui::GetWindowDrawList()->GetClipRectMin();
-    const ImVec2 clipMax = ImGui::GetWindowDrawList()->GetClipRectMax();
-    const float visibleH = (std::min)(ImGui::GetItemRectMax().y - ImGui::GetStyle().ScrollbarSize, clipMax.y) -
-                           (std::max)(ImGui::GetItemRectMin().y, clipMin.y);
-    if (shownText_.OnTextDrawn(ImGui::IsItemVisible() && visibleH >= ImGui::GetTextLineHeight()) &&
+    // The approval rows above can push the editor out of the pane, or leave only its blank end in view: count its text
+    // as shown only when some of it is visible.
+    if (shownText_.OnTextDrawn(ImGui::IsItemVisible() && luaEditor_.WasTextVisibleAtLastRender()) &&
         !editorContentName_.empty()) {
         // Not when the load lands: a version that was never visible must not count as reviewed. Text edited or saved
         // since the load is not the version that was loaded, so it has no fingerprint here.
@@ -965,11 +969,11 @@ void LuaConsolePlugin::DrawScriptsTab(DrawCtx& ctx, const std::string& curName) 
     ImGui::SameLine();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
     bool openUnsavedSwitchAfterCombo = false;
-    if (ImGui::BeginCombo("##script_pick", curName.c_str())) {
+    if (ImGui::BeginCombo("##script_pick", lua_console_detail::ScriptPickerLabel(curName).c_str())) {
         for (int i = 0; i < static_cast<int>(scriptList_.size()); ++i) {
             const std::string& entry = scriptList_[static_cast<size_t>(i)];
             const bool sel = (entry == selectedScriptName_);
-            if (ImGui::Selectable(entry.c_str(), sel)) {
+            if (ImGui::SelectableRaw(lua_console_detail::ScriptPickerLabel(entry).c_str(), sel)) {
                 if (entry != selectedScriptName_) {
                     if (luaEditor_.GetText() != diskSnapshot_) {
                         pendingScriptName_ = entry;

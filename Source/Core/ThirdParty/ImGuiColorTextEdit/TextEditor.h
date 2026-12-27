@@ -204,6 +204,9 @@ class TextEditor {
     // Smatchet — added for the Lua console autocomplete popup.
     /// True when the editor's child window had keyboard focus while it was last rendered.
     bool WasFocusedAtLastRender() const { return mFocusedAtLastRender; }
+    /// True when the last Render() drew text inside the visible area: a line of full height, and at least a character
+    /// of it. Blank lines count only when the document has nothing else.
+    bool WasTextVisibleAtLastRender() const { return mTextVisibleAtLastRender; }
     /// Screen position just below the caret, as drawn by the last Render(). `outValid` (optional) is false
     /// when the caret line was not on screen, in which case the returned position is meaningless.
     ImVec2 GetCaretScreenPosition(bool* outValid = nullptr) const {
@@ -385,6 +388,7 @@ class TextEditor {
     bool mShowWhitespaces;
     bool mShowLineNumbers = true; // Smatchet — added for AI chat panel.
     bool mFocusedAtLastRender = false;
+    bool mTextVisibleAtLastRender = false;
     bool mCaretScreenPosValid = false;
     ImVec2 mCaretScreenPos = ImVec2(0.0f, 0.0f);
 

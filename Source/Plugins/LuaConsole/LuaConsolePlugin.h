@@ -166,6 +166,7 @@ class LuaConsolePlugin : public IPlugin {
     void DrawAutocompletePopup();
     /// Up/Down/Tab/Enter/Esc while the suggestion list is up; runs before the editor reads its keys.
     void HandleAutocompleteKeys();
+    void AcceptCompletion(size_t row);
     static int TryParseLuaErrorLine(const std::string& err);
     static bool IsHooksFile(const std::string& rel);
 

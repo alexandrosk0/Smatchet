@@ -749,6 +749,15 @@ void TextEditor::HandleMouseInputs() {
     }
 }
 
+// Smatchet: index of the first glyph that is not a space or a tab, or -1 when the line is blank.
+static int FirstTextIndex(const TextEditor::Line& aLine) {
+    for (size_t i = 0; i < aLine.size(); ++i) {
+        if (aLine[i].mChar != ' ' && aLine[i].mChar != '\t')
+            return (int)i;
+    }
+    return -1;
+}
+
 void TextEditor::Render() {
     /* Compute mCharAdvance regarding to scaled font size (Ctrl + mouse wheel)*/
     const float fontSize =
@@ -794,6 +803,12 @@ void TextEditor::Render() {
         mTextStart = static_cast<float>(mLeftMargin);
     }
 
+    // Smatchet: for WasTextVisibleAtLastRender. The clip rectangle leaves out the scrollbars and what a parent clips.
+    const ImVec2 clipMin = drawList->GetClipRectMin();
+    const ImVec2 clipMax = drawList->GetClipRectMax();
+    bool blankLineVisible = false;
+    mTextVisibleAtLastRender = false;
+
     if (!mLines.empty()) {
         float spaceSize =
             ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, " ", nullptr, nullptr).x;
@@ -803,8 +818,23 @@ void TextEditor::Render() {
             ImVec2 textScreenPos = ImVec2(lineStartScreenPos.x + mTextStart, lineStartScreenPos.y);
 
             auto& line = mLines[lineNo];
-            longest =
-                std::max(mTextStart + TextDistanceToLineStart(Coordinates(lineNo, GetLineMaxColumn(lineNo))), longest);
+            const float lineWidth = TextDistanceToLineStart(Coordinates(lineNo, GetLineMaxColumn(lineNo)));
+            longest = std::max(mTextStart + lineWidth, longest);
+            if (!mTextVisibleAtLastRender && textScreenPos.y >= clipMin.y &&
+                textScreenPos.y + ImGui::GetTextLineHeight() <= clipMax.y) {
+                const int firstText = FirstTextIndex(line);
+                if (firstText < 0) {
+                    blankLineVisible = true;
+                } else {
+                    const float textLeft =
+                        TextDistanceToLineStart(Coordinates(lineNo, GetCharacterColumn(lineNo, firstText)));
+                    const float seen = std::min(clipMax.x, textScreenPos.x + lineWidth) -
+                                       std::max(clipMin.x, textScreenPos.x + textLeft);
+                    // Half a pixel of tolerance for float rounding.
+                    mTextVisibleAtLastRender =
+                        seen > 0.0f && seen + 0.5f >= std::min(mCharAdvance.x, lineWidth - textLeft);
+                }
+            }
             auto columnNo = 0;
             Coordinates lineStartCoord(lineNo, 0);
             Coordinates lineEndCoord(lineNo, GetLineMaxColumn(lineNo));
@@ -982,6 +1012,11 @@ void TextEditor::Render() {
             }
 
             ++lineNo;
+        }
+
+        if (blankLineVisible && !mTextVisibleAtLastRender) {
+            mTextVisibleAtLastRender =
+                std::all_of(mLines.begin(), mLines.end(), [](const Line& aLine) { return FirstTextIndex(aLine) < 0; });
         }
 
         // Draw a tooltip on known identifiers/preprocessor symbols
