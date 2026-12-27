@@ -363,6 +363,21 @@ PY
     [[ "$output" != *"ghp_0123456789"* ]]
 }
 
+@test "verify: a manifest or index whose top level is not an object is reported, not a traceback" {
+    cp -R "$REPO_ROOT/tests/fixtures/releases" "$WORK/sets"
+    printf '[]' > "$WORK/sets/v0.6.9/manifest.json"
+    run "$PY" "$SCRIPT" verify --root "$WORK/sets"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"v0.6.9: manifest.json is not JSON"* ]]
+    [[ "$output" != *"Traceback"* ]]
+    [[ "$output" != *"v0.7.0"* ]]
+    printf '[]' > "$WORK/sets/index.json"
+    run "$PY" "$SCRIPT" verify --root "$WORK/sets"
+    [ "$status" -eq 1 ]
+    [[ "$output" == "verify: "* ]]
+    [[ "$output" != *"Traceback"* ]]
+}
+
 @test "verify: an index that is not JSON is one filtered error, not a traceback" {
     mkdir -p "$WORK/broken"
     printf '{not json' > "$WORK/broken/index.json"
