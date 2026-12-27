@@ -67,7 +67,7 @@ TEST_CASE("History: past kMaxEntries the oldest entry is dropped") {
 }
 
 TEST_CASE("History: past the cap a command goes with all its columns, never some of them (#2911)") {
-    constexpr int kColumns = 15;
+    static constexpr int kColumns = 15;
     const auto pushClear = [](History& h) {
         h.BeginGroup();
         const std::uint64_t first = h.Push(One("p", "A-1", "x", ""));
