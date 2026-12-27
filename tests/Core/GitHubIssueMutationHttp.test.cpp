@@ -134,6 +134,34 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
         CHECK_FALSE(err.IsOk());
         CHECK(err.Kind == TrackerErrorKind::ServerError);
         CHECK(err.IsRetryable());
+        CHECK(err.RequestNotSent);
+    }
+    SUBCASE("unreadable current labels: nothing was sent, unless another field of the edit was") {
+        fx.ScriptRaw(kIssuePath, 200, "<html>Sign in</html>", "text/html");
+        const TrackerError unsent = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(unsent.Kind == TrackerErrorKind::Parse);
+        CHECK(unsent.RequestNotSent);
+        fx.ScriptJson(kIssuePath, nlohmann::json::object(), "PATCH");
+        const TrackerError partly =
+            client.UpdateIssueFields("o/r#7", nlohmann::json{{"summary", "new"}, {"labels", {"bug"}}});
+        CHECK(partly.Kind == TrackerErrorKind::Parse);
+        CHECK_FALSE(partly.RequestNotSent);
+        CHECK(fx.RequestCount(kIssuePath) == 3);
+    }
+    SUBCASE("no connection for the removal, after the new label was added: part of the edit was sent") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"stale"}));
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&fx](const httplib::Request&) {
+                fx.StopListening();
+                return nlohmann::json::array();
+            },
+            "POST");
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(err.IsTransport());
+        CHECK_FALSE(err.RequestNotSent);
+        CHECK(fx.RequestCount(kLabelsPath) == 1);
+        CHECK(fx.RequestCount(kLabelsPath + "/stale") == 0);
     }
     SUBCASE("a commit row is read-only: UpdateField refuses it before building a payload") {
         // `resolution` has no GitHub payload, so the read-only error can only win if the
@@ -182,6 +210,13 @@ TEST_CASE("GitHub UpdateIssueFields — milestone title resolves to its number b
         const std::vector<std::string> bodies = capture.Snapshot();
         REQUIRE(bodies.size() == 1);
         CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"milestone", 3}});
+    }
+    SUBCASE("an unreadable list of milestones: nothing was sent") {
+        fx.ScriptRaw(kMilestonesPath, 200, "<html>Sign in</html>", "text/html");
+        const TrackerError err = client.UpdateIssueFields("o/r#7", nlohmann::json{{"milestone", "v1.0"}});
+        CHECK(err.Kind == TrackerErrorKind::Parse);
+        CHECK(err.RequestNotSent);
+        CHECK(fx.RequestCount(kIssuePath) == 0);
     }
     SUBCASE("an unknown title is InvalidRequest and the PATCH never fires") {
         fx.ScriptJson(kMilestonesPath, nlohmann::json::array());
@@ -446,7 +481,7 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
         }
         CHECK(fx.RequestCount("/repos/other/repo/assignees") == 0);
     }
-    SUBCASE("a list that cannot be read keeps the saved people; only a failure that may pass warns") {
+    SUBCASE("a list that cannot be read keeps the saved people; only a refusal does not warn") {
         bool warns = true;
         bool offline = false;
         SUBCASE("server error") { fx.ScriptStatus(path, 503); }
@@ -458,10 +493,7 @@ TEST_CASE("GitHub assignees — picked from the repository's people, or typed wh
             fx.ScriptStatus(path, 403);
             warns = false;
         }
-        SUBCASE("not a list") {
-            fx.ScriptJson(path, nlohmann::json::object());
-            warns = false;
-        }
+        SUBCASE("not a list") { fx.ScriptJson(path, nlohmann::json::object()); }
         cfg.GitHubOwner = "o";
         cfg.GitHubRepo = "r";
         const auto first = client.FetchFieldCatalog(cfg, "");

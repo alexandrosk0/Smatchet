@@ -4,8 +4,8 @@
 //
 // Typing `vsy` must leave exactly one setting standing — "Enable vsync" — and
 // that survivor must be the real checkbox, still bound to cfg.VsyncEnabled and
-// still toggleable where it sits. The sibling setting in the same section
-// ("Ask before layout-resetting changes") is the negative control: if it is
+// still toggleable where it sits. The setting beside it in the same category
+// ("UI mode") is the negative control: if it is
 // still on screen, the filter is decorative.
 //
 // The query is set by writing g_ui.prefsSearch directly. drawPreferencesWindow
@@ -45,7 +45,8 @@ using prefs_test::YieldUntil;
 
 const char* const kDisplaySection = "appearance.display";
 const char* const kVsyncLabel = "Enable vsync";
-const char* const kControlLabel = "Ask before layout-resetting changes";
+const char* const kControlSection = "appearance.layout_density";
+const char* const kControlLabel = "UI mode";
 
 // Set while a test needs the Preferences body kept alive (prefs_test_fixture.h, trap 1).
 bool g_armPreferences = false;
@@ -124,7 +125,7 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
         SetQuery(ctx, "");
 
         const ImGuiTestRef vsyncRef(SettingItemId(kDisplaySection, kVsyncLabel));
-        const ImGuiTestRef controlRef(SettingItemId(kDisplaySection, kControlLabel));
+        const ImGuiTestRef controlRef(SettingItemId(kControlSection, kControlLabel));
 
         // Baseline: both siblings render when nothing is filtered.
         IM_CHECK_NO_RET(ctx->ItemExists(vsyncRef));
@@ -143,7 +144,7 @@ void RegisterPrefsSearchFilter(ImGuiTestEngine* engine) {
             ctx->LogError("query 'vsy' hid the matching 'Enable vsync' checkbox");
         }
         if (!controlHidden) {
-            ctx->LogError("query 'vsy' left the non-matching 'Ask before layout-resetting changes' checkbox on screen "
+            ctx->LogError("query 'vsy' left the non-matching 'UI mode' setting on screen "
                           "— the filter is not filtering");
         }
         IM_CHECK_NO_RET(survivorDrawn);
@@ -294,6 +295,34 @@ bool FocusSearchWithChord(ImGuiTestContext* ctx) {
     }
     IM_CHECK_NO_RET(focused);
     return focused;
+}
+
+// Opens the Connections page with `saved` in `setting`: opening alone changes nothing, and text typed at the end of the
+// field `label` is added to it.
+void CheckActivityText(ImGuiTestContext* ctx, const SearchKeysCase& scope, const char* label, std::string& setting,
+                       const std::string& saved) {
+    scope.Close(ctx); // the page reads the config when it opens
+    const std::string original = setting;
+    setting = saved;
+    const bool open = OpenForSearchKeys(ctx);
+    if (open) {
+        g_ui.preferencesCategory = PreferencesCategory::Connections;
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(setting.c_str(), saved.c_str());
+        const ImGuiID id = SettingItemId("connections.activity", label);
+        ctx->ItemInput(id);
+        const bool active = ImGui::GetActiveID() == id;
+        IM_CHECK_NO_RET(active);
+        if (active) {
+            ctx->KeyPress(ImGuiKey_End);
+            ctx->KeyChars("x9");
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(setting.c_str(), (saved + "x9").c_str());
+        }
+    }
+    scope.Close(ctx);
+    setting = original;
+    MarkPrefsDirty(g_ui); // the typed value may be on disk already
 }
 
 void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
@@ -512,6 +541,24 @@ void RegisterPrefsSearchKeys(ImGuiTestEngine* engine) {
         scope.Close(ctx);
     };
 #endif
+
+    // The two text settings of the activity feed are written to the config as they are typed.
+    t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ActivityText_TypedTextReachesTheConfig");
+    t->GuiFunc = [](ImGuiTestContext* /*ctx*/) { ArmPreferencesIfWanted(); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
+            return;
+        }
+        SearchKeysCase scope;
+        scope.KeepBottomPanelAlive(ctx);
+        CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, "owner/one");
+        CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword, "prod");
+        // Longer than the fixed fields used to hold: neither opening nor typing cuts the rest.
+        CheckActivityText(ctx, scope, "Git commit repos", g_ui.cfg.GitCommitRepos, std::string(400, 'r'));
+        CheckActivityText(ctx, scope, "Production group keyword", g_ui.cfg.ProductionGroupKeyword,
+                          std::string(300, 'k'));
+    };
 
     // F1 with Preferences closed and the section collapsed opens both.
     t = IM_REGISTER_TEST(engine, "PrefsSearchFilter", "ShortcutsKey_F1_ExpandsACollapsedSection");

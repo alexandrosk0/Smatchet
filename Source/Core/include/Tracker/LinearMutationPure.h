@@ -64,7 +64,7 @@ extern const char* const kCreateTeamKeyField;
 
 /// Build an IssueCreateInput from a draft + catalog. The team is REQUIRED (the Linear
 /// create scope): `teamId` wins, else `teamKey` travels under kCreateTeamKeyField. Err
-/// when both, or the title (summary), are empty. Select-like values resolve
+/// when both, or the title (summary), are empty, or the parent is not a Linear key. Select-like values resolve
 /// display→UUID via the matching catalog field's options.
 Result<nlohmann::json, TrackerError> BuildIssueCreateInput(const IssueDraft& draft,
                                                            const std::vector<TrackerField>& catalog,
@@ -90,6 +90,9 @@ bool ParseMutationSucceeded(const nlohmann::json& parsed, const char* mutationNa
 
 /// True when the payload says `success: false`: Linear did not make the write. A reply that says neither is no refusal.
 bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName);
+
+/// True when an error's path goes below `mutationName`: the write ran, and reading back what it changed failed.
+bool LinearErrorFollowsMutation(const nlohmann::json& parsed, const char* mutationName);
 
 /// Parse a resolve-issue response (`{ data: { issue: { id } } }`) into the UUID.
 /// Returns empty + sets `outError` (referencing `identifier`) when the issue is

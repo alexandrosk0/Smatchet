@@ -371,13 +371,13 @@ const TranslationEntry kEntries[] = {
     {"prefs.assistant.reasoning_effort.short", "OpenAI `reasoning_effort` request parameter.",
      u8"Paramètre de requête OpenAI « reasoning_effort »."},
     {"prefs.assistant.reasoning_effort.help",
-     "OpenAI `reasoning_effort` body parameter for o-series / reasoning-tuned "
-     "models. LM Studio + LocalAI pass it through to local reasoning models "
-     "(Qwen3, gemma-3, etc.). Providers that don't understand the parameter "
-     "ignore it.",
-     u8"Paramètre de corps OpenAI « reasoning_effort » pour les modèles de raisonnement "
-     u8"(série o). LM Studio + LocalAI le transmettent aux modèles locaux (Qwen3, gemma-3, "
-     u8"etc.). Les fournisseurs qui ne le comprennent pas l'ignorent."},
+     "How long a reasoning model thinks (OpenAI `reasoning_effort`). Sent to OpenAI "
+     "reasoning models (o-series, GPT-5 and later), DeepSeek and local "
+     "OpenAI-compatible servers. Not sent to other OpenAI models, Anthropic or "
+     "native Ollama.",
+     u8"Durée de réflexion d'un modèle de raisonnement (« reasoning_effort » d'OpenAI). Envoyé "
+     u8"aux modèles de raisonnement d'OpenAI (série o, GPT-5 et suivants), à DeepSeek et aux "
+     u8"serveurs locaux compatibles OpenAI. Pas aux autres modèles OpenAI, à Anthropic ni à Ollama natif."},
     {"prefs.assistant.agents_md.help",
      "Layered system prompt injected into every Assistant turn. Global layer "
      "defaults to %LOCALAPPDATA%/Smatchet/agents.md when blank. Each layer "
@@ -499,6 +499,11 @@ const TranslationEntry kEntries[] = {
      u8"(ex. 07 mai 26)."},
     {"prefs.appearance.vsync.short", "Sync rendering with the monitor refresh rate.",
      u8"Synchronise le rendu avec le taux de rafraîchissement de l'écran."},
+    {"prefs.appearance.cjk.help",
+     "Draws these characters with the fonts of Windows instead of boxes. Applies at once and "
+     "takes about 50 MB of memory while it is on.",
+     u8"Affiche ces caractères avec les polices de Windows au lieu de carrés. S'applique tout de suite et "
+     u8"utilise environ 50 Mo de mémoire tant que l'option est active."},
     {"prefs.appearance.vsync.help",
      "Synchronize rendering with the monitor refresh rate. Disabling uncaps the "
      "frame rate (higher CPU/GPU usage).",
@@ -676,10 +681,12 @@ const TranslationEntry kEntries[] = {
     {"ai.turn_effort.short", "Per-turn OpenAI `reasoning_effort` override.",
      u8"Surcharge `reasoning_effort` OpenAI pour ce tour."},
     {"ai.turn_effort.help",
-     "Per-turn reasoning effort. Applied as the OpenAI `reasoning_effort` parameter; "
-     "providers that don't understand the param ignore it.",
-     u8"Effort de raisonnement pour ce tour. Appliqué comme paramètre OpenAI "
-     u8"`reasoning_effort` ; les fournisseurs qui ne le comprennent pas l'ignorent."},
+     "How long a reasoning model thinks, for the next messages. Sent to OpenAI reasoning "
+     "models (o-series, GPT-5 and later), DeepSeek and local OpenAI-compatible "
+     "servers; other models do not get it.",
+     u8"Durée de réflexion d'un modèle de raisonnement, pour les prochains messages. Envoyé aux modèles de "
+     u8"raisonnement d'OpenAI (série o, GPT-5 et suivants), à DeepSeek et aux serveurs locaux compatibles "
+     u8"OpenAI ; les autres modèles ne le reçoivent pas."},
 
     // Bug-report screenshot redaction — (?) help body.
     {"bugreport.screenshot_redaction.help",
@@ -696,7 +703,6 @@ const TranslationEntry kEntries[] = {
     {"views.view_name", "View Name", u8"Nom de la vue"},
     {"views.apply_sync", "Apply View & Sync", u8"Appliquer la vue et synchroniser"},
     {"views.create_new", "Create New View", u8"Créer une vue"},
-    {"views.delete", "Delete View", u8"Supprimer la vue"},
     {"views.loading_fields", "Loading available fields...", u8"Chargement des champs disponibles..."},
     {"views.field_picker", "Field Picker", u8"Sélecteur de champs"},
     {"views.search_fields_hint", "Search by field id or name", u8"Rechercher par ID ou nom de champ"},
@@ -805,6 +811,10 @@ const TranslationEntry kEntries[] = {
      u8"aussi télécharger les versions depuis la page GitHub."},
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
+    {"fieldedit.unconfirmed",
+     "Not confirmed. The tracker may still apply this change. Check the issue after the next sync.",
+     u8"Non confirmé. Le suivi peut encore appliquer cette modification. Vérifiez le ticket après la prochaine "
+     u8"synchronisation."},
     {"fieldedit.cache_unavailable",
      "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
      "-> General -> Local database.",
@@ -1063,6 +1073,8 @@ const TranslationEntry kEntries[] = {
     {"comments.none", "No comments yet.", u8"Aucun commentaire pour l'instant."},
     {"history.title", "History", u8"Historique"},
     {"history.none", "No history recorded.", u8"Aucun historique enregistré."},
+    {"history.not_loaded", "The history of this issue is not loaded, so it is not known whether anything changed.",
+     u8"L'historique de ce ticket n'est pas chargé : on ne sait pas s'il y a eu des changements."},
     {"comments.fetch_failed", "Failed to load comments.", u8"Impossible de charger les commentaires."},
     {"freshness.refreshing", "Refreshing\xE2\x80\xA6", u8"Actualisation…"},
     {"freshness.cached_offline", "Offline \xE2\x80\x94 showing saved data",
@@ -1091,6 +1103,8 @@ const TranslationEntry kEntries[] = {
     {"comments.post_button", "Post Comment", u8"Publier le commentaire"},
     // Input UX Wave 2 (piece 4.4 and the view-switch hints): the key names and tooltips that were English-only.
     {"keys.ctrl_enter", "Ctrl+Enter", u8"Ctrl+Entrée"},
+    {"keys.enter", "Enter", u8"Entrée"},
+    {"keys.esc", "Esc", u8"Échap"},
     {"annotate.callstack_placeholder", "Paste a callstack, then press Ctrl+Enter to process it",
      u8"Collez une pile d'appels, puis appuyez sur Ctrl+Entrée pour la traiter"},
     {"annotate.callstack_no_frames", "No callstack frames recognised.", u8"Aucun appel reconnu dans la pile."},
@@ -1107,6 +1121,17 @@ const TranslationEntry kEntries[] = {
     {"cmdpalette.footer_hint_view", "Enter to switch · Esc to close · Up/Down to navigate",
      u8"Entrée pour basculer · Échap pour fermer · Haut/Bas pour naviguer"},
     {"cmdpalette.no_view_match", "No view matches \"%s\".", u8"Aucune vue ne correspond à « %s »."},
+    {"views.apply_tip", "Save the view and sync issues.", u8"Enregistrer la vue et synchroniser les tickets."},
+    {"views.apply_tip_key", "Save the view and sync issues (%s).",
+     u8"Enregistrer la vue et synchroniser les tickets (%s)."},
+    {"views.query_keys", "Enter runs the query without saving it  ·  %s saves the view",
+     u8"Entrée exécute la requête sans l'enregistrer  ·  %s enregistre la vue"},
+    {"views.delete", "Delete view", u8"Supprimer la vue"},
+    {"views.save_refused", "View not saved", u8"Vue non enregistrée"},
+    {"views.create_refused", "View not created", u8"Vue non créée"},
+    {"gridsearch.clear_tip", "Empty the box (Esc in it)", u8"Vider la zone (Échap dans la zone)"},
+    {"gridsearch.clear_tip_revert", "Empty the box and go back to the view's saved query (Esc in the box)",
+     u8"Vider la zone et revenir à la requête enregistrée de la vue (Échap dans la zone)"},
     {"views.next_view_key", "Next view:", u8"Vue suivante :"},
     {"views.previous_view_key", "Previous view:", u8"Vue précédente :"},
     {"grid.view_selector.tooltip", "Switch active grid view", u8"Changer la vue active de la grille"},
@@ -1121,6 +1146,10 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.waits_for_key",
+     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
+     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
+     u8"retour de cette clé."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 
@@ -1412,6 +1441,10 @@ const TranslationEntry kEntries[] = {
     {"toast.apply_error", "Apply Error", u8"Erreur d'application"},
     {"toast.apply_queued_failed", "Failed to apply queued field edit.",
      u8"Impossible d'appliquer la modification de champ en file."},
+    {"toast.field_edit_waits_for_key",
+     "Not sent: the API key was changed after this edit was made. It waits in the offline queue.",
+     u8"Non envoy\u00e9 : la cl\u00e9 API a chang\u00e9 apr\u00e8s cette modification. Elle attend dans la file hors "
+     u8"ligne."},
     {"toast.field_edit_will_sync", "Field edit will sync when Tracker is reachable.",
      u8"La modification du champ se synchronisera quand le suivi sera joignable."},
     {"toast.save_error", "Save Error", u8"Erreur d'enregistrement"},
@@ -1452,8 +1485,16 @@ const TranslationEntry kEntries[] = {
      u8"La vue cible est indisponible ; impossible de mettre à jour la requête."},
 
     // Views / layout toasts.
+    {"toast.layout_not_restored", "Layout not restored", u8"Disposition non rétablie"},
+    {"toast.layout_not_restored_body", "The app has changed between the desktop and the mobile layout since.",
+     u8"L'application est passée de la disposition bureau à la disposition mobile, ou l'inverse, depuis."},
+    {"prefs.appearance.cjk.none", "This system has none of the fonts for these characters.",
+     u8"Ce système n'a aucune des polices pour ces caractères."},
+    {"offline.conflict.mine_title", "Your edit (mine)", u8"Votre modification (mine)"},
+    {"offline.conflict.theirs_title", "Server version (theirs)", u8"Version du serveur (theirs)"},
     {"toast.layout_reset", "Layout reset", u8"Disposition réinitialisée"},
-    {"toast.layout_restored", "Default layout restored.", u8"Disposition par défaut restaurée."},
+    {"toast.layout_reset_body", "Undo brings your window arrangement back.",
+     u8"Annuler rétablit la disposition de vos fenêtres."},
     {"toast.view_saved", "View saved", u8"Vue enregistrée"},
     {"toast.discarded_changes", "Discarded changes", u8"Modifications annulées"},
     {"toast.view_deleted", "View deleted", u8"Vue supprimée"},
@@ -1716,6 +1757,7 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_saved", "Saved:", u8"Enregistrées :"},
     {"grid.bulk.toast_queued", "Queued:", u8"En file d'attente :"},
     {"grid.bulk.toast_failed", "Failed:", u8"En échec :"},
+    {"grid.bulk.toast_unconfirmed", "Not confirmed:", u8"Non confirmées :"},
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
@@ -1733,6 +1775,7 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.n_saved", "%d saved", u8"%d enregistrées"},
     {"grid.bulk.n_queued", "%d queued", u8"%d en file d'attente"},
     {"grid.bulk.n_failed", "%d failed", u8"%d en échec"},
+    {"grid.bulk.n_unconfirmed", "%d not confirmed", u8"%d non confirmées"},
     {"grid.bulk.n_skipped", "%d skipped", u8"%d ignorées"},
     {"grid.bulk.done_title", "Bulk edit: %s", u8"Modification en masse : %s"},
     {"grid.bulk.job_id", "Job id: %s", u8"Numéro de tâche : %s"},
@@ -1862,22 +1905,18 @@ const TranslationEntry kEntries[] = {
      u8"Remplacer les %d raccourcis par les valeurs par défaut ? Les raccourcis personnalisés sont perdus "
      u8"immédiatement (les raccourcis s'enregistrent automatiquement)."},
     {"keybindings.editor.resetConfirmYes", "Reset to defaults", u8"Rétablir les valeurs par défaut"},
-    {"keybindings.editor.resetConfirmNo", "Keep my shortcuts", u8"Conserver mes raccourcis"},
-    {"layoutReset.confirm.generic", "This appearance change resets the window layout.",
-     u8"Ce changement d'apparence réinitialise la disposition des fenêtres."},
-    {"layoutReset.confirm.panelBottom", "Moving the panel to the bottom resets the window layout.",
-     u8"Déplacer le panneau vers le bas réinitialise la disposition des fenêtres."},
-    {"layoutReset.confirm.panelRight", "Moving the panel to the right resets the window layout.",
-     u8"Déplacer le panneau vers la droite réinitialise la disposition des fenêtres."},
-    {"layoutReset.confirm.sideBar", "Moving the primary side bar resets the window layout.",
-     u8"Déplacer la barre latérale principale réinitialise la disposition des fenêtres."},
-    {"layoutReset.confirm.resetOnly", "This resets the window layout to the default arrangement.",
-     u8"Ceci réinitialise la disposition des fenêtres à l'arrangement par défaut."},
-    {"offline.discard_confirm",
-     "%d row(s) are still queued to replay to the tracker - they are the only copy of that offline work. "
-     "Discard deletes them permanently.",
-     u8"%d ligne(s) sont encore en file pour être rejouées vers le suivi - elles sont la seule copie de ce "
-     u8"travail hors ligne. Abandonner les supprime définitivement."},
+    {"offline.discard.done_title", "Discarded %d change(s)", u8"%d modification(s) abandonnée(s)"},
+    {"offline.discard.done_body", "Undo puts them back.", u8"Annuler les rétablit."},
+    {"offline.discard.kept_title", "Not discarded", u8"Non abandonné"},
+    {"offline.discard.kept_body", "%d queued change(s) could not be discarded and are still queued.",
+     u8"%d modification(s) en file n'ont pas pu être abandonnées et sont toujours en file."},
+    {"offline.discard.undo_partial_title", "Not everything came back", u8"Tout n'a pas été rétabli"},
+    {"offline.discard.gone_body", "%d change(s) had already left the queue: sent, or moved to the failed rows.",
+     u8"%d modification(s) avaient déjà quitté la file : envoyées, ou déplacées vers les lignes en échec."},
+    {"offline.discard.undo_failed_body",
+     "%d change(s) could not be put back. They are in the failed rows; retry them there.",
+     u8"%d modification(s) n'ont pas pu être remises. Elles sont dans les lignes en échec ; relancez-les depuis "
+     u8"là."},
     {"statusbar.errors_one", "%d error", u8"%d erreur"},
     {"statusbar.errors_many", "%d errors", u8"%d erreurs"},
     {"statusbar.rows_one", "%d row", u8"%d ligne"},
@@ -1931,13 +1970,20 @@ const TranslationEntry kEntries[] = {
     {"toast.attachment.open", "Open attachment", u8"Ouvrir la pièce jointe"},
     {"attachment.open.url_fallback", "Download failed (%s) - opened \"%s\" in your browser instead.",
      u8"Téléchargement échoué (%s) - « %s » a été ouvert dans votre navigateur à la place."},
-    {"attachment.open.launch_failed", "Downloaded \"%s\" but couldn't open it: %s",
-     u8"« %s » a été téléchargé mais n'a pas pu être ouvert : %s"},
+    {"attachment.open.failed", "Couldn't open \"%s\": %s", u8"Impossible d'ouvrir « %s » : %s"},
+    {"attachment.open.unmarked",
+     "\"%s\" could not be marked as a download, so opening it would skip the usual security warnings. Its folder is "
+     "shown instead. Check the file before you open it.",
+     u8"« %s » n'a pas pu être marqué comme téléchargé : l'ouvrir éviterait les avertissements de sécurité habituels. "
+     u8"Son dossier est affiché à la place. Vérifiez le fichier avant de l'ouvrir."},
     {"attachment.open.revealed",
      "\"%s\" is not a type Smatchet opens directly, so its folder is shown instead. Check the file before you run it.",
      u8"« %s » n'est pas un type que Smatchet ouvre directement : son dossier est affiché à la place. "
      u8"Vérifiez le fichier avant de l'exécuter."},
     {"attachment.open.downloading", "Downloading \"%s\"...", u8"Téléchargement de « %s »..."},
+    {"attachment.open.download_failed",
+     "The download failed (%s), and the link could not be opened in your browser either.",
+     u8"Le téléchargement a échoué (%s) et le lien n'a pas pu être ouvert dans votre navigateur non plus."},
     {"bugreport.preview_stale",
      "The preview is out of date - description changes since it was built won't be sent. Edit the preview "
      "(or reopen it) to include them.",
@@ -2165,6 +2211,8 @@ const TranslationEntry kEntries[] = {
     {"ai.slash.clear", "Clear the conversation", u8"Effacer la conversation"},
     {"ai.slash.clear_busy", "A reply is coming in. Stop it (Esc) or wait for it before clearing.",
      u8"Une réponse arrive. Arrêtez-la (Échap) ou attendez-la avant d'effacer."},
+    {"ai.slash.clear_loading", "The saved conversation is still loading.",
+     u8"La conversation enregistrée est encore en cours de chargement."},
     {"ai.slash.model", "Pick the model for this chat", u8"Choisir le modèle pour ce chat"},
     {"ai.slash.default_model", "Default model", u8"Modèle par défaut"},
     {"ai.slash.no_model", "No model matches", u8"Aucun modèle ne correspond"},
@@ -2196,6 +2244,18 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.draft_too_long", "What you typed was too long to keep.",
      u8"Votre saisie était trop longue pour être gardée."},
     {"offline.conflict.keep_both", "Keep both", u8"Garder les deux"},
+    {"offline.conflict.copy_side", "Copy to resolved", u8"Copier dans le texte résolu"},
+    {"offline.conflict.copy_side_tip", "Replaces the text in the box below with this version. Nothing is saved yet.",
+     u8"Remplace le texte du champ ci-dessous par cette version. Rien n'est encore enregistré."},
+    {"offline.conflict.undo_copy", "Undo copy", u8"Annuler la copie"},
+    {"offline.conflict.original_text", "Original text:", u8"Texte d'origine :"},
+    {"offline.conflict.diff_original",
+     "Marked against the text both edits started from: + added, ~ changed, - removed.",
+     u8"Comparé au texte de départ des deux modifications : + ajouté, ~ modifié, - supprimé."},
+    {"offline.conflict.diff_other", "Marked against the other version: + added, ~ changed, - removed.",
+     u8"Comparé à l'autre version : + ajouté, ~ modifié, - supprimé."},
+    {"offline.conflict.diff_too_large", "These versions differ too much to mark every changed line.",
+     u8"Ces versions diffèrent trop pour marquer chaque ligne modifiée."},
     {"offline.conflict.markers_left",
      "Remove the marker lines (<<<<<<<, ======= and >>>>>>>) before saving, or press Keep both.",
      u8"Retirez les lignes de marqueurs (<<<<<<<, ======= et >>>>>>>) avant d'enregistrer, ou appuyez sur Garder les "
@@ -2216,6 +2276,8 @@ const TranslationEntry kEntries[] = {
     {"plandoc.drop.rejected.one", "Only .md and .markdown files open here.",
      u8"Seuls les fichiers .md et .markdown s'ouvrent ici."},
     {"plandoc.drop.rejected.title", "File not opened", u8"Fichier non ouvert"},
+    {"plandoc.none", "No plan docs found under docs/plans or docs/adr.",
+     u8"Aucun document trouvé sous docs/plans ou docs/adr."},
     {"tabs.only_one.body", "This is the only tab.", u8"C'est le seul onglet."},
     {"tabs.only_one.title", "Tab not closed", u8"Onglet non fermé"},
     {"toolbar.bad_args.body", "Its args are not a valid JSON object. Fix them in Customize Toolbar.",
@@ -2386,25 +2448,43 @@ const TranslationEntry kEntries[] = {
     {"p4v.fail.not_a_path", "P4V was not started: this is not a file path or changelist.",
      u8"P4V n'a pas été lancé : ce n'est ni un chemin de fichier ni une changelist."},
     {"p4v.fail.unsafe_value",
-     "The command was not run: this file or changelist has a double quote or ends in a backslash, which would break "
-     "the command line. Use the default p4vc command, or open the item in P4V yourself.",
-     u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un guillemet double ou "
-     u8"se termine par une barre oblique inverse, ce qui casserait la ligne de commande. Utilisez la commande p4vc par "
-     u8"défaut, ou ouvrez l'élément vous-même dans P4V."},
+     "The command was not run: this file or changelist has a character in it that would break the command line. Open "
+     "the item in P4V yourself.",
+     u8"La commande n'a pas été exécutée : ce fichier ou cette liste de modifications contient un caractère qui "
+     u8"casserait la ligne de commande. Ouvrez l'élément vous-même dans P4V."},
+    {"p4v.fail.batch_path",
+     "The command was not run: Windows cannot start this batch file safely from its folder. Use the .exe, or move the "
+     "file to a folder without % in its name.",
+     u8"La commande n'a pas été exécutée : Windows ne peut pas lancer ce fichier batch sans risque depuis son dossier. "
+     u8"Utilisez le .exe, ou déplacez le fichier dans un dossier sans % dans son nom."},
+    {"p4v.fail.downloaded",
+     "The command was not run: this batch file was downloaded from the internet. If you trust it, open its Properties "
+     "in Windows, select Unblock and try again.",
+     u8"La commande n'a pas été exécutée : ce fichier batch a été téléchargé depuis Internet. Si vous lui faites "
+     u8"confiance, ouvrez ses Propriétés dans Windows, cochez Débloquer et réessayez."},
     {"p4v.fail.line_break",
      "The command was not run: it has a line break in it. Fix the command under Preferences > Connections > Perforce "
      "so it is on one line.",
      u8"La commande n'a pas été exécutée : elle contient un saut de ligne. Corrigez-la dans Préférences > Connexions > "
      u8"Perforce pour qu'elle tienne sur une ligne."},
     {"p4v.fail.parse",
-     "The command was not run: it must start with a program, like p4vc.exe timelapse {file}. Fix it under Preferences "
-     "> Connections > Perforce.",
+     "The command was not run: it must start with a program, like p4vc.exe timelapse \"{file}\". Fix it under "
+     "Preferences > Connections > Perforce.",
      u8"La commande n'a pas été exécutée : elle doit commencer par un programme, par exemple p4vc.exe timelapse "
-     u8"{file}. Corrigez-la dans Préférences > Connexions > Perforce."},
+     u8"\"{file}\". Corrigez-la dans Préférences > Connexions > Perforce."},
     {"p4v.fail.start_custom",
      "Could not start \"%s\". Check the program name in the command under Preferences > Connections > Perforce.",
      u8"Impossible de démarrer « %s ». Vérifiez le nom du programme dans la commande, sous Préférences > Connexions > "
      u8"Perforce."},
+    {"p4v.fail.relative_path",
+     "The command was not run: \"%s\" is not a full path. Under Preferences > Connections > Perforce, write the whole "
+     "path from the drive on, or only the program name.",
+     u8"La commande n'a pas été exécutée : « %s » n'est pas un chemin complet. Sous Préférences > Connexions > "
+     u8"Perforce, "
+     u8"écrivez le chemin entier à partir du lecteur, ou seulement le nom du programme."},
+    {"p4v.fail.web",
+     "The link in the command could not be opened. Check it under Preferences > Connections > Perforce.",
+     u8"Le lien de la commande n'a pas pu être ouvert. Vérifiez-le sous Préférences > Connexions > Perforce."},
     {"p4v.fail.windows_only", "Opening P4V from here only works on Windows.",
      u8"L'ouverture de P4V depuis ici ne fonctionne que sous Windows."},
     {"p4v.fail.generic", "P4V did not start. Check the P4V settings under Preferences > Connections > Perforce.",
@@ -2599,6 +2679,10 @@ const TranslationEntry kEntries[] = {
     {"grid.state.edit_view", "Edit view...", u8"Modifier la vue..."},
     {"assistant.chat_cleared", "Conversation cleared", u8"Conversation effacée"},
     {"assistant.chat_cleared_body", "Undo brings it back.", u8"Annuler la rétablit."},
+    {"assistant.clear_tip", "Clear the conversation. The notification's Undo brings it back.",
+     u8"Effacer la conversation. Le bouton Annuler de la notification la rétablit."},
+    {"assistant.chat_unread_kept", "Saved messages are kept, because they could not all be read.",
+     u8"Les messages enregistrés sont conservés, car ils n'ont pas tous pu être lus."},
     {"assistant.chat_restore_refused", "Conversation not restored", u8"Conversation non rétablie"},
     {"assistant.chat_restore_refused_body", "New messages were added after it was cleared.",
      u8"De nouveaux messages ont été ajoutés après son effacement."},
@@ -2624,8 +2708,8 @@ const TranslationEntry kEntries[] = {
      u8"avant de le créer à nouveau."},
     {"newissue.draft_restored", "Restored your unsaved issue. Cancel discards it.",
      u8"Votre ticket non enregistré a été restauré. Annuler l'abandonne."},
-    {"offline.conflict.discard_failed", "The edit could not be discarded; it is still queued.",
-     u8"La modification n'a pas pu être abandonnée ; elle est toujours en file."},
+    {"offline.discard.still_queued", "%d edit(s) could not be discarded and are still queued.",
+     u8"%d modification(s) n'ont pas pu être abandonnées et sont toujours en file."},
     {"offline.conflict.discarded", "Edit discarded", u8"Modification abandonnée"},
     {"offline.conflict.discarded_body", "Undo puts it back in the offline queue.",
      u8"Annuler la remet dans la file hors ligne."},
@@ -2810,9 +2894,9 @@ const TranslationEntry kEntries[] = {
     {"prefs.label.mobile_density", "Mobile layout", u8"Disposition mobile"},
     {"prefs.label.mobile_nav_pages", "Bottom navigation", u8"Navigation du bas"},
     {"prefs.label.mobile_home_page", "Home page", u8"Page d'accueil"},
+    {"prefs.label.cjk_glyphs", "Show Chinese, Japanese and Korean text",
+     u8"Afficher le texte chinois, japonais et coréen"},
     {"prefs.label.vsync", "Enable vsync", u8"Activer la synchronisation verticale"},
-    {"prefs.label.layout_reset_confirm", "Ask before layout-resetting changes",
-     u8"Demander avant les changements qui réinitialisent la disposition"},
     {"prefs.label.gh_pat", "Personal Access Token", u8"Jeton d'accès personnel"},
     {"prefs.label.gh_owner", "Owner", u8"Propriétaire"},
     {"prefs.label.gh_repo", "Repo", u8"Dépôt"},

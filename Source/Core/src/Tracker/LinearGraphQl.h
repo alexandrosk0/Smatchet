@@ -1,7 +1,7 @@
 #ifndef SMATCHET_LINEAR_GRAPHQL_H
 #define SMATCHET_LINEAR_GRAPHQL_H
 
-// Private header: one read-only Linear GraphQL request, and what its reply means.
+// Private header: one Linear GraphQL request, and what its reply means.
 
 #include "LinearClientHelpers.h"
 #include "SmatchetResult.h"
@@ -33,6 +33,14 @@ Result<nlohmann::json, TrackerError> PostLinearQuery(const LinearRequestAuth& au
 Result<nlohmann::json, TrackerError> PostLinearObjectQuery(const LinearRequestAuth& auth, const std::string& document,
                                                            const nlohmann::json& variables, const char* key,
                                                            const std::function<bool()>& cancelled = nullptr);
+
+/// Sends one mutation, never twice once it may have left this machine, and returns its payload (`data.<mutationName>`)
+/// when that says `success: true`. A failure keeps its kind, so an unreachable host is retryable. A kind that is
+/// ProvablyNotApplied is only for a write Linear did not make; a reply that leaves it open (unreadable, no answer for
+/// the mutation, an error from after the write) is Parse, ServerError or Unknown, never to be resent blind. Blocks;
+/// worker threads only.
+Result<nlohmann::json, TrackerError> PostLinearMutation(const LinearRequestAuth& auth, const std::string& document,
+                                                        const nlohmann::json& variables, const char* mutationName);
 
 } // namespace linear
 } // namespace smatchet

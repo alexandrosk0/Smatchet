@@ -195,6 +195,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool CorruptionSuspected() const noexcept { return corruptionSuspected_.load(std::memory_order_acquire); }
     /// The last rebuild recorded in the file, from this or an earlier launch. False when none was recorded.
     bool ReadLastRecoveryReport(smatchet::persistence::LocalCacheRecoveryReport& out);
+    /// The format version stamped in the file (`PRAGMA user_version`; see `CacheFormatVersionPure.h`). After a normal
+    /// open this is `kCacheFormatVersion`, or higher when a newer build wrote the file. Worker threads only. Throws
+    /// on a database error.
+    int ReadFormatVersion();
 
     // ---- Retention of unused cache namespaces (LocalCacheManager_Retention.cpp), worker threads only ----
     // A namespace is one backend key's rows in the cache tables (tickets, field values, sync meta, saved lookups). The
@@ -251,6 +255,11 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::vector<DeadPendingAction> LoadDeadPendingActions() override;
     bool RestoreDeadPendingAction(std::int64_t originalId) override;
     void DeleteDeadPendingAction(std::int64_t deadId) override;
+    // Discard with Undo — LocalCacheManager_QueueDiscards.cpp.
+    bool DiscardPendingRow(SyncQueue queue, std::int64_t id) override;
+    bool UndoDiscardedRow(SyncQueue queue, std::int64_t id) override;
+    bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) override;
+    bool HasPendingRow(SyncQueue queue, std::int64_t id) override;
     std::vector<DeadPendingCreate> LoadDeadPendingCreates() override;
     size_t GetDeadPendingCreateCount() override;
 
@@ -277,11 +286,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /** Permanently remove a dead-letter row (user discard). */
     void DeleteDeadPendingCreate(std::int64_t deadId) override;
 
-    std::int64_t EnqueuePendingFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue = std::string(),
-                                         const std::string& originalValue = std::string(),
-                                         bool hasOriginalValue = false) override;
+    std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override;
     std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override;
     void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) override;
     void DeletePendingFieldEdit(std::int64_t id) override;
@@ -345,7 +350,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Loads up to `cap` most-recent rows (sorted ascending by id so the UI displays
     /// in chronological order). `outMessages[i]` and `outIds[i]` are parallel — the
     /// row id at the same index identifies the SQLite row for that message.
-    void LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
+    /// @return false when the read failed; both vectors are empty then, but rows may be stored.
+    bool LoadChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages, std::vector<std::int64_t>& outIds);
     /// Removes every row from the chat table (user-driven Clear Chat).
     void ClearChatMessages();
     /// Keeps the most-recent `maxRows` non-pinned rows + every pinned row. Idempotent.
@@ -365,6 +371,13 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     template <typename Body>
     auto RunTxn_(const char* op,
                  Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
+
+    /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
+    void DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
+    /// ArchivePending* of a row that is not live: true when it had been discarded, its copy now being an ordinary dead
+    /// letter with this reason and (when not empty) this error.
+    static bool ArchiveDiscardedCopy_(const ConnGuard& guard, SQLite::Database& db, SyncQueue queue, std::int64_t id,
+                                      const std::string& terminalReason, const std::string& terminalError);
 
     // The helpers below take the guard first: they run inside a public method's guard, never take their own, and so
     // can be called from one without re-entering the lock.
@@ -407,6 +420,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Create/upgrade every cache table (additive-only schema). Re-runnable on a fresh
     /// file — the ctor calls it after quarantining + reopening an unreadable cache.
     void InitSchema(const ConnGuard& guard);
+    /// Stamp an unstamped file with `kCacheFormatVersion`; the last step of InitSchema. Never throws and never fails
+    /// the open: the stamp is a record, so a file that cannot be stamped now is stamped by a later open.
+    void StampFormatVersion_(const ConnGuard& guard) noexcept;
     /// Create the lookup_cache table (Pillar 6 offline reads); called from InitSchema.
     void InitLookupCacheSchema_(const ConnGuard& guard);
     /// Create the left_view_history table; called from InitSchema.

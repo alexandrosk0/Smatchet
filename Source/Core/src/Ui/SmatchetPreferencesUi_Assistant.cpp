@@ -10,6 +10,7 @@
 #if defined(SMATCHET_WITH_AI)
 
 #include "SmatchetPreferencesUi_detail.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetSecretInput.h"
 #include "SmatchetUI.h"
 #include "ConfigManager.h"
@@ -162,14 +163,15 @@ void CommitProbeVerdict(const std::string& errMsg, AiProvider provider, const st
 // Worker-thread body — reachability GET + a real 1-token chat handshake.
 // Pure of ImGui; runs on the joined background-task pool. Posts the verdict
 // back through the poster.
-void RunProbeWorker(AiProvider provider, AiClientConfig clientCfg, std::shared_ptr<std::atomic<bool>> cancel,
-                    std::string defaultedBaseUrl, std::string modelId, std::uint64_t generation,
+void RunProbeWorker(AiProvider provider, const AiPrefsTestConnectionPure::ProbePlan& plan,
+                    const std::shared_ptr<std::atomic<bool>>& cancel, std::uint64_t generation,
                     IMainThreadPoster& poster) {
     // Probe body is single-sourced in AiPrefsTestConnection::RunProbe — this tab and the
     // AiPrefsTestConnection component ran byte-identical copies of it until they were folded
     // together. Only the verdict commit stays local (working copy + generation guard).
-    const std::string errMsg =
-        AiPrefsTestConnection::RunProbe(provider, clientCfg, modelId, cancel, "Assistant test-connection");
+    const std::string errMsg = AiPrefsTestConnection::RunProbe(
+        provider, plan.ClientCfg, plan.ModelId, plan.ReasoningEffort, cancel, "Assistant test-connection");
+    const std::string defaultedBaseUrl = plan.DefaultedBaseUrl;
     poster.PostCompletionToMainThread([errMsg, cancel, provider, defaultedBaseUrl, generation]() {
         if (cancel && cancel->load()) {
             return;
@@ -192,22 +194,15 @@ void LaunchTestProbe(AppController& app, UiDrawSession& d, TrackerConfig probeCf
     auto cancel = d.assistantPrefsTestCancel;
     const std::uint64_t generation = ++d.assistantPrefsTestGeneration;
 
-    // The same endpoint policy as a live request, so the test accepts and refuses exactly what a turn would.
+    // What to send (slot per provider, default URL, sanitising) is decided by the same tested half the
+    // AiPrefsTestConnection component uses.
     const AiPrefsTestConnectionPure::ProbePlan plan = AiPrefsTestConnectionPure::PlanProbe(
         probeCfg, provider, smatchet::ai::EndpointPolicyForProvider(probeCfg, provider));
-    const AiClientConfig clientCfg = plan.ClientCfg;
-    const std::string modelId = plan.ModelId;
-    const std::string defaultedBaseUrl = plan.DefaultedBaseUrl;
-    if (!plan.RefusedReason.empty()) {
-        CommitProbeVerdict(plan.RefusedReason, provider, defaultedBaseUrl, generation);
-        return;
-    }
 
     // Joined background-task pool (not a raw detached thread — forbidden by the
     // no-detach lint); joined at shutdown so &app stays valid for the task.
-    app.LaunchBackgroundTask([provider, clientCfg, cancel, defaultedBaseUrl, modelId, generation, &app]() {
-        RunProbeWorker(provider, clientCfg, cancel, defaultedBaseUrl, modelId, generation, app);
-    });
+    app.LaunchBackgroundTask(
+        [provider, plan, cancel, generation, &app]() { RunProbeWorker(provider, plan, cancel, generation, app); });
 }
 
 // Sticky validation banner — rendered FIRST so it stays at the top of the tab.
@@ -482,19 +477,22 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
             work.AiApiKey = b.openAiKeyBuf;
             ClearStaleTestResult(d);
         }
-        // OllamaOpenAiCompat keeps an empty catalog — the local server
-        // names its own models. `RenderModelPicker` falls back to free-form
-        // hint in that case. OpenAi has a catalog so the Combo renders.
-        if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_openai")) {
-            const char* modelComboLabel = isLocalCompat ? "Model" : "OpenAI model";
-            const char* modelFreeFormLabel = modelComboLabel;
-            const char* modelHint = isLocalCompat ? "e.g. local-model, llama3, qwen2.5" : "";
-            RenderModelPicker(d, modelComboLabel, modelFreeFormLabel, modelHint, selectedKind, b.openAiModelBuf,
+        // A local server names its own models, so its catalog is empty and the picker is a
+        // free-form field over the setting both local providers send (AiModelOllama).
+        if (isLocalCompat) {
+            if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_ollama")) {
+                RenderModelPicker(d, "Model", "Model", "e.g. local-model, llama3, qwen2.5", selectedKind,
+                                  b.ollamaModelBuf, sizeof(b.ollamaModelBuf), work.AiModelOllama);
+            }
+        } else if (d.prefsFilter.ShowSetting("ai_voice.assistant.model_openai")) {
+            RenderModelPicker(d, "OpenAI model", "OpenAI model", "", selectedKind, b.openAiModelBuf,
                               sizeof(b.openAiModelBuf), work.AiModelOpenAi);
         }
         const char* urlHint = isLocalCompat ? "http://127.0.0.1:1234 (LM Studio)" : "https://api.openai.com";
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.base_url") &&
-            ImGui::InputTextWithHint("Base URL", urlHint, b.baseUrlBuf, sizeof(b.baseUrlBuf))) {
+            SmatchetInput::TextBuf("Base URL", b.baseUrlBuf, sizeof(b.baseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions(urlHint))
+                .edited) {
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -511,7 +509,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
         // AiBaseUrl is shared with the OpenAI branch above — the probe + client
         // resolve Anthropic through the same field (see AiPrefsTestConnectionPure::ResolveProbeTarget).
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.base_url") &&
-            ImGui::InputTextWithHint("Base URL", "https://api.anthropic.com", b.baseUrlBuf, sizeof(b.baseUrlBuf))) {
+            SmatchetInput::TextBuf("Base URL", b.baseUrlBuf, sizeof(b.baseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions("https://api.anthropic.com"))
+                .edited) {
             work.AiBaseUrl = b.baseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -521,8 +521,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
                               AiProvider::OllamaNative, b.ollamaModelBuf, sizeof(b.ollamaModelBuf), work.AiModelOllama);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.ollama_base_url") &&
-            ImGui::InputTextWithHint("Ollama base URL", "http://localhost:11434", b.ollamaBaseUrlBuf,
-                                     sizeof(b.ollamaBaseUrlBuf))) {
+            SmatchetInput::TextBuf("Ollama base URL", b.ollamaBaseUrlBuf, sizeof(b.ollamaBaseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions("http://localhost:11434"))
+                .edited) {
             work.AiOllamaBaseUrl = b.ollamaBaseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -537,8 +538,9 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
                               sizeof(b.deepseekModelBuf), work.AiModelDeepSeek);
         }
         if (d.prefsFilter.ShowSetting("ai_voice.assistant.deepseek_base_url") &&
-            ImGui::InputTextWithHint("Base URL", "https://api.deepseek.com", b.deepseekBaseUrlBuf,
-                                     sizeof(b.deepseekBaseUrlBuf))) {
+            SmatchetInput::TextBuf("Base URL", b.deepseekBaseUrlBuf, sizeof(b.deepseekBaseUrlBuf),
+                                   SmatchetInput::ReplaceValueOptions("https://api.deepseek.com"))
+                .edited) {
             work.AiDeepSeekBaseUrl = b.deepseekBaseUrlBuf;
             ClearStaleTestResult(d);
         }
@@ -549,7 +551,7 @@ void RenderProviderCredentials(UiDrawSession& d, TrackerConfig& work, AiProvider
 // Default reasoning effort (all providers). Stored as a string enum:
 // "auto" | "low" | "medium" | "high". "auto" omits the wire parameter (server
 // picks). The OpenAI client forwards it as the wire `reasoning_effort` body
-// field; providers that don't understand it ignore it. The chat-window has a
+// field to models that accept it; the Anthropic and Ollama clients do not send it. The chat-window has a
 // per-turn Combo that overrides this default for one Send.
 void RenderReasoningEffort(UiDrawSession& d, TrackerConfig& work) {
     if (!d.prefsFilter.ShowSetting("ai_voice.assistant.reasoning_effort")) {
@@ -576,10 +578,10 @@ void RenderReasoningEffort(UiDrawSession& d, TrackerConfig& work) {
     ImGui::SetItemTooltip("OpenAI `reasoning_effort` request parameter.");
     ImGui::SameLine();
     SmatchetHelpMarker::Render("prefs.assistant.reasoning_effort.help",
-                               "OpenAI `reasoning_effort` body parameter for o-series / reasoning-tuned "
-                               "models. LM Studio + LocalAI pass it through to local reasoning models "
-                               "(Qwen3, gemma-3, etc.). Providers that don't understand the parameter "
-                               "ignore it.");
+                               "How long a reasoning model thinks (OpenAI `reasoning_effort`). Sent to OpenAI "
+                               "reasoning models (o-series, GPT-5 and later), DeepSeek and local "
+                               "OpenAI-compatible servers. Not sent to other OpenAI models, Anthropic or "
+                               "native Ollama.");
 }
 
 // agents.md harness (optional) — layered system-prompt path config. Each edit
@@ -604,7 +606,9 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
         ImGui::Spacing();
     }
     if (d.prefsFilter.ShowSetting("ai_voice.agent_context.global_path")) {
-        if (ImGui::InputText("Global agents.md path", b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf))) {
+        if (SmatchetInput::TextBuf("Global agents.md path", b.agentsMdGlobalBuf, sizeof(b.agentsMdGlobalBuf),
+                                   SmatchetInput::ReplaceValueOptions())
+                .edited) {
             work.AgentsMdGlobalPath = b.agentsMdGlobalBuf;
         }
         ImGui::SetItemTooltip("Override the global agents.md location.");
@@ -614,7 +618,9 @@ void RenderAgentsMdHarness(UiDrawSession& d, TrackerConfig& work, AssistantPrefs
                                    "at a checked-in shared file.");
     }
     if (d.prefsFilter.ShowSetting("ai_voice.agent_context.project_path")) {
-        if (ImGui::InputText("Project agents.md path (override)", b.projectAgentsMdBuf, sizeof(b.projectAgentsMdBuf))) {
+        if (SmatchetInput::TextBuf("Project agents.md path (override)", b.projectAgentsMdBuf,
+                                   sizeof(b.projectAgentsMdBuf), SmatchetInput::ReplaceValueOptions())
+                .edited) {
             work.ProjectAgentsMdPath = b.projectAgentsMdBuf;
         }
         ImGui::SetItemTooltip("Explicit project-layer path.");

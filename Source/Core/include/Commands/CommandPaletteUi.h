@@ -180,8 +180,8 @@ class CommandPaletteUi {
     /// One-shot "focus the first argument field" latch: set when the form opens and
     /// after a failed run, so the caret is where the correction goes.
     bool argFocusPending_ = false;
-    /// Per-param input buffers (one per ParamSpec, allocated when arg form opens).
-    std::vector<std::vector<char>> argFormBufs_;
+    /// What each parameter's field holds (one per ParamSpec, set up when the arg form opens).
+    std::vector<std::string> argFormBufs_;
     /// What each buffer was seeded with (the parameter's default, or ""): a value left as seeded is not
     /// typed input an outside click would throw away.
     std::vector<std::string> argFormSeeds_;

@@ -355,8 +355,8 @@ void AppendPlaneTruncationWarning(TrackerIssueFetchSummary& summary, const std::
 
 // Phase 4-6: drive the cursor-paginated work-items loop — fetch + classify each page, map its
 // rows via the pure mapper, stream completed batches, and advance/terminate on the cursor.
-// Reproduces the original inline loop byte-for-byte: cancel checks, outer page cap soft-warning,
-// empty-results clean stop, and the per-page hard-failure early return.
+// The sync deletes cached rows that a complete walk does not name, so the walk only ends cleanly when every row could
+// be read and the last page says that it is the last.
 PlanePageLoopResult RunPlanePageLoop(const std::string& planeApi, const std::string& workspaceSlug,
                                      const std::string& planeProjectId, const std::string& projectIdentifier,
                                      const cpr::Header& headers,
@@ -376,6 +376,7 @@ PlanePageLoopResult RunPlanePageLoop(const std::string& planeApi, const std::str
     const size_t kMaxResultCount = caps.maxResultCount;
     const smatchet::search_guards::Deadline deadline = smatchet::search_guards::StartSearchDeadline();
     std::string listCursor;
+    bool rowsSkipped = false;
 
     while (true) {
         if (shouldCancel && shouldCancel()) {
@@ -424,11 +425,6 @@ PlanePageLoopResult RunPlanePageLoop(const std::string& planeApi, const std::str
 
         auto results = (page.Body.is_object() && page.Body.contains("results")) ? page.Body["results"] : page.Body;
 
-        if (results.empty()) {
-            result.EndedCleanly = true;
-            break;
-        }
-
         // Phase 5: map this page's work-items into CachedTickets via the pure mapper, which
         // reproduces the per-issue field mapping (status / assignee / sprint / labels / type /
         // description-html) and silently skips rows that throw — parity with the old inline
@@ -442,6 +438,7 @@ PlanePageLoopResult RunPlanePageLoop(const std::string& planeApi, const std::str
         }
 
         size_t added = pageIssues.size();
+        rowsSkipped = rowsSkipped || added != results.size();
         summary.FetchedCount += added;
 
         if (onBatch && added > 0) {
@@ -461,9 +458,20 @@ PlanePageLoopResult RunPlanePageLoop(const std::string& planeApi, const std::str
             break;
         }
         if (listCursor.empty()) {
-            result.EndedCleanly = true;
+            const bool lastPage = smatchet::plane::SaysNoPageFollows(page.Body);
+            if (!lastPage) {
+                summary.AnswerUnreadable = true;
+                AppendPlaneTruncationWarning(summary, "Plane did not say how the issue list goes on; cached issues "
+                                                      "were kept.");
+            }
+            result.EndedCleanly = lastPage && !rowsSkipped;
             break;
         }
+    }
+    if (rowsSkipped) {
+        summary.AnswerUnreadable = true;
+        AppendPlaneTruncationWarning(summary, "Plane returned an issue that could not be read; cached issues were "
+                                              "kept.");
     }
     return result;
 }
@@ -499,14 +507,15 @@ bool PlaneClient::ResolveFetchProject(const std::string& planeApi, const Tracker
         return false; // classified at the resolve failure site (N12 slice 3)
     }
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
-    projectRefs_[projectKey] = outProject;
     if (ofView) {
+        projectRefs_.clear();
         planeProjectId_ = outProject.Id;
         planeProjectIdentifier_ = outProject.Identifier;
         if (planeProjectId_ != previousId) {
             keyToId_.clear();
         }
     }
+    projectRefs_[projectKey] = outProject;
     return true;
 }
 
@@ -711,7 +720,15 @@ PlaneClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std:
 TrackerError PlaneClient::FetchKeysOfProject(const TrackerConfig& cfg, const std::string& project,
                                              const std::vector<std::string>& issueKeys,
                                              std::vector<CachedTicket>& outTickets) {
-    if (!project.empty()) {
+    if (project.empty()) {
+        const Result<std::string, TrackerError> viewProject = SyncProject(cfg, std::string());
+        if (!viewProject) {
+            return viewProject.error();
+        }
+        if (viewProject.value().empty() && ValidatePlaneFetchConfig(cfg, issueKeys.front()).empty()) {
+            return ProjectNotKnownYet(issueKeys.front());
+        }
+    } else {
         const Result<ProjectRef, TrackerError> resolved = ResolveProject(cfg, project);
         if (!resolved) {
             // No such project in this workspace: its issues are simply not found.
@@ -763,7 +780,11 @@ TrackerError PlaneClient::FetchKeysOfProject(const TrackerConfig& cfg, const std
         return summary.Error.IsOk() ? TrackerErrorUnknown(summary.FetchError) : summary.Error;
     }
     if (found.empty() && !summary.FullSyncCompleted) {
-        // The walk stopped at a limit before it met any of the keys: that does not say they do not exist.
+        // None of the keys was met before the walk ended: that does not say they do not exist.
+        if (summary.AnswerUnreadable) {
+            return TrackerErrorParse("Part of the Plane issue list could not be read, looking for " +
+                                     issueKeys.front() + ".");
+        }
         return TrackerErrorUnknown("The Plane project is too large to look through for " + issueKeys.front() + ".");
     }
     return TrackerError::Ok();

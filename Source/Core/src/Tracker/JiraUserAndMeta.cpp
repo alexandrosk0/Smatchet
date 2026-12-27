@@ -79,12 +79,14 @@ bool FetchUserRoster(const TrackerConfig& cfg, std::vector<TrackerUser>& outUser
             auto usersJson = smatchet::json_safe::ParseBounded(usersResponse.text, parseErr);
             if (!parseErr.empty()) {
                 outError = std::string("Failed to parse users response: ") + parseErr;
+                outFailure = TrackerErrorParse(outError);
                 LOG_ERROR("JiraClient: %s", outError.c_str());
                 outUsers.clear();
                 return false;
             }
             if (!usersJson.is_array()) {
                 outError = "Invalid users response format.";
+                outFailure = TrackerErrorParse(outError);
                 LOG_ERROR("JiraClient: %s body=%s", outError.c_str(), RedactHttpBodyForLog(usersResponse.text).c_str());
                 outUsers.clear();
                 return false;
@@ -110,6 +112,7 @@ bool FetchUserRoster(const TrackerConfig& cfg, std::vector<TrackerUser>& outUser
             }
         } catch (const std::exception& ex) {
             outError = std::string("Failed to parse users response: ") + ex.what();
+            outFailure = TrackerErrorParse(outError);
             LOG_ERROR("JiraClient: %s", outError.c_str());
             outUsers.clear();
             return false;
@@ -187,7 +190,9 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchIssueWatchers(co
                       RedactHttpBodyForLog(response.text).c_str());
             return WatchersResult::Err(TrackerErrorParse(outError));
         }
-        const auto watchers = j.value("watchers", nlohmann::json::array());
+        // Jira sends the count without the list to an account that may not see the watchers.
+        const bool countOnly = !j.contains("watchers") && j.contains("watchCount");
+        const nlohmann::json watchers = j.value("watchers", countOnly ? nlohmann::json::array() : nlohmann::json());
         if (!watchers.is_array()) {
             outError = "Invalid watchers array in response.";
             LOG_ERROR("JiraClient: %s issue=%s body=%s", outError.c_str(), issueKey.c_str(),
@@ -366,19 +371,14 @@ Result<TrackerIssueVotes, TrackerError> JiraClient::FetchIssueVotes(const Tracke
             LOG_ERROR("JiraClient: %s", outError.c_str());
             return VotesResult::Err(TrackerErrorParse(outError));
         }
-        if (!j.is_object()) {
+        if (!j.is_object() || !j.contains("votes") || j["votes"].is_null()) {
             outError = "Invalid votes response format.";
             LOG_ERROR("JiraClient: %s issue=%s body=%s", outError.c_str(), issueKey.c_str(),
                       RedactHttpBodyForLog(response.text).c_str());
             return VotesResult::Err(TrackerErrorParse(outError));
         }
 
-        if (j.contains("votes")) {
-            votes.VoteCount = ParseJsonIntLoose(j["votes"], 0);
-            if (votes.VoteCount < 0) {
-                votes.VoteCount = 0;
-            }
-        }
+        votes.VoteCount = (std::max)(0, ParseJsonIntLoose(j["votes"], 0));
 
         if (j.contains("hasVoted")) {
             const auto& hv = j["hasVoted"];
@@ -447,7 +447,7 @@ bool FetchJiraUserArray(const char* endpoint, const std::string& url, const cpr:
         if (outIsLast != nullptr) {
             *outIsLast = j.value("isLast", true);
         }
-        const nlohmann::json arr = (valuesKey == nullptr) ? j : j.value(valuesKey, nlohmann::json::array());
+        const nlohmann::json arr = (valuesKey == nullptr) ? j : j.value(valuesKey, nlohmann::json());
         if (!arr.is_array()) {
             outError = std::string(endpoint) + ": expected array.";
             LOG_ERROR("JiraClient: %s body=%s", outError.c_str(), RedactHttpBodyForLog(resp.text).c_str());
@@ -527,6 +527,10 @@ Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(c
 
     try {
         const nlohmann::json& j = fetched.value();
+        // A user without `groups` has none to show; an answer that is no user at all says nothing about groups.
+        if (!j.contains("groups") && !j.contains("accountId")) {
+            return GroupsResult::Err(TrackerErrorParse("user lookup: the answer is not a user."));
+        }
         if (j.contains("groups") && j["groups"].is_object()) {
             const auto& g = j["groups"];
             if (g.contains("items") && g["items"].is_array()) {
@@ -634,19 +638,20 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(con
         bool isLast = true;
         try {
             const nlohmann::json& j = fetched.value();
-            const auto values = j.value("values", nlohmann::json::array());
-            if (values.is_array()) {
-                for (const auto& node : values) {
-                    if (!node.is_object()) {
-                        continue;
-                    }
-                    TrackerUser u;
-                    ParseTrackerUserObject(node, u);
-                    if (u.AccountId.empty() || !u.Active || !seen.insert(u.AccountId).second) {
-                        continue;
-                    }
-                    outMembers.push_back(std::move(u));
+            if (!j.contains("values") || !j["values"].is_array()) {
+                LOG_ERROR("JiraClient: group/member: expected a list of members, got %s", j.type_name());
+                return MembersResult::Err(TrackerErrorParse("group/member: expected a list of members."));
+            }
+            for (const auto& node : j["values"]) {
+                if (!node.is_object()) {
+                    continue;
                 }
+                TrackerUser u;
+                ParseTrackerUserObject(node, u);
+                if (u.AccountId.empty() || !u.Active || !seen.insert(u.AccountId).second) {
+                    continue;
+                }
+                outMembers.push_back(std::move(u));
             }
             isLast = j.value("isLast", true);
         } catch (const std::exception& ex) {

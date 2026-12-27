@@ -163,23 +163,6 @@ smatchet_add_fuzz_target(fuzz_ai_ndjson
 # The driver feeds fuzz bytes through ParseBounded first — exactly what the
 # production fetcher hands the mapper — then drives every pure entry point.
 
-# smatchet::github::Map*JsonToCachedTicket + GraphQL->REST adapters over untrusted
-# GitHub REST/GraphQL issue/PR/commit bodies. Closure: GitHubIssueSearchMapping.cpp
-# + TrackerLabelsPure.cpp + ProjectResolver.cpp, whose issue-key helper the labels file calls
-# (deliberately Logger-free for doctest purity — no logger srcs needed).
-smatchet_add_fuzz_target(fuzz_github_map
-    SOURCES
-        fuzz_github_map.cpp
-        "${_fuzz_core}/src/Tracker/GitHubIssueSearchMapping.cpp"
-        "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
-        "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
-    INCLUDES
-        "${_fuzz_core}/include"
-        "${_fuzz_core}/include/Tracker"
-    LIBS
-        nlohmann_json::nlohmann_json
-    CORPUS github_map)
-
 # smatchet::plane::MapPlaneWorkItem*ToCachedTicket + pagination/query helpers over
 # untrusted Plane REST work-item bodies (the richest detail-vs-flat type-confusion
 # surface). Closure: PlaneIssueMappingPure.cpp (+ the header-only PlaneJsonFieldPure.h
@@ -197,12 +180,17 @@ smatchet_add_fuzz_target(fuzz_plane_map
     CORPUS plane_map)
 
 # smatchet::linear::MapLinearIssueNode(s)ToCachedTicket over untrusted Linear
-# GraphQL issue nodes. Closure: LinearIssueMappingPure.cpp + TrackerLabelsPure.cpp
-# + ProjectResolver.cpp, as above (no logger). Robustness check on its documented never-throw Pillar-3 contract.
+# GraphQL issue nodes. Closure: LinearIssueMappingPure.cpp + LinearClientHelpers.cpp
+# for the issue-key parser (+ TrackerHttpPure.cpp and AiErrorRedact.cpp, which it needs)
+# + TrackerLabelsPure.cpp + ProjectResolver.cpp, as above (no logger). Robustness
+# check on its documented never-throw Pillar-3 contract.
 smatchet_add_fuzz_target(fuzz_linear_map
     SOURCES
         fuzz_linear_map.cpp
+        "${_fuzz_core}/src/AiErrorRedact.cpp"
+        "${_fuzz_core}/src/Tracker/LinearClientHelpers.cpp"
         "${_fuzz_core}/src/Tracker/LinearIssueMappingPure.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerHttpPure.cpp"
         "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
         "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
     INCLUDES
@@ -267,6 +255,23 @@ set(_fuzz_jira_libs
     md4c
     nlohmann_json::nlohmann_json
     ghc_filesystem)
+
+# smatchet::github::Map*JsonToCachedTicket + GraphQL->REST adapters over untrusted
+# GitHub REST/GraphQL issue/PR/commit bodies. Closure: GitHubIssueSearchMapping.cpp
+# + TrackerLabelsPure.cpp + ProjectResolver.cpp, whose issue-key helper the labels file calls,
+# + the Jira closure above, which has the GitHub key parser (GitHubClientHelpers.cpp) and what that needs.
+smatchet_add_fuzz_target(fuzz_github_map
+    SOURCES
+        fuzz_github_map.cpp
+        "${_fuzz_core}/src/Tracker/GitHubIssueSearchMapping.cpp"
+        "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
+        "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
+        ${_fuzz_jira_closure}
+    INCLUDES
+        ${_fuzz_jira_includes}
+    LIBS
+        ${_fuzz_jira_libs}
+    CORPUS github_map)
 
 # smatchet::jira::AppendCachedTicketFromJiraSearchIssue + the /transitions parsers
 # (FindJiraTransitionId / ParseAvailableTransitionTargets) over untrusted Jira

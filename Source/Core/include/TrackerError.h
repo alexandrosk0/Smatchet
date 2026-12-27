@@ -49,12 +49,30 @@ struct TrackerError {
     /// connect failure, or a precondition that failed before the send. An operation timeout or a
     /// lost response keeps the default (false): the tracker may already have applied the request.
     bool RequestNotSent = false;
+    /// True when the client cannot tell yet where the request belongs, and a later sync or a change of the view can
+    /// settle it. A queued write then stays queued and spends no attempt.
+    bool WaitsForSetup = false;
 
     bool IsOk() const noexcept { return Kind == TrackerErrorKind::None; }
     bool IsTransport() const noexcept { return Kind == TrackerErrorKind::Transport; }
     bool IsRetryable() const noexcept {
         return Kind == TrackerErrorKind::Transport || Kind == TrackerErrorKind::RateLimited ||
                Kind == TrackerErrorKind::ServerError;
+    }
+    /// True for a redirect that may pass (302, 303): often a sign-in or captive portal page that answered instead of
+    /// the tracker. Redirects are never followed. 301, 307 and 308 name another address for the same request (GitHub
+    /// sends them for moved repositories), so trying the old one again does not help.
+    bool IsTemporaryRedirect() const noexcept { return HttpStatus == 302 || HttpStatus == 303; }
+    /// True when a queued write can be tried again: the failure can pass, or an answer that was needed before the write
+    /// could not be read (a captive portal's page), so nothing was sent.
+    bool CanRepeatQueuedWrite() const noexcept {
+        return IsRetryable() || IsTemporaryRedirect() || (Kind == TrackerErrorKind::Parse && RequestNotSent);
+    }
+    /// True when a failed READ says nothing about the data that was asked for: the failure can pass, the
+    /// tracker did not answer itself, or its answer could not be read. What was read or saved before is still the best
+    /// known state and must not be replaced.
+    bool KeepsCachedData() const noexcept {
+        return IsRetryable() || IsTemporaryRedirect() || Kind == TrackerErrorKind::Parse;
     }
     /// True when the tracker certainly did not apply the failed request: it never left this machine
     /// (RequestNotSent, or Cancelled — the retry loop only cancels before a send), or the tracker refused

@@ -37,17 +37,18 @@ std::int64_t AttachmentClaimLeaseSec(std::int64_t uploadTimeoutMs, std::int64_t 
 bool IsForeignLiveClaim(const PendingActionRecord& record, std::int64_t nowSec, std::int64_t leaseSec);
 
 /// The state a failed send leaves the action in. "" when the failure is final (the tracker
-/// rejected it). kPending when the tracker certainly did not act on it
+/// rejected it, or its answer to the send could not be read). kPending when the tracker certainly did not act on it
 /// (TrackerError::ProvablyNotApplied: never sent, or rate limited), and for a watch in any retryable
-/// case (watching twice is harmless). kAmbiguous when it may have acted: a timeout or 5xx after the
-/// request went out.
+/// case (watching twice is harmless), and when the client does not know yet where to send it
+/// (TrackerError::WaitsForSetup). kAmbiguous when it may have acted: a timeout, a 5xx or a temporary
+/// redirect after the request went out.
 const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& error);
 
 /// The state an ambiguous comment is left in when the check for it on the tracker fails. A failed
 /// check is never the tracker refusing the comment, so it stays kAmbiguous (checked again next pass,
 /// until the attempt cap) for any failure — transport, 5xx, 429, an unreadable page. "" (final) only
 /// when the check proves the comment can never be resolved: no access (Auth), the issue is gone
-/// (NotFound), or the request itself is invalid.
+/// (NotFound), or the request itself is invalid (unless TrackerError::WaitsForSetup: that check was never made).
 const char* StateAfterFailedDedupeCheck(const TrackerError& error);
 
 /// Comment text reduced to what survives a Markdown → tracker format → Markdown round trip: ASCII

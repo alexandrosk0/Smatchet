@@ -759,9 +759,11 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
     case PendingActionSubmitResult::Kind::Queued:
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("comments.queued_title", "Comment Queued"),
-            SmatchetLocalization::T("comments.queued_body", "Saved offline; it will be posted when the tracker is "
-                                                            "reachable."),
-            ToastType::Info);
+            smatchet::ui::QueuedWriteText(
+                result,
+                SmatchetLocalization::T("comments.queued_body", "Saved offline; it will be posted when the tracker is "
+                                                                "reachable.")),
+            result.HeldForAccount ? ToastType::Warning : ToastType::Info);
         break;
     case PendingActionSubmitResult::Kind::Failed:
         SmatchetToastManager::Instance().Push(
@@ -816,8 +818,8 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
     AppController* appPtr = &app;
     // Latched at Post: the comment goes to this pane's tracker even if focus moves before the worker runs.
     const PendingActionTarget target = app.LatchPendingActionTarget();
-    // Mentions go out as mentions only to the site whose people were listed (checked on the worker: reading the
-    // configuration can mean a disk read). `body` stays what the box held: the kept draft is compared against it.
+    // Mentions go out as mentions only to the site whose people were listed (checked on the worker, right before
+    // the send). `body` stays what the box held: the kept draft is compared against it.
     const bool mentionsSupported = s_commentsComposer.mention.Supported;
     const std::string latchedKey = s_commentsComposer.mention.BackendKey;
     std::vector<PendingAttachmentRef> refs;
@@ -1081,7 +1083,7 @@ class CommentsViewerContent final : public IFieldViewerContent {
         return SmatchetLocalization::T("comments.discard_confirm", "Discard the comment you're writing?");
     }
     const char* DiscardButtonLabel() const override { return "Discard comment"; }
-    const char* KeepButtonLabel() const override { return "Keep writing"; }
+    const char* KeepButtonLabel() const override { return "Keep editing"; }
     // The user chose to throw the comment away: the kept draft goes with it, and so do its files, which were never
     // handed off. A post in flight owns its files, so they are only forgotten. A plain close, a replace by another
     // viewer or an exit keeps the draft and its files for the next open.

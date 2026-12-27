@@ -49,6 +49,12 @@ const ViewDefinition* Views::Find(const std::string& id) const {
     return it != Slice_.Views.end() ? &*it : nullptr;
 }
 
+ViewDefinition* Views::FindMutable(const std::string& id) {
+    const auto it =
+        std::find_if(Slice_.Views.begin(), Slice_.Views.end(), [&](const ViewDefinition& v) { return v.Id == id; });
+    return it != Slice_.Views.end() ? &*it : nullptr;
+}
+
 bool Views::Activate(const std::string& viewId) {
     auto it =
         std::find_if(Slice_.Views.begin(), Slice_.Views.end(), [&](const ViewDefinition& v) { return v.Id == viewId; });
@@ -72,7 +78,7 @@ bool Views::Create(const ViewDefinition& prototype) {
 namespace {
 
 const ViewDefinition* FindViewBy(const std::vector<ViewDefinition>& views, const std::string& value,
-                                 std::string ViewDefinition::*member) {
+                                 std::string ViewDefinition::* member) {
     const auto it =
         std::find_if(views.begin(), views.end(), [&](const ViewDefinition& v) { return v.*member == value; });
     return it != views.end() ? &*it : nullptr;

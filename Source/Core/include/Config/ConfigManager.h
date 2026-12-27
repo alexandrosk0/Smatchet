@@ -461,10 +461,6 @@ struct TrackerConfig {
     // Side bar orientation: true = right (VS Code default), false = left.
     bool PrimarySideBarOnRight = true;
 
-    // "Don't ask again" for the confirm shown before Panel Position / Move Primary Side Bar
-    // (both currently reset the whole window layout — the targeted re-dock is deferred).
-    bool SkipLayoutResetConfirm = false;
-
     // --- Smatchet Assistant (AI) — Phase A' ---
     // AiProvider enum value persisted as int; unknown / out-of-range values clamp to 0 (OpenAi)
     // on Load so a future-version config opened by an older build degrades safely.
@@ -500,8 +496,8 @@ struct TrackerConfig {
     /// Reasoning effort (OpenAI `reasoning_effort` parameter on o-series / reasoning-tuned
     /// models; LM Studio passes it through to local reasoning models such as Qwen3 / gemma-3).
     /// Allowed values: "auto" | "low" | "medium" | "high". "auto" means "do not send the
-    /// parameter — let the server decide". The default-applies-to-all-providers semantics
-    /// match the existing model field; providers that don't understand the param ignore it.
+    /// parameter — let the server decide". One value for all providers; OpenAiClient leaves it
+    /// out for OpenAI models without reasoning, and the Anthropic / Ollama clients never send it.
     std::string AiReasoningEffort = "auto";
     bool AssistantPanelOpen = false;
     // Historical floating-window width; deprecated since the panel was dock-integrated.
@@ -640,6 +636,8 @@ struct TrackerConfig {
 
     // Font setting
     std::string SelectedFontName = "Segoe UI";
+    // Chinese, Japanese and Korean glyphs from the system's fonts. Off: the files take about 50 MB of memory.
+    bool CjkGlyphs = false;
     // Font size in points, used by View > Zoom In/Out/Reset.
     // Default + clamp range come from SmatchetDefaults::kFontSize*Pt (single source of truth).
     int FontSizePt = SmatchetDefaults::kFontSizeDefaultPt;
@@ -833,7 +831,8 @@ struct AnnotateAnalysisConfig {
     P4RunCommandFn P4RunOverride;
     std::string P4Executable = "p4";
     std::string P4VcExecutable = "p4vc";
-    /** If non-empty, used instead of default `p4vc timelapse -l {line} {file}`. Placeholders: {file}, {line}, {cl}. */
+    /** If non-empty, used instead of the default p4vc call, e.g. `p4vc timelapse -l {line} "{file}"`. Placeholders:
+     *  {file}, {line}, {cl}. */
     std::string TimelapseCommandTemplate;
     /** If non-empty, used instead of default `p4vc change {cl}`. Placeholders: {cl}, {file}, {line}. */
     std::string ChangeCommandTemplate;
@@ -1040,6 +1039,9 @@ class ConfigManager {
     /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys. Environment
     /// overrides and clamps apply. Never waits for the config write lock.
     static TrackerConfig LoadSaved();
+    /// Grows whenever the settings `Load` gives may have changed. Work that waits for a setting looks again when this
+    /// differs from the value read before its last look. Any thread; no file access.
+    static std::uint64_t ChangeCount();
     /// UI thread. Give `live` the value of a `KeyEffect::Live` write, and let its later saves carry whatever value
     /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
     /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.

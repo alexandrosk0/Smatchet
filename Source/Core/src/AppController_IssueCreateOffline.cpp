@@ -1,6 +1,7 @@
 // Queue delegators plus the live create launcher (LaunchIssueCreate_); new queue logic goes in the
 // services. Rules: Source/Core/src/Sync/AGENTS.md (Before you edit).
 #include "AppController.h"
+#include "AppControllerImpl.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
 #include "MarkdownConvert.h"
@@ -38,6 +39,7 @@
 #include "TrackerHttpUtils.h"
 #include "Logger.h"
 #include "LocalCacheManager.h"
+#include "LuaAutomationHost.h" // AppControllerImpl.h holds a unique_ptr<LuaAutomationHost>
 #include "StringUtil.h"
 #include "Views.h"
 
@@ -394,6 +396,10 @@ PendingActionTarget LatchTargetFrom(const GridLiveContext& pane, TrackerConnecti
     target.BackendGeneration = latched.Generation;
     target.Backend = std::move(latched.Backend); // a strong handle: alive while the write is in flight
     target.BackendKey = std::move(latched.CacheKey);
+    // Read here, when the user acts: an edit can wait behind others, and the settings may name another account by then.
+    if (smatchet::cache_keys::CacheBackendKeyKind(target.BackendKey) == "Linear") { // the others have no mark
+        target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), target.BackendKey);
+    }
     target.PaneId = pane.PaneId;
     target.Connectivity = connectivity;
     return target;
@@ -516,6 +522,29 @@ std::int64_t AppController::FindQueuedPendingActionId(PendingActionKind kind, co
 }
 
 std::string AppController::FocusedCacheBackendKey() const { return focusedContext().CacheBackendKeyCopy(); }
+
+void AppController::Impl::InitQueuedDiscards() {
+    if (queuedDiscards_) {
+        return;
+    }
+    smatchet::sync::QueuedRowDiscards::Deps deps;
+    deps.CacheNow = [this]() { return app_.SyncCacheShared(); };
+    deps.Launch = [this](std::function<void()> task) { app_.LaunchBackgroundTask(std::move(task)); };
+    deps.Republish = [this](ISyncCache& cache) {
+        if (app_.offlineQueue_) {
+            app_.offlineQueue_->PublishSnapshot(cache);
+        }
+        if (app_.pendingActions_) {
+            app_.pendingActions_->PublishSnapshot(cache);
+        }
+    };
+    deps.PostToUi = [this](std::function<void()> task) {
+        app_.mainThreadDispatcher.PostCompletionToMainThread(std::move(task));
+    };
+    queuedDiscards_ = std::make_unique<smatchet::sync::QueuedRowDiscards>(std::move(deps));
+}
+
+smatchet::sync::QueuedRowDiscards* AppController::QueueDiscards() { return impl_->queuedDiscards_.get(); }
 
 void AppController::DiscardPendingActions(const std::vector<std::int64_t>& ids) {
     if (pendingActions_) {

@@ -348,6 +348,8 @@ TEST_CASE("queue backend_key migration: pre-1c DB gains the column on open and r
     CHECK(TableHasColumn(raw, "pending_creates_dead", "backend_key"));
     CHECK(TableHasColumn(raw, "pending_field_edits", "backend_key"));
     CHECK(TableHasColumn(raw, "pending_field_edits_dead", "backend_key"));
+    CHECK(TableHasColumn(raw, "pending_field_edits", "queued_account"));
+    CHECK(TableHasColumn(raw, "pending_field_edits_dead", "queued_account"));
 }
 
 TEST_CASE("queue backend_key stamp: legacy rows take the configured key once; flag persists across reopen" *

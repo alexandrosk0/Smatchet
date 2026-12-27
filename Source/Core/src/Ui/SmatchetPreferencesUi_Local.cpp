@@ -9,6 +9,7 @@
 #include "ConfigManager.h"
 #include "SmatchetHelpMarker.h"
 #include "SmatchetImGuiFonts.h"
+#include "Ui/SmatchetCjkFonts.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TouchGesturePure.h"
@@ -56,6 +57,28 @@ void DrawAppearanceTypographySection(UiDrawSession& d) {
                                "font atlas instantly.");
 }
 
+// Glyphs for Chinese, Japanese and Korean text, off by default (INPUT_UX_AUDIT.md #11).
+void DrawAppearanceCjkRow(UiDrawSession& d) {
+    if (!d.prefsFilter.ShowSetting("appearance.theme_font.cjk")) {
+        return;
+    }
+    const bool available = SmatchetCjkFontsAvailable();
+    ImGui::BeginDisabled(!available && !d.cfg.CjkGlyphs); // a saved "on" can always be switched off
+    if (ImGui::Checkbox("Show Chinese, Japanese and Korean text", &d.cfg.CjkGlyphs)) {
+        SmatchetSetCjkGlyphs(d.cfg.CjkGlyphs);
+        MarkPrefsDirty(d);
+    }
+    ImGui::EndDisabled();
+    ImGui::SameLine();
+    SmatchetHelpMarker::Render("prefs.appearance.cjk.help",
+                               "Draws these characters with the fonts of Windows instead of boxes. Applies at once and "
+                               "takes about 50 MB of memory while it is on.");
+    if (!available) {
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.appearance.cjk.none",
+                                                          "This system has none of the fonts for these characters."));
+    }
+}
+
 // "Display" block — render/swapchain toggles. The vsync checkbox applies live
 // via the smatchet::vsync hub (render loop picks it up next frame) and persists
 // with the prefs Save like the sibling Appearance toggles.
@@ -70,15 +93,6 @@ void DrawAppearanceDisplaySection(UiDrawSession& d) {
         SmatchetHelpMarker::Render("prefs.appearance.vsync.help",
                                    "Synchronize rendering with the monitor refresh rate. Disabling uncaps the "
                                    "frame rate (higher CPU/GPU usage).");
-    }
-    // P2-M6: the confirm modal's "Don't ask again" needs a discoverable way back on.
-    if (d.prefsFilter.ShowSetting("appearance.display.layout_reset_confirm")) {
-        bool askBeforeLayoutReset = !d.cfg.SkipLayoutResetConfirm;
-        if (ImGui::Checkbox("Ask before layout-resetting changes", &askBeforeLayoutReset)) {
-            d.cfg.SkipLayoutResetConfirm = !askBeforeLayoutReset;
-            MarkPrefsDirty(d);
-        }
-        ImGui::SetItemTooltip("Confirm before panel moves and Reset Layout replace your window arrangement.");
     }
 }
 
@@ -316,7 +330,10 @@ void DrawTrackerNotificationsSectionBody(UiDrawSession& d) {
 }
 
 void DrawAppearancePreferencesTab(UiDrawSession& d) {
-    SmatchetPreferencesUiDetail::PrefsSection(d, "appearance.theme_font", [&] { DrawAppearanceTypographySection(d); });
+    SmatchetPreferencesUiDetail::PrefsSection(d, "appearance.theme_font", [&] {
+        DrawAppearanceTypographySection(d);
+        DrawAppearanceCjkRow(d);
+    });
     SmatchetPreferencesUiDetail::PrefsSection(d, "appearance.layout_density", [&] {
         DrawAppearanceUiModeSection(d);
         DrawAppearanceMobileSection(d);
