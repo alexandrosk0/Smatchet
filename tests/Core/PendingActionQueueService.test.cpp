@@ -340,6 +340,30 @@ TEST_CASE("PendingActionQueueService replay archives a rejected comment") {
     CHECK(rig.svc.Snapshot()->Dead.size() == 1);
 }
 
+TEST_CASE("PendingActionQueueService a comment whose lookup was unreadable is queued and tried again up to the cap") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    TrackerError unread = TrackerErrorParse("the answer is not JSON");
+    unread.RequestNotSent = true;
+    rig.Tracker().EnqueueAddCommentResult(unread);
+    const PendingActionSubmitResult r = rig.svc.SubmitOrQueue(
+        PendingActionKind::CommentAdd, rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+        CommentPayload("x"));
+    CHECK(r.K == PendingActionSubmitResult::Kind::Queued);
+    for (int attempt = 1; attempt < OfflineQueueReplayPolicy::kMaxReplayAttempts; ++attempt) {
+        rig.Tracker().EnqueueAddCommentResult(unread);
+        rig.ReplayNow();
+        const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].State == PendingActionState::kPending);
+        CHECK(rows[0].Attempts == attempt);
+    }
+    rig.Tracker().EnqueueAddCommentResult(unread);
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.Cache().LoadDeadPendingActions().size() == 1);
+}
+
 TEST_CASE("PendingActionQueueService replay keeps an ambiguous comment ambiguous when the check fails") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
