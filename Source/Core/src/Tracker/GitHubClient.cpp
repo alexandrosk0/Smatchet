@@ -902,20 +902,30 @@ bool RejoinAddedRepoLabels(const std::string& baseUrl, const cpr::Header& header
     auto listed = FetchRepoLabels(baseUrl, headers, key, smatchet::labels::CommaNames::Keep);
     if (!listed) {
         outError = listed.error();
+        outError.RequestNotSent = true; // no label was written: an unreadable list lets a queued edit wait
         return false;
     }
     std::vector<std::string> known = std::move(listed.value());
-    // A comma label that shares no part with the additions is not part of this edit.
-    known.erase(std::remove_if(known.begin(), known.end(),
-                               [&](const std::string& label) {
-                                   const std::vector<std::string> parts = TrackerLabelsPure::ParseCsv(label);
-                                   return parts.size() > 1 &&
-                                          !TrackerLabelsPure::ContainsLabelCaseInsensitive(wanted, label) &&
-                                          std::none_of(parts.begin(), parts.end(), [&](const std::string& part) {
-                                              return TrackerLabelsPure::ContainsLabelCaseInsensitive(toAdd, part);
-                                          });
-                               }),
-                known.end());
+    // Only a comma label that this edit may mean stays in the list. Not meant is one that shares no part with the
+    // additions, and one whose parts are all labels of the repository while the issue holds one already (or while there
+    // is one part only): then the edit adds the other part as the label it is.
+    const std::vector<std::string> repoLabels = known;
+    const auto notMeant = [&](const std::string& label) {
+        using TrackerLabelsPure::ContainsLabelCaseInsensitive;
+        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(wanted, label)) {
+            return false;
+        }
+        const std::vector<std::string> parts = TrackerLabelsPure::ParseCsv(label);
+        const auto isIn = [](const std::vector<std::string>& set) {
+            return [&set](const std::string& part) { return ContainsLabelCaseInsensitive(set, part); };
+        };
+        if (std::none_of(parts.begin(), parts.end(), isIn(toAdd))) {
+            return true;
+        }
+        return (parts.size() == 1 || std::any_of(parts.begin(), parts.end(), isIn(current))) &&
+               std::all_of(parts.begin(), parts.end(), isIn(repoLabels));
+    };
+    known.erase(std::remove_if(known.begin(), known.end(), notMeant), known.end());
     known.insert(known.end(), current.begin(), current.end()); // a comma label the issue holds stays whole
     std::string unclearLabel;
     if (!TrackerLabelsPure::RejoinKnownLabels(known, wanted, unclearLabel)) {

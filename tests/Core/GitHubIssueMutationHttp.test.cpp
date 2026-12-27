@@ -175,11 +175,42 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
         CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "new", "urgent"}).IsOk());
         CHECK(fx.RequestCount(kLabelsPath) == 1);
     }
+    SUBCASE("a label is added beside one that is held, also when both are parts of a comma label (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug,", "bug", "urgent"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"bug"})}});
+    }
+    SUBCASE("a held part does not let the other part be created as a new label (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
     SUBCASE("without the repository's label list nothing is added, and the edit can be sent again (#2951)") {
         fx.ScriptJson(kIssuePath, IssueWithLabels({}));
         fx.ScriptStatus(kRepoLabelsPath, 503);
         const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
         CHECK(err.IsRetryable());
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a label list that cannot be read lets a queued edit wait, as nothing was written (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kRepoLabelsPath, nlohmann::json{{"unexpected", true}});
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::Parse);
+        CHECK(err.RequestNotSent);
         CHECK(fx.RequestCount(kLabelsPath) == 0);
     }
     SUBCASE("a single added label needs no label list") {
