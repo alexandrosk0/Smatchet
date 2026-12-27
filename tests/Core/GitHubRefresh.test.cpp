@@ -88,6 +88,35 @@ TEST_CASE("GitHub refresh: a view that was not read to the end is refused") {
     CHECK_FALSE(KeysOfView(github).has_value());
 }
 
+TEST_CASE("GitHub refresh: the keys of a view include pull requests only when the view does") {
+    GitHubSite github;
+    github.Answer = [](const nlohmann::json&) {
+        nlohmann::json pullRequest = Node("r", 2, "Two");
+        pullRequest["__typename"] = "PullRequest";
+        return SearchPage({Node("r", 1, "One"), pullRequest});
+    };
+    std::vector<std::string> expected{"o/r#1"};
+    SUBCASE("issues") { github.Config.JqlQuery = "is:issue"; }
+    SUBCASE("pull requests as well") {
+        github.Config.JqlQuery = "is:pr";
+        expected.push_back("o/r#2");
+    }
+    const auto keys = KeysOfView(github);
+    REQUIRE(keys.has_value());
+    CHECK(keys.value() == expected);
+}
+
+TEST_CASE("GitHub refresh: a project board that cannot be read stops the check for issues that left") {
+    GitHubSite github;
+    github.Config.JqlQuery = "is:open";
+    github.Config.GitHubProjectNumber = 5;
+    github.Answer = [](const nlohmann::json& request) {
+        return Asks(request, "projectV2") ? nlohmann::json::parse(R"({"errors":[{"message":"no board"}]})")
+                                          : SearchPage({Node("r", 1, "One")});
+    };
+    CHECK_FALSE(KeysOfView(github).has_value());
+}
+
 TEST_CASE("GitHub refresh: a failed request keeps its kind") {
     GitHubSite github;
     github.Config.JqlQuery = "is:open";
@@ -121,7 +150,7 @@ TEST_CASE("GitHub refresh: without a token nothing is asked") {
     CHECK(github.Fixture.RequestCount(kGraphQlPath) == 0);
 }
 
-TEST_CASE("GitHub refresh: an issue that left has no history") {
+TEST_CASE("GitHub refresh: the history of an issue is not read") {
     GitHubSite github;
     github.Answer = [](const nlohmann::json&) { return nlohmann::json::object(); };
     const auto changes = History(github, {"o/r#1"});
