@@ -59,6 +59,7 @@
 #include "TrackerFieldSchema.h"                    // TrackerField
 #include "FakeTrackerClient.h"                     // a tracker per pane
 #include "SmatchetLocalization.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Tracker/TrackerDateTimePure.h"
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/TextCapPure.h"   // the cap of a growing text field
@@ -1868,15 +1869,8 @@ static void RegisterTextCellLongValue(ImGuiTestEngine* engine) {
     };
 }
 
-// How often the text limit was announced. The running app can bring up other notices meanwhile, so only this one
-// counts.
-static int LimitNoticeCount() {
-    const std::string title = SmatchetLocalization::T("input.text_limit_title", "Text limit reached");
-    int count = 0;
-    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
-        count += entry.Title == title ? 1 : 0;
-    }
-    return count;
+static std::size_t CountTextLimitToasts() {
+    return toast_ui_test::CountToasts(SmatchetLocalization::T("input.text_limit_title", "Text limit reached"));
 }
 
 // Text past the cap is left out and a toast says so.
@@ -1894,7 +1888,7 @@ static void RegisterTextCellCap(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), smatchet::textinput::kMaxFieldChars);
         IM_CHECK_STR_EQ_NO_RET(g_state.state.EditText.substr(0, 4).c_str(), "Oldp");
-        IM_CHECK_EQ_NO_RET(LimitNoticeCount(), 1);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(CountTextLimitToasts()), 1);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
         SmatchetToastManager::Instance().DismissAllLive();
@@ -1919,7 +1913,7 @@ static void RegisterTextCellPastCapUndo(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z, 3);
         ctx->Yield(2);
         IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), value.size());
-        IM_CHECK_EQ_NO_RET(LimitNoticeCount(), 0);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(CountTextLimitToasts()), 0);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
     };
