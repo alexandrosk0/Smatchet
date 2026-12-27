@@ -2298,6 +2298,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueHierarchy.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubHistoryPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"

@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, part 2 (#3411) in review, S13b part 1 (#3427) merged (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3411, #3429) in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -316,6 +316,7 @@ Commits:
 - **S13a, part 1** (#3398): tests on unchanged code, then parents and sub-issues on Linear.
 - **S13a, part 2** (#3411): tests on unchanged code, then the ticket monitor on Linear: changed issues only, keys only, and why an issue left.
 - **S13b, part 1** (#3425): tests on unchanged code, then parents and sub-issues on GitHub, also for a new issue.
+- **S13b, part 2** (#3429): tests on unchanged code, then the ticket monitor on GitHub: keys only, sorted views, and why an issue left. Shares a PR with S13a, part 2, to use fewer CI runs.
 
 ## Deviations from plan
 
@@ -403,7 +404,7 @@ Commits:
 - **S13a, part 1**: a cap on all rows of one hierarchy walk is not part of this slice (#3399). Each hop is bounded (2,500 sub-issues for each 50 parents, 16 hops), the whole walk is not; that is so on Jira too and belongs in the shared walk.
 - **S13a, part 1**: an import compares parents by key, on every tracker. The stored parent carries its title, so an unchanged one looked changed: Jira was sent it again, and Linear would have refused the row.
 - **S13a, part 1**: the parent is not offered as a column on Linear and cannot be changed there; the tree shows it.
-- **S13a, part 2** (#3411): the checks of the ticket monitor ignore what the query translator leaves out (a sort order, a part Linear cannot search by). The grid's own fetch leaves out the same, so both see one list. Until now such a view was never checked (the Linear half of #2941; GitHub is open).
+- **S13a, part 2** (#3411): the checks of the ticket monitor ignore what the query translator leaves out (a sort order, a part Linear cannot search by). The grid's own fetch leaves out the same, so both see one list. Until now such a view was never checked (the Linear half of #2941).
 - **S13a, part 2**: only an issue in Linear's trash counts as deleted. Linear gives the same error for an issue deleted for good and for one the user may not see, so that row stays in the cache.
 - **S13a, part 2**: the reason an issue left a view comes from its latest 25 history entries. For an issue that moved to another team, Linear finds nothing under the old key, so its reason stays "not visible".
 - **S13a, part 2**: the check for issues that left is skipped when the view holds more issues than the grid loads (security review). The grid then has only a part of the view, and sub-issues loaded beside it would look gone.
@@ -416,6 +417,14 @@ Commits:
 - **S13b, part 1**: a null for an issue counts as "gone" only with GitHub's own not-found error. Any other gap is an error or marks the list as not all read, so that the sync keeps the cached rows (security review).
 - **S13b, part 1**: GitHub requests now say that their body is JSON. They were labelled as a form, which GitHub accepts.
 - **S13b, part 1**, not done: changing the parent of an existing issue, and a check against live GitHub. One thing to look at there: whether the count of sub-issues includes those the user may not see. A list shorter than the count is taken as complete for now.
+- **S13b, part 2**: the monitor refuses a list only when it was not read to the end, and no longer because of a warning about the query. The grid leaves out the same parts, so both see one list (the GitHub half of #2941).
+- **S13b, part 2**: a list whose number of matches changed between two pages, that has an issue twice, or whose answer is unclear is not a full sync (security review). A match that goes away moves the ones after it up, so an issue that is still in the view is never served: the monitor took it out of the grid, and the sync deleted its cached row. The rows are shown as before, with a note that one may be missing. Two changes that cancel each other out are not seen (#3412).
+- **S13b, part 2**: after such a load the view's own list is not known, or stays the one before, until the next complete load. On a first load, sub-issues can then be reported as having left (#3412).
+- **S13b, part 2**: a check that reads keys only can finish where the grid's own load is cut short by its size or time limit. Sub-issues in such a grid are then reported as having left until the next reload; their cached rows stay. The fix belongs in the shared monitor (#3412).
+- **S13b, part 2**: no test covers the time limit of a whole read, because the smallest one that can be set is 5 seconds. The size, result and page limits are covered.
+- **S13b, part 2**: the reason an issue left comes from the latest 25 entries of its timeline. A move on a project board is not read: GitHub's search does not filter by it, so it is not why an issue left.
+- **S13b, part 2**: `is:open` and `label:bug` now count as naming the state and the labels, so that the list says "State: open -> closed" and not "possibly".
+- **S13b, part 2**, not checked against a live server: how a GitHub Enterprise server refuses an event it does not know. The error codes are from memory of GitHub's GraphQL library; with any other code the list compares rows, as before.
 - **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 

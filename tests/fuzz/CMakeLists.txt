@@ -266,6 +266,7 @@ smatchet_add_fuzz_target(fuzz_github_map
     SOURCES
         fuzz_github_map.cpp
         "${_fuzz_core}/src/Tracker/GitHubIssueSearchMapping.cpp"
+        "${_fuzz_core}/src/Tracker/GitHubHistoryPure.cpp"
         "${_fuzz_core}/src/Tracker/TrackerLabelsPure.cpp"
         "${_fuzz_core}/src/Tracker/ProjectResolver.cpp"
         ${_fuzz_jira_closure}
