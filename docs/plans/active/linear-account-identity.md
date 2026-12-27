@@ -2,7 +2,7 @@
 
 > **Slug**: `linear-account-identity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — the product owner chose "Remember them" on 2026-12-26; not built yet. Covers #3421.
+> **Status**: `active` — the product owner chose "Remember them" on 2026-12-26; not built yet. Covers #3421. Stress-tested before the first commit.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -23,9 +23,9 @@ A queued Linear write is marked with a hash of the API key (#2922), so replacing
 | State of the current key | Cache key |
 |---|---|
 | Identified | `Linear@<host>/<team>#<ws12>` (no team: `Linear@<host>#<ws12>`) |
-| Set, not identified | `Linear@<host>/<team>#k<12 hex of a domain-separated key hash>` |
+| Set, not identified | `Linear@<host>/<team>#k<key hash>`, the same 12 hex as an old mark, so the list translates it once that key is known |
 | Set, not identified, and the key this settings file had when upgraded | `Linear@<host>/<team>` (today's key), so an offline first start still shows its rows |
-| Empty | today's key, unchanged (also keeps the fixture backends unchanged) |
+| Empty | the workspace of the identified entry used last for this host, so a cleared or undecryptable key still shows its rows; without one, today's key (also keeps the fixture backends unchanged) |
 
 **The one rule: a key without a workspace part is unproven.** Rows move to a workspace key only with proof. Queued writes under an unproven key never send by themselves.
 
@@ -37,12 +37,13 @@ A queued Linear write is marked with a hash of the API key (#2922), so replacing
 |---|---|---|
 | 1 | Host or team differs | `OtherSite` |
 | 2 | No API key | `NoApiKey` (replay waits; a live write still reaches the client, which reports the missing key as today) |
-| 3 | Current key not identified | `NotIdentifiedYet` |
-| 4 | Row key names another workspace | `OtherWorkspace` |
-| 5 | Row key has no workspace, or `#k...` | `UnknownAccount` |
-| 6 | Mark empty, `none`, untranslatable, or its workspace contradicts the row key | `UnknownAccount` |
-| 7 | Same workspace, other user | `OtherUser` |
-| 8 | Otherwise | `None`: send |
+| 3 | Row key is `#k<current key>` and the mark is that key's hash: only this key wrote it | `None`: send |
+| 4 | Current key not identified, Linear not reached yet | `NotIdentifiedYet` |
+| 5 | Row key names another workspace | `OtherWorkspace` |
+| 6 | Row key has no workspace, or `#k` of a key the list does not know; or Linear answered but did not name the account | `UnknownAccount` |
+| 7 | Mark empty, `none`, untranslatable, or its workspace contradicts the row key | `UnknownAccount` |
+| 8 | Same workspace, other user | `OtherUser` |
+| 9 | Otherwise | `None`: send |
 
 "Send with the current key" exists only for `UnknownAccount`. It is a compare-and-set on the row that gives it the current key and mark. The normal replay then sends it, with all its checks, including the conflict check against the tracker's value.
 
@@ -65,6 +66,25 @@ A queued Linear write is marked with a hash of the API key (#2922), so replacing
 - **Empty key.** Linear has no "withheld" flag (only Jira and Plane do); a failed decrypt gives an empty key. Today's key shape is used, and replay waits.
 - **Team id versus team key.** Switching between them still changes the key, as today: rows are refetched and queued writes wait for the old setting. Unchanged.
 - **Downgrade.** The old version sees no `#ws` keys, so it refetches rows and holds the queue rows. An `a1:` mark never equals its 12-hex mark. If it runs with a new key, that key is simply unidentified after the upgrade back.
+
+### Changes from the stress-test
+
+The review of this plan (0 Critical, 3 High, 5 Medium, 5 Low) changed these points. Where they differ from the text elsewhere, they win.
+
+- **Identification has three results.** `Identified`; `Unreachable` (no answer); `Refused` (Linear answered, but did not name the account).
+  - `Unreachable`: the swap changes neither the pane's key nor its stamp, the fetch is skipped, and the session ends through the normal failed-session hook, so its retry opens.
+  - `Refused`: the pane swaps to `#k<new key>` as it would for another workspace, so Linear stays usable. Rows read and written with exactly that key are sent (decision row 3); others get the button.
+  - The connectivity probe already asks with the live key. Its account goes to `RememberLinearAccount` too, and starts a resync. That is the retry for a focused pane.
+- **Reachability is decided by `viewer.id` alone.** A missing or failing `organization` makes the account unknown, never the tracker unreachable.
+- **Only queue rows move, not cached tickets or lookups.** The swap rule keeps the visible rows, and the new key has no sync history, so its first sync is a full one. The old tickets stay as the proof and age out. The proof compares the whole workspace part of the address, with the closing slash.
+- **The move runs at the start of every sync with an identified key**, because an edit that waited in memory can be queued under the old key later. It also moves archived rows, so "Retry failed" does not bring one back under the old key.
+- **Writes queued before the upgrade without a conflict base ask, comments included.** The cached ticket proves where the issue is now, not where it was when the user wrote.
+- **"Queue offline" in the New Issue form** (`SmatchetNewIssueDraftUi.cpp:492`) must pass the account of the failed create on, as Quick Create does.
+- **The change monitor** (`Sync/MonitorProbeConfigPure.h:34`) copies the API key into its config and must copy the account list too, or it stops after a key rotation.
+- **"Same site, now identified" is not a site change.** One helper, used by `ResetOnCacheSiteChange` (`SmatchetUI.cpp:577`), undo (`GridUndoPure.h:329`) and `ticket.revert_bulk` (`BuiltinCommands_TicketMutations.cpp:811`); otherwise every upgrade clears the field list and the undo history.
+- **The upgrade entry names the key stored in the file**, not one from `SMATCHET_TRACKER_TOKEN`. Nothing is written while a stored key could not be read.
+- **Without a team** today's key is the bare `Linear`, which names no site; `SiteAuth` refuses it once the key is identified.
+- **Later PR:** a payload preview for a value without a readable form. Until then such a row shows the reason and Discard, no Send button.
 
 ## What the UI shows
 
@@ -129,7 +149,7 @@ struct LinearAccount { std::string KeyHash, Host, WorkspaceHash, UserHash, Works
 - It is a compare-and-set, false when anything differs or the row is `sending`. It resets attempts and last error. It keeps state and conflict.
 
 **`LocalCacheManager`** (concrete only)
-- `AdoptProvenLinearRows(from, to, urlPrefix)`: one transaction, queue rows first (they need the tickets as proof), idempotent, no `cache_meta` flag.
+- `AdoptProvenLinearRows(from, to, urlPrefix)`: one transaction over the queue tables, with the tickets as proof, idempotent, no `cache_meta` flag.
 - From `#k<current key>`, all queue rows move without proof: only that key wrote them.
 - **No schema change.**
 
@@ -256,7 +276,8 @@ Test-first: commit 1, plus the failing test of each behaviour before its change.
 |---|---|---|
 | Key rotated, same workspace and user: queued edit, comment and create are sent | `OfflineQueueServiceRuntime`, `PendingActionQueueService` | A |
 | Other user, other workspace: held, no attempt spent, no call | same | A |
-| All eight rows of the decision table; old marks translated; `none` and empty never match | `CacheBackendKeyPure` | A |
+| All rows of the decision table; old marks translated; `none` and empty never match | `CacheBackendKeyPure` | A |
+| The change monitor keeps working after a rotation; an empty key shows the last rows; undo and revert survive the first identification | `MonitorProbeConfigPure`, `CacheBackendKeyPure`, `GridUndoPure` | A |
 | No id, key, name or email in key, mark or log | `CacheBackendKeyPure`, `LinearClient` probe test | A |
 | Settings: absent versus `[]`, whole save of a stale image keeps the list, failed write, wrong types, cap | `ConfigManager` | A |
 | Known key makes no request; N panes make one; a failure keeps rows and client | new `TrackerAccountService`, `TicketSyncService` | A |
@@ -276,7 +297,7 @@ Test-first: commit 1, plus the failing test of each behaviour before its change.
 - **New UI test file:** add it to `tests/ui/CMakeLists.txt`.
 - **Build gate:** `SmatchetStandalone` and `SmatchetCore_DX12`, plus the sanitizer lane.
 - **Docs:** `scripts/dev/test-docs.sh`.
-- **Plan stress-test (`grill-with-docs`):** still to be run.
+- **Plan stress-test:** done by a separate-context reviewer, see § Changes from the stress-test.
 - **Manual residue:** none, except that the live check needs credentials.
 
 ## Open questions
