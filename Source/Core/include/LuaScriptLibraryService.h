@@ -65,7 +65,7 @@ class LuaScriptLibraryService {
     /// refused unless the file system says both are one file.
     /// Script not open there: only `heldBackVersion`, the version held back at the click (HeldBackVersion).
     /// A script that changed since, or one with nothing held back in this process, is refused and its current bytes
-    /// are held back instead; if the editor loaded another version of it before, they stay refused until it loads them.
+    /// are held back instead; if the editor showed another version of it before, they stay refused until it shows them.
     /// Also refuses (and stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see
     /// RevokeSnapshot), so an approve that started before a revoke cannot put the revoked approval back.
     /// Reads and hashes the file: call it off the UI thread.
@@ -74,16 +74,19 @@ class LuaScriptLibraryService {
                                               const std::string& heldBackVersion, std::uint64_t revokeSnapshot,
                                               std::string& outResolvedPath, std::string& outBytes);
     /// Fingerprint of the version of `scriptName` held back now; empty when none is, or when it is not the version the
-    /// Scripting editor last loaded (NoteVersionInEditor). Taken at the click,
+    /// Scripting editor last showed (NoteVersionInEditor). Taken at the click,
     /// so a reload that holds a newer version back before the worker runs cannot change what the click
     /// approves. Thread-safe, no file I/O.
     std::string HeldBackVersion(const std::string& scriptName) const;
-    /// Whether `sha256` is the version of `scriptName` held back now, whatever the editor loaded. Thread-safe, no file
+    /// Whether `sha256` is the version of `scriptName` held back now, whatever the editor showed. Thread-safe, no file
     /// I/O.
     bool IsHeldBack(const std::string& scriptName, const std::string& sha256) const;
-    /// The Scripting editor loaded the version of `scriptName` with fingerprint `sha256` (empty: there is no file).
-    /// From then on a click made after the user moved to another script approves only that version, whatever a reload
-    /// or a refused click holds back later. Names match without case, as in the editor. Thread-safe, no file I/O.
+    /// The Scripting editor showed the version of `scriptName` with fingerprint `sha256`, as loaded from disk. Call it
+    /// when the text is visible, not when it is loaded. From then on a click made after the user moved to another
+    /// script approves only that version, whatever a reload or a refused click holds back later. Empty: it showed text
+    /// that is no loaded version (no file, or edited or saved since the load); that keeps the version recorded before,
+    /// and with none recorded no held-back version is approved. Names match without case, as in the editor.
+    /// Thread-safe, no file I/O.
     void NoteVersionInEditor(const std::string& scriptName, const std::string& sha256);
     /// The setup gate: IsLuaScriptBytesConsented (non-interactive), and on a refusal records `bytes` as
     /// the version held back for the user to review, replacing any earlier one. Approve and run
@@ -117,5 +120,5 @@ class LuaScriptLibraryService {
     smatchet::lua_consent::RevokeGate revokeGate_;
     mutable std::mutex heldBackMutex_;                // leaf: guards heldBack_ and editorLoaded_ only
     std::map<std::string, std::string> heldBack_;     // resolved path -> fingerprint of the version held back
-    std::map<std::string, std::string> editorLoaded_; // LuaScriptBasenameKey -> fingerprint the editor last loaded
+    std::map<std::string, std::string> editorLoaded_; // LuaScriptBasenameKey -> fingerprint the editor last showed
 };

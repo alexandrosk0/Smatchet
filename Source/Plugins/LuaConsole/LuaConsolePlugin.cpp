@@ -379,7 +379,6 @@ void LuaConsolePlugin::PollScriptLoad(AppController& app) {
     SetEditorProvenance(result.name, result.sha256);
     editorHasEscapes_ = result.hasEscapes;
     luaEditor_.SetReadOnly(result.hasEscapes);
-    app.NoteLuaScriptVersionInEditor(result.name, result.sha256);
     diskSnapshot_ = luaEditor_.GetText();
     ClearErrorMarkers();
     if (!reloadNoticeName_.empty() && reloadNoticeName_ == result.name) {
@@ -511,6 +510,7 @@ void LuaConsolePlugin::HandleAutocompleteKeys() {
     acScrollToSelected_ = out.action == lua_console_ac::KeyAction::Move;
     if (out.action == lua_console_ac::KeyAction::Accept) {
         luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(out.selected)]);
+        shownText_.OnTextReplaced();
         lua_console_ac::Dismiss(acState_);
     } else if (out.action == lua_console_ac::KeyAction::Dismiss) {
         lua_console_ac::Dismiss(acState_);
@@ -591,6 +591,7 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
     ImGui::EndPopup();
     if (accepted >= 0) {
         luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(accepted)]);
+        shownText_.OnTextReplaced();
         lua_console_ac::Dismiss(acState_);
     }
 }
@@ -871,6 +872,10 @@ void LuaConsolePlugin::RequestApproveAndRun(AppController& app, const std::strin
     case lua_console_detail::ApproveClick::StillLoading:
         g_ui.gridEditError = name + " is still loading. Review it, then approve.";
         break;
+    case lua_console_detail::ApproveClick::NotShown:
+        g_ui.gridEditError = name + " was not on screen yet, so it was not approved. Scroll to the editor or make the "
+                                    "window taller, review the script, then approve.";
+        break;
     case lua_console_detail::ApproveClick::NotReadable:
         g_ui.gridEditError = name + " could not be read, so it was not approved. Use Reload from disk to review it, "
                                     "then approve.";
@@ -899,10 +904,11 @@ void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
     }
 }
 
-void LuaConsolePlugin::DrawEditorAndAutocomplete() {
+void LuaConsolePlugin::DrawEditorAndAutocomplete(AppController& app) {
     ImGui::Spacing();
     if (editorHasEscapes_) {
-        ImGui::TextWrapped("Read-only: this file has bytes that are not text. They are shown as \\xHH.");
+        ImGui::TextWrapped("Read-only: this file has bytes that are not text. They are shown as \\xHH. A \\xHH written "
+                           "in the file itself looks the same.");
     }
     const float editorH = (std::max)(80.0f, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing());
     // Refresh palette every frame so a SmatchetTheme switch (driven by
@@ -912,7 +918,22 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete() {
     luaEditor_.SetPalette(SmatchetTheme::GetThemedLuaConsolePalette());
     HandleAutocompleteKeys();
     luaEditor_.Render("##lua_text_editor", ImVec2(-1.0f, editorH), false);
-    shownText_.OnTextDrawn();
+    if (luaEditor_.IsTextChanged()) {
+        shownText_.OnTextReplaced();
+    }
+    // The approval rows above can push the editor out of the pane: count its text as shown only when a line fits
+    // above the horizontal scrollbar.
+    const ImVec2 clipMin = ImGui::GetWindowDrawList()->GetClipRectMin();
+    const ImVec2 clipMax = ImGui::GetWindowDrawList()->GetClipRectMax();
+    const float visibleH = (std::min)(ImGui::GetItemRectMax().y - ImGui::GetStyle().ScrollbarSize, clipMax.y) -
+                           (std::max)(ImGui::GetItemRectMin().y, clipMin.y);
+    if (shownText_.OnTextDrawn(ImGui::IsItemVisible() && visibleH >= ImGui::GetTextLineHeight()) &&
+        !editorContentName_.empty()) {
+        // Not when the load lands: a version that was never visible must not count as reviewed. Text edited or saved
+        // since the load is not the version that was loaded, so it has no fingerprint here.
+        const bool asLoaded = !editorSavedSinceLoad_ && !luaEditor_.CanUndo();
+        app.NoteLuaScriptVersionInEditor(editorContentName_, asLoaded ? editorLoadedSha_ : std::string());
+    }
 
     lua_console_ac::FrameInput in;
     in.prefix = lua_console_ac::IdentifierPrefixBeforeCaret(luaEditor_.GetTextBeforeCaretInLine());
@@ -1040,7 +1061,7 @@ void LuaConsolePlugin::DrawScriptsTab(DrawCtx& ctx, const std::string& curName) 
 
     DrawRunButtonRow(ctx, curName);
     DrawRegisteredActionsRow(ctx);
-    DrawEditorAndAutocomplete();
+    DrawEditorAndAutocomplete(ctx.app);
 }
 
 void LuaConsolePlugin::DrawToolsTab(DrawCtx& ctx) {

@@ -211,7 +211,7 @@ TEST_CASE("Approve and run approves only the text the editor shows (#2901)") {
     }
     SUBCASE("the text was not on screen yet when the button went down: refused") {
         editor.shownAtPress = false;
-        CHECK(DecideApproveClick("m.lua", editor, "", v) == ApproveClick::StillLoading);
+        CHECK(DecideApproveClick("m.lua", editor, "", v) == ApproveClick::NotShown);
         CHECK(v.Source == EditorScriptVersion::Kind::NotOpen);
         CHECK(DecideApproveClick("other.lua", editor, "", v) == ApproveClick::Send); // not about that script's text
     }
@@ -325,10 +325,10 @@ TEST_CASE("Only text drawn before the button went down counts as shown at the pr
     lua_console_detail::ShownTextTracker shown;
     CHECK_FALSE(shown.ShownAtPress());
     shown.OnTextReplaced(); // the load blanked the editor
-    shown.OnTextDrawn();
+    shown.OnTextDrawn(true);
     shown.OnPress();
     shown.OnTextReplaced(); // the text landed while the button was held
-    shown.OnTextDrawn();
+    shown.OnTextDrawn(true);
     CHECK_FALSE(shown.ShownAtPress());
 
     shown.OnPress(); // a new press, with the text on screen
@@ -336,6 +336,16 @@ TEST_CASE("Only text drawn before the button went down counts as shown at the pr
 
     shown.OnTextReplaced(); // landed in the frame of the press, before the editor was drawn
     shown.OnPress();
-    shown.OnTextDrawn();
+    shown.OnTextDrawn(true);
     CHECK_FALSE(shown.ShownAtPress());
+
+    shown.OnTextReplaced();
+    CHECK_FALSE(shown.OnTextDrawn(false)); // the pane clipped the editor away
+    shown.OnPress();
+    CHECK_FALSE(shown.ShownAtPress());
+    CHECK(shown.OnTextDrawn(true)); // the first time this text is visible
+    CHECK_FALSE(shown.OnTextDrawn(true));
+    shown.OnTextDrawn(false); // scrolled away after it was seen
+    shown.OnPress();
+    CHECK(shown.ShownAtPress());
 }

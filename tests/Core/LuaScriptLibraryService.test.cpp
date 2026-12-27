@@ -479,6 +479,18 @@ TEST_CASE("Approve and run approves only the version open in the Scripting edito
         CHECK_FALSE(f.service.IsHeldBack("a.lua", FingerprintLuaScript("print('v2')")));
         CHECK_FALSE(f.service.IsHeldBack("b.lua", std::string()));
     }
+    SUBCASE("the editor showed edited or saved text: only a version it showed as loaded is approved later") {
+        f.service.NoteVersionInEditor("a.lua", std::string()); // edited before the loaded text was visible
+        for (int i = 0; i < 2; ++i) {
+            REQUIRE_FALSE(click(EditorScriptVersion{}).has_value());
+        }
+        CHECK(f.service.ListApprovedLuaScriptPaths().empty());
+
+        f.service.NoteVersionInEditor("a.lua", FingerprintLuaScript("print('v1')\r\n"));
+        f.service.NoteVersionInEditor("a.lua", std::string()); // edits do not discard the version seen before
+        REQUIRE(click(EditorScriptVersion{}).has_value());
+        CHECK(bytes == "print('v1')\r\n");
+    }
     SUBCASE("saved in the editor: approved without a second click, unless the file changed since") {
         EditorScriptVersion saved;
         saved.Source = EditorScriptVersion::Kind::SavedText;

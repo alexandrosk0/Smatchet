@@ -223,10 +223,18 @@ class ApproveClickRig {
         if (editor == nullptr) {
             return std::string();
         }
-        ctx_->WindowFocus(editor->ID); // not a click: the approval row can push the editor below the visible pane
+        // The approval rows can push the editor below the visible pane, and only text on screen can be approved. Scroll
+        // back after: a "**/" ref finds only what is in view.
+        ImGuiWindow* const pane = editor->ParentWindow;
+        const float scrollY = pane->Scroll.y;
+        ImGui::SetScrollY(pane, pane->ScrollMax.y);
+        ctx_->Yield(2);
+        ctx_->WindowFocus(editor->ID);
         ImGui::SetClipboardText("");
         ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
         ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+        ImGui::SetScrollY(pane, scrollY);
+        ctx_->Yield(2);
         const char* clip = ImGui::GetClipboardText();
         return clip != nullptr ? clip : "";
     }
@@ -612,6 +620,162 @@ void OtherVersionReviewed(ImGuiTestContext* ctx) {
     }
 }
 
+/// Rows that fill the pane and push the editor out of view; removed also when a check fails.
+class FillerRows {
+  public:
+    explicit FillerRows(AppController& app) : app_(app) {
+        for (int i = 0; i < 40; ++i) {
+            names_.push_back("smatchet_ui_test_fill_" + std::to_string(i) + ".lua");
+            app_.NotePendingLuaScriptApproval(names_.back());
+        }
+    }
+    ~FillerRows() { Remove(); }
+    FillerRows(const FillerRows&) = delete;
+    FillerRows& operator=(const FillerRows&) = delete;
+    void Remove() const {
+        for (const std::string& name : names_) {
+            app_.ClearPendingLuaScriptApproval(name);
+        }
+    }
+
+  private:
+    AppController& app_;
+    std::vector<std::string> names_;
+};
+
+/// Scrolls until the row with the file list and Reload is the last thing in view; true when the editor is below it.
+bool ShowFileRowOnly(ImGuiTestContext* ctx, ImGuiID reload) {
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    const float reloadBottom = ctx->ItemInfo(reload).RectFull.Max.y;
+    ImGui::SetScrollY(pane, pane->Scroll.y + reloadBottom + 4.0f - pane->InnerClipRect.Max.y);
+    ctx->Yield(2);
+    return EditorWindow()->Pos.y > pane->InnerClipRect.Max.y;
+}
+
+// A version that loaded while the pane clipped the editor away was not reviewed.
+void EditorOutOfView(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.Write(kVersionB));
+
+    // By ID from here on: the rows push both buttons out of view, where a "**/" ref cannot find them.
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    const ImGuiID reload = ctx->ItemInfo("**/Reload from disk").ID;
+    IM_CHECK(approve != 0 && reload != 0);
+    const FillerRows rows(*SmatchetActiveUiTestAppController());
+    ctx->Yield(2);
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    IM_CHECK(ShowFileRowOnly(ctx, reload));
+    g_ui.gridEditSuccess.clear();
+    ctx->ItemClick(reload);
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.gridEditSuccess.empty(); }));
+    IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+
+    g_ui.gridEditError.clear();
+    ctx->ItemClick(approve);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("not on screen") != std::string::npos);
+    IM_CHECK(!rig.IsApproved());
+
+    // Moving to another script does not turn the unseen version into a reviewed one.
+    IM_CHECK(rig.HoldBackFile());
+    IM_CHECK(ShowFileRowOnly(ctx, reload));
+    rig.Pick("Automation.lua");
+    ctx->Yield(5);
+    rows.Remove();
+    ImGui::SetScrollY(pane, 0.0f); // the button in view, for the "**/" ref
+    ctx->Yield(2);
+    for (int click = 0; click < 2; ++click) {
+        IM_CHECK(rig.ClickIsRefusedByWorker());
+        IM_CHECK(!rig.IsApproved());
+        ctx->Yield(2); // the row is back on screen
+    }
+
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionB));
+    ctx->ItemClick(approve);
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+// Text pasted and saved while the pane clips the editor away was not on screen either.
+void EditedOutOfView(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    const ImGuiID save = ctx->ItemInfo("**/Save").ID;
+    IM_CHECK(approve != 0 && save != 0);
+    const FillerRows rows(*SmatchetActiveUiTestAppController());
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    ImGui::SetScrollY(pane, 0.0f);
+    ctx->Yield(2);
+    IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+    rig.Paste(kVersionB);
+    ImGui::ActivateItemByID(save); // a click would scroll the editor into view
+    IM_CHECK(YieldUntil(ctx, [&] { return rig.Read().find(kActionB) != std::string::npos; }));
+    IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+
+    g_ui.gridEditError.clear();
+    ctx->ItemClick(approve);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("not on screen") != std::string::npos);
+    IM_CHECK(!rig.IsApproved());
+
+    rows.Remove();
+    IM_CHECK(rig.EditorShows(kActionB));
+    ctx->ItemClick(approve);
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+// The edits were on screen, the loaded version under them never was: discarding them does not make it a reviewed one.
+void LoadedOutOfViewThenEdited(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.Write(kVersionB));
+
+    const ImGuiID reload = ctx->ItemInfo("**/Reload from disk").ID;
+    IM_CHECK(reload != 0);
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    {
+        const FillerRows rows(*SmatchetActiveUiTestAppController());
+        ctx->Yield(2);
+        IM_CHECK(ShowFileRowOnly(ctx, reload));
+        g_ui.gridEditSuccess.clear();
+        ctx->ItemClick(reload);
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.gridEditSuccess.empty(); }));
+        ctx->WindowFocus(EditorWindow()->ID);
+        rig.Paste("-- mine");
+        IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+    }
+    ctx->Yield(2);
+    IM_CHECK(rig.EditorShows("-- mine"));
+
+    IM_CHECK(rig.HoldBackFile());
+    ImGui::SetScrollY(pane, 0.0f);
+    ctx->Yield(2);
+    rig.Pick("Automation.lua");
+    ctx->Yield(5);
+    ctx->ItemClick("//$FOCUSED/Discard");
+    ctx->Yield(5);
+    IM_CHECK(rig.ClickIsRefusedByWorker());
+    IM_CHECK(!rig.IsApproved());
+}
+
 // A row that goes away while a button is held must not turn the press into a click on another script's button.
 void RowsMoveUnderHeldButton(ImGuiTestContext* ctx) {
     IM_CHECK(CanRun());
@@ -687,6 +851,9 @@ extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
     RegisterCase(engine, "ApproveClick_RowsMoveUnderHeldButton", RowsMoveUnderHeldButton);
     RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
     RegisterCase(engine, "EditorText_Escaped", EscapedText);
+    RegisterCase(engine, "ApproveClick_EditorOutOfView", EditorOutOfView);
+    RegisterCase(engine, "ApproveClick_EditedOutOfView", EditedOutOfView);
+    RegisterCase(engine, "ApproveClick_LoadedOutOfViewThenEdited", LoadedOutOfViewThenEdited);
     RegisterCase(engine, "ApproveAndRun_OnlyTheVersionTheEditorShows", OnlyTheVersionTheEditorShows);
 }
 

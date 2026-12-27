@@ -6,8 +6,15 @@ namespace lua_console_detail {
 /// release, and a load can land between the two.
 class ShownTextTracker {
   public:
-    void OnTextReplaced() { ++text_; } ///< a load blanked or filled the editor
-    void OnTextDrawn() { drawn_ = text_; }
+    void OnTextReplaced() { ++text_; } ///< a load blanked or filled the editor, or the user edited it
+    /// `visible`: false when the pane clipped the editor away. Returns true the first time the current text is visible.
+    bool OnTextDrawn(bool visible) {
+        if (!visible || drawn_ == text_) {
+            return false;
+        }
+        drawn_ = text_;
+        return true;
+    }
     void OnPress() { pressed_ = drawn_; }
     bool ShownAtPress() const { return pressed_ == text_; }
 

@@ -382,7 +382,10 @@ bool LuaScriptLibraryService::IsHeldBack(const std::string& scriptName, const st
 
 void LuaScriptLibraryService::NoteVersionInEditor(const std::string& scriptName, const std::string& sha256) {
     std::lock_guard<std::mutex> lock(heldBackMutex_);
-    editorLoaded_[smatchet::lua_consent::LuaScriptBasenameKey(scriptName)] = sha256;
+    std::string& shown = editorLoaded_[smatchet::lua_consent::LuaScriptBasenameKey(scriptName)];
+    if (!sha256.empty()) {
+        shown = sha256;
+    }
 }
 
 bool LuaScriptLibraryService::CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes,
@@ -440,8 +443,9 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
     }
     if (bytes.find('\0') != std::string::npos) {
         LOG_INFO("Lua consent: %s contains a NUL byte; not approved", resolved.c_str());
-        return VoidResult::Err(scriptName + " contains a NUL byte, which script text must not have. Remove it (write "
-                                            "\\0 inside a string), then approve again");
+        return VoidResult::Err(scriptName +
+                               " contains a NUL byte, so it is not plain Lua source. Use the source text, saved "
+                               "as UTF-8 (not a compiled script), and write \\0 inside a string");
     }
 
     // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config

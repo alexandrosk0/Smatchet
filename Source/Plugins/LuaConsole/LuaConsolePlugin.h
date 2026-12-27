@@ -189,7 +189,7 @@ class LuaConsolePlugin : public IPlugin {
     void DrawRunButtonRow(DrawCtx& ctx, const std::string& curName);
     void DrawRegisteredActionsRow(DrawCtx& ctx);
     void DrawPendingApprovalsRow(DrawCtx& ctx);
-    void DrawEditorAndAutocomplete();
+    void DrawEditorAndAutocomplete(AppController& app);
     void DrawToolsTab(DrawCtx& ctx);
     void DrawSplitterAndConsole(DrawCtx& ctx);
 };

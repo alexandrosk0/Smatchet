@@ -143,7 +143,8 @@ struct ApproveEditorState {
 enum class ApproveClick {
     Send,         ///< approve, with the version filled in
     UnsavedEdits, ///< the file is older than the text on screen
-    StillLoading, ///< picked, but its text is not loaded yet, or was not on screen when the button went down
+    StillLoading, ///< picked, but its text is not loaded yet
+    NotShown,     ///< loaded, but the text was not on screen before the button went down
     NotReadable   ///< picked, but the read failed: the editor is blank
 };
 
@@ -169,7 +170,7 @@ inline ApproveClick DecideApproveClick(const std::string& name, const ApproveEdi
         return editor.loadInFlight ? ApproveClick::StillLoading : ApproveClick::NotReadable;
     }
     if (!editor.shownAtPress) {
-        return ApproveClick::StillLoading;
+        return ApproveClick::NotShown;
     }
     outVersion.ScriptName = editor.contentName;
     if (editor.savedSinceLoad) {

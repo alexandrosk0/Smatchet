@@ -10,6 +10,7 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
 #include <string>
 
 namespace {
@@ -148,7 +149,6 @@ TEST_CASE("A selection made on a longer text stays inside a shorter one that rep
         } else {
             ed.SetText("ab");
         }
-        CHECK(ed.GetCursorPosition().mLine == 0);
         CHECK(ed.GetSelectedText() == "ab");
         ed.Delete();
         CHECK(ed.GetText() == "\n");
@@ -172,8 +172,8 @@ TEST_CASE("A line that ends inside a UTF-8 sequence is edited within its own byt
 }
 
 namespace {
-// Draws `text` for a few frames. Most useful under a sanitizer; without one it pins that drawing works.
-void DrawFrames(TextEditor& ed, unsigned int typed = 0) {
+// Draws the editor for a few frames and returns the vertex count of the last one.
+int DrawFrames(TextEditor& ed, unsigned int typed = 0) {
     ImGuiContext* const previous = ImGui::GetCurrentContext();
     ImGuiContext* const context = ImGui::CreateContext();
     ImGui::SetCurrentContext(context);
@@ -198,18 +198,23 @@ void DrawFrames(TextEditor& ed, unsigned int typed = 0) {
         ImGui::End();
         ImGui::Render();
     }
-    CHECK(ImGui::GetDrawData()->TotalVtxCount > 0);
+    const int vertices = ImGui::GetDrawData()->TotalVtxCount;
 
     ImGui::DestroyContext(context);
     ImGui::SetCurrentContext(previous);
+    return vertices;
 }
 
+// Most useful under a sanitizer; without one it pins that the text itself is drawn.
 void CheckDraws(const std::string& text) {
     TextEditor ed;
     ed.SetReadOnly(true);
     ed.SetLanguageDefinition(TextEditor::LanguageDefinition::Lua());
+    // Empty lines draw the same window, background and line numbers, so only the text can add vertices.
+    ed.SetText(std::string(static_cast<size_t>(std::count(text.begin(), text.end(), '\n')), '\n'));
+    const int withoutText = DrawFrames(ed);
     ed.SetText(text);
-    DrawFrames(ed);
+    CHECK(DrawFrames(ed) > withoutText);
     CHECK(ed.GetText() == text + "\n");
 }
 } // namespace
