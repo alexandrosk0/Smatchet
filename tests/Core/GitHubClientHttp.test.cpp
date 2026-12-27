@@ -613,4 +613,47 @@ TEST_CASE("GitHub teams of a person - one question per team") {
         REQUIRE(members.has_value());
         CHECK(members.value().empty());
     }
+    SUBCASE("a refused or used-up request for the members reads as no members") {
+        fx.ScriptStatus("/orgs/o/teams/core/members", 401);
+        const auto refused = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE(refused.has_value());
+        CHECK(refused.value().empty());
+        fx.ScriptRaw("/orgs/o/teams/core/members", 403, "{}", "application/json", "GET",
+                     httplib::Headers{{"X-RateLimit-Remaining", "0"}});
+        const auto usedUp = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE(usedUp.has_value());
+        CHECK(usedUp.value().empty());
+    }
+    SUBCASE("a lost connection counts as no member") {
+        fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", [&fx](const httplib::Request&) {
+            fx.StopListening();
+            return nlohmann::json::object();
+        });
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value() == std::vector<std::string>{"Core"});
+    }
+    SUBCASE("a cancel does not end the reads of teams and members") {
+        const auto cancelAnd = [&client](const nlohmann::json& body) {
+            return [&client, body](const httplib::Request&) {
+                client.ClearUserActivity();
+                return body;
+            };
+        };
+        fx.ScriptHandler("/orgs/o/teams", cancelAnd(teams));
+        fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", cancelAnd(nlohmann::json::object()));
+        fx.ScriptHandler("/orgs/o/teams/core/members", cancelAnd(nlohmann::json::array()));
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value() == std::vector<std::string>{"Core", "Ops"});
+        CHECK(client.FetchGroupMembers(cfg, "Core").has_value());
+    }
+    SUBCASE("a cancelled activity read returns what it has as a success") {
+        TrackerActivityProgress progress;
+        fx.ScriptHandler("/repos/o/r/issues/events", [&client](const httplib::Request&) {
+            client.ClearUserActivity();
+            return nlohmann::json::array();
+        });
+        CHECK(client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
+    }
 }
