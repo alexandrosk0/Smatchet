@@ -2341,6 +2341,7 @@ add_executable(SmatchetTests
     Core/LinearActivity.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
+    Core/TrackerWatch.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
     Core/EditableFieldsQueueOffline.test.cpp
     Core/OfflineReplayJiraReread.test.cpp
