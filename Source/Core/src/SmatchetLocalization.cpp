@@ -2194,6 +2194,7 @@ const TranslationEntry kEntries[] = {
     {"ai.cancel.tooltip", "Stop the reply (Esc)", u8"Arrêter la réponse (Échap)"},
     {"ai.composer.hint", "Ask about your tickets. Type / for commands.",
      u8"Posez une question sur vos tickets. Tapez / pour les commandes."},
+    {"ai.composer.size", "%.1f of %d KB used", u8"%.1f Ko utilisés sur %d"},
     {"ai.dictation_kept.title", "Dictated text kept", u8"Texte dicté conservé"},
     {"ai.dictation_kept.body", "No field took the dictated text. It is in the Assistant's message box.",
      u8"Aucun champ n'a reçu le texte dicté. Il se trouve dans la zone de message de l'Assistant."},
