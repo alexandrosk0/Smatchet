@@ -2285,6 +2285,8 @@ add_executable(SmatchetTests
     Core/GitHubPeople.test.cpp
     # Parents and sub-issues (same rig).
     Core/GitHubParents.test.cpp
+    # The ticket monitor: changes, what left the view, and why (same rig).
+    Core/GitHubRefresh.test.cpp
     # github-projects-v2-fields.md — the projects-v2 GraphQL shell (catalog / items /
     # item-id / field-value mutations) GitHubClient.cpp now links against. Its pure
     # seam (GitHubProjectsV2Pure.cpp) is linked above; the loopback fixture routes
