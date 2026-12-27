@@ -265,9 +265,8 @@ void SmatchetUI::drawViewsEditorHeader(ViewsDashboardDrawCtx& ctx) {
     // committing writes straight into the draft, no separate dirty flag to set.
     // The first frame of a rename: Rename... in the sidebar's row menu (or the mobile drawer's) leaves the
     // keyboard elsewhere, and the field only takes the caret in a focused window.
-    static bool s_titleWasEditing = false; // UI thread only; one views editor
-    const bool titleRenameStarted = d.viewsTitleEditing && !s_titleWasEditing;
-    s_titleWasEditing = d.viewsTitleEditing;
+    const bool titleRenameStarted = d.viewsTitleEditing && !d.viewsTitleWasEditing;
+    d.viewsTitleWasEditing = d.viewsTitleEditing;
     if (d.viewsTitleEditing) {
         // Rename swaps this field in with the caret in it and the name selected, so typing replaces it
         // (INPUT_UX_AUDIT.md #5). Enter, Tab or a click away keeps the new name; Esc puts the old one
