@@ -624,6 +624,9 @@ TEST_CASE("ClassifyQueuedWrite: a Linear write is sent only to its workspace as 
     }
     // A key without a workspace proves nothing, whatever the mark says.
     CHECK(ClassifyQueuedWrite(cfg, unproven, mark) == QueuedHold::UnknownAccount);
+    // It can still prove that the write is somebody else's, and then nobody is asked to send it.
+    CHECK(ClassifyQueuedWrite(cfg, unproven, la::KeyHashOf("four")) == QueuedHold::OtherWorkspace);
+    CHECK(ClassifyQueuedWrite(cfg, unproven, la::KeyHashOf("three")) == QueuedHold::OtherUser);
     CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, "0123456789ab"), mark) ==
           QueuedHold::UnknownAccount);
     CHECK(ClassifyQueuedWrite(cfg, "Linear", mark) == QueuedHold::UnknownAccount);

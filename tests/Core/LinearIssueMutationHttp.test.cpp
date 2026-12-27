@@ -1059,6 +1059,20 @@ TEST_CASE("Linear create — an imported row's Project column may name a project
         REQUIRE(payload.has_value());
         CHECK(payload.value() == nlohmann::json{{"__teamKey", "OPS"}, {"title", "imported"}});
     }
+    SUBCASE("a project the row sets itself wins") {
+        draft.ProjectKey = "Apollo";
+        draft.FieldValues["project"] = "OPS";
+        const auto payload = client.BuildCreatePayload(draft, {projects});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() ==
+              nlohmann::json{{"teamId", "team-eng"}, {"title", "imported"}, {"projectId", "uuid-OPS"}});
+    }
+    SUBCASE("a team id is sent as one") {
+        draft.ProjectKey = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        const auto payload = client.BuildCreatePayload(draft, {projects});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() == nlohmann::json{{"teamId", draft.ProjectKey}, {"title", "imported"}});
+    }
 }
 
 TEST_CASE("Linear writes — a client never sends to a team configured after it was made (#2922)") {

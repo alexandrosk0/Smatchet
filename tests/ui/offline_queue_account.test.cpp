@@ -412,6 +412,18 @@ void RegisterNeverHalfShown(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_NO_RET(queue.Hold(SyncQueue::Actions, comment) == QueuedHold::None);
         IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
+
+        // Nor is a create that is being sent, or was cut off.
+        IssueDraft draft;
+        draft.ProjectKey = "ENG";
+        draft.FieldValues["summary"] = "a new issue";
+        const std::int64_t create =
+            queue.Cache().EnqueuePendingCreate(LinearQueue::OlderKey(), IssueDraftHelpers::ToJson(draft));
+        queue.Show([&] { return queue.Hold(SyncQueue::Creates, create) == QueuedHold::UnknownAccount; });
+        IM_CHECK_NO_RET(queue.Cache().ClaimPendingCreate(create));
+        queue.Show([&] { return queue.Hold(SyncQueue::Creates, create) == QueuedHold::None; });
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
     };
 }
 

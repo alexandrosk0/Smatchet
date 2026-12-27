@@ -44,12 +44,18 @@ bool OfferHeldRowSend(const TrackerConfig& cfg, HeldRowSend& send);
 /// caller right before. Never sends by itself.
 HeldRowSendResult ApplyHeldRowSend(ISyncCache& cache, const TrackerConfig& cfg, const HeldRowSend& send);
 
+/// The new value of a queued field edit, for the user to check. False when it has no readable form, or when the payload
+/// holds anything else than that value: Linear gets the whole payload. `catalog` may be null.
+bool DescribeFieldEdit(const std::string& fieldId, const std::string& payload, const std::vector<TrackerField>* catalog,
+                       std::string& out);
+
 /// What a queued draft would write, for the user to check. The queue of new issues also holds updates of existing ones
 /// (bulk import).
 struct DraftWrite {
-    std::string IssueKey;           ///< the issue it changes; empty for a new one
-    std::string Team;               ///< of a new issue; empty for the configured one when only its id is known
-    std::vector<std::string> Lines; ///< "<field>: <value>": the title first, the description last
+    std::string IssueKey; ///< the issue it changes; empty for a new one
+    std::string Team;     ///< of a new issue; empty for the configured one when only its id is known
+    std::vector<std::string>
+        Lines; ///< "<field>: <value>", further lines of a value indented: the title first, the description last
 };
 
 /// False when the draft cannot be read or one of its values has no readable form: a partial list would misstate it.

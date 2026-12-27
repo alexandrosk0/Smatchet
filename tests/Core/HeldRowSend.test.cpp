@@ -173,6 +173,10 @@ TEST_CASE("HeldRowSend: a queued draft is described with everything it writes, o
         CHECK(write.IssueKey == "ENG-42");
         CHECK(write.Lines.size() == 5u); // "project" is a field of an existing issue
     }
+    SUBCASE("a key of spaces only makes it an update of nothing") {
+        draft.ExistingIssueKey = "  ";
+        CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
+    }
     SUBCASE("also in the older form, by its key field") {
         draft.FieldValues["key"] = " ENG-43 ";
         REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
@@ -231,10 +235,27 @@ TEST_CASE("HeldRowSend: a queued draft is described with everything it writes, o
         REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, byId, write));
         CHECK(write.Team.empty());
     }
+    SUBCASE("a line inside a value does not look like a field") {
+        draft.FieldValues["summary"] = "a title\nassignee: me";
+        REQUIRE(DescribeDraftWrite(IssueDraftHelpers::ToJson(draft), nullptr, cfg, write));
+        CHECK(write.Lines[0] == "summary: a title\n    assignee: me");
+    }
     SUBCASE("garbage and an empty draft") {
         CHECK_FALSE(DescribeDraftWrite("not json", nullptr, cfg, write));
         CHECK_FALSE(DescribeDraftWrite(IssueDraftHelpers::ToJson(IssueDraft()), nullptr, cfg, write));
     }
+}
+
+TEST_CASE("HeldRowSend: a queued edit is described with everything it writes, or not at all") {
+    using smatchet::sync::DescribeFieldEdit;
+    std::string value;
+    REQUIRE(DescribeFieldEdit("summary", R"({"title":"a title"})", nullptr, value));
+    CHECK(value == "a title");
+    CHECK_FALSE(DescribeFieldEdit("priority", R"({"priority":"High","title":"x"})", nullptr, value));
+    CHECK_FALSE(DescribeFieldEdit("description", R"({"description_html":"a","teamId":"b"})", nullptr, value));
+    CHECK_FALSE(DescribeFieldEdit("summary", R"(["a"])", nullptr, value));
+    CHECK_FALSE(DescribeFieldEdit("summary", "not json", nullptr, value));
+    CHECK(value == "a title");
 }
 
 TEST_CASE("HeldRowSend: another key of the confirmed user still sends") {

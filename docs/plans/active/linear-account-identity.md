@@ -40,10 +40,11 @@ A queued Linear write is marked with a hash of the API key (#2922), so replacing
 | 3 | Row key is `#k<current key>` and the mark is that key's hash: only this key wrote it | `None`: send |
 | 4 | Current key not identified, Linear not reached yet | `NotIdentifiedYet` |
 | 5 | Row key names another workspace | `OtherWorkspace` |
-| 6 | Row key has no workspace, or `#k` of a key the list does not know; or Linear answered but did not name the account | `UnknownAccount` |
-| 7 | Mark empty, `none`, untranslatable, or its workspace contradicts the row key | `UnknownAccount` |
-| 8 | Same workspace, other user | `OtherUser` |
-| 9 | Otherwise | `None`: send |
+| 6 | The mark names a known account of another workspace or user, and the row key does not contradict it | `OtherWorkspace` / `OtherUser` |
+| 7 | Row key has no workspace, or `#k` of a key the list does not know; or Linear answered but did not name the account | `UnknownAccount` |
+| 8 | Mark empty, `none`, untranslatable, or its workspace contradicts the row key | `UnknownAccount` |
+| 9 | Same workspace, other user | `OtherUser` |
+| 10 | Otherwise | `None`: send |
 
 "Send with the current key" exists only for `UnknownAccount`. It is a compare-and-set on the row that gives it the current key and mark. The normal replay then sends it, with all its checks, including the conflict check against the tracker's value.
 
@@ -343,11 +344,14 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 7: when Linear accepts a key and does not name its account, `ConfigManager::ForgetUnnamedLinearKey` drops the entry that an older version's settings gave the key. The pane then gets the key's own cache key and its new writes are sent, as those of a new key are. Without this every write of such a pane waited forever.
 - Row 7: a write whose account is known still waits until its pane has moved to the workspace, because the pane's client refuses the settings until then and each refusal costs an attempt. The move starts a replay pass at once.
 - Row 7, known limits: writes made offline by an older version, or on the first start before the key is identified, wait for row 8's button when nothing proves their workspace. While Linear does not name the account they stay held, and can only be discarded.
+- Row 7, known limits: while Linear does not name the account, the pane's grid is emptied when it moves to the key's own cache key, and stays empty if that first fetch fails. The replay pass started by a move can be missed when another pass is running at that moment; the next regular one sends the writes.
 - Row 8: the confirmation of a draft lists every field it writes, not only the title and team (files are left out: the Linear client sends none). The queue of new issues also holds updates of existing ones (bulk import), which are shown with their issue key.
 - Row 8: the button is offered for an action that was certainly not sent (`pending`) only, and not for an edit in conflict. A held row of another workspace does not name that workspace. No notice is shown while Linear refuses the key: the connection banner says so.
-- Row 7, known limits: while Linear does not name the account, the pane's grid is emptied when it moves to the key's own cache key, and stays empty if that first fetch fails. The replay pass started by a move can be missed when another pass is running at that moment; the next regular one sends the writes.
 - Merge with #3433: a create now records that it is being sent, so `ReassignPendingRow` refuses a claimed create as it does an action being sent, and the queue panel offers nothing for one. The claim is checked again with the account right after it is taken, as for the other trackers.
 - Row 6, after the merge with #3433: a retried cache open reads the settings on its worker, and there also decides which Linear key the rows without a site get.
+- After the security review: a row without a proven workspace whose mark names a known other account is held as that account's, with no button; before, it was offered as unknown. A field edit whose payload holds more than its own value is not offered. Further lines of a value are indented in the confirmation of a draft.
+- Row 8, known limits: the confirmation does not say when an edit has no stored old value, so that the send overwrites what Linear has now; and it names the workspace, not the user. A create that an older version was sending when it was cut off stays listed as held.
+- Follow-up: a pasted parent link is refused by its host only (`cache_keys::LinkIsOnAnotherSite`), so a link of another Linear workspace is cut to its issue key and means this workspace's issue. The workspace is known now, so its name in the link could be compared too.
 
 ## Verification (actual)
 

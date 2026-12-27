@@ -301,11 +301,17 @@ QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key,
         return QueuedHold::OtherWorkspace;
     }
     const MarkedAccount writer = AccountOfMark(cfg, mark);
-    if (workspace.empty() || !writer.IsKnown() || writer.Workspace != workspace) {
+    if (!writer.IsKnown() || (!workspace.empty() && writer.Workspace != workspace)) {
         return QueuedHold::UnknownAccount;
+    }
+    if (writer.Workspace != now->WorkspaceHash) {
+        return QueuedHold::OtherWorkspace;
     }
     if (writer.User != now->UserHash) {
         return QueuedHold::OtherUser;
+    }
+    if (workspace.empty()) {
+        return QueuedHold::UnknownAccount; // written by this account, but perhaps on a row of another workspace
     }
     return clientSends ? QueuedHold::None : QueuedHold::NotIdentifiedYet;
 }

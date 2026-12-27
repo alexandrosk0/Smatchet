@@ -3,6 +3,7 @@
 #include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "IssueDraft.h"
+#include "Json/BoundedJsonParse.h"
 #include "LinearMutationPure.h"
 #include "Logger.h"
 #include "PendingActionPolicyPure.h"
@@ -76,6 +77,27 @@ bool PlaceNewIssue(const TrackerConfig& cfg, const std::vector<TrackerField>* ca
     return true;
 }
 
+const TrackerField* FindField(const std::vector<TrackerField>* catalog, const std::string& id) {
+    if (catalog == nullptr) {
+        return nullptr;
+    }
+    const auto it = std::find_if(catalog->begin(), catalog->end(), [&id](const TrackerField& f) { return f.Id == id; });
+    return it == catalog->end() ? nullptr : &*it;
+}
+
+// So that a line inside a value never looks like a field of its own.
+std::string IndentFurtherLines(const std::string& text) {
+    std::string out;
+    out.reserve(text.size());
+    for (const char c : text) {
+        out += c;
+        if (c == '\n') {
+            out += "    ";
+        }
+    }
+    return out;
+}
+
 bool DescribeDraftField(const std::string& id, const std::string& text, const TrackerField* field, std::string& out) {
     if (id == "summary" || id == "description") {
         out = text; // never an id
@@ -95,6 +117,15 @@ bool DescribeDraftField(const std::string& id, const std::string& text, const Tr
 
 } // namespace
 
+bool DescribeFieldEdit(const std::string& fieldId, const std::string& payload, const std::vector<TrackerField>* catalog,
+                       std::string& out) {
+    std::string error;
+    const nlohmann::json parsed = json_safe::ParseBounded(payload, error);
+    return error.empty() && parsed.is_object() && parsed.size() == 1 &&
+           TrackerFieldPayloadPure::TryDescribeQueuedFieldValueReadable(fieldId, FindField(catalog, fieldId), parsed,
+                                                                        out);
+}
+
 bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerField>* catalog, const TrackerConfig& cfg,
                         DraftWrite& out) {
     IssueDraft draft;
@@ -104,7 +135,10 @@ bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerFie
     }
     DraftWrite write;
     write.IssueKey = IssueChangedBy(draft);
-    const bool newIssue = write.IssueKey.empty();
+    const bool newIssue = IssueDraftHelpers::UpdatedIssueKey(draft).empty(); // as the pipeline decides it
+    if (!newIssue && write.IssueKey.empty()) {
+        return false; // an update of no issue: a key of spaces only
+    }
     if (newIssue && !PlaceNewIssue(cfg, catalog, draft, write.Team)) {
         return false;
     }
@@ -115,14 +149,8 @@ bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerFie
         if (TrimCopy(entry.second).empty() || IsDraftOnly(draft, id, newIssue)) {
             continue;
         }
-        const TrackerField* field = nullptr;
-        if (catalog != nullptr) {
-            const auto it =
-                std::find_if(catalog->begin(), catalog->end(), [&id](const TrackerField& f) { return f.Id == id; });
-            field = it == catalog->end() ? nullptr : &*it;
-        }
         std::string value;
-        if (!DescribeDraftField(id, entry.second, field, value)) {
+        if (!DescribeDraftField(id, entry.second, FindField(catalog, id), value)) {
             return false;
         }
         const int place = id == "summary" ? 0 : (id == "description" ? 2 : 1);
@@ -132,7 +160,7 @@ bool DescribeDraftWrite(const std::string& payload, const std::vector<TrackerFie
         lines[std::make_pair(1, std::string("parent"))] = draft.ParentKey;
     }
     for (const auto& line : lines) {
-        write.Lines.push_back(line.first.second + ": " + line.second);
+        write.Lines.push_back(line.first.second + ": " + IndentFurtherLines(line.second));
     }
     if (write.Lines.empty()) {
         return false;

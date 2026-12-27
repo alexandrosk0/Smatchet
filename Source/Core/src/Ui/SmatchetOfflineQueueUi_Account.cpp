@@ -3,17 +3,13 @@
 #include "CachedTicketTypes.h"
 #include "ConfigManager.h"
 #include "Interfaces/IAppPendingActions.h"
-#include "Json/BoundedJsonParse.h"
 #include "OfflineFirstPure.h"
 #include "PendingActionPolicyPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "Sync/HeldRowSend.h"
 #include "Sync/TrackerAccountService.h"
-#include "Tracker/TrackerFieldPayloadPure.h"
 #include "Tracker/TrackerFieldSchema.h"
-
-#include <nlohmann/json.hpp>
 
 #include "imgui.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -81,21 +77,9 @@ smatchet::ui::DialogScopeState s_dialog;
 
 bool IsLinear(const std::string& cacheKey) { return smatchet::cache_keys::CacheBackendKeyKind(cacheKey) == "Linear"; }
 
-const TrackerField* FindField(const std::vector<TrackerField>* catalog, const std::string& fieldId) {
-    if (catalog == nullptr) {
-        return nullptr;
-    }
-    const auto it = std::find_if(catalog->begin(), catalog->end(),
-                                 [&fieldId](const TrackerField& field) { return field.Id == fieldId; });
-    return it == catalog->end() ? nullptr : &*it;
-}
-
 bool DescribeEdit(const PendingFieldEditRecord& edit, const std::vector<TrackerField>* catalog, std::string& out) {
-    std::string error;
-    const nlohmann::json payload = smatchet::json_safe::ParseBounded(edit.FieldsPayloadJson, error);
     std::string value;
-    if (!error.empty() || !TrackerFieldPayloadPure::TryDescribeQueuedFieldValueReadable(
-                              edit.FieldId, FindField(catalog, edit.FieldId), payload, value)) {
+    if (!smatchet::sync::DescribeFieldEdit(edit.FieldId, edit.FieldsPayloadJson, catalog, value)) {
         return false;
     }
     out = edit.FieldId + ": " + (value.empty() ? SmatchetLocalization::T("offline.account.empty", "(empty)") : value);
@@ -155,7 +139,8 @@ void AddRow(HeldRow row, const TrackerConfig& cfg) {
 void Rebuild(const TrackerConfig& cfg) {
     s_rows.clear();
     for (const PendingCreate& create : s_source.Queues->PendingCreates) {
-        // A claimed one is being sent, or was cut off: replay settles it, whatever the account.
+        // A claimed one is being sent, or was cut off: replay settles it once a pane has its cache key. Under the key
+        // of an older version it stays listed as held until it is discarded, because it may have arrived.
         if (!IsLinear(create.BackendKey) || create.ClaimedAtEpochSec != 0) {
             continue;
         }
@@ -294,7 +279,7 @@ void DrawQuestionText() {
     ImGui::PopTextWrapPos();
     // A long comment scrolls: the buttons stay in view.
     const float width = ImGui::GetFontSize() * 32.0f;
-    const float textHeight = ImGui::CalcTextSize(row.Value.c_str(), nullptr, false, width).y;
+    const float textHeight = ImGui::CalcTextSize(row.Value.data(), row.Value.data() + row.Value.size(), false, width).y;
     const float height = (std::min)(textHeight, ImGui::GetFontSize() * 12.0f) + ImGui::GetStyle().WindowPadding.y * 2;
     if (ImGui::BeginChild("value", ImVec2(width, height), ImGuiChildFlags_Borders)) {
         ImGui::PushTextWrapPos(0.0f);

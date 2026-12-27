@@ -8,14 +8,11 @@
 #include "LinearGraphQl.h"
 #include "LinearMutationPure.h"
 #include "Logger.h"
-#include "StringUtil.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
-#include "UuidPure.h"
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -105,8 +102,6 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
     LOG_INFO("LinearClient::UpdateIssueFields: updated %s (uuid=%s)", issueId.c_str(), uuid.value().c_str());
     return TrackerError::Ok();
 }
-
-namespace {} // namespace
 
 Result<nlohmann::json, TrackerError> LinearClient::BuildFieldPayload(const TrackerField& field,
                                                                      const std::vector<std::string>& values) {
