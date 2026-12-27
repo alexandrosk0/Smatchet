@@ -181,6 +181,7 @@ None open. Decided without asking (autonomous mode; listed in the PR body under 
 - **The compatibility test reads the catalog cache only once a set has one.** § Approach promised a `FieldCatalogCache` read "when the release wrote one"; no set has the file, so there is no reader, and the test fails on a set that holds a file without a reader (`HasReader` / `IsChecksumOnly`). `imgui.ini` is checksummed only.
 - **The identity re-key has its own case.** The two migrations the plan named are already flagged done in both sets, so they prove only that a second run changes nothing; the move to site keys is the one with work to do on these files.
 - **`grill-with-docs` ran after the product commit**, not before it, and without a user (autonomous mode): see § Verification (actual).
+- **Schema snapshot regenerated after develop gained two columns.** While this PR was open, #3409 added `pending_field_edits.queued_account` and `pending_field_edits_dead.queued_account` (`TEXT NOT NULL DEFAULT ''`, through `AddColumnIfMissing`). The branch was merged with develop and `tests/fixtures/cache-schema/schema-v1.txt` regenerated with `SMATCHET_UPDATE_CACHE_SCHEMA_SNAPSHOT=1`; the diff is those two lines. `kCacheFormatVersion` stays 1: an additive column does not bump it (Interface contracts), and version 1 is in no release yet. The compatibility test requires each upgraded release set to hold every column of the snapshot, so it now also proves the v0.6.9 and v0.7.0 caches gain both columns on open.
 
 ## Verification (actual)
 

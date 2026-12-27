@@ -108,6 +108,7 @@ table pending_field_edits
   column pending_field_edits.last_error TEXT notnull=0 default=- pk=0
   column pending_field_edits.original_rich_value TEXT notnull=0 default=- pk=0
   column pending_field_edits.original_value TEXT notnull=0 default=- pk=0
+  column pending_field_edits.queued_account TEXT notnull=1 default='' pk=0
 table pending_field_edits_dead
   autoincrement pending_field_edits_dead
   column pending_field_edits_dead.archived_at INTEGER notnull=1 default=- pk=0
@@ -123,6 +124,7 @@ table pending_field_edits_dead
   column pending_field_edits_dead.original_id INTEGER notnull=1 default=- pk=0
   column pending_field_edits_dead.original_rich_value TEXT notnull=0 default=- pk=0
   column pending_field_edits_dead.original_value TEXT notnull=0 default=- pk=0
+  column pending_field_edits_dead.queued_account TEXT notnull=1 default='' pk=0
   column pending_field_edits_dead.terminal_reason TEXT notnull=1 default=- pk=0
   index pending_field_edits_dead idx_pending_field_edits_dead_archived_at unique=0 (archived_at DESC)
 table ticket_field_rich_values
