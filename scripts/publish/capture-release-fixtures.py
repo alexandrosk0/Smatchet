@@ -593,10 +593,12 @@ def copy_database_for_reading(found, scratch):
 
 
 def layout_schema_version(config_path):
+    """The config's layout version, or None when a well-formed config names none. A config that is not a JSON object
+    is an error: recording None for it would let a damaged config pass as one without a layout version."""
     try:
         value = read_json_object(config_path).get("layout_schema_version")
-    except (ValueError, OSError):
-        return None
+    except ValueError as error:
+        raise CaptureError("smatchet_config.json is not a JSON object (%s)" % error)
     return value if isinstance(value, int) else None
 
 
@@ -850,7 +852,11 @@ def verify_expectations(set_dir, version, manifest, present, problems):
         except sqlite3.Error as error:
             problems.append("%s: the database cannot be read (%s)" % (version, error))
             return
-    actual = expectations(database, os.path.join(set_dir, "smatchet_config.json"))
+    try:
+        actual = expectations(database, os.path.join(set_dir, "smatchet_config.json"))
+    except CaptureError as error:
+        problems.append("%s: %s" % (version, error))
+        return
     for key in sorted(actual):
         if expect.get(key) != actual[key]:
             problems.append("%s: manifest expect.%s does not match the captured files" % (version, key))
