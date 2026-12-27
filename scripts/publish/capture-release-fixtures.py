@@ -342,7 +342,7 @@ class Instance:
         self.steps = []
         self._out = open(os.path.join(log_dir, "instance.out.txt"), "wb")
         self._err = open(os.path.join(log_dir, "instance.err.txt"), "wb")
-        print("capture: starting %s --ephemeral --mcp-port %d" % (os.path.basename(exe), self.port))
+        print("capture: starting %s --ephemeral --mcp-port %d" % (log_text(os.path.basename(exe)), self.port))
         # --mcp-port takes its value as a separate argument.
         self.process = subprocess.Popen(
             [exe, "--ephemeral", "--mcp-port", str(self.port)],
@@ -758,7 +758,7 @@ def capture(args):
                   % (log_text(set_dir), type(cleanup_error).__name__), file=sys.stderr)
         raise
     os.rmdir(staging)
-    print("capture: wrote %s (%d files, %d bytes)" % (set_dir, len(files), total))
+    print("capture: wrote %s (%d files, %d bytes)" % (log_text(set_dir), len(files), total))
     return 0
 
 
@@ -886,7 +886,8 @@ def verify(args):
             verify_set(root, name, problems)
     if problems:
         for problem in problems:
-            print("verify: %s" % problem, file=sys.stderr)
+            # A problem can quote a value read from a set (a manifest's version, a parser's message).
+            print("verify: %s" % log_text(problem), file=sys.stderr)
         return 1
     print("verify: %d set(s) match their manifests: %s" % (len(indexed), ", ".join(indexed)))
     return 0
