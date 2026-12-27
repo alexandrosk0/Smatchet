@@ -14,6 +14,11 @@
 # Bucket A (CLI). Requires: bash, python3, bats.
 
 setup() {
+    # "k/N", set by the wrapper script: it runs N copies of this file side by side, and each test runs in
+    # exactly one of them. The wrapper fails unless the copies together ran every test.
+    if [ -n "${UPGRADE_MATRIX_SHARD:-}" ]; then
+        [ $(( BATS_TEST_NUMBER % ${UPGRADE_MATRIX_SHARD#*/} )) -eq "${UPGRADE_MATRIX_SHARD%/*}" ] || skip "runs in another shard"
+    fi
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     MATRIX="$REPO_ROOT/scripts/publish/upgrade-matrix.py"
     STUB="$REPO_ROOT/tests/support/upgrade_matrix_stub.py"
@@ -21,7 +26,7 @@ setup() {
     W="$BATS_TEST_TMPDIR"
     export LOCALAPPDATA="$W/profile/Local" APPDATA="$W/profile/Roaming"
     export UPGRADE_MATRIX_REGISTRY_FILE="$W/profile/registry.json"
-    export UPGRADE_MATRIX_SETTLE=0.05
+    export UPGRADE_MATRIX_SETTLE=0.02
     # As on a runner: a credential in the environment (the stub refuses to start if it is handed one), and
     # a console that cannot encode the ticket text the matrix prints.
     export GH_TOKEN=runner-credential PYTHONIOENCODING=cp1252

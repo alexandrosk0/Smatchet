@@ -58,6 +58,14 @@ def comparable(request):
     return {"method": request.get("method"), "path": request.get("path"), "body": body}
 
 
+def free_port():
+    """A port nobody listens on. Looked up by name when a stand-in is made, so the matrix's tests can give
+    parallel runs separate ranges."""
+    with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+        probe.bind(("127.0.0.1", 0))
+        return probe.getsockname()[1]
+
+
 class RecordingJira:
     def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token"):
         self._lock = threading.Lock()
@@ -71,9 +79,7 @@ class RecordingJira:
         self._server = None
         self._thread = None
         # The port is picked once and kept: the builds save the address in their config.
-        with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
-            probe.bind(("127.0.0.1", 0))
-            self.port = probe.getsockname()[1]
+        self.port = free_port()
         self.url = "http://127.0.0.1:%d" % self.port
         self.up()
 

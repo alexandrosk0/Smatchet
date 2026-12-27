@@ -28,8 +28,31 @@ if [ ! -f "$BATS_FILE" ]; then
     exit 1
 fi
 
-OUT="$(bats --tap "$BATS_FILE" 2>&1)"
-RC=$?
+# The file runs as SHARDS copies side by side: a case drives a whole matrix (some twenty starts of a stand-in
+# build), and one after another the cases take minutes of a shared job. Each copy skips the tests of the
+# others (setup() in the bats file) and gets a port range of its own. Every test must have run in one copy:
+# the count is checked below, so a test that no copy ran fails the script.
+TOTAL=$(bats --count "$BATS_FILE") || { echo "Passed: 0  Failed: 1"; exit 1; }
+CORES=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 1)
+SHARDS=$(( CORES < 4 ? CORES : 4 ))
+[ "$SHARDS" -ge 1 ] || SHARDS=1
+PARTS="$(mktemp -d)"
+PIDS=()
+trap 'rm -rf "$PARTS"' EXIT
+trap 'kill "${PIDS[@]}" 2>/dev/null; exit 130' INT TERM
+# One run of this script at a time on a machine: two would hand out the same ports.
+if command -v flock >/dev/null 2>&1; then
+    exec 9> "${TMPDIR:-/tmp}/smatchet-upgrade-matrix-bats.lock"
+    flock 9
+fi
+for (( k = 0; k < SHARDS; k++ )); do
+    UPGRADE_MATRIX_SHARD="$k/$SHARDS" UPGRADE_MATRIX_PORT_BASE=$(( 21000 + k * 1000 )) \
+        bats --tap "$BATS_FILE" > "$PARTS/$k.tap" 2>&1 &
+    PIDS+=("$!")
+done
+RC=0
+for pid in "${PIDS[@]}"; do wait "$pid" || RC=1; done
+OUT="$(cat "$PARTS"/*.tap)"
 echo "$OUT"
 # A skipped test (jq missing) is not a pass: left out, an all-skipped run hits the zero-run floor.
 PASSED=$(printf '%s\n' "$OUT" | grep -E '^ok [0-9]+' | grep -civE '# skip' || true)
@@ -40,6 +63,11 @@ echo "Passed: ${PASSED}  Failed: ${FAILED}"
 if [ "$PASSED" -eq 0 ] && [ "$FAILED" -eq 0 ]; then
     echo "$(basename "$0" .sh): FAIL - the bats suite ran ZERO tests (vanished / unparsed)." >&2
     echo "Passed: 0  Failed: 1"
+    exit 1
+fi
+if [ $(( PASSED + FAILED )) -ne "$TOTAL" ]; then
+    echo "$(basename "$0" .sh): FAIL - $TOTAL tests in the file, $(( PASSED + FAILED )) ran across $SHARDS copies." >&2
+    echo "Passed: ${PASSED}  Failed: 1"
     exit 1
 fi
 if [ "$FAILED" -gt 0 ] || [ "$RC" -ne 0 ]; then exit 1; fi

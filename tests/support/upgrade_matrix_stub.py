@@ -381,8 +381,9 @@ class App:
             if FAULT == "old-dies-idle-offline" and self.started_offline and self.version in ("0.6.9", "0.7.0") \
                     and os.path.exists(os.path.join(USER_DATA, DB)):
                 # The last thing the matrix reads. The build then dies by itself, with the code of the known
-                # exit defect, before anyone asks it to quit.
-                threading.Timer(0.02, lambda: os._exit(0xC0000409 & 0xFF)).start()
+                # exit defect, before anyone asks it to quit: once the answer is written (see do_POST), so the
+                # matrix always gets its answer first.
+                self.dies_after_reply = True
             return {"version": self.version}
         if name == "config.get":
             return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
@@ -495,6 +496,9 @@ def serve(app):
             except ValueError as error:
                 envelope = {"ok": False, "command": body["name"], "error": {"code": "handler-error", "message": str(error)}}
             self.reply(200, {"content": [{"type": "text", "text": json.dumps(envelope)}]})
+            if getattr(app, "dies_after_reply", False):
+                self.wfile.flush()
+                os._exit(0xC0000409 & 0xFF)
             if body["name"] == "app.quit" and envelope["ok"]:
                 threading.Thread(target=self.server.shutdown).start()
 

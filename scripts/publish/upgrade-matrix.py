@@ -46,6 +46,7 @@ import re
 import secrets
 import shutil
 import sqlite3
+import socket
 import subprocess
 import sys
 import time
@@ -73,6 +74,30 @@ DB_NAME = capture.DB_NAME
 FIXTURE_TOKEN = "upgrade-matrix-fixture-token"
 FIXTURE_EMAIL = "fixture@example.invalid"
 PROJECT_KEY = recording_jira.PROJECT_KEY
+
+
+def _ports_from(base, span=1000):
+    """Hands out base, base+1, ... (wrapping after `span`), skipping any port something listens on. For the
+    tests only: several runs of the matrix side by side each get a range of their own, outside the range the
+    system picks from, so a port one run has chosen and not yet bound cannot be taken by another."""
+    following = [base]
+
+    def pick():
+        for _ in range(span):
+            port = following[0]
+            following[0] = base + (port + 1 - base) % span
+            with socket.socket(socket.AF_INET, socket.SOCK_STREAM) as probe:
+                try:
+                    probe.bind(("127.0.0.1", port))
+                except OSError:
+                    continue
+            return port
+        raise RuntimeError("upgrade-matrix: no free port in %d-%d" % (base, base + span - 1))
+    return pick
+
+
+if os.name != "nt" and os.environ.get("UPGRADE_MATRIX_PORT_BASE", "").isdigit():
+    capture.free_port = recording_jira.free_port = _ports_from(int(os.environ["UPGRADE_MATRIX_PORT_BASE"]))
 VIEW_NAME = "Upgrade matrix view"
 VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
 CONTROL_SUMMARY = "Upgrade matrix control create"
@@ -251,7 +276,7 @@ class Machine:
                        env=clean_environment(), timeout=INSTALL_TIMEOUT_S, check=False)
         # Inno's uninstaller hands over to a temporary copy of itself and returns at once. The key goes first
         # and unins000.exe last, so both are waited for: a following install must not lose its uninstaller.
-        deadline = time.time() + 120 * SETTLE
+        deadline = time.time() + max(5.0, 120 * SETTLE)
         while time.time() < deadline and (self.uninstall_entry() is not None or _second_phase_running()):
             time.sleep(1)
         return True
@@ -323,6 +348,19 @@ def _tree(root, skip=None):
 # --------------------------------------------------------------------------- one build session
 
 
+def _await_listening(instance, seconds=3.0):
+    """Returns as soon as the build's endpoint accepts a connection, or after `seconds`. wait_ready() asks once
+    and then sleeps half a second; a build that listens within milliseconds would cost that half second in
+    every session. Nothing is decided here: wait_ready() still makes the first request and owns the errors."""
+    deadline = time.time() + seconds
+    while time.time() < deadline and instance.process.poll() is None:
+        try:
+            socket.create_connection(("127.0.0.1", instance.port), timeout=0.2).close()
+            return
+        except OSError:
+            time.sleep(0.02)
+
+
 class Session:
     """One hidden instance of the installed build, from start to a clean exit."""
 
@@ -346,6 +384,7 @@ class Session:
         # The working directory of the Start Menu shortcut: the builds up to 0.7.0 keep their cache there.
         try:
             self.instance = capture.Instance(machine.exe, machine.install_dir, env, self.log_dir, token)
+            _await_listening(self.instance)
             self.instance.wait_ready(120)
         except (capture.CaptureError, OSError) as error:
             self.close()
@@ -649,7 +688,7 @@ def wait_synced(current, backend, seconds=180, at_least=False):
 def wait_replayed(current, backend, mark, count):
     """Waits until the tracker received `count` creates since `mark` AND the build lists an empty queue. The
     empty list alone proves nothing: a build also answers with it while its cache is still opening."""
-    seconds = max(15, int(240 * SETTLE))
+    seconds = max(4, int(240 * SETTLE))
     current.poll("offline.list_pending", {"limit": 200},
                  lambda data: len(backend.creates_since(mark)) >= count and isinstance(data, dict)
                  and not capture.items_of(data.get("creates")) and not capture.items_of(data.get("fieldEdits")),
@@ -828,7 +867,7 @@ def offline_session(row, machine, label, backend, renderer, expect_version, tick
     with session(row, machine, label + " offline", renderer) as current:
         # A build opens its cache in the background; give it time to list the rows before reading them. A
         # build that lost rows never lists them all: the wait ends and the comparison below reports it.
-        deadline = time.time() + 45 * SETTLE
+        deadline = time.time() + max(2.0, 45 * SETTLE)
         while time.time() < deadline:
             listed = capture.items_of(current.instance.call("tickets.list_active", {"limit": 200}, record=False))
             if len(listed) >= ticket_count:
