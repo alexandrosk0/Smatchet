@@ -601,6 +601,10 @@ class AppController : public IAppThreading,
     /** Opens a URL using the handler if set; otherwise falls back to default browser. */
     void OpenUrl(const std::string& url) const override;
 
+    /** The same; true when the launch was started or the URL was handed to the handler. A worker needs the answer:
+     *  the "Link not opened" toast is shown only for a call on the UI thread. */
+    bool TryOpenUrl(const std::string& url) const;
+
     /**
      * Optional host callback to hide the embedded overlay (e.g. Unreal plugin toggles Slate visibility).
      * Set by SmatchetImGuiHost; no-op when unset (standalone / tests).
@@ -681,13 +685,14 @@ class AppController : public IAppThreading,
      * - Otherwise, for image mime types: downloads and offers in-app preview handler.
      * - If no host/in-app handler path is available: falls back to OpenUrl(url).
      */
-    void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType) override;
+    AttachmentOpenOutcome OpenAttachment(const std::string& url, const std::string& filename,
+                                         const std::string& mimeType) override;
     /** Forwarder to AttachmentAppUpdateService::OpenAttachmentInSystemViewer; see that
      *  header for the outcome contract. Blocking network I/O. */
     // SMATCHET_DEVIATION(rule=duplication; reason=forwarder mirrors service header; owner=ui; revisit=2027-04-15)
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
-                                      bool* outRevealedInFolder = nullptr);
+                                      std::string* outRevealMessage = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
 
@@ -1538,6 +1543,12 @@ class AppController : public IAppThreading,
                           const std::string& dayTo, const std::string& projectScope,
                           TrackerActivityProgress& progress) const;
 
+    /// Group names for `accountId` via the pane's ITrackerActivity: the account belongs to that pane's tracker,
+    /// whatever pane has the focus by now (#3280),
+    /// unless the pane has been closed: then the fallback above applies.
+    Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId,
+                                                             const std::string& accountId) const;
+
     /// Cancel the pane's in-flight FetchPaneUserActivity (safe from any thread; no-op
     /// when the pane has no activity role).
     void ClearPaneUserActivity(const std::string& paneId) const;
@@ -1681,6 +1692,10 @@ class AppController : public IAppThreading,
     /// (unknown id / retired mid-flight). Never null — the default context is permanent.
     GridLiveContext& paneContextOrFocused_(const std::string& paneId);
     const GridLiveContext& paneContextOrFocused_(const std::string& paneId) const;
+    /// `paneId`'s backend for a worker thread (Issue #1457): resolved as paneContextOrFocused_ does, but under
+    /// gridContextsMutex_ and latched there. The latch (ADR-0012) is all the caller carries across its blocking
+    /// call. May be null.
+    std::shared_ptr<ITrackerBackend> latchPaneBackendOffUi_(const std::string& paneId) const;
     /// Ticket ids held by every live context OTHER than `self` that shares `self`'s cache
     /// backend key. Backs `ITicketSyncDeps::TicketIdsRetainedByOtherContexts` so a pane's
     /// full-sync stale-deletion does not delete rows a sibling pane is displaying (the SQLite
