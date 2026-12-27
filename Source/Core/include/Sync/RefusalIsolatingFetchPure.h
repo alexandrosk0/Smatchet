@@ -35,9 +35,11 @@ inline int RefusalSplitBudget(std::size_t keyCount) {
     return 2 * depth * kMaxIsolatedRefusalsPerHop;
 }
 
-/// A refusal says the tracker will not serve those keys (400 on a `key in (...)` batch, or 404).
+/// A refusal says the tracker will not serve those keys (400 on a `key in (...)` batch, or 404). A client that does not
+/// know yet where to ask (WaitsForSetup) has not asked the tracker.
 inline bool IsTrackerRefusal(const TrackerError& error) {
-    return error.Kind == TrackerErrorKind::InvalidRequest || error.Kind == TrackerErrorKind::NotFound;
+    return !error.WaitsForSetup &&
+           (error.Kind == TrackerErrorKind::InvalidRequest || error.Kind == TrackerErrorKind::NotFound);
 }
 
 /// Fetches `keys`. A refusal of a multi-key request says nothing about the individual keys: Jira rejects

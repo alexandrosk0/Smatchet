@@ -1702,15 +1702,11 @@ void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRec
         LeaveFieldEditQueued(row, *cache, err, tally);
         return;
     }
-    // An answer that could not be read before anything was sent (a captive portal's page) can pass too. After a send
-    // the write may have landed, so there it cannot be repeated.
-    const bool unreadBeforeSend = updateErr.Kind == TrackerErrorKind::Parse && updateErr.RequestNotSent;
-    if (updateErr.IsRetryable() || unreadBeforeSend) {
+    if (updateErr.CanRepeatQueuedWrite()) {
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
-            const std::string terminal =
-                FormatOfflineQueueTerminalLine("offline_field_replay", "transport_cap", "max_attempts",
-                                               "Transport failures exhausted replay attempts: " + err);
+            const std::string terminal = FormatOfflineQueueTerminalLine(
+                "offline_field_replay", "transport_cap", "max_attempts", "Replay attempts exhausted: " + err);
             if (RunFieldEditCacheMutation(
                     "archive_pending_field_edit_transport_cap", row.Id,
                     [&]() {

@@ -79,6 +79,10 @@ std::unordered_map<std::string, std::string> BuildPlaneAuthHeaders(const std::st
 /// `next_cursor` (string) from a Plane list-endpoint payload.
 std::string NextPaginationCursor(const nlohmann::json& listPayload);
 
+/// True when a Plane list payload says that no page follows it: `next_page_results` is false, or the payload is a plain
+/// array, which has no pages. An object that does not say so may be cut short, so the list it ends is not complete.
+bool SaysNoPageFollows(const nlohmann::json& listPayload);
+
 /// Pull a `key` string member from a Plane structured-query JSON blob (mirror of
 /// the production `ExtractProjectFromPlaneQuery`). "" sentinel covers "no key
 /// member" and "malformed JSON" — callers treat empty as "no key clause".

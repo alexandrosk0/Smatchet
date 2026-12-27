@@ -217,7 +217,8 @@ TEST_CASE(
         CHECK_FALSE(r.value().Warning.empty());
     }
     SUBCASE("board out of reach → an error, so the saved catalog and editmeta stay (#2934)") {
-        fx.ScriptStatus(kGraphQlPath, 500, "POST");
+        SUBCASE("a server error") { fx.ScriptStatus(kGraphQlPath, 500, "POST"); }
+        SUBCASE("a redirect to a sign-in page") { fx.ScriptStatus(kGraphQlPath, 302, "POST"); }
         TrackerField saved;
         saved.Id = "pv2.priority";
         saved.Name = "Priority";
@@ -229,10 +230,10 @@ TEST_CASE(
                                                             saveError));
         const auto catalog = client.FetchFieldCatalog(cfg, "o/r");
         REQUIRE_FALSE(catalog);
-        CHECK(catalog.error().IsRetryable());
+        CHECK(catalog.error().KeepsCachedData());
         const auto editMeta = client.FetchIssueEditMeta(cfg, "o/r#7");
         REQUIRE_FALSE(editMeta);
-        CHECK(editMeta.error().IsRetryable());
+        CHECK(editMeta.error().KeepsCachedData());
     }
     SUBCASE("a refresh reads the board again, and keeps the last fields when that fails (#2960)") {
         const auto fieldIds = [&client, &cfg]() {
@@ -483,6 +484,42 @@ TEST_CASE("GitHubClient UpdateField pv2 — item resolve + typed updateProjectV2
         CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
         CHECK(err.Detail.find("add it to the project") != std::string::npos);
         CHECK(capture.Snapshot().size() == 2); // catalog + item resolve only
+    }
+    SUBCASE("an unreadable answer: only one to a lookup says that nothing was sent") {
+        HttpRequestCapture capture;
+        const nlohmann::json unreadable = "Sign in";
+        SUBCASE("the board") { ScriptGraphQlRouter(fx, capture, unreadable, unreadable, mutationOk); }
+        SUBCASE("the item") { ScriptGraphQlRouter(fx, capture, CatalogResponse(), unreadable, mutationOk); }
+        SUBCASE("the edit itself") {
+            ScriptGraphQlRouter(fx, capture, CatalogResponse(), ItemForIssueResponse("ITEM_1", "PVT_1"), unreadable);
+        }
+        const TrackerError err = client.UpdateField("o/r#7", PriorityField(), {"High"});
+        CHECK(err.Kind == TrackerErrorKind::Parse);
+        CHECK(err.RequestNotSent == (capture.Snapshot().size() < 3)); // catalog, item, edit
+    }
+    SUBCASE("no connection for the second of two edits: part of it was sent") {
+        std::atomic<int> edits{0};
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [&fx, &edits, mutationOk](const httplib::Request& req) {
+                if (req.body.find("organization(login:") != std::string::npos) {
+                    return CatalogResponse();
+                }
+                if (req.body.find("issueOrPullRequest(number:") != std::string::npos) {
+                    return ItemForIssueResponse("ITEM_1", "PVT_1");
+                }
+                ++edits;
+                fx.StopListening();
+                return mutationOk;
+            },
+            "POST");
+        nlohmann::json two = nlohmann::json::object();
+        two["pv2.priority"] = nlohmann::json{{"fieldId", "PVTSSF_sel"}, {"value", {{"singleSelectOptionId", "opt1"}}}};
+        two["pv2.team_notes"] = nlohmann::json{{"fieldId", "PVTF_text"}, {"value", {{"text", "x"}}}};
+        const TrackerError err = client.UpdateIssueFields("o/r#7", two);
+        CHECK(err.IsTransport());
+        CHECK_FALSE(err.RequestNotSent);
+        CHECK(edits == 1);
     }
     SUBCASE("value not matching any option is rejected before any HTTP") {
         const TrackerError err = client.UpdateField("o/r#7", PriorityField(), {"Nonexistent"});
