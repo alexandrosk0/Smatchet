@@ -333,6 +333,8 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 
 - `cbb833770` · S1 to S3 (first PR): shared batch path and Linear; grid and progress; `ticket.set_field_bulk`; tests, guides and the smoke-test follow-up.
 - `e3962033a` · merge of #3403: the Linear batch moved onto its request code, and a ticket without access no longer stops the other rows.
+- `fb7768f0d` · merge of develop up to #3409.
+- `1dc52a570` · every queued write stays with the account it was made on; a waiting row reads its estimates again; a refused row drops its cached edit rules.
 - Open: S4 (Jira Cloud, second PR; it must set `FieldEditBatchRequest::Refresh` in the grid batch or keep the estimate fields out of it) and S5 (connection reuse, third PR).
 
 ## Deviations from plan
@@ -350,7 +352,7 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - The grid's batch code is a new file (`SmatchetGridBulkCommit.cpp`), because the pipeline file is over the 1,200-line guideline.
 - Fewer texts than S2 lists: a count, a line label and the cell message for "not confirmed". A batch that Linear refuses as a whole goes row by row and leaves a log line, not a toast.
 - `IAppTicketMutations::SubmitFieldEditBatch` has a default that writes row by row, so other implementers need no change.
-- Moved to S4: dropping a Jira issue's cached edit rules when the tracker rejects its row.
+- A refused row drops the ticket's cached edit rules in this PR already, not in S4.
 
 **After the code review of S1 to S3:**
 
@@ -373,14 +375,21 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
-**S1 to S3, 2026-12-26, on Windows, with develop up to #3403 merged in:**
+**S1 to S3, 2026-12-26 and 27, on Windows, with develop up to #3409 merged in (`1dc52a570`):**
 
-- Unit tests: 6,244 of 6,244 passed and 1 was skipped. Lua tests: 91 of 91.
-- UI tests: `BulkFieldEdit` 48 of 48.
-- Builds: the app with the UI tests. `SmatchetPackageUnrealLibs_DX12` through `ninja-iter-unreal-msvc` was built before #3403 was merged in, not after.
-- #3371 and #3404 came in after these runs. They change no C++.
-- Not run: a live Linear workspace, the frame-time checks (200 landing rows, and the frame that starts such a batch), and the POSIX and sanitizer lanes, which only CI has.
-- The shutdown tests (`AppControllerBulkEditShutdown.posix.test.cpp`) build in CI on Linux only. On Windows they were linked by hand against the Unreal core library: all 10 pass, and the refresh case fails on the code before the fix.
+- Unit tests: 6,353 of 6,353 passed and 1 was skipped. Lua tests: 91 of 91.
+- UI tests: `BulkFieldEdit` 50 of 50, `GridSpreadsheet` 46 of 46.
+- Lint, docs suite, duplication and function size against develop: clean.
+- Code review of the whole branch: no finding above Low.
+- Builds: the unit rig and the app with the UI tests. `SmatchetPackageUnrealLibs_DX12` was last built before #3403 was merged in; CI builds it.
+- Not run: a live Linear workspace ([open entry](../../self-improvement/categories/tooling/2026-12-23-tracker-parity-live-write-checks.md)), the frame-time checks (200 landing rows, and the frame that starts such a batch), and the POSIX and sanitizer lanes, which only CI has.
+- The shutdown tests (`AppControllerBulkEditShutdown.posix.test.cpp`) build in CI on Linux only. On Windows they were linked by hand against the Unreal core library before #3403: all 10 passed, and the refresh case fails on the code before the fix.
+
+**Accepted from the last review (all Low):**
+
+- The account check and the send load the settings separately. A key saved in the few milliseconds between them would send that one batch with the new key. A single save on develop has the same gap. S4 must not copy it for Jira Cloud.
+- On Linear the bulk popup hashes the key again on every frame it draws. That is work in memory, not measured.
+- Lua's edit functions return only `"queued"`; they do not say that the edit waits for its API key.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
