@@ -12,7 +12,7 @@
 #
 # On 2026-12-27 develop's own saves evicted the objects "Coverage" needed. The sources
 # were part of that: their key also hashed the test lists, so in one week 38 of 110
-# merges saved new copies (about 2 GB each time), and one of them had changed a dependency.
+# merges saved new copies (about 2.2 GB each time), and one of them had changed a dependency.
 #
 # Needs python3 with PyYAML.
 # ----------------------------------------------------------------------------
