@@ -13,6 +13,7 @@
 #include "Ui/P4ClPreview.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLayoutBreakpoints.h"
+#include "Ui/UserInfoTargetPure.h"
 #include "Vcs/GitHubCommits.h"
 
 #include "imgui.h"
@@ -194,7 +195,7 @@ void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
     const std::string email = email_;
     // GitHub's ?author= accepts an email or a login — fall back to the account
     // id (the login on GitHub panes) when the tracker has no email.
-    const std::string gitAuthor = email_.empty() ? accountId_ : email_;
+    const std::string gitAuthor = smatchet::ui::GitAuthorOf(email_, accountId_);
     const AnnotateAnalysisConfig annotateCfg = annotateCfg_;
     const TrackerConfig cfg = d.cfg;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();

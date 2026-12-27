@@ -49,3 +49,9 @@ TEST_CASE("User info target: someone unknown keeps the cell's text") {
         CHECK(person.EmailAddress.empty());
     }
 }
+
+TEST_CASE("User info target: whose commits are asked for") {
+    using smatchet::ui::GitAuthorOf;
+    CHECK(GitAuthorOf("ada@example.com", "id") == "ada@example.com");
+    CHECK(GitAuthorOf("", "ada-login") == "ada-login");
+}

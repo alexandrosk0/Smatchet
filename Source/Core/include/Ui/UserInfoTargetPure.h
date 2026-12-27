@@ -43,6 +43,11 @@ inline TrackerUser UserInfoTarget(const std::string& cellText, const std::vector
     return unknown;
 }
 
+/// Whom the commit feed asks GitHub for: the email address, else the account id.
+inline std::string GitAuthorOf(const std::string& email, const std::string& accountId) {
+    return email.empty() ? accountId : email;
+}
+
 } // namespace ui
 } // namespace smatchet
 
