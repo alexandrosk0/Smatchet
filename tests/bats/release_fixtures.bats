@@ -348,6 +348,21 @@ print(cap.scan_file_bytes(data, ()))
     [[ "$output" == *"bearer"* ]]
 }
 
+@test "verify: a credential-shaped value in a manifest is named as a problem without being printed" {
+    cp -R "$REPO_ROOT/tests/fixtures/releases" "$WORK/sets"
+    "$PY" - "$WORK/sets/v0.7.0/manifest.json" <<'PY'
+import json, sys
+path = sys.argv[1]
+manifest = json.load(open(path))
+manifest["version"] = "ghp_0123456789abcdefghijABCDEFGHIJ012345"
+json.dump(manifest, open(path, "w"))
+PY
+    run "$PY" "$SCRIPT" verify --root "$WORK/sets"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"<withheld: matched github-token>"* ]]
+    [[ "$output" != *"ghp_0123456789"* ]]
+}
+
 @test "verify: an index that is not JSON is one filtered error, not a traceback" {
     mkdir -p "$WORK/broken"
     printf '{not json' > "$WORK/broken/index.json"
