@@ -7,6 +7,9 @@
 # server state via env vars. No live p4d / WSL2 / apt needed.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+STUB_BIN_DIR=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT

@@ -90,6 +90,25 @@ TEST_CASE("ConfigManager::SetBaseDirectoryForFiles sets both runtime + user-data
     CHECK(ConfigManager::GetRuntimeAssetDirectory().empty());
 }
 
+TEST_CASE("the default agents.md path keeps the folder's bytes, and settings cannot be saved if they are not UTF-8") {
+    smatchet_tests::TestEnvGuard env;
+    struct RestoreOverride {
+        ~RestoreOverride() { ConfigManager::SetPlatformSharedUserDataDirectoryOverride(""); }
+    } const restore;
+    SUBCASE("a UTF-8 folder") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xC3\xBCro");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(cfg.AgentsMdGlobalPath == "/home/b\xC3\xBCro/agents.md");
+        CHECK_NOTHROW(ConfigManager::Save(cfg));
+    }
+    SUBCASE("a folder in another encoding, as on Windows with a non-ASCII profile name (#3029)") {
+        ConfigManager::SetPlatformSharedUserDataDirectoryOverride("/home/b\xFCro");
+        const TrackerConfig cfg = ConfigManager::Load();
+        CHECK(cfg.AgentsMdGlobalPath == "/home/b\xFCro/agents.md");
+        CHECK_THROWS(ConfigManager::Save(cfg)); // pinned bug
+    }
+}
+
 TEST_CASE("ConfigManager::SetPlatformSharedUserDataDirectoryOverride wins over OS resolution") {
     // Capture whatever the OS resolver yields on this platform (may be empty on a degraded
     // env). The override must take precedence over this baseline and clearing must restore it,
@@ -433,6 +452,7 @@ TrackerConfig MakeNonDefaultConfig() {
     c.ShowViewsDashboardWindow = false;
     c.ShowPerformanceWindow = true;
     c.ShowLogWindow = true;
+    c.CjkGlyphs = true;     // default false
     c.VsyncEnabled = false; // default true — flip to prove the round-trip
     c.LogMinLevel = "debug";
     c.LogTrackerHttpBodies = true;
@@ -620,6 +640,7 @@ TEST_CASE("ConfigManager Save/Load per-field round-trip preserves every persiste
     CHECK(out.ShowPerformanceWindow == in.ShowPerformanceWindow);
     CHECK(out.ShowLogWindow == in.ShowLogWindow);
     CHECK(out.VsyncEnabled == in.VsyncEnabled);
+    CHECK(out.CjkGlyphs == in.CjkGlyphs);
     CHECK(out.LogTrackerHttpBodies == in.LogTrackerHttpBodies);
     CHECK(out.LogP4Io == in.LogP4Io);
     CHECK(out.McpEnabled == in.McpEnabled);

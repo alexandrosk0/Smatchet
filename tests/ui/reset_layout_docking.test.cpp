@@ -30,19 +30,24 @@
 //      (no HostWindow even when healthy) skips cleanly instead of false-failing;
 //      only a real-GL host that actually realized a node before the reset
 //      asserts it survives — the precise inverse of the orphan bug.
+//   3. MenuReset_AsksNothingAndUndoPutsTheLayoutBack — the View menu's side-bar move
+//      resets at once, and Undo brings back the window, its place and the side.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "SmatchetDockNodeIds.h"
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiDockNode::ParentNode / HostWindow, DockBuilderGetNode
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstddef>
 #include <memory>
+#include <string>
 
 #include <nlohmann/json.hpp> // heap UiDrawSession (below) needs complete json for its vector<json> members
 
@@ -164,11 +169,151 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// ---------------------------------------------------------------------------
+// Variant 3: the reset asks nothing, and its notification's Undo puts the layout back (INPUT_UX_AUDIT.md #90).
+// ---------------------------------------------------------------------------
+template <typename Pred> bool YieldUntilTrue(ImGuiTestContext* ctx, Pred pred, int maxFrames = 120) {
+    for (int i = 0; i < maxFrames; ++i) {
+        ctx->Yield();
+        if (pred()) {
+            return true;
+        }
+    }
+    return false;
+}
+
+const char* const kPerformanceWindow = "Performance";
+
+ImVec2 PerformancePos() {
+    const ImGuiWindow* const window = ImGui::FindWindowByName(kPerformanceWindow);
+    return window != nullptr ? window->Pos : ImVec2(-1.0f, -1.0f);
+}
+
+ImGuiID PerformanceDockId() {
+    const ImGuiWindow* const window = ImGui::FindWindowByName(kPerformanceWindow);
+    return window != nullptr ? window->DockId : 0;
+}
+
+bool SettledAfterReset() { return !g_ui.pendingLayoutReset && g_ui.layoutForceDefaultsFrames == 0; }
+
+ImVec2 PerformanceSize() {
+    const ImGuiWindow* const window = ImGui::FindWindowByName(kPerformanceWindow);
+    return window != nullptr ? window->Size : ImVec2(-1.0f, -1.0f);
+}
+
+// A window the user docked where the default layout does not put it comes back to that slot.
+void CheckUndoOfADockedWindow(ImGuiTestContext* ctx) {
+    const ImGuiWindow* const grid = ImGui::FindWindowByName("Smatchet - Active Project");
+    if (grid == nullptr || grid->DockNode == nullptr || ImGui::FindWindowByName(kPerformanceWindow) == nullptr) {
+        ctx->LogInfo("SKIP: the grid is not docked in this host");
+        return;
+    }
+    const ImGuiID gridSlot = grid->DockId;
+    ImGui::DockBuilderDockWindow(kPerformanceWindow, gridSlot);
+    ctx->Yield(4);
+    IM_CHECK_EQ_NO_RET(PerformanceDockId(), gridSlot);
+    const ImVec2 size = PerformanceSize();
+    SmatchetToastManager::Instance().DismissAllLive();
+    SmatchetUI_ResetLayoutToDefault(g_ui);
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(YieldUntilTrue(ctx, SettledAfterReset));
+    IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
+    IM_CHECK_NO_RET(YieldUntilTrue(ctx, [&] { return g_ui.showPerformance; }, 10));
+    ctx->Yield(12);
+    IM_CHECK_EQ_NO_RET(PerformanceDockId(), gridSlot);
+    IM_CHECK_EQ_NO_RET(PerformanceSize().x, size.x);
+
+    // Two resets, both still on offer: undone newest first, each gives back the layout it took away.
+    SmatchetToastManager::Instance().DismissAllLive();
+    SmatchetUI_ResetLayoutToDefault(g_ui);
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(YieldUntilTrue(ctx, SettledAfterReset));
+    g_ui.showPerformance = true;
+    ctx->Yield(4);
+    IM_CHECK_NO_RET(PerformanceDockId() != gridSlot);
+    SmatchetUI_ResetLayoutToDefault(g_ui);
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(YieldUntilTrue(ctx, SettledAfterReset));
+    IM_CHECK_NO_RET(!g_ui.showPerformance);
+    IM_CHECK_EQ_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount(), static_cast<std::size_t>(2));
+    IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
+    IM_CHECK_NO_RET(YieldUntilTrue(ctx, [&] { return g_ui.showPerformance; }, 10));
+    ctx->Yield(12);
+    IM_CHECK_NO_RET(PerformanceDockId() != gridSlot);
+    IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest());
+    ctx->Yield(12);
+    IM_CHECK_EQ_NO_RET(PerformanceDockId(), gridSlot);
+}
+
+void RegisterUndoPutsTheLayoutBack(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ResetLayout", "MenuReset_AsksNothingAndUndoPutsTheLayoutBack");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ImGui::FindWindowByName("##MainMenuBar") == nullptr) {
+            ctx->LogInfo("SKIP: no menu bar in this host");
+            return;
+        }
+        // The first-launch gate disables the View menu until a tracker answered.
+        struct ReachableRestore {
+            bool Previous;
+            ~ReachableRestore() { g_ui.cfg.BackendHasBeenReachable = Previous; }
+        } const restoreReachable{g_ui.cfg.BackendHasBeenReachable};
+        g_ui.cfg.BackendHasBeenReachable = true;
+        ctx->Yield(2);
+        SmatchetToastManager::Instance().DismissAllLive();
+        const char* const savedIniRaw = ImGui::SaveIniSettingsToMemory(nullptr);
+        const std::string savedIni = savedIniRaw != nullptr ? savedIniRaw : "";
+        const bool performanceBefore = g_ui.showPerformance;
+        const bool sideBefore = g_ui.cfg.PrimarySideBarOnRight;
+
+        // An arrangement of the user's own: the Performance window open, floating, at a place it never has by default.
+        g_ui.showPerformance = true;
+        const bool open = YieldUntilTrue(ctx, [] {
+            const ImGuiWindow* const w = ImGui::FindWindowByName(kPerformanceWindow);
+            return w != nullptr && w->WasActive;
+        });
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            ImGuiWindow* const window = ImGui::FindWindowByName(kPerformanceWindow);
+            ImGui::DockContextProcessUndockWindow(ImGui::GetCurrentContext(), window);
+            ctx->Yield(2);
+            const ImVec2 work = ImGui::GetMainViewport()->WorkPos;
+            ImGui::SetWindowPos(window, ImVec2(work.x + 131.0f, work.y + 77.0f), ImGuiCond_Always);
+            ctx->Yield(3);
+            const ImVec2 placed = PerformancePos();
+            const ImGuiID dockBefore = PerformanceDockId();
+
+            ctx->MenuClick(sideBefore ? "//##MainMenuBar/View/Move Primary Side Bar Left"
+                                      : "//##MainMenuBar/View/Move Primary Side Bar Right");
+            IM_CHECK_NO_RET(YieldUntilTrue(ctx, [&] { return g_ui.cfg.PrimarySideBarOnRight != sideBefore; }, 10));
+            IM_CHECK_NO_RET(ImGui::GetTopMostPopupModal() == nullptr); // nothing was asked
+            IM_CHECK_NO_RET(YieldUntilTrue(ctx, SettledAfterReset));
+            IM_CHECK_NO_RET(!g_ui.showPerformance);
+            IM_CHECK_EQ_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount(), static_cast<std::size_t>(1));
+
+            IM_CHECK_NO_RET(SmatchetToastManager::Instance().UndoNewest()); // what the button and Ctrl+Z run
+            IM_CHECK_NO_RET(YieldUntilTrue(ctx, [&] { return g_ui.showPerformance; }, 10));
+            ctx->Yield(12); // longer than the reset's own settling: nothing forces the default slot again
+            IM_CHECK_NO_RET(g_ui.cfg.PrimarySideBarOnRight == sideBefore);
+            IM_CHECK_EQ_NO_RET(PerformanceDockId(), dockBefore);
+            IM_CHECK_EQ_NO_RET(PerformancePos().x, placed.x);
+            IM_CHECK_EQ_NO_RET(PerformancePos().y, placed.y);
+            CheckUndoOfADockedWindow(ctx);
+        }
+
+        SmatchetToastManager::Instance().DismissAllLive();
+        g_ui.showPerformance = performanceBefore;
+        ctx->Yield();
+        ImGui::LoadIniSettingsFromMemory(savedIni.c_str(), savedIni.size());
+        ctx->Yield(8);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterResetLayoutDockingTests(ImGuiTestEngine* engine) {
     RegisterDeferralContractVariant(engine);
     RegisterLiveHostProbeVariant(engine);
+    RegisterUndoPutsTheLayoutBack(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -112,8 +112,9 @@ bool ExtractSprintBoardIdsFromPage(const nlohmann::json& boardsJson, std::set<in
 /// Append sprint options from a `/rest/agile/1.0/board/{id}/sprint` JSON
 /// object's `values` array into `outOptions`, de-duping by coerced sprint id
 /// via `seenSprintIds`. Each option stores the sprint object `dump()` as
-/// PayloadJson. No-op when the response shape is unusable.
-void CollectSprintOptionsFromPage(const nlohmann::json& sprintJson, std::set<std::string>& seenSprintIds,
+/// PayloadJson. Returns true when there is no further page: `isLast` is set, the
+/// page is empty, or the response shape is unusable.
+bool CollectSprintOptionsFromPage(const nlohmann::json& sprintJson, std::set<std::string>& seenSprintIds,
                                   std::vector<TrackerFieldOption>& outOptions);
 
 } // namespace TrackerFieldCatalogPure

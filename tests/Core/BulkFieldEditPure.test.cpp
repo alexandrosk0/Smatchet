@@ -2,6 +2,7 @@
 // merge, the summary counts, the mixed-value label, the confirm threshold, the field classification and the
 // shared ADR-0016 scalar-base capture. No ImGui, no network, no SQLite.
 
+#include "PendingActionTypes.h"
 #include "SpreadsheetState.h"
 #include "Ui/BulkFieldEditPure.h"
 
@@ -63,6 +64,11 @@ TEST_CASE("ComputeValuesForRow compares ignoring case only when asked (labels)")
     CHECK(ComputeValuesForRow(BulkMode::Remove, {"Bug", "ui"}, {"BUG"}, true) == std::vector<std::string>{"ui"});
     CHECK(ComputeValuesForRow(BulkMode::Remove, {"Bug", "ui"}, {"BUG"}, false) ==
           std::vector<std::string>{"Bug", "ui"});
+}
+
+TEST_CASE("ComputeValuesForRow keeps labels in the order the label editor and the rows use") {
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, true) == std::vector<std::string>{"bug", "Zed"});
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, false) == std::vector<std::string>{"Zed", "bug"});
 }
 
 TEST_CASE("Summarize counts each state and reports Done only when nothing is pending or saving") {
@@ -132,6 +138,29 @@ TEST_CASE("BulkAffectedText lists the issue keys per outcome, capped, and leaves
     job.Rows.push_back(MakeRow("A-6", "x", BulkRowState::Saved));
     CHECK(BulkAffectedText(job, 3) == "Saved: A-3, A-6\nQueued: A-5\nFailed: A-4");
     CHECK(BulkAffectedText(job, 1) == "Saved: A-3 + 1 more\nQueued: A-5\nFailed: A-4");
+}
+
+TEST_CASE("An unconfirmed row ends the job, has its own count and line, and makes the summary a warning") {
+    BulkFieldEditJob job;
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Saved));
+    job.Rows.push_back(MakeRow("A-2", "x", BulkRowState::Unconfirmed));
+    const BulkSummary mixed = Summarize(job);
+    CHECK(mixed.Done);
+    CHECK(mixed.Saved == 1);
+    CHECK(mixed.Unconfirmed == 1);
+    CHECK(mixed.Failed == 0);
+    CHECK(BulkSummaryText(mixed) == "1 saved, 1 not confirmed");
+    CHECK(BulkSummaryToastType(mixed) == ToastType::Warning);
+    CHECK(BulkAffectedText(job, 3) == "Saved: A-1\nNot confirmed: A-2");
+
+    // Never an error, not even beside a failed row: some of the job may have been saved.
+    BulkSummary beside;
+    beside.Unconfirmed = 1;
+    beside.Failed = 2;
+    CHECK(BulkSummaryToastType(beside) == ToastType::Warning);
+    // A late report cannot turn it into something else.
+    CHECK(SetRowState(job, "A-2", BulkRowState::Saved, ""));
+    CHECK(job.Rows[1].State == BulkRowState::Unconfirmed);
 }
 
 TEST_CASE("SetRowState finds a row by issue id and keeps the first final outcome") {
@@ -582,4 +611,26 @@ TEST_CASE("GridRectSelection::Remap keeps the Shift anchor row on its issue") {
     CHECK(sel.PrimaryRow == 2); // C, not the lowest selected row
     sel.ClearAll();
     CHECK(sel.PrimaryIssueId.empty());
+}
+
+TEST_CASE("Grid edits name the account they are made with, and an undo keeps its own (#2922)") {
+    struct Edit {
+        PendingActionTarget Target;
+    };
+    std::vector<Edit> edits(4);
+    edits[0].Target.BackendKey = "Linear:ENG";
+    edits[1].Target.BackendKey = "Linear:ENG";
+    edits[1].Target.QueuedAccount = "earlier";
+    edits[2].Target.BackendKey = "Linear:ENG";
+    edits[3].Target.BackendKey = "Jira";
+    int asked = 0;
+    smatchet::grid::bulk::StampAccounts(edits, [&asked](const std::string& key) {
+        ++asked;
+        return key == "Jira" ? std::string() : std::string("now");
+    });
+    CHECK(edits[0].Target.QueuedAccount == "now");
+    CHECK(edits[1].Target.QueuedAccount == "earlier");
+    CHECK(edits[2].Target.QueuedAccount == "now");
+    CHECK(edits[3].Target.QueuedAccount.empty());
+    CHECK(asked == 2); // once per tracker, not once per row
 }

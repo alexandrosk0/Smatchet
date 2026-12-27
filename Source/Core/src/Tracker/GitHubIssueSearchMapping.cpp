@@ -1,6 +1,7 @@
 #include "GitHubIssueSearchMapping.h"
 
 #include "StringUtil.h"
+#include "TrackerLabelsPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -117,27 +118,20 @@ std::string ResolvePullRequestStatus(const nlohmann::json& issue, const std::str
     return mergedAt.empty() ? std::string("closed") : std::string("merged-PR");
 }
 
-// Collect issue labels into the comma-separated string the grid stores.
+// The issue's labels as the comma-separated text the grid stores, in the order the label editor writes them: a queued
+// edit is compared with the row as text, so another order would read as a change made on GitHub.
 std::string CollectLabels(const nlohmann::json& issue) {
-    std::string labelStr;
+    std::vector<std::string> names;
     if (issue.is_object() && issue.contains("labels") && issue["labels"].is_array()) {
         for (const auto& lbl : issue["labels"]) {
-            std::string name;
             if (lbl.is_object()) {
-                name = JsonString(lbl, "name");
+                names.push_back(JsonString(lbl, "name"));
             } else if (lbl.is_string()) {
-                name = lbl.get<std::string>();
+                names.push_back(lbl.get<std::string>());
             }
-            if (name.empty()) {
-                continue;
-            }
-            if (!labelStr.empty()) {
-                labelStr.append(", ");
-            }
-            labelStr.append(name);
         }
     }
-    return labelStr;
+    return JoinStrings(TrackerLabelsPure::SortAndUniqueLabels(std::move(names)), ", ");
 }
 
 // Every assignee's login, sorted (the change monitor compares the text) and joined with ", ". REST and the reshaped

@@ -11,6 +11,7 @@
 #include "Diagnostics/EngineContextFormat.h"
 #include "Diagnostics/EngineHostContext.h"
 #include "FilterDropdown.h"
+#include "SmatchetDestructiveButton.h"
 #include "TrackerOptionDropdown.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"

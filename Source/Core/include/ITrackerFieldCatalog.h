@@ -57,7 +57,7 @@ class ITrackerFieldCatalog {
             TrackerErrorInvalidRequest("FetchLabels is not supported by this backend."));
     }
 
-    /// True when FetchLabels is implemented. Default false: a client whose field catalog already lists the labels
+    /// True when FetchLabels is implemented. Default false: a client whose field catalog lists all the labels
     /// as options, or whose tracker has no label list, leaves it so.
     virtual bool SupportsLabelList() const { return false; }
 

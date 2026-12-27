@@ -16,6 +16,7 @@
 #include "IssueDraft.h"
 #include "PendingActionTypes.h"
 #include "SmatchetCommentsModalUi.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Types/ConnectivityTypes.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetFileDrop.h"
@@ -333,7 +334,7 @@ void RegisterDropUnderModal(ImGuiTestEngine* engine) {
         SmatchetToastManager::Instance().ClearHistory();
         smatchet::ui::PostFileDrop({dropped.Utf8()}, rowAt.x, rowAt.y);
         IM_CHECK_NO_RET(YieldUntil(ctx, [covered] {
-            return covered ? CommentHasOneFile() : !SmatchetToastManager::Instance().History().empty();
+            return covered ? CommentHasOneFile() : toast_ui_test::FindToast("File not opened") != nullptr;
         }));
         ctx->Yield(30); // longer than staging this file takes
         IM_CHECK_NO_RET(g_ui.newIssueDraft.StagedAttachments.empty());
@@ -423,7 +424,7 @@ void RegisterRowChipByKeyboard(ImGuiTestEngine* engine) {
             SmatchetToastManager::Instance().ClearHistory();
             ctx->KeyPress(ImGuiKey_Delete); // on the summary cell this would say that it cannot be emptied
             ctx->Yield(3);
-            IM_CHECK_NO_RET(SmatchetToastManager::Instance().History().empty());
+            IM_CHECK_NO_RET(toast_ui_test::FindToast("Clear cells") == nullptr);
             ctx->KeyDown(key);
             ctx->Yield(3);
             IM_CHECK_NO_RET(g_ui.newIssueDraft.StagedAttachments.empty());
