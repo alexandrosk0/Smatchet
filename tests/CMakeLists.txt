@@ -2283,6 +2283,8 @@ add_executable(SmatchetTests
     Core/GitHubIssueMutationHttp.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/GitHubPeople.test.cpp
+    # Parents and sub-issues (same rig).
+    Core/GitHubParents.test.cpp
     # github-projects-v2-fields.md — the projects-v2 GraphQL shell (catalog / items /
     # item-id / field-value mutations) GitHubClient.cpp now links against. Its pure
     # seam (GitHubProjectsV2Pure.cpp) is linked above; the loopback fixture routes
@@ -2290,6 +2292,7 @@ add_executable(SmatchetTests
     Core/GitHubProjectsV2Http.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueHierarchy.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"

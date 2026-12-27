@@ -34,6 +34,10 @@ cpr::Header BuildGitHubHeaders(const std::string& pat);
 // SMATCHET_DEVIATION(rule=duplication; reason=free-function declarations matching their sibling search headers; owner=tracker; revisit=never)
 std::string ResolveGraphQlEndpoint(const std::string& baseUrl);
 
+/// The fields of an issue that a row is mapped from (MapGraphQlNodesToTickets), as a GraphQL selection. `withParent`
+/// adds the parent, which a server without sub-issues does not know.
+std::string GitHubIssueSelection(bool withParent);
+
 /// Flatten a GraphQL response's `errors[]` into one human-readable string
 /// (empty = no errors). GraphQL responds 200 OK even when errors[] is set, so
 /// every GraphQL caller must consult this. Shared with GitHubProjectsV2.cpp.
@@ -100,10 +104,12 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
 /// For each key in `issueKeys` (canonical `owner/repo#N` shape), issues a
 /// GET /repos/{owner}/{repo}/issues/{number}. A malformed key and an issue that
 /// does not exist (404 / 410) are skipped; when no key resolved, the first of
-/// them is the Err. Any other failure stops the loop and is returned as Err.
-Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(const std::string& baseUrl,
-                                                                             const std::string& pat,
-                                                                             const std::vector<std::string>& issueKeys);
+/// them is the Err. Any other failure stops the loop and is returned as Err, and so does `shouldCancel`.
+/// With `outSkipped`, the first skipped key goes there instead, and the result is Ok even when no key resolved.
+Result<std::vector<CachedTicket>, TrackerError>
+FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
+                             const std::vector<std::string>& issueKeys,
+                             const std::function<bool()>& shouldCancel = nullptr, TrackerError* outSkipped = nullptr);
 
 } // namespace github
 } // namespace smatchet
