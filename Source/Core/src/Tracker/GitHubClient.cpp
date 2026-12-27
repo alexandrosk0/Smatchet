@@ -871,6 +871,60 @@ TrackerError AddMilestoneToCreateBody(const std::string& baseUrl, const cpr::Hea
     return error;
 }
 
+// Every label of the repository, up to the list caps.
+smatchet::labels::LabelListResult FetchRepoLabels(const std::string& baseUrl, const cpr::Header& headers,
+                                                  const smatchet::github::ParsedIssueKey& repo,
+                                                  smatchet::labels::CommaNames commaNames) {
+    constexpr std::size_t kPerPage = 100;
+    const std::string listUrl = baseUrl + "/repos/" + UrlEncode(repo.Owner) + "/" + UrlEncode(repo.Repo) +
+                                "/labels?per_page=" + std::to_string(kPerPage) + "&page=";
+    return smatchet::labels::CollectLabelPages(
+        smatchet::limits::Get().GitHubReposMaxPages,
+        [&](int page) {
+            return TrackerGetJson("GitHubClient", listUrl + std::to_string(page + 1), headers,
+                                  "Fetching the GitHub label list");
+        },
+        [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
+            return smatchet::labels::ReadGitHubLabelPage(body, kPerPage, names, last, commaNames);
+        });
+}
+
+// An undo or a paste adds a label with a comma in its name as its parts, and the issue does not hold that label now, so
+// only the repository's list can tell (#2951). GitHub creates a label it does not know, so the parts would be added as
+// new labels. Asks for the list only when the edit adds a label beside another one. False: refused, or no list.
+bool RejoinAddedRepoLabels(const std::string& baseUrl, const cpr::Header& headers,
+                           const smatchet::github::ParsedIssueKey& key, const std::vector<std::string>& current,
+                           const std::vector<std::string>& toAdd, std::vector<std::string>& wanted,
+                           TrackerError& outError) {
+    if (toAdd.empty() || wanted.size() < 2) {
+        return true;
+    }
+    auto listed = FetchRepoLabels(baseUrl, headers, key, smatchet::labels::CommaNames::Keep);
+    if (!listed) {
+        outError = listed.error();
+        return false;
+    }
+    std::vector<std::string> known = std::move(listed.value());
+    // A comma label that shares no part with the additions is not part of this edit.
+    known.erase(std::remove_if(known.begin(), known.end(),
+                               [&](const std::string& label) {
+                                   const std::vector<std::string> parts = TrackerLabelsPure::ParseCsv(label);
+                                   return parts.size() > 1 &&
+                                          !TrackerLabelsPure::ContainsLabelCaseInsensitive(wanted, label) &&
+                                          std::none_of(parts.begin(), parts.end(), [&](const std::string& part) {
+                                              return TrackerLabelsPure::ContainsLabelCaseInsensitive(toAdd, part);
+                                          });
+                               }),
+                known.end());
+    known.insert(known.end(), current.begin(), current.end()); // a comma label the issue holds stays whole
+    std::string unclearLabel;
+    if (!TrackerLabelsPure::RejoinKnownLabels(known, wanted, unclearLabel)) {
+        outError = TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel));
+        return false;
+    }
+    return true;
+}
+
 // Reconcile the intended full label set against GitHub's additive label API (plan
 // decision 4): GET current → ComputeLabelEditDiff → one batch POST for the additions +
 // one DELETE per removal. Emits label_add / label_remove audit rows under the caller's
@@ -905,7 +959,11 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
         outError = TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel));
         return false;
     }
-    const smatchet::github::LabelEditDiff diff = smatchet::github::ComputeLabelEditDiff(names, wanted);
+    smatchet::github::LabelEditDiff diff = smatchet::github::ComputeLabelEditDiff(names, wanted);
+    if (!RejoinAddedRepoLabels(baseUrl, headers, key, names, diff.ToAdd, wanted, outError)) {
+        return false;
+    }
+    diff = smatchet::github::ComputeLabelEditDiff(names, wanted);
     if (!diff.ToAdd.empty()) {
         nlohmann::json body = nlohmann::json::object();
         body["labels"] = nlohmann::json(diff.ToAdd);
@@ -1335,17 +1393,5 @@ smatchet::labels::LabelListResult GitHubClient::FetchLabels(const TrackerConfig&
     if (auth.Pat.empty()) {
         return LabelListResult::Err(TrackerErrorAuth(kPatMissingError));
     }
-    constexpr std::size_t kPerPage = 100;
-    const std::string listUrl = auth.BaseUrl + "/repos/" + UrlEncode(repo.Owner) + "/" + UrlEncode(repo.Repo) +
-                                "/labels?per_page=" + std::to_string(kPerPage) + "&page=";
-    const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
-    return smatchet::labels::CollectLabelPages(
-        smatchet::limits::Get().GitHubReposMaxPages,
-        [&](int page) {
-            return TrackerGetJson("GitHubClient", listUrl + std::to_string(page + 1), headers,
-                                  "Fetching the GitHub label list");
-        },
-        [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
-            return smatchet::labels::ReadGitHubLabelPage(body, kPerPage, names, last);
-        });
+    return FetchRepoLabels(auth.BaseUrl, BuildGitHubHeaders(auth.Pat), repo, smatchet::labels::CommaNames::Skip);
 }
