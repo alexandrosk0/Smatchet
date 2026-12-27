@@ -369,20 +369,3 @@ TEST_CASE("offline queue rows: a conflict is resolved on a worker and answered o
     });
     CHECK(calls == 1);
 }
-
-TEST_CASE("offline queue rows: a conflict is resolved only in the database it was in (#2984)" *
-          doctest::test_suite("[high-risk]")) {
-    Rig rig;
-    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(rig.App).CacheShared();
-    const std::int64_t id = QueueConflict(rig, cache);
-    // A cache recreated since the choice: the same id is another edit there.
-    const std::shared_ptr<const void> before = std::make_shared<const int>(0);
-    GridContextDepsAdapter deps(rig.App);
-    OfflineQueueService service(deps);
-    CHECK_FALSE(service.ResolveFieldEditConflictIn(before, UseMine(id)));
-    CHECK_FALSE(service.ResolveFieldEditConflictIn(std::weak_ptr<const void>(), UseMine(id)));
-    REQUIRE(cache->LoadPendingFieldEdits().size() == 1u);
-    CHECK(cache->LoadPendingFieldEdits().front().HasMergeConflict);
-    CHECK(service.ResolveFieldEditConflictIn(cache, UseMine(id)));
-    CHECK_FALSE(cache->LoadPendingFieldEdits().front().HasMergeConflict);
-}

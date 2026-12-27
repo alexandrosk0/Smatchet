@@ -345,6 +345,31 @@ class RecreatedMidReadCache : public FakeSyncCache {
 
 } // namespace
 
+TEST_CASE("Offline queue rows: a conflict is resolved only in the database it was in (#2984)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    SwappableCacheDeps deps;
+    deps.Live = std::make_shared<FakeSyncCache>();
+    OfflineQueueService service(deps);
+    const std::int64_t id = deps.Live->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", R"({"summary":"mine"})");
+    deps.Live->MarkFieldEditConflict(id, R"({"kind":"scalar","mine":"mine","theirs":"theirs"})");
+    FieldEditResolution mine;
+    mine.Id = id;
+    mine.Kind = "scalar_mine";
+    const auto conflicted = [&]() {
+        const std::vector<PendingFieldEditRecord> rows = deps.Live->LoadPendingFieldEdits();
+        REQUIRE(rows.size() == 1u);
+        return rows[0].HasMergeConflict;
+    };
+    // A cache recreated since the choice: the same id is another edit there.
+    const std::shared_ptr<const void> before = std::make_shared<const int>(0);
+    CHECK_FALSE(service.ResolveFieldEditConflictIn(before, mine));
+    CHECK_FALSE(service.ResolveFieldEditConflictIn(std::weak_ptr<const void>(), mine));
+    CHECK(conflicted());
+    CHECK(service.ResolveFieldEditConflictIn(deps.Live, mine));
+    CHECK_FALSE(conflicted());
+}
+
 TEST_CASE("Offline queue rows: a database recreate during a panel read does not free the cache under it (#2994)") {
     OfflineQueueTestEnvGuard env;
     SwappableCacheDeps deps;
