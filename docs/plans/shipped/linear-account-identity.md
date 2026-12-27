@@ -330,7 +330,7 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 ## Deviations from plan
 
 - Rows 2 and 3 are one commit: they were built and reviewed together.
-- The marks and hold rules of row 1 already have tests (`tests/Core/CacheBackendKeyPure.test.cpp:364` and `:395`, `tests/Core/OfflineQueueServiceRuntime.test.cpp:2614` and `:2656`, `tests/Core/PendingActionQueueService.test.cpp:776`). The missing ones (kept rows, undo, change monitor across a key change) land with the commits that change that behaviour, before the product change.
+- The marks and hold rules of row 1 already had tests at `eb104a9ec` (#3430): `QueuedAccountMark` and `QueuedWriteHoldReason` in `CacheBackendKeyPure`, the create and the field edit that wait for their API key in `OfflineQueueServiceRuntime`, and the comment of another account in `PendingActionQueueService`. The missing ones (kept rows, undo, change monitor across a key change) land with the commits that change that behaviour, before the product change.
 - The accounts identified since the start stay in memory for the whole run, tied to their settings file: loads and the live settings take them from there.
 
 - Row 5: the planned `AdoptProvenLinearRows` is two functions, so that "move without proof" can never be reached with an empty address by mistake. Only field edits can be proven; comments, other actions and creates of an older version ask, as decided in the stress-test. `ReassignPendingRow` compares and writes the payload of a field edit too, so a row that was changed while the confirmation is open is not sent.
@@ -361,7 +361,7 @@ Run in the Linux container (clang 18, Ninja) on the tree of `438b960d5`, after t
 - `SmatchetTests`: 6445 of 6446 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 349 of 349.
 - UI suites under `xvfb-run`, none skipped: bulk field edit 55 of 55, grid spreadsheet 46 of 46, attachment draft row 39 of 39, offline conflict and queue account 41 of 41.
 - Lint gates, the narrowing check of the strict zones and `test-docs.sh`: clean.
-- Reviews by separate contexts: a code review of every commit and of the merge, and a security review of the whole diff. Their findings are fixed or listed under § Deviations.
+- Reviews by separate contexts: a code review of every commit and of the merge, and a security review of the whole diff. Their findings are fixed, listed under § Deviations, or left open as Low: the hold text for another user does not say that an unproven row still asks, further lines of a field edit are not indented, and no test pins the queue name in the audit entry, the text for a team known by its id only, the account ids of the fixture backend, or the first of the two hold checks of a create.
 
 Not run: a live Linear workspace (it needs an API key), Windows, MSVC, DX12 and the sanitizer lanes (CI only).
 
