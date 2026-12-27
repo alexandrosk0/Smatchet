@@ -103,5 +103,7 @@ TEST_CASE("User info target: whose commits are asked for") {
     CHECK(GitAuthorOf("ada@example.com", "id", false) == "ada@example.com");
     CHECK(GitAuthorOf("", "ada-login", true) == "ada-login");
     CHECK(GitAuthorOf("", "ada@example.com", false) == "ada@example.com"); // the cell's own text
-    CHECK(GitAuthorOf("", "ada", false).empty());                          // a name elsewhere can be a stranger's login
+    CHECK(GitAuthorOf("", "Bob @ Ops", false) == "Bob @ Ops");
+    CHECK(GitAuthorOf("", "@octocat", false) == "@octocat");
+    CHECK(GitAuthorOf("", "ada", false).empty()); // a name elsewhere can be a stranger's login
 }

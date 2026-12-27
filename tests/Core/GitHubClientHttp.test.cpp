@@ -576,3 +576,41 @@ TEST_CASE("GitHubClient: the query for one issue") {
     CHECK(client.BuildIssueKeyQuery("o/r@a1b2c3d4").empty()); // a commit row
     CHECK(client.BuildIssueKeyQuery("PROJ-1").empty());
 }
+
+TEST_CASE("GitHub teams of a person - one question per team") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    nlohmann::json teams = nlohmann::json::array();
+    for (const char* name : {"Core", "Docs", "Ops"}) {
+        nlohmann::json team = nlohmann::json::object();
+        team["name"] = name;
+        team["slug"] = std::string(1, static_cast<char>(name[0] - 'A' + 'a')) + (name + 1);
+        teams.push_back(std::move(team));
+    }
+    fx.ScriptJson("/orgs/o/teams", teams);
+    fx.ScriptJson("/orgs/o/teams/core/memberships/octocat", nlohmann::json::object());
+    fx.ScriptStatus("/orgs/o/teams/docs/memberships/octocat", 404); // not a member
+    fx.ScriptJson("/orgs/o/teams/ops/memberships/octocat", nlohmann::json::object());
+
+    SUBCASE("the teams with a membership are listed") {
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value() == std::vector<std::string>{"Core", "Ops"});
+    }
+    SUBCASE("a refused question counts as no member") {
+        fx.ScriptStatus("/orgs/o/teams/docs/memberships/octocat", 401);
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value() == std::vector<std::string>{"Core", "Ops"});
+    }
+    SUBCASE("a bad token on the list of teams reads as no teams") {
+        fx.ScriptStatus("/orgs/o/teams", 401);
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value().empty());
+        const auto members = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE(members.has_value());
+        CHECK(members.value().empty());
+    }
+}
