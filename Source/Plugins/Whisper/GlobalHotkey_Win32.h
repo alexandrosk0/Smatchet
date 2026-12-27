@@ -25,6 +25,7 @@
 #include "HotkeyParse.h"
 
 #include <atomic>
+#include <chrono>
 #include <functional>
 #include <memory>
 #include <string>
@@ -82,6 +83,10 @@ class GlobalHotkey_Win32 {
     /// until it is unregistered. Set it, and read or write the fake, only on the thread that calls `Register` and
     /// `Unregister` (the UI thread). Test code only: nothing in the product sets one.
     static void SetFakeHookForTests(std::shared_ptr<FakeHook> fake);
+
+    /// Each hook thread started from now on sleeps this long before its first step, as on a very busy machine; zero
+    /// turns it off. Test code only.
+    static void SetHookThreadDelayForTests(std::chrono::milliseconds delay);
 
   private:
     bool RegisterOsHook(const hotkey::Hotkey& hk, PressCallback onPress, ReleaseCallback onRelease,

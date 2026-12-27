@@ -126,7 +126,7 @@ void SmatchetUserInfoUi::drawVcsRow(AppController& app, UiDrawSession& d, const 
 
 void SmatchetUserInfoUi::activateVcsRow(AppController& app, const Vcs::VcsSubmission& row) {
     if (row.Source == Vcs::VcsSource::P4) {
-        P4vLaunch::LaunchP4VcLikeReporting(annotateCfg_, std::string(), std::string(), /*isTimelapse=*/false,
+        P4vLaunch::LaunchP4VcLikeReporting(app, annotateCfg_, std::string(), std::string(), /*isTimelapse=*/false,
                                            std::string(), 0, row.Id);
         return;
     }
@@ -310,10 +310,7 @@ void SmatchetUserInfoUi::drawIssueKeyContextMenu(AppController& app, UiDrawSessi
         }
     }
     if (ImGui::MenuItem("Open in browser")) {
-        const std::string url = !issueUrl.empty() ? issueUrl : app.BuildIssueBrowseUrl(d.cfg, issueKey);
-        if (!url.empty()) {
-            app.OpenUrl(url);
-        }
+        app.OpenUrl(!issueUrl.empty() ? issueUrl : app.BuildIssueBrowseUrl(d.cfg, issueKey));
     }
     if (ImGui::MenuItem("Copy key")) {
         ImGui::SetClipboardText(issueKey.c_str());

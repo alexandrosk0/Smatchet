@@ -94,6 +94,9 @@ const char* StateAfterFailedSend(PendingActionKind kind, const TrackerError& err
         // The app is closing: no one refused the file, so it goes out after the next start.
         return error.ProvablyNotApplied() ? PendingActionState::kPending : PendingActionState::kAmbiguous;
     }
+    if (error.WaitsForSetup) {
+        return PendingActionState::kPending;
+    }
     if (!error.IsRetryable()) {
         return "";
     }
@@ -124,6 +127,9 @@ bool IsForeignLiveClaim(const PendingActionRecord& record, std::int64_t nowSec, 
 }
 
 const char* StateAfterFailedDedupeCheck(const TrackerError& error) {
+    if (error.WaitsForSetup) {
+        return PendingActionState::kAmbiguous;
+    }
     switch (error.Kind) {
     case TrackerErrorKind::Auth:
     case TrackerErrorKind::NotFound:

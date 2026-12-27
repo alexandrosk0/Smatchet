@@ -21,6 +21,7 @@
 #include "Ui/SmatchetInput.h"
 #include "StringUtil.h"
 #include "TicketGridModel.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Tracker/TrackerLabelsEditor.h"
 #include "Ui/SmatchetGridUiSupport.h"
 #include "Ui/SmatchetAttachmentChips.h"
@@ -471,10 +472,8 @@ void RegisterDropUnsupported(ImGuiTestEngine* engine) {
         toasts.ClearHistory();
         g_ui.showPlanDocViewer = false;
         smatchet::ui::PostFileDrop({"C:/x/notes.md"}, at.x, at.y);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&toasts] { return !toasts.History().empty(); }, 30));
-        if (!toasts.History().empty()) {
-            IM_CHECK_NO_RET(toasts.History().back().Message.find("does not accept attachments") != std::string::npos);
-        }
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [] { return toast_ui_test::FindToast("does not accept attachments") != nullptr; }, 30));
         IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
         IM_CHECK_NO_RET(g_ui.newIssueDraft.StagedAttachments.empty());
         toasts.DismissAllLive();
@@ -825,11 +824,8 @@ void RegisterPasteShiftInsertRepeatAndSending(ImGuiTestEngine* engine) {
             toasts.ClearHistory();
             g_ui.newIssueCreateInFlight = true; // no future: the row stays "sending" until the test clears it
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            IM_CHECK_NO_RET(YieldUntil(ctx, [&toasts] { return !toasts.History().empty(); }, 30));
-            if (!toasts.History().empty()) {
-                IM_CHECK_NO_RET(toasts.History().back().Message.find("wait until the send finishes") !=
-                                std::string::npos);
-            }
+            IM_CHECK_NO_RET(YieldUntil(
+                ctx, [] { return toast_ui_test::FindToast("wait until the send finishes") != nullptr; }, 30));
             IM_CHECK_NO_RET(ScrollChipsToLast(ctx));
             IM_CHECK_NO_RET(!ctx->ItemExists("**/x##rmp"));
             g_ui.newIssueCreateInFlight = false;
@@ -863,10 +859,8 @@ void RegisterDropWhileSending(ImGuiTestEngine* engine) {
         g_ui.showPlanDocViewer = false;
         g_ui.newIssueCreateInFlight = true; // no future: the row stays "sending" until the test clears it
         smatchet::ui::PostFileDrop({dropped.Path()}, at.x, at.y);
-        IM_CHECK_NO_RET(YieldUntil(ctx, [&toasts] { return !toasts.History().empty(); }, 30));
-        if (!toasts.History().empty()) {
-            IM_CHECK_NO_RET(toasts.History().back().Message.find("wait until the send finishes") != std::string::npos);
-        }
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [] { return toast_ui_test::FindToast("wait until the send finishes") != nullptr; }, 30));
         ctx->Yield(30);
         IM_CHECK_NO_RET(g_ui.newIssueDraft.StagedAttachments.empty());
         IM_CHECK_NO_RET(!g_ui.showPlanDocViewer);
@@ -939,11 +933,8 @@ void RegisterPasteUnsupported(ImGuiTestEngine* engine) {
             SmatchetToastManager& toasts = SmatchetToastManager::Instance();
             toasts.ClearHistory();
             ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
-            IM_CHECK_NO_RET(YieldUntil(ctx, [&toasts] { return !toasts.History().empty(); }, 30));
-            if (!toasts.History().empty()) {
-                IM_CHECK_NO_RET(toasts.History().back().Message.find("does not accept attachments") !=
-                                std::string::npos);
-            }
+            IM_CHECK_NO_RET(
+                YieldUntil(ctx, [] { return toast_ui_test::FindToast("does not accept attachments") != nullptr; }, 30));
             ctx->SetRef(kRowHost);
             IM_CHECK_NO_RET(!ctx->ItemExists("**/x##rmp"));
             ctx->Yield(10);

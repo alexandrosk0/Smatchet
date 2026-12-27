@@ -113,3 +113,22 @@ TEST_CASE_FIXTURE(AuditEnv, "JiraClient::AddWorklog — a 500 classifies as Serv
     CHECK(err.Kind == TrackerErrorKind::ServerError);
     CHECK(err.IsRetryable());
 }
+
+TEST_CASE_FIXTURE(AuditEnv, "JiraClient — a comment or worklog that could not connect is known to be unsent (#2930)") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig offline = fx.Config();
+    offline.Domain = "http://127.0.0.1:1"; // nothing listens there
+    JiraClient client;
+    const TrackerError worklog = client.AddWorklog(offline, "SMT-1", "1h", "", "", "", "2026-06-07T09:00:00.000+0000");
+    CHECK(worklog.Kind == TrackerErrorKind::Transport);
+    CHECK(worklog.RequestNotSent);
+    CHECK(worklog.ProvablyNotApplied());
+    const TrackerError comment = client.AddIssueCommentPlain(offline, "SMT-1", "text");
+    CHECK(comment.Kind == TrackerErrorKind::Transport);
+    CHECK(comment.RequestNotSent);
+
+    // A server error answer: that one may have landed.
+    fx.ScriptStatus(kWorklogPath, 503, "POST");
+    CHECK_FALSE(
+        client.AddWorklog(fx.Config(), "SMT-1", "1h", "", "", "", "2026-06-07T09:00:00.000+0000").ProvablyNotApplied());
+}

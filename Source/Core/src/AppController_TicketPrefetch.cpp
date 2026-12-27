@@ -160,6 +160,22 @@ void AppController::RefetchIssueOfSite(const std::string& cacheBackendKey, const
     if (cacheBackendKey.empty() || issueKey.empty() || droppedFieldId.empty()) {
         return;
     }
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - one row delete, off the UI thread
+    try {
+        // Before the read, or this would take the version the fetched row is saved with.
+        if (const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache)) {
+            cache->ForgetTicketVersion(cacheBackendKey, issueKey);
+        }
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController: could not drop the recorded version of %s: %s", issueKey.c_str(), ex.what());
+    }
+    mainThreadDispatcher.PostCompletionToMainThread([this, cacheBackendKey, issueKey, droppedFieldId]() {
+        LaunchDroppedEditReread_(cacheBackendKey, issueKey, droppedFieldId);
+    });
+}
+
+void AppController::LaunchDroppedEditReread_(const std::string& cacheBackendKey, const std::string& issueKey,
+                                             const std::string& droppedFieldId) {
     std::shared_ptr<ITrackerBackend> backend;
     {
         std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
@@ -173,15 +189,6 @@ void AppController::RefetchIssueOfSite(const std::string& cacheBackendKey, const
     }
     try {
         LaunchBackgroundTask([this, backend, cacheBackendKey, issueKey, droppedFieldId]() {
-            /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - one row delete, off the UI thread
-            try {
-                if (const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache)) {
-                    cache->ForgetTicketVersion(cacheBackendKey, issueKey);
-                }
-            } catch (const std::exception& ex) {
-                LOG_WARN("AppController: could not drop the recorded version of %s: %s", issueKey.c_str(), ex.what());
-            }
-            // After the drop, which would otherwise take the version the fetched row is saved with.
             PrefetchIssueTicketsFrom(backend, cacheBackendKey, {issueKey}, droppedFieldId); // null backend: no-op
         });
     } catch (const std::exception& ex) {

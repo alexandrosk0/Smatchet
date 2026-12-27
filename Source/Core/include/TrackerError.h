@@ -42,12 +42,16 @@ struct TrackerError {
     /// message. Safe to log; safe to show via toast.
     std::string Detail;
     /// HTTP status if applicable (0 for non-HTTP errors like Parse / Cancelled). Useful for
-    /// logging and for the connectivity classifier.
+    /// logging and for the connectivity classifier. A Transport error carries one only when the tracker's reply
+    /// was cut off after its status line.
     int HttpStatus = 0;
     /// True only when the request provably never left this machine: a DNS, proxy-resolution or
     /// connect failure, or a precondition that failed before the send. An operation timeout or a
     /// lost response keeps the default (false): the tracker may already have applied the request.
     bool RequestNotSent = false;
+    /// True when the client cannot tell yet where the request belongs, and a later sync or a change of the view can
+    /// settle it. A queued write then stays queued and spends no attempt.
+    bool WaitsForSetup = false;
 
     bool IsOk() const noexcept { return Kind == TrackerErrorKind::None; }
     bool IsTransport() const noexcept { return Kind == TrackerErrorKind::Transport; }
@@ -55,6 +59,10 @@ struct TrackerError {
         return Kind == TrackerErrorKind::Transport || Kind == TrackerErrorKind::RateLimited ||
                Kind == TrackerErrorKind::ServerError;
     }
+    /// True when a failed READ says nothing about the data that was asked for: the failure can pass, or the
+    /// tracker's answer could not be read. What was read or saved before is still the best known state and must not
+    /// be replaced.
+    bool KeepsCachedData() const noexcept { return IsRetryable() || Kind == TrackerErrorKind::Parse; }
     /// True when the tracker certainly did not apply the failed request: it never left this machine
     /// (RequestNotSent, or Cancelled — the retry loop only cancels before a send), or the tracker refused
     /// it without acting (429, 401 / 403, 404, other 4xx). Such a write can be sent again without risking a
@@ -169,6 +177,12 @@ inline std::string DescribeRejectedHttpStatus(const std::string& what, long stat
 /// A transport kind alone cannot distinguish DNS failure from a lost response.
 inline bool TrackerShouldRetryPost(TrackerErrorKind kind, bool requestNotSent) noexcept {
     return kind == TrackerErrorKind::Transport && requestNotSent;
+}
+
+/// Retry an idempotent write (PUT / PATCH / DELETE) on the retryable kinds, except when only the body of the tracker's
+/// own answer was lost (Transport with a status): the write landed, and a second DELETE would report "not found".
+inline bool TrackerShouldRetryIdempotentWrite(const TrackerError& error) noexcept {
+    return error.IsRetryable() && !(error.IsTransport() && error.HttpStatus > 0);
 }
 
 /// Convert a kind to a stable short string for logging. Not user-facing.

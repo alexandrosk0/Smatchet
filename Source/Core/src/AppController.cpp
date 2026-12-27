@@ -199,9 +199,14 @@ ILuaBindingHost* AppController::GetLuaBindingHost() {
 // The user's own work that is still pending when the app closes. Undoable actions still inside their undo
 // window (a cleared chat) become final now, while the workers they write through are
 // still running; then the typed-text drafts are written and their worker is joined
-// (docs/plans/input-ux-w2-drafts-undo.md). Both are no-ops when nothing is pending.
-static void SettleUserWorkBeforeShutdown() {
+// (docs/plans/input-ux-w2-drafts-undo.md). A discarded edit's kept text goes with the edit, so the discards run before
+// the drafts are written; what does not finish in time is flushed again with the ticket saves. All are no-ops when
+// nothing is pending.
+static void SettleUserWorkBeforeShutdown(smatchet::sync::QueuedRowDiscards* discards) {
     SmatchetToastManager::Instance().CommitPendingUndos();
+    if (discards != nullptr && !discards->Flush(std::chrono::seconds(1))) {
+        LOG_WARN("AppController shutdown: a discard is still running; the text kept for it can come back.");
+    }
     smatchet::drafts::Stop();
 }
 
@@ -258,7 +263,7 @@ void AppController::QueueUnsentFieldEditsAfterJoin_() {
     if (service == nullptr) { // never initialized: nothing could have been edited, but say so rather than drop rows
         const bool inFlightUnrun = edits.InFlightStarted && !edits.InFlightStarted->load();
         LOG_WARN("cache.shutdown: no field-edit service; %zu unsent field edit(s) and %zu unrun job(s) are lost",
-                 edits.Waiting.size() + (inFlightUnrun ? 1u : 0u), unrun.size());
+                 edits.Waiting.size() + (inFlightUnrun ? edits.InFlight.size() : 0u), unrun.size());
         return;
     }
     QueueUnsentFieldEditsOnWorker([this, service, &edits, &unrun]() {
@@ -350,7 +355,7 @@ AppController::~AppController() {
         mergeWatchNotifyServer_->Stop();
         mergeWatchNotifyServer_.reset();
     }
-    SettleUserWorkBeforeShutdown(); // undo windows close, typed-text drafts reach the disk
+    SettleUserWorkBeforeShutdown(impl_->queuedDiscards_.get()); // undo windows close, typed-text drafts reach the disk
 #if defined(SMATCHET_WITH_AI)
     // Drop the AI assistant first — its worker may still be inside SendStreaming. The
     // dtor flips the cancel atom + joins; only after the join can the main-thread
@@ -693,15 +698,12 @@ const smatchet::cmd::ScenarioRunner& AppController::Scenarios() const {
 }
 
 #if defined(SMATCHET_WITH_AI)
-void AppController::LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+bool AppController::LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                                        std::vector<std::int64_t>& outIds) const {
     outMessages.clear();
     outIds.clear();
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache); // a recreate may withdraw it
-    if (!cache) {
-        return;
-    }
-    cache->LoadChatMessages(cap, outMessages, outIds);
+    return cache && cache->LoadChatMessages(cap, outMessages, outIds);
 }
 #endif
 

@@ -46,6 +46,7 @@
 #include "Ui/GestureKeys.h"
 #include "Ui/SmatchetToolbarUi.h"
 #include "Ui/SelectableTextRun.h"
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -469,6 +470,137 @@ void RegisterPanelResizeKeys(ImGuiTestEngine* engine) {
         }
 
         ctx->Yield(2);
+    };
+}
+
+// Until a tracker has answered once, the first-run lock opens Preferences in the bottom panel again and again.
+class PastFirstRun {
+  public:
+    PastFirstRun() : reachable_(g_ui.cfg.BackendHasBeenReachable) { g_ui.cfg.BackendHasBeenReachable = true; }
+    PastFirstRun(const PastFirstRun&) = delete;
+    PastFirstRun& operator=(const PastFirstRun&) = delete;
+    ~PastFirstRun() { g_ui.cfg.BackendHasBeenReachable = reachable_; }
+
+  private:
+    bool reachable_;
+};
+
+// For a failed run: the windows that hold a dock node (one can keep a hidden panel open) and the floating ones (one can
+// lie over the line).
+void LogWindowsAtTheEdges(ImGuiTestContext* ctx) {
+    for (const ImGuiWindow* w : ctx->UiContext->Windows) {
+        if (w->DockNode != nullptr) {
+            ctx->LogError("docked: '%s' in node 0x%08X (active %d, hidden %d)", w->Name, w->DockNode->ID,
+                          static_cast<int>(w->WasActive), static_cast<int>(w->Hidden));
+        } else if (w->WasActive && !w->Hidden && w->RootWindow == w) {
+            const ImRect& r = w->OuterRectClipped;
+            ctx->LogError("floating: '%s' at %.0f,%.0f to %.0f,%.0f", w->Name, r.Min.x, r.Min.y, r.Max.x, r.Max.y);
+        }
+    }
+}
+
+// A hidden bottom panel leaves a thin line on its edge, without the mouse near it; the shown panel has none.
+void RegisterHiddenPanelCue(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "HiddenPanel_LeavesALineOnItsEdge");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (ArmApp(ctx) == nullptr) {
+            return;
+        }
+        const PastFirstRun pastFirstRun;
+        ctx->PopupCloseAll();
+        ctx->MouseMoveToPos(ImGui::GetMainViewport()->GetCenter());
+        using namespace SmatchetBottomPanelDrag;
+        const bool wasVisible = IsPanelVisible();
+        if (!wasVisible) {
+            Expand(g_ui, 0.0f);
+            YieldUntil(ctx, [] { return IsPanelVisible(); }, 120);
+        }
+        if (!IsPanelVisible()) {
+            ctx->LogInfo("SKIP: this layout has no bottom panel to hide");
+            return;
+        }
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!RevealCueShownForTest("BottomPanel"));
+        Collapse(g_ui);
+        const bool cueShown = YieldUntil(ctx, [] { return RevealCueShownForTest("BottomPanel"); }, 60);
+        if (!cueShown) {
+            LogWindowsAtTheEdges(ctx);
+        }
+        IM_CHECK_NO_RET(cueShown);
+        if (wasVisible) {
+            Expand(g_ui, 0.0f);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !RevealCueShownForTest("BottomPanel"); }, 120));
+        }
+    };
+}
+
+bool g_edgeCoverArmed = false;
+
+// A floating window over the middle of the right edge, where the line of a hidden side panel is.
+void SubmitEdgeCover(ImGuiTestContext*) {
+    if (!g_edgeCoverArmed) {
+        return;
+    }
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    ImGui::SetNextWindowPos(ImVec2(vp->Pos.x + vp->Size.x - 100.0f, vp->GetCenter().y - 40.0f));
+    ImGui::SetNextWindowSize(ImVec2(100.0f, 80.0f));
+    ImGui::Begin("SmatchetTest::EdgeCover", nullptr,
+                 ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoFocusOnAppearing);
+    ImGui::End();
+}
+
+// Both hidden: whatever lies over an end of the side line (the bottom panel's own strip, a first-run banner) only cuts
+// it short.
+void RegisterHiddenSideAndBottomCue(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "HiddenSideAndBottom_BothLeaveALine");
+    t->GuiFunc = SubmitEdgeCover;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* const app = ArmApp(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const PastFirstRun pastFirstRun;
+        ctx->PopupCloseAll();
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->MouseMoveToPos(ImGui::GetMainViewport()->GetCenter());
+        using namespace SmatchetBottomPanelDrag;
+        const bool bottomWas = IsPanelVisible();
+        const bool sideWas = IsSideBarVisible(SideBar::Primary);
+        if (!sideWas) {
+            ExpandSideBar(g_ui, SideBar::Primary);
+            IM_CHECK(YieldUntil(ctx, [] { return IsSideBarVisible(SideBar::Primary); }, 120));
+        }
+        CollapseSideBar(g_ui, SideBar::Primary);
+        if (bottomWas) {
+            Collapse(g_ui);
+        }
+        const bool bottom = YieldUntil(ctx, [] { return RevealCueShownForTest("BottomPanel"); }, 60);
+        // The two left-over columns can end at the same edge; the one hidden last draws the line for both.
+        const bool side = YieldUntil(
+            ctx, [] { return RevealCueShownForTest("ViewsColumn") || RevealCueShownForTest("PrimarySideBar"); }, 60);
+        if (!bottom || !side) {
+            LogWindowsAtTheEdges(ctx);
+        }
+        IM_CHECK_NO_RET(bottom);
+        IM_CHECK_NO_RET(side);
+        // A window over the middle of the line hides that part of it and no more.
+        const char* const panel = RevealCueShownForTest("ViewsColumn") ? "ViewsColumn" : "PrimarySideBar";
+        const float middle = ImGui::GetMainViewport()->GetCenter().y;
+        IM_CHECK_NO_RET(RevealCueShownAtForTest(panel, middle));
+        g_edgeCoverArmed = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!RevealCueShownAtForTest(panel, middle));
+        IM_CHECK_NO_RET(RevealCueShownAtForTest(panel, middle - 60.0f));
+        IM_CHECK_NO_RET(RevealCueShownAtForTest(panel, middle + 60.0f));
+        g_edgeCoverArmed = false;
+        ctx->Yield(2);
+        if (sideWas) {
+            ExpandSideBar(g_ui, SideBar::Primary);
+        }
+        if (bottomWas) {
+            Expand(g_ui, 0.0f);
+        }
+        ctx->Yield(5);
     };
 }
 
@@ -931,6 +1063,8 @@ extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine) {
     RegisterMcpSplitterKeys(engine);
 #endif
     RegisterPanelResizeKeys(engine);
+    RegisterHiddenPanelCue(engine);
+    RegisterHiddenSideAndBottomCue(engine);
     RegisterPanelResizeFocusedNoPanel(engine);
     RegisterCalendarKeys(engine);
     RegisterPathRemapKeys(engine);

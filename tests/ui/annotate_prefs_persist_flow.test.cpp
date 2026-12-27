@@ -63,6 +63,8 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "ConfigManager.h"
+#include "DictationInsertionRouter.h"
+#include "SmatchetLocalizedImGui.h" // ApplyPendingDictationReload
 #include "SmatchetThemeIds.h"
 #include "SmatchetUiSession.h"
 #include "Ui/CppSyntaxHighlight.h"
@@ -95,6 +97,10 @@ extern "C" const char* SmatchetUiTestAnnotateP4PickerStartDir();
 extern "C" const char* SmatchetUiTestAnnotateP4Exe();
 extern "C" const char* SmatchetUiTestAnnotateP4ExeVerdict();
 extern "C" void SmatchetUiTestAnnotateP4ExeSetText(const char* text);
+extern "C" void SmatchetUiTestDrawAnnotateAnalysisFields();
+extern "C" void SmatchetUiTestAnnotateIgnoreBegin(const char* saved, const char* shown);
+extern "C" void SmatchetUiTestAnnotateIgnoreEnd();
+extern "C" int SmatchetUiTestAnnotateIgnoreCount();
 
 namespace {
 
@@ -360,6 +366,101 @@ void RegisterExecutableRowCheck(ImGuiTestEngine* engine) {
     };
 }
 
+#if defined(SMATCHET_WITH_WHISPER)
+// The REAL analysis settings. Text dictated into the ignore list is saved when the caret leaves the field, like typed
+// text. A visit that changes nothing saves nothing, so a list longer than the field holds is not cut short.
+void RegisterIgnoreListSavesDictation(ImGuiTestEngine* engine) {
+    static std::string s_dictateBeforeDraw;
+    static bool s_leaveBeforeDraw = false;
+    // Another field drawn after the settings, whose own edit ends in the frame that shows the dictated text.
+    static char s_other[16] = "other";
+    static bool s_endOtherBeforeDraw = false;
+    static bool s_otherEnded = false;
+    static int s_countAsOtherEnded = 0;
+    static ImGuiID s_otherId = 0;
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AnnotatePrefs", "IgnoreListSavesDictatedText");
+    t->GuiFunc = [](ImGuiTestContext*) {
+        // The desktop loop's order: the drained transcription splices, the reload runs, then the panels draw.
+        if (!s_dictateBeforeDraw.empty()) {
+            SmatchetLocalizedImGui::InsertDictatedText(s_dictateBeforeDraw);
+            SmatchetLocalizedImGui::ApplyPendingDictationReload();
+            s_dictateBeforeDraw.clear();
+            if (s_endOtherBeforeDraw) {
+                s_endOtherBeforeDraw = false;
+                ImGui::SetActiveID(s_otherId, ImGui::FindWindowByName("SmatchetTest::AnnotateAnalysisHost"));
+                ImGui::MarkItemEdited(s_otherId);
+                ImGui::ClearActiveID();
+            }
+            if (s_leaveBeforeDraw) {
+                s_leaveBeforeDraw = false;
+                ImGui::ClearActiveID(); // as when a control drawn earlier takes the caret in this very frame
+            }
+        }
+        ImGui::SetNextWindowSize(ImVec2(720.0f, 420.0f), ImGuiCond_Appearing);
+        if (ImGui::Begin("SmatchetTest::AnnotateAnalysisHost", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+            SmatchetUiTestDrawAnnotateAnalysisFields();
+            ::ImGui::InputText("##Other", s_other, sizeof(s_other));
+            s_otherId = ImGui::GetItemID();
+            if (ImGui::IsItemDeactivatedAfterEdit() && !s_otherEnded) {
+                s_otherEnded = true;
+                s_countAsOtherEnded = SmatchetUiTestAnnotateIgnoreCount();
+            }
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SmatchetUiTestAnnotateIgnoreBegin("one,two,three", "one,two");
+        ctx->SetRef("//SmatchetTest::AnnotateAnalysisHost");
+        ctx->Yield(2);
+        const char* const field = "Ignore keywords (comma or newline)";
+        ctx->ItemClick(field);
+        ctx->Yield(2);
+        ctx->ItemClick("Max frames"); // leaves the field
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 3); // untouched: the saved list stays
+
+        ctx->ItemClick(field);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->Yield(2);
+        s_dictateBeforeDraw = ",four,five";
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 3); // saved on leaving, not before
+        ctx->ItemClick("Max frames");
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 4); // one, two, four, five
+
+        // Also when the caret leaves before the field has drawn the text once.
+        ctx->ItemClick(field);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+        ctx->Yield(2);
+        s_leaveBeforeDraw = true;
+        s_dictateBeforeDraw = ",six";
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 5);
+
+        // And when the field has only the keyboard cursor, as after Esc: no edit is under way that could end later.
+        ctx->ItemClick(field);
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(ImGui::GetActiveID(), 0u);
+        IM_CHECK_EQ_NO_RET(ImGui::GetFocusID(), ctx->GetID(field));
+        s_dictateBeforeDraw = ",seven";
+        ctx->Yield(3);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 6);
+
+        // When another field's edit ends in that frame, both are reported: the other first, the dictated one after it.
+        s_otherEnded = false;
+        s_endOtherBeforeDraw = true;
+        s_dictateBeforeDraw = ",eight";
+        ctx->Yield(4);
+        IM_CHECK_NO_RET(s_otherEnded);
+        IM_CHECK_EQ_NO_RET(s_countAsOtherEnded, 6);
+        IM_CHECK_EQ_NO_RET(SmatchetUiTestAnnotateIgnoreCount(), 7);
+        SmatchetUiTestAnnotateIgnoreEnd();
+    };
+}
+#endif
+
 // --- "Show Raw Text": the read-only coloured view against the editable box ------------------------------------
 // The REAL Annotate window. The raw view has no input to type into; the table view has the editable box, and the
 // text typed there survives the round trip.
@@ -511,6 +612,9 @@ extern "C" void SmatchetRegisterAnnotatePrefsPersistFlowTests(ImGuiTestEngine* e
     RegisterEditPersistsAndReloadsVariant(engine);
     RegisterRealFormClampVariant(engine);
     RegisterExecutableRowCheck(engine);
+#if defined(SMATCHET_WITH_WHISPER)
+    RegisterIgnoreListSavesDictation(engine);
+#endif
     RegisterRawViewIsReadOnly(engine);
     RegisterThemeSyntaxPaint(engine);
 }

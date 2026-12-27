@@ -3,7 +3,6 @@
 #include "ConfigManager.h"
 #include "FieldCatalogCache.h"
 #include "GitHubClient.h"
-#include "GraphQlPageInfoPure.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubFetchPlan.h"
 #include "GitHubIssueSearchMapping.h"
@@ -195,6 +194,7 @@ struct GraphQlPageParse {
     TrackerErrorKind Kind = TrackerErrorKind::Parse; ///< of `Error`
     std::vector<CachedTicket> Tickets;
     std::size_t NodeCount = 0;    // nodes served, before the mapper drops any
+    std::size_t Unreadable = 0;   // nodes of a kind the view shows that could not be mapped to a row
     std::int64_t MatchCount = -1; // issueCount: every match, served or not; -1 when absent
     bool HasNext = false;
     std::string EndCursor;
@@ -210,7 +210,7 @@ TrackerErrorKind KindOfGraphQlErrors(const nlohmann::json& errors) {
             continue;
         }
         const std::string& name = type->get_ref<const std::string&>();
-        if (name == "RATE_LIMITED") {
+        if (name == "RATE_LIMITED" || name == "RATE_LIMIT") {
             return TrackerErrorKind::RateLimited;
         }
         if (name == "FORBIDDEN" || name == "INSUFFICIENT_SCOPES") {
@@ -222,10 +222,19 @@ TrackerErrorKind KindOfGraphQlErrors(const nlohmann::json& errors) {
     return kind;
 }
 
+// How many of `nodes` should become a row: all but another kind of result, and pull requests in a view without them.
+std::size_t CountWantedNodes(const nlohmann::json& nodes, bool includePullRequests) {
+    return static_cast<std::size_t>(
+        std::count_if(nodes.begin(), nodes.end(), [includePullRequests](const nlohmann::json& node) {
+            const std::string type = node.is_object() ? JsonStringFieldOr(node, "__typename") : std::string();
+            return type.empty() || type == "Issue" || (type == "PullRequest" && includePullRequests);
+        }));
+}
+
 // Parse one GraphQL search-page HTTP response body into a GraphQlPageParse.
-// Covers: invalid JSON, GraphQL `errors[]`, missing `data.search`, non-array
-// `nodes`. On any of those sets `Fatal` + `Error`. Pure — unit-testable without
-// a live backend.
+// Covers: invalid JSON, GraphQL `errors[]`, missing `data.search`, missing or
+// non-array `nodes`, and nodes of which none can be read. On any of those sets `Fatal` + `Error`. Pure — unit-testable
+// without a live backend.
 GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const std::string& owner,
                                         const std::string& repo, bool includePullRequests) {
     GraphQlPageParse out;
@@ -246,30 +255,47 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
         return out;
     }
 
-    // SMATCHET_DEVIATION(rule=duplication; reason=each GraphQL tracker checks its own answer with its own messages; owner=tracker; revisit=never)
-    const nlohmann::json* const searchFound = smatchet::tracker::FindGraphQlConnection(parsed, "search");
-    if (searchFound == nullptr) {
+    // SMATCHET_DEVIATION(rule=duplication; reason=same page checks as in LinearIssueSearch.cpp, an independent client; owner=tracker; revisit=never)
+    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
+        !parsed["data"].contains("search") || !parsed["data"]["search"].is_object()) {
         out.Fatal = true;
         out.Error = "GitHub GraphQL response missing data.search";
         return out;
     }
 
-    const nlohmann::json& search = *searchFound;
-    const nlohmann::json& nodes = search.value("nodes", nlohmann::json::array());
-    if (!nodes.is_array()) {
+    const nlohmann::json& search = parsed["data"]["search"];
+    const auto nodes = search.find("nodes");
+    if (nodes == search.end() || !nodes->is_array()) {
         out.Fatal = true;
         out.Error = "GitHub GraphQL search.nodes not an array";
         return out;
     }
 
-    out.Tickets = MapGraphQlNodesToTickets(nodes, owner, repo, includePullRequests);
-    out.NodeCount = nodes.size();
+    out.Tickets = MapGraphQlNodesToTickets(*nodes, owner, repo, includePullRequests);
+    out.NodeCount = nodes->size();
+    const std::size_t wanted = CountWantedNodes(*nodes, includePullRequests);
+    out.Unreadable = wanted - (std::min)(wanted, out.Tickets.size());
+    if (out.Tickets.empty() && out.Unreadable != 0) {
+        out.Fatal = true;
+        out.Error = "GitHub returned search results that cannot be read";
+        return out;
+    }
     const auto matchIt = search.find("issueCount");
     if (matchIt != search.end() && matchIt->is_number_integer()) {
         out.MatchCount = matchIt->get<std::int64_t>();
     }
 
-    smatchet::tracker::ReadGraphQlPageInfo(search, out.HasNext, out.EndCursor);
+    // Without a readable hasNextPage this is not known to be the last page. More pages and no cursor stops the walk
+    // without a claim that every row was seen.
+    out.HasNext = true;
+    const auto pageInfo = search.find("pageInfo");
+    if (pageInfo != search.end() && pageInfo->is_object()) {
+        const auto hasNext = pageInfo->find("hasNextPage");
+        if (hasNext != pageInfo->end() && hasNext->is_boolean()) {
+            out.HasNext = hasNext->get<bool>();
+            out.EndCursor = JsonStringFieldOr(*pageInfo, "endCursor");
+        }
+    }
     return out;
 }
 
@@ -321,6 +347,18 @@ void ReportSearchWindowCut(std::size_t nodesServed, std::int64_t matchCount, std
              static_cast<long long>(matchCount));
 }
 
+// False, with a warning, when results of a walk could not be read: it then does not know every row of the view, and
+// the cached rows must stay.
+bool EveryResultWasRead(std::size_t unreadable, std::string* outWarning) {
+    if (unreadable == 0) {
+        return true;
+    }
+    AppendOutWarning(outWarning, std::to_string(unreadable) +
+                                     " GitHub result(s) could not be read; the rows saved before are kept.");
+    LOG_WARN("GitHubIssueSearch: %zu result(s) could not be read", unreadable);
+    return false;
+}
+
 // github-commit-tracker-rows — run the GraphQL issue/PR search loop. Appends
 // mapped tickets to `accum` and emits each page via `emitPage(page, isLast)`.
 // `isFinalSource` controls whether this source owns the terminal `isLast`
@@ -339,6 +377,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
     std::string cursor;           // empty → page 1; subsequent pages use endCursor.
     size_t totalFetchedBytes = 0; // cumulative response size guard
     std::size_t nodesServed = 0;
+    std::size_t unreadable = 0;
     const int kGitHubMaxPages = smatchet::search_guards::GitHubMaxPages();
     const size_t kGitHubMaxTotalFetchBytes = smatchet::search_guards::GitHubMaxTotalFetchBytes();
     const size_t kGitHubMaxResultCount = smatchet::search_guards::GitHubMaxResultCount();
@@ -356,7 +395,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             break;
         }
         const std::string body = BuildGraphQlBody(graphQlQuery, cursor);
-        const cpr::Response resp = TrackerPostLogged("GitHubClient", endpoint, headers, body, shouldCancel);
+        const cpr::Response resp = TrackerPostQueryLogged("GitHubClient", endpoint, headers, body, shouldCancel);
         if (IsCancelled(shouldCancel)) {
             return false; // an incomplete walk, not a failed one
         }
@@ -391,15 +430,12 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
         }
 
         std::vector<CachedTicket> pageTickets = std::move(parse.Tickets);
-        const bool hasNext = parse.HasNext;
-        const std::string endCursor = parse.EndCursor;
-
         bool isLastPage = false;
         bool stopLoop = false;
 
         // Guard result count to prevent memory exhaustion from massive result sets. Only a
         // truncation when more pages remain; the final page is never reported as cut short.
-        if (hasNext && accum.size() + pageTickets.size() >= kGitHubMaxResultCount) {
+        if (parse.HasNext && accum.size() + pageTickets.size() >= kGitHubMaxResultCount) {
             AppendOutWarning(outWarning, std::string("GitHub result count reached ") +
                                              std::to_string(kGitHubMaxResultCount) + " items; stopped.");
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: result count (%zu total) reached limit (%zu)",
@@ -408,7 +444,8 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             stopLoop = true;
         }
         nodesServed += parse.NodeCount;
-        if (!hasNext) {
+        unreadable += parse.Unreadable;
+        if (!parse.HasNext) {
             reachedShortPage = !SearchWindowCutShort(nodesServed, parse.MatchCount);
             if (!reachedShortPage) {
                 ReportSearchWindowCut(nodesServed, parse.MatchCount, outWarning);
@@ -416,17 +453,16 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
             isLastPage = true;
             stopLoop = true;
         } else if (page == kGitHubMaxPages) {
+            // SMATCHET_DEVIATION(rule=duplication; reason=same page walk as in LinearIssueSearch.cpp, an independent client; owner=tracker; revisit=never)
             AppendOutWarning(outWarning, std::string("GitHub fetch page cap (") + std::to_string(kGitHubMaxPages) +
                                              ") reached; further results not fetched. Narrow your view JQL to fit.");
             LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: page cap %d reached", kGitHubMaxPages);
             isLastPage = true;
             stopLoop = true;
-        } else if (endCursor.empty()) {
+        } else if (parse.EndCursor.empty()) {
             AppendOutWarning(outWarning,
-                             "GitHub GraphQL pageInfo.endCursor missing while hasNextPage=true; stopped early.");
-            LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: empty endCursor with hasNextPage=true; "
-                     "stopping page %d without claiming full sync",
-                     page);
+                             "GitHub GraphQL pageInfo.endCursor missing before the last page; stopped early.");
+            LOG_WARN("GitHubIssueSearch::RunGraphQlIssueSearch: no endCursor on page %d; not a full sync", page);
             isLastPage = true;
             stopLoop = true;
         }
@@ -442,9 +478,30 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
         if (stopLoop) {
             break;
         }
-        cursor = endCursor;
+        cursor = std::move(parse.EndCursor);
     }
-    return reachedShortPage;
+    return EveryResultWasRead(unreadable, outWarning) && reachedShortPage;
+}
+
+// The rows of a commit list. An entry that is not a readable commit is left out; the caller compares the counts.
+std::vector<CachedTicket> MapCommitList(const nlohmann::json& commits, const std::string& owner,
+                                        const std::string& repo) {
+    std::vector<CachedTicket> rows;
+    if (!commits.is_array()) {
+        return rows;
+    }
+    rows.reserve(commits.size());
+    for (const auto& commit : commits) {
+        if (JsonStringFieldOr(commit, "sha").empty()) {
+            continue; // the hash is the row's identity
+        }
+        try {
+            rows.push_back(MapCommitJsonToCachedTicket(commit, owner, repo));
+        } catch (const std::exception& ex) {
+            LOG_DEBUG("GitHubIssueSearch: skipped a commit that cannot be read: %s", ex.what());
+        }
+    }
+    return rows;
 }
 
 // github-commit-tracker-rows — fetch the most-recent page (≤100) of commits for
@@ -457,12 +514,13 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
 bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, const std::string& owner,
                     const std::string& repo, bool isFinalSource, bool isOnlySource, std::vector<CachedTicket>& accum,
                     const std::function<void(const std::vector<CachedTicket>&, bool)>& emitPage,
-                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured) {
+                    std::string* outFetchError, std::string* outWarning, TrackerError* outFetchErrorStructured,
+                    const std::function<bool()>& shouldCancel) {
     const std::string url = baseUrl + BuildCommitListUrlSuffix(owner, repo, kGitHubPerPage);
-    const limits::LimitsConfig lim = limits::Get();
-    const cpr::Response resp =
-        TrackerGetLogged("GitHubClient", url, headers, static_cast<long>(lim.TrackerConnectTimeoutMs),
-                         static_cast<long>(lim.TrackerOverallTimeoutMs));
+    const cpr::Response resp = TrackerGetLogged("GitHubClient", url, headers, shouldCancel);
+    if (IsCancelled(shouldCancel)) {
+        return false; // an incomplete fetch, not a failed one
+    }
 
     if (resp.status_code != 200) {
         const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);
@@ -482,7 +540,8 @@ bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, cons
 
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
     nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    if (parsed.is_discarded() || !parsed.is_array()) {
+    std::vector<CachedTicket> pageTickets = MapCommitList(parsed, owner, repo);
+    if (!parsed.is_array() || (pageTickets.empty() && !parsed.empty())) {
         const std::string detail = "GitHub commit fetch returned invalid JSON";
         if (isOnlySource) {
             if (outFetchError) {
@@ -494,30 +553,18 @@ bool RunCommitFetch(const std::string& baseUrl, const cpr::Header& headers, cons
         } else {
             AppendOutWarning(outWarning, detail + " — cached commit rows preserved.");
         }
-        LOG_ERROR("GitHubIssueSearch::RunCommitFetch invalid JSON / not an array");
+        LOG_ERROR("GitHubIssueSearch::RunCommitFetch invalid JSON / not a list of commits");
         const std::vector<CachedTicket> empty;
         emitPage(empty, isFinalSource);
         return false;
     }
 
-    std::vector<CachedTicket> pageTickets;
-    pageTickets.reserve(parsed.size());
-    for (const auto& c : parsed) {
-        if (!c.is_object()) {
-            continue;
-        }
-        try {
-            pageTickets.push_back(MapCommitJsonToCachedTicket(c, owner, repo));
-        } catch (const std::exception&) {
-            // Malformed commit — skip silently (Pillar 3). Aggregate count
-            // below is enough for diagnostics.
-        }
-    }
     LOG_INFO("GitHubIssueSearch::RunCommitFetch: fetched %zu commit rows", pageTickets.size());
+    const std::size_t unreadable = parsed.size() - pageTickets.size();
 
     emitPage(pageTickets, isFinalSource);
     accum.insert(accum.end(), std::make_move_iterator(pageTickets.begin()), std::make_move_iterator(pageTickets.end()));
-    return true;
+    return EveryResultWasRead(unreadable, outWarning);
 }
 
 } // namespace
@@ -735,7 +782,7 @@ FetchIssuesViaRestApi(const std::string& baseUrl, const std::string& pat, const 
     } else if (willRunCommits) {
         commitsFullSync =
             RunCommitFetch(baseUrl, headers, owner, repo, /*isFinalSource=*/true, /*isOnlySource=*/!willRunIssues,
-                           results, emit, outFetchError, outWarning, outFetchErrorStructured);
+                           results, emit, outFetchError, outWarning, outFetchErrorStructured, shouldCancel);
     }
 
     // Safety net — if neither source emitted a terminal page (e.g. a
@@ -810,7 +857,11 @@ FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
         }
         // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
         nlohmann::json parsed_json = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-        if (parsed_json.is_discarded() || !parsed_json.is_object()) {
+        const auto number = parsed_json.is_object() ? parsed_json.find("number") : parsed_json.end();
+        // An object without the number asked for is not that issue: mapped, it would be a row of empty or foreign
+        // fields.
+        if (!parsed_json.is_object() || number == parsed_json.end() || !number->is_number_integer() ||
+            number->get<std::int64_t>() != parsed.Number) {
             return FetchResult::Err(TrackerErrorParse(std::string("Invalid JSON in single-issue response for ") + key));
         }
         try {
@@ -988,7 +1039,7 @@ Result<std::string, TrackerError> GitHubClient::AddRepositoryOptions(const Track
             field->AllowedValueOptions = saved.OptionsOf(list.FieldId);
             LOG_WARN("GitHubClient: the %s of %s cannot be read, using %zu saved: %s", list.What, repository.c_str(),
                      field->AllowedValueOptions.size(), lastError.Detail.c_str());
-            if (lastError.IsRetryable()) {
+            if (lastError.KeepsCachedData()) {
                 unreadable += (unreadable.empty() ? "" : ", ") + std::string(list.What);
             }
         }

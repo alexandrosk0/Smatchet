@@ -175,8 +175,13 @@ void DictationInsertionRouter::DropFieldsNotDrawnSince(int frame) {
     std::lock_guard<std::mutex> lock(mutex_);
     for (std::size_t i = entries_.size(); i > 0; --i) {
         const Entry& e = entries_[i - 1];
-        if (e.Buf != nullptr && e.DrawnFrame >= 0 && e.DrawnFrame < frame) {
+        if (e.DrawnFrame < 0 || e.DrawnFrame >= frame) {
+            continue;
+        }
+        if (e.Buf != nullptr) {
             UnregisterBufferLocked(e.Buf); // one entry per buffer, so exactly this one goes
+        } else if (e.Pending.empty()) {
+            entries_.erase(entries_.begin() + static_cast<std::ptrdiff_t>(i - 1));
         }
     }
 }
@@ -208,19 +213,35 @@ void DictationInsertionRouter::UnregisterBufferLocked(char* buf) {
     entries_.erase(it, entries_.end());
 }
 
-void DictationInsertionRouter::RegisterStringTarget(unsigned int itemId) {
+void DictationInsertionRouter::RegisterStringTarget(unsigned int itemId, bool ownsKeyboard, int drawnFrame) {
     if (itemId == 0) {
         return;
     }
     std::lock_guard<std::mutex> lock(mutex_);
-    for (const Entry& e : entries_) {
+    for (Entry& e : entries_) {
         if (e.Buf == nullptr && e.ItemId == itemId) {
+            e.DrawnFrame = drawnFrame;
             return;
         }
     }
     Entry e;
     e.ItemId = itemId;
+    e.OwnsKeyboard = ownsKeyboard;
+    e.DrawnFrame = drawnFrame;
     entries_.push_back(std::move(e));
+}
+
+std::size_t DictationInsertionRouter::ClaimedIndex(unsigned int activeId) const {
+    std::size_t owner = entries_.size();
+    for (std::size_t i = 0; i < entries_.size(); ++i) {
+        if (activeId != 0 && entries_[i].ItemId == activeId) {
+            return i;
+        }
+        if (entries_[i].OwnsKeyboard && owner == entries_.size()) {
+            owner = i;
+        }
+    }
+    return owner;
 }
 
 void DictationInsertionRouter::UnregisterStringTarget(unsigned int itemId) {
@@ -383,21 +404,14 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // unclaimed-text callback, and dropped only when there is none.
     //
     // Selection: prefer the registered entry whose ItemId matches `activeId`
-    // (caller passes `ImGui::GetActiveID()`); fall back to `entries_.front()`
-    // (the first one with a buffer) when no entry matches (legacy contract — headless test driver, scenario
-    // runner, or pre-#246 callers passing activeId=0).
+    // (caller passes `ImGui::GetActiveID()`), then a text editor that owns the keyboard; fall back to
+    // `entries_.front()` (the first one with a buffer) when no entry matches (legacy contract — headless test driver,
+    // scenario runner, or pre-#246 callers passing activeId=0).
     std::unique_lock<std::mutex> lock(mutex_);
     lastInsertEndedTheText_ = false;
     lastInsertWasForAiAssistant_ = false;
-    Entry* selected = nullptr;
-    if (activeId != 0) {
-        for (Entry& candidate : entries_) {
-            if (candidate.ItemId == activeId) {
-                selected = &candidate;
-                break;
-            }
-        }
-    }
+    const std::size_t claimed = ClaimedIndex(activeId);
+    Entry* selected = claimed < entries_.size() ? &entries_[claimed] : nullptr;
     if (selected != nullptr && selected->Buf == nullptr) {
         // A std::string field: it takes the text itself on its next draw, so nothing here points into it.
         selected->Pending += text;
@@ -412,8 +426,7 @@ void DictationInsertionRouter::InsertIntoFocusedInputText(const std::string& tex
     // unregistered the widget between hotkey-release and transcription
     // completion). Materialise into a local Entry so the splice math
     // below works unchanged. See header for the dangling-pointer
-    // discussion — risk is bounded because every Smatchet dictation
-    // surface uses caller-static buffers.
+    // discussion: a registered buffer must outlive its registration.
     Entry shadowEntry;
     if (selected == nullptr && shadowBuf_ != nullptr && shadowCap_ > 0) {
         shadowEntry.Buf = shadowBuf_;
@@ -554,10 +567,9 @@ void DictationInsertionRouter::RegisterAiAssistantInputText(char* buf, std::size
 
 bool DictationInsertionRouter::IsFocusedTargetAiAssistant(unsigned int activeId) const {
     std::lock_guard<std::mutex> lock(mutex_);
-    if (activeId != 0u && std::any_of(entries_.begin(), entries_.end(), [activeId](const Entry& e) {
-            return e.Buf == nullptr && e.ItemId == activeId;
-        })) {
-        return false; // InsertIntoFocusedInputText gave the text to that string field
+    const std::size_t claimed = ClaimedIndex(activeId);
+    if (claimed < entries_.size() && entries_[claimed].Buf == nullptr) {
+        return false; // InsertIntoFocusedInputText gave the text to that string field or text editor
     }
     // A string field never counts as the front: the fallback splice never picks one.
     const auto it = std::find_if(entries_.begin(), entries_.end(), [](const Entry& e) { return e.Buf != nullptr; });

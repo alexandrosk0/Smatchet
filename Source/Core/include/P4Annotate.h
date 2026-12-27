@@ -5,7 +5,9 @@
 #include "OfflineFirstPure.h" // kLookupRetryAfterSeconds — the failed-describe backoff
 #include "SmatchetResult.h"
 
+#include <atomic>
 #include <chrono>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <unordered_map>
@@ -79,13 +81,17 @@ struct P4ChangeSummary {
     std::string Description;
 };
 
+/** Set to true (from any thread) to stop a p4 call: one not started yet never starts, a running one is killed. */
+using P4CancelFlag = std::shared_ptr<std::atomic<bool>>;
+
 /**
  * Run `p4` with given arguments (executable from config). Uses process environment (P4PORT, etc.).
- * Returns false if spawn fails; stderr may contain p4 messages.
+ * Returns false if spawn fails or `cancel` is set; stderr may contain p4 messages.
  * `timeoutMs` > 0 gives up sooner than the configured P4ProcessTimeoutMs, never later.
  */
 bool P4RunCommand(const AnnotateAnalysisConfig& cfg, const std::vector<std::string>& args, int& outExitCode,
-                  std::string& outStdout, std::string& outStderr, int timeoutMs = 0);
+                  std::string& outStdout, std::string& outStderr, int timeoutMs = 0,
+                  const P4CancelFlag& cancel = P4CancelFlag());
 
 /** What the Preferences p4 / p4vc path row says about the configured executable (INPUT_UX_AUDIT #82). */
 struct P4ExecutableCheck {
@@ -109,7 +115,7 @@ P4ExecutableCheck CheckP4Executable(const AnnotateAnalysisConfig& cfg, const std
 
 /** Annotate a single 1-based source line; may set Approximate on fallback. */
 P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath, int oneBasedLine,
-                              const std::string& atChangelist);
+                              const std::string& atChangelist, const P4CancelFlag& cancel = P4CancelFlag());
 
 /**
  * Full file annotate for detail view (1-based line indices in output).
@@ -117,7 +123,8 @@ P4LineAnnotate P4AnnotateLine(const AnnotateAnalysisConfig& cfg, const std::stri
  * Err(reason) on an empty path, spawn failure, or non-zero p4 exit.
  */
 Result<std::vector<P4AnnotatedLine>> P4AnnotateFile(const AnnotateAnalysisConfig& cfg, const std::string& depotOrPath,
-                                                    const std::string& atChangelist);
+                                                    const std::string& atChangelist,
+                                                    const P4CancelFlag& cancel = P4CancelFlag());
 
 /**
  * Oldest submitted changelist whose submit time falls on [year/month/day, next day),
@@ -126,7 +133,7 @@ Result<std::vector<P4AnnotatedLine>> P4AnnotateFile(const AnnotateAnalysisConfig
  * Ok(changelist) on success; Err(reason) on a bad date, spawn/exit failure, or no match.
  */
 Result<std::string> P4FirstSubmittedChangelistOnCalendarDay(const AnnotateAnalysisConfig& cfg, int year, int month,
-                                                            int day);
+                                                            int day, const P4CancelFlag& cancel = P4CancelFlag());
 
 /**
  * Most recent submitted changelists by a user, newest first, via
@@ -135,7 +142,7 @@ Result<std::string> P4FirstSubmittedChangelistOnCalendarDay(const AnnotateAnalys
  * visible submitted changes.
  */
 Result<std::vector<P4ChangeSummary>> P4ChangesForUser(const AnnotateAnalysisConfig& cfg, const std::string& p4User,
-                                                      int maxN);
+                                                      int maxN, const P4CancelFlag& cancel = P4CancelFlag());
 
 /**
  * Resolve a Perforce login from an email by matching the `<email>` column of
@@ -145,7 +152,8 @@ Result<std::vector<P4ChangeSummary>> P4ChangesForUser(const AnnotateAnalysisConf
  * on a match, or "" if the email is empty, p4 fails, or no user matches. Blocking
  * (call off the UI thread).
  */
-std::string P4UserForEmail(const AnnotateAnalysisConfig& cfg, const std::string& email);
+std::string P4UserForEmail(const AnnotateAnalysisConfig& cfg, const std::string& email,
+                           const P4CancelFlag& cancel = P4CancelFlag());
 
 /** LRU-ish cache for `p4 describe -s` (bounded by maxEntries). Thread-safe. A describe that failed for any
  *  reason but "no such changelist" is answered from the cache only for `failureRetryAfter`; the next lookup
@@ -162,8 +170,10 @@ class P4ChangelistDescribeCache {
     /** Remember `d` for good (no retry). */
     void Store(const std::string& changelist, P4ChangelistDetails d);
 
-    /** Fetch via p4 describe -s if not cached, or if a remembered failure's backoff has passed (blocking). */
-    P4ChangelistDetails GetOrFetch(const AnnotateAnalysisConfig& cfg, const std::string& changelist);
+    /** Fetch via p4 describe -s if not cached, or if a remembered failure's backoff has passed (blocking). An
+     *  answer that is missing only because `cancel` was set is not remembered. */
+    P4ChangelistDetails GetOrFetch(const AnnotateAnalysisConfig& cfg, const std::string& changelist,
+                                   const P4CancelFlag& cancel = P4CancelFlag());
 
   private:
     using Clock = std::chrono::steady_clock;

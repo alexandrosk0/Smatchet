@@ -876,7 +876,15 @@ TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in anothe
     svc.TickOfflineFieldEdits();
 
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
-    CHECK(svc.GetPendingFieldEdits().size() == 1u - sent);
+    const std::vector<PendingFieldEditRecord> left = svc.GetPendingFieldEdits();
+    REQUIRE(left.size() == 1u - sent);
+    if (!left.empty()) {
+        // The base is recorded in the tracker's form: the panes compare it with "theirs", and a line that differs only
+        // in its form would be marked as changed by somebody.
+        const nlohmann::json ctx = nlohmann::json::parse(left.front().ConflictContextJson);
+        CHECK(ctx["base"] == "@jo");
+        CHECK(ctx["theirs"] == "@jo, please");
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -977,7 +985,12 @@ TEST_CASE("OfflineQueueServiceRuntime: transient re-fetch failure retries then u
     FakeOfflineQueueDeps deps;
     // Timeout is transient — scripted with the structured Transport kind the real backends now
     // classify at their own error sites (N12 item 13; the text is no longer sniffed).
-    deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    SUBCASE("a timeout") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("Operation timed out after 30000 ms"));
+    }
+    SUBCASE("an answer that cannot be read, as a captive portal gives") {
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorParse("the answer is not JSON"));
+    }
 
     OfflineQueueService svc(deps);
     std::string err;
@@ -2648,6 +2661,35 @@ TEST_CASE("OfflineQueueServiceRuntime: a create with files queued for another Ji
     CHECK(deps.Staged.count(id) == 1u);
 }
 
+TEST_CASE(
+    "OfflineQueueServiceRuntime: a create with files for another Jira site is looked at after a settings change") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "new.example.com";
+    ConfigManager::Save(cfg);
+    deps.CacheBackendKeyImpl = "Jira@old.example.com#0123456789ab";
+    const std::string id(32, 'a');
+    deps.Staged[id] = FakeOfflineQueueDeps::StagedFile{"/staged/a.png", 0, std::string(64, '0')};
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.StagedAttachments.push_back(StagedDraftFile(id, "a.png"));
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates(); // held
+    int passes = 0;
+    deps.BackgroundTaskRunner = [&passes](std::function<void()> task) {
+        ++passes;
+        task();
+    };
+    svc.TickOfflineCreates();
+    CHECK(passes == 0);
+    ConfigManager::Save(cfg);
+    svc.TickOfflineCreates();
+    CHECK(passes == 1);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+}
+
 namespace {
 
 // What a replay tick does with everything queued, run now.
@@ -2691,13 +2733,269 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
 
     // A live create that failed after the switch keeps the account it was submitted with.
     IssueDraft failed = MakeBasicCreateDraft();
-    failed.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl);
+    failed.QueuedAccount =
+        smatchet::cache_keys::QueuedCreateAccountMark(cfg, deps.CacheBackendKeyImpl, failed.ProjectKey);
     cfg.LinearApiKey = "lin_api_second_workspace";
     ConfigManager::Save(cfg);
     REQUIRE(svc.QueueCreateOffline(failed) > 0);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
     CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API key changed (#2922)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    SUBCASE("a team known by its key") {}
+    SUBCASE("a team id left as it was") { cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; }
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    std::string err;
+    const std::string payload = R"({"title":"x"})";
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", payload, err, std::string()) > 0);
+    const std::string firstAccount = smatchet::cache_keys::QueuedAccountMark(cfg, deps.CacheBackendKeyImpl);
+
+    cfg.LinearApiKey = "lin_api_second_workspace"; // may hold another ENG-1: the queue key is the same
+    ConfigManager::Save(cfg);
+    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
+    // An edit sent before the switch whose failure is queued after it.
+    REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", payload, err, std::string(), std::string(), false,
+                                      deps.CacheBackendKeyImpl, firstAccount) > 0);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 2u);
+    for (const PendingFieldEditRecord& row : rows) {
+        CHECK(row.Attempts == 0);
+        CHECK(row.LastError.find("API key") != std::string::npos);
+        CHECK(row.QueuedAccount == firstAccount);
+    }
+
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: held rows are looked at again as soon as the settings change" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("ENG-7");
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"x"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+
+    // No timer restart from here on.
+    int passes = 0;
+    deps.BackgroundTaskRunner = [&passes](std::function<void()> task) {
+        ++passes;
+        task();
+    };
+    svc.TickOfflineFieldEdits();
+    svc.TickOfflineCreates();
+    CHECK(passes == 0); // nothing changed: no pass in every frame
+
+    SUBCASE("the wait of an outage replaces the long one of a pass that only held rows") {
+        svc.PushReplayTimersForward(std::chrono::steady_clock::now());
+        svc.TickOfflineFieldEdits();
+        svc.TickOfflineCreates();
+        CHECK(passes == 2);
+    }
+    SUBCASE("a pass that cannot be started is not tried again in every frame") {
+        const auto runner = deps.BackgroundTaskRunner;
+        deps.BackgroundTaskRunner = [&passes](std::function<void()>) {
+            ++passes;
+            throw std::runtime_error("no thread");
+        };
+        ConfigManager::Save(cfg);
+        for (int frame = 0; frame < 3; ++frame) {
+            svc.TickOfflineFieldEdits();
+            svc.TickOfflineCreates();
+        }
+        CHECK(passes == 2);
+        deps.BackgroundTaskRunner = runner;
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    }
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    svc.TickOfflineFieldEdits();
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no attempts of other rows" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", R"({"title":"held"})", err, std::string()) > 0);
+    cfg.LinearApiKey = "lin_api_second_workspace";
+    ConfigManager::Save(cfg);
+    std::size_t sent = 0;
+    SUBCASE("a send failed: its backoff stands") {
+        REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
+        deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connection reset"));
+        ReplayQueuedNow(svc);
+        sent = 1;
+    }
+    SUBCASE("the tracker is known to be down") {
+        ReplayQueuedNow(svc); // only holds
+        REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
+        svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
+    }
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    for (int save = 0; save < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++save) {
+        cfg.ReadOnlyMode = false;
+        ConfigManager::Save(cfg);
+        svc.TickOfflineFieldEdits();
+    }
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 2u);
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: an unreadable answer before the send is tried again, one after it is not" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", R"({"summary":"x"})", err, std::string()) > 0);
+    TrackerError unread = TrackerErrorParse("the answer is not JSON");
+    unread.RequestNotSent = true;
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(unread);
+    ReplayQueuedNow(svc);
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 1);
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
+
+    unread.RequestNotSent = false; // the tracker may have applied it
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(unread);
+    ReplayQueuedNow(svc);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().size() == 1u);
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: an edit whose project is not known yet waits and is never archived" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    TrackerError unknown = TrackerErrorInvalidRequest("no project yet");
+    unknown.RequestNotSent = true;
+    unknown.WaitsForSetup = true;
+    std::string err;
+    bool hasBase = false;
+    SUBCASE("sent without a re-read") {}
+    SUBCASE("an edit with a base value is re-read first") {
+        hasBase = true;
+        deps.BackendImpl->SetFetchIssuesForKeysError(unknown);
+    }
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", R"({"summary":"v"})", err, std::string(), "old", hasBase) >
+            0);
+    for (int pass = 0; pass < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++pass) {
+        if (!hasBase) {
+            deps.BackendImpl->EnqueueUpdateIssueFieldsError(unknown);
+        }
+        ReplayQueuedNow(svc);
+    }
+    const std::vector<PendingFieldEditRecord> rows = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rows[0].LastError == "no project yet");
+    CHECK_FALSE(rows[0].HasMergeConflict);
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
+
+    CachedTicket fresh;
+    fresh.id = "PROJ-1";
+    fresh.fieldValues["summary"] = "old";
+    deps.BackendImpl->SetFetchIssuesForKeysResult(true, {fresh});
+    ReplayQueuedNow(svc);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a Linear edit queued before accounts were stored is sent only by team id") {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api";
+    std::size_t sent = 0;
+    SUBCASE("a team known by its key: it waits") {}
+    SUBCASE("a team id is configured") {
+        cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+        sent = 1;
+    }
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    REQUIRE(deps.CacheImpl->EnqueuePendingFieldEdit(deps.CacheBackendKeyImpl, "ENG-1", "summary", R"({"title":"x"})") >
+            0);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == sent);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().size() == 1u - sent);
+    CHECK(deps.CacheImpl->LoadDeadPendingFieldEdits().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a Linear create for another team than the configured id waits for its API key" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.ProjectKey = "OPS"; // looked up by key, and the other workspace can have an OPS too
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+
+    cfg.LinearApiKey = "lin_api_second_workspace"; // the team id is left as it was: the queue key is the same
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
+    CHECK(deps.CacheImpl->LoadPendingCreates()[0].Attempts == 0);
+
+    cfg.LinearApiKey = "lin_api_first_workspace";
+    ConfigManager::Save(cfg);
+    ReplayQueuedNow(svc);
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: nothing queued for a Plane workspace is sent while the settings name another" *

@@ -432,14 +432,20 @@ TEST_CASE("startup cache open: a retry keeps the rows every pane shows, whether 
     db.Path = dir + "cache.sqlite";
     AppController app;
     app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    const std::shared_ptr<std::atomic<std::uint32_t>> rereads = std::make_shared<std::atomic<std::uint32_t>>(0);
+    app.SetLocalDataRefreshCounterForTest(rereads); // before any worker runs
     app.StartStartupCacheOpenForTest(db.Path, kKey);
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
     REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
 
-    // Rows a live sync put on screen in the focused pane and in a second one.
+    // The open itself re-reads the focused pane on a worker. That one must be over, or it takes the rows below away.
     GridLiveContext* const focused = app.EnsurePaneContextLive("main", "Jira");
-    GridLiveContext* const other = app.EnsurePaneContextLive("pane-2", "Jira");
     REQUIRE(focused != nullptr);
+    REQUIRE(PumpUntil(app, [&]() { return focused->ActiveTicketsRevision.load() > 0; }));
+    CHECK(rereads->exchange(0u) == 1u);
+
+    // Rows a live sync put on screen in the focused pane and in a second one.
+    GridLiveContext* const other = app.EnsurePaneContextLive("pane-2", "Jira");
     REQUIRE(other != nullptr);
     const auto show = [](GridLiveContext& ctx, const char* id) {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
@@ -457,9 +463,6 @@ TEST_CASE("startup cache open: a retry keeps the rows every pane shows, whether 
     other->SetCacheBackendKey(kKey);
     other->initialSyncKicked = true;
     other->lastSyncedJql = "project = B";
-    const std::shared_ptr<std::atomic<std::uint32_t>> rereads = std::make_shared<std::atomic<std::uint32_t>>(0);
-    app.SetLocalDataRefreshCounterForTest(rereads);
-
     const std::shared_ptr<ISyncCache> session = GridContextDepsAdapter(app).CacheShared();
     REQUIRE(session);
     REQUIRE(app.StartReopenLocalCache().has_value()); // the directory is still missing

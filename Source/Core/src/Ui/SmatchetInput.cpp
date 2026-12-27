@@ -145,15 +145,14 @@ int GrowingCallback(ImGuiInputTextCallbackData* data) {
         data->Buf = ti::GrowStringForEdit(*edit->Value, data->BufTextLen);
         return 0;
     }
-    if (data->EventFlag != ImGuiInputTextFlags_CallbackAlways) {
-        return 0;
-    }
-    const ti::TextCut cut =
-        ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
-                        static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
-    if (cut.Count != 0) {
-        data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
-        edit->Cut = true;
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackAlways) {
+        const ti::TextCut cut =
+            ti::OverflowCut(data->Buf, static_cast<std::size_t>(data->BufTextLen),
+                            static_cast<std::size_t>(data->CursorPos), edit->CharsBefore, ti::kMaxFieldChars);
+        if (cut.Count != 0) {
+            data->DeleteChars(static_cast<int>(cut.Pos), static_cast<int>(cut.Count));
+            edit->Cut = true;
+        }
     }
     if (edit->Next == nullptr) {
         return 0;
@@ -217,12 +216,13 @@ bool EscAimedAtSearch(ImGuiID searchId) {
 
 } // namespace
 
-bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags,
-                 ImGuiInputTextCallback alwaysCallback, void* callbackUserData) {
+bool GrowingText(const char* label, std::string& value, ImGuiInputTextFlags flags, ImGuiInputTextCallback callback,
+                 void* callbackUserData, const char* hint) {
     const char* shownLabel = SmatchetLocalization::LabelFromSource(label);
-    return DrawGrowingField(shownLabel, value, flags, alwaysCallback, callbackUserData,
+    return DrawGrowingField(shownLabel, value, flags, callback, callbackUserData,
                             [&](char* buf, std::size_t bufSize, ImGuiInputTextFlags allFlags, GrowingEdit* edit) {
-                                return ImGui::InputText(shownLabel, buf, bufSize, allFlags, GrowingCallback, edit);
+                                return ImGui::InputTextWithHint(shownLabel, TranslatedHint(hint), buf, bufSize,
+                                                                allFlags, GrowingCallback, edit);
                             });
 }
 
@@ -290,7 +290,7 @@ TextResult TextBuf(const char* label, char* buf, std::size_t bufSize, const Text
     r.edited = ImGui::InputTextWithHint(shownLabel, TranslatedHint(opts.hint), buf, bufSize, SingleLineFlags(opts),
                                         opts.callback, opts.callbackUserData);
     r.active = ImGui::IsItemActive();
-    SmatchetLocalizedImGui::HookDictationOnLastItem(buf, bufSize);
+    r.edited = SmatchetLocalizedImGui::RoutedInputResult(r.edited, opts.flags, buf, bufSize);
     ApplyEnd(r, ReadSingleLineEnd(heldKeyboard));
     if (r.committed && opts.trimOnCommit && ti::TrimEdgeWhitespace(buf, bufSize)) {
         r.edited = true;

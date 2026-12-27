@@ -1,0 +1,117 @@
+{
+  "schema": 1,
+  "_doc": "What release gate R1 counts as proof for a commit. Read by scripts/publish/release-gate.py; every workflow file and every trigger event in .github/workflows/ must be classified here (tests/bats/release_workflow_shape.bats fails otherwise). Changing this file changes what a release must pass: review it as such.",
+  "counted_events": ["push", "workflow_dispatch", "schedule", "pull_request", "merge_group"],
+  "ignored_events": ["workflow_run", "check_run", "status", "issue_comment", "pull_request_review", "pull_request_review_comment"],
+  "_ignored_events_doc": "Runs started by these events take the tip of the default branch as their commit whatever they are about (a pull request's review, another workflow finishing). They say nothing about that commit's content, and dozens attach to each develop commit.",
+  "workflows": {
+    "required": {
+      "build-and-test.yml": {
+        "dispatch": {"inputs": {"full_run": "true"}},
+        "required_jobs": [
+          "Detect code changes",
+          "Comment-noise + high-integrity gate",
+          "Windows + MSVC",
+          "Windows + MSVC (ARM64 cross-compile)",
+          "Windows x64 installer smoke",
+          "Windows + MSVC (Smatchet light — AI/Whisper/MCP off)",
+          "Bucket-C screenshot diff (Mesa headless GL)",
+          "Bucket-E UI tests (Mesa headless GL)",
+          "Bucket-E Jira fixture-backend (Mesa GL, hard)",
+          "Bucket launch-smoke (Mesa GL)",
+          "Sanitizer (ASAN via MSVC)",
+          "Sanitizer (UBSan via Clang)",
+          "Packaging graph smoke (SmatchetPackageUnrealLibs_DX12)",
+          "High-integrity baseline (develop drift)",
+          "High-integrity narrowing (clang)",
+          "Mobile — POSIX core compile gate (Linux clang)",
+          "Mobile — Android NDK arm64-v8a (.so configure+link)",
+          "Mobile — Android APK (Gradle assembleDebug arm64-v8a)",
+          "C++ lint (catch-all + cppcheck)"
+        ],
+        "optional_jobs": {
+          "Bucket-C golden bootstrap (CI-native, manual)": "Runs only when a person asks for new goldens; it tests nothing.",
+          "Mobile texture-guard smoke (Mesa headless GL, advisory)": "Advisory: its scenario step is masked, so the job is green when the scenario fails. A green job proves nothing, and the gate does not read it as proof.",
+          "Windows-on-ARM native build + ctest (atomics gate, runner-gated)": "Needs the ENABLE_WIN_ARM64_RUNNER repository variable; the release ships x64 only.",
+          "Windows-on-ARM ARM64 installer smoke (runner-gated)": "Needs the ENABLE_WIN_ARM64_RUNNER repository variable; the release ships x64 only."
+        }
+      },
+      "sanitizer-nightly.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": [
+          "Sanitizer nightly (Clang ASan+UBSan, instrumented rig)",
+          "Sanitizer nightly (MSVC ASan, instrumented rig)"
+        ]
+      },
+      "monkey-nightly.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": ["Monkey nightly (Linux Clang ASan+UBSan)"]
+      },
+      "ui-monkey-nightly.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": ["UI monkey nightly (ImGui Test Engine, llvmpipe)"]
+      },
+      "perf-full.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": ["Perf full-suite (windows-2022)"]
+      },
+      "fresh-clone-configure-nightly.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": ["Fresh-clone configure (ninja-iter-msvc, cold FetchContent)"]
+      },
+      "tsan-linux-nightly.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": ["TSan Linux subset (Clang)", "TSan Linux AppController (Clang)"],
+        "optional_jobs": {
+          "Report nightly TSan failure": "Files an issue when a scheduled run fails; it tests nothing."
+        }
+      },
+      "linear-live-smoke.yml": {
+        "dispatch": {"inputs": {}},
+        "required_jobs": ["Linear live smoke (Linux clang, sandbox)"]
+      },
+      "fuzz-smoke.yml": {
+        "dispatch": {"inputs": {}},
+        "proof_events": ["workflow_dispatch", "schedule"],
+        "proof_events_reason": "On pull_request the fuzz step may not fail the job (continue-on-error), so a crash leaves a green run. Such a run can sit on a default-branch commit after a merge commit or a rebase merge.",
+        "required_jobs": ["Fuzz smoke (Linux libFuzzer)"]
+      }
+    },
+    "checked": {
+      "agent-layer-integration.yml": {},
+      "agentic-selftests.yml": {},
+      "codeql.yml": {},
+      "coverage-gate.yml": {},
+      "coverage.yml": {},
+      "dep-cve-sbom.yml": {},
+      "doc-validation.yml": {},
+      "dup-scan.yml": {},
+      "lua-mirror-smoke.yml": {},
+      "mobile-emulator-smoke.yml": {},
+      "mobile-security.yml": {},
+      "perf-pr-fast.yml": {},
+      "pillar2-scan.yml": {},
+      "scorecard.yml": {},
+      "shell-lint.yml": {}
+    },
+    "ignored": {
+      "release.yml": {"reason": "The release run itself, and earlier attempts for the same tag."},
+      "actions-storage-cleanup.yml": {"reason": "Deletes old caches and artifacts; does not test the commit."},
+      "all-checks-green.yml": {"reason": "Aggregates the checks of open pull requests; its runs on develop are about other commits."},
+      "android-gradle-cache-warm.yml": {"reason": "Warms a dependency cache; does not test the commit."},
+      "automated-pr-guard.yml": {"reason": "Polices bot pull requests; does not test the commit."},
+      "cr-finding-gate.yml": {"reason": "Tracks review findings on a pull request; does not test the commit."},
+      "cr-oob-review-backfill.yml": {"reason": "Backfills review records; does not test the commit."},
+      "dependabot-auto-merge.yml": {"reason": "Merges Dependabot pull requests; does not test the commit."},
+      "develop-red-sweep.yml": {"reason": "Reports red runs on develop; the runs it reports are judged here directly."},
+      "independent-review.yml": {"reason": "Checks a pull request's review state; does not test the commit."},
+      "issue-janitor.yml": {"reason": "Tidies issues; does not test the commit."},
+      "lock-cleanup.yml": {"reason": "Releases plan locks when a pull request closes."},
+      "lock-release-dispatch.yml": {"reason": "Releases a plan lock by hand."},
+      "lock-staleness.yml": {"reason": "Reports stale plan locks."},
+      "locks-render.yml": {"reason": "Renders the plan-lock table."},
+      "plan-lock-gate.yml": {"reason": "Checks a pull request against plan locks; does not test the commit."},
+      "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."}
+    }
+  }
+}

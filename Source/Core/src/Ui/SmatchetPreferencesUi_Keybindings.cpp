@@ -25,6 +25,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
 #include "TextMatchPure.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/ActionKeysPure.h"
 #include "Ui/PaneKeysPure.h"
 #include "Ui/PreferencesFilter.h"
@@ -364,8 +365,8 @@ bool DrawResetDefaultsConfirm(UiDrawSession& d, std::string& capturingKey) {
     if (ImGui::Button(SmatchetLocalization::T("keybindings.editor.resetDefaults", "Reset all to defaults"))) {
         ImGui::OpenPopup("Reset keyboard shortcuts?###KbResetConfirm");
     }
-    // Keys: smatchet::ui::ConfirmFooter. Destructive (custom bindings are lost at once), so "Keep my
-    // shortcuts" takes the keyboard on open and Enter keeps them.
+    // Keys: smatchet::ui::ConfirmFooter. Destructive (custom bindings are lost at once), so Cancel
+    // takes the keyboard on open and Enter keeps them.
     static smatchet::ui::DialogScopeState s_resetDialog;
     if (smatchet::ui::BeginDialog(s_resetDialog, "Reset keyboard shortcuts?###KbResetConfirm", nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
@@ -376,8 +377,7 @@ bool DrawResetDefaultsConfirm(UiDrawSession& d, std::string& capturingKey) {
                                                static_cast<int>(d.cfg.Keybindings.Bindings.size())));
         ImGui::Spacing();
         const smatchet::ui::ConfirmFooterSpec spec = smatchet::ui::DestructiveFooter(
-            SmatchetLocalization::T("keybindings.editor.resetConfirmYes", "Reset to defaults"),
-            SmatchetLocalization::T("keybindings.editor.resetConfirmNo", "Keep my shortcuts"));
+            SmatchetLocalization::T("keybindings.editor.resetConfirmYes", "Reset to defaults"));
         if (smatchet::ui::ConfirmFooter(s_resetDialog, spec) == smatchet::dialogkeys::ConfirmPick::Primary) {
             d.cfg.Keybindings = KeybindingsConfig::Defaults();
             capturingKey.clear();
@@ -551,17 +551,13 @@ void DrawKeybindingsSectionBody(SmatchetUI& ui, IAppCommands& app, UiDrawSession
     // takes the row filter over and the local box is hidden — two live filters over
     // one table is a trap.
     if (!globalActive) {
-        char searchBuf[160];
-        std::snprintf(searchBuf, sizeof(searchBuf), "%s", filter.c_str());
         ImGui::SetNextItemWidth(280.0f);
         if (smatchet::ui::TakeShortcutFilterFocusRequest()) {
             ImGui::SetKeyboardFocusHere();
         }
-        if (ImGui::InputTextWithHint("###kbSearch",
-                                     SmatchetLocalization::T("keybindings.editor.searchHint", "Filter shortcuts..."),
-                                     searchBuf, sizeof(searchBuf))) {
-            filter = searchBuf;
-        }
+        SmatchetInput::TextOptions search;
+        search.hint = SmatchetLocalization::T("keybindings.editor.searchHint", "Filter shortcuts...");
+        SmatchetInput::Text("###kbSearch", filter, search);
     }
     std::string filterLower = PreferencesFilter::ToLowerFold(globalActive ? d.prefsSearch : filter);
 
