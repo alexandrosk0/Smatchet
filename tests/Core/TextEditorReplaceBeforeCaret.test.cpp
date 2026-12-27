@@ -236,6 +236,11 @@ TEST_CASE("A long quoted string in a Lua script is drawn") {
     }
     CheckDraws("s = \"" + escapes + "\"\nt = \"" + std::string(5000, 'a')); // closed, then never closed
     CheckDraws("L\"" + escapes + "\"");                                     // a call without parentheses
+    CheckDraws("s = '" + escapes + "'\nt = '" + std::string(100000, 'a') + "'\nu = 'it\\'s");
+}
+
+TEST_CASE("A long name or number in a Lua script is drawn") {
+    CheckDraws(std::string(100000, 'a') + " = " + std::string(100000, '1'));
 }
 
 TEST_CASE("Text counts as visible only when some of it is inside the visible area") {
@@ -256,6 +261,22 @@ TEST_CASE("Text counts as visible only when some of it is inside the visible are
     CHECK(visible("", 0.0f)); // nothing to see: all of it is in view
     CHECK(visible(blankLines, 0.0f));
     CHECK_FALSE(visible("", 100.0f));
+}
+
+TEST_CASE("Spaces and tabs in view do not count as visible text") {
+    const auto visibleAtColumn = [](const std::string& text, int column) {
+        TextEditor ed; // a new one each time: a caret that does not move does not scroll
+        ed.SetText(text);
+        ed.SetCursorPosition(TextEditor::Coordinates(0, column)); // scrolls there
+        DrawFrames(ed);
+        return ed.WasTextVisibleAtLastRender();
+    };
+    const std::string spaces(500, ' ');
+    CHECK_FALSE(visibleAtColumn("one" + spaces, 503));
+    CHECK_FALSE(visibleAtColumn("one" + std::string(125, '\t'), 500));
+    CHECK_FALSE(visibleAtColumn("one" + spaces + "two", 250));
+    CHECK(visibleAtColumn("one" + spaces + "two", 506));
+    CHECK(visibleAtColumn("one" + spaces, 0));
 }
 
 TEST_CASE("A typed character past U+FFFF is stored as valid UTF-8") {

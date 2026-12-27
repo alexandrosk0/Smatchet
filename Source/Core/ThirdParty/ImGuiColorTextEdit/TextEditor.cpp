@@ -749,13 +749,10 @@ void TextEditor::HandleMouseInputs() {
     }
 }
 
-// Smatchet: index of the first glyph that is not a space or a tab, or -1 when the line is blank.
-static int FirstTextIndex(const TextEditor::Line& aLine) {
-    for (size_t i = 0; i < aLine.size(); ++i) {
-        if (aLine[i].mChar != ' ' && aLine[i].mChar != '\t')
-            return (int)i;
-    }
-    return -1;
+// Smatchet: true when the line holds only spaces and tabs.
+static bool IsBlankLine(const TextEditor::Line& aLine) {
+    return std::all_of(aLine.begin(), aLine.end(),
+                       [](const TextEditor::Glyph& aGlyph) { return aGlyph.mChar == ' ' || aGlyph.mChar == '\t'; });
 }
 
 void TextEditor::Render() {
@@ -822,17 +819,11 @@ void TextEditor::Render() {
             longest = std::max(mTextStart + lineWidth, longest);
             if (!mTextVisibleAtLastRender && textScreenPos.y >= clipMin.y &&
                 textScreenPos.y + ImGui::GetTextLineHeight() <= clipMax.y) {
-                const int firstText = FirstTextIndex(line);
-                if (firstText < 0) {
+                if (IsBlankLine(line)) {
                     blankLineVisible = true;
                 } else {
-                    const float textLeft =
-                        TextDistanceToLineStart(Coordinates(lineNo, GetCharacterColumn(lineNo, firstText)));
-                    const float seen = std::min(clipMax.x, textScreenPos.x + lineWidth) -
-                                       std::max(clipMin.x, textScreenPos.x + textLeft);
-                    // Half a pixel of tolerance for float rounding.
                     mTextVisibleAtLastRender =
-                        seen > 0.0f && seen + 0.5f >= std::min(mCharAdvance.x, lineWidth - textLeft);
+                        HasTextBetween(lineNo, clipMin.x - textScreenPos.x, clipMax.x - textScreenPos.x);
                 }
             }
             auto columnNo = 0;
@@ -1015,8 +1006,7 @@ void TextEditor::Render() {
         }
 
         if (blankLineVisible && !mTextVisibleAtLastRender) {
-            mTextVisibleAtLastRender =
-                std::all_of(mLines.begin(), mLines.end(), [](const Line& aLine) { return FirstTextIndex(aLine) < 0; });
+            mTextVisibleAtLastRender = std::all_of(mLines.begin(), mLines.end(), IsBlankLine);
         }
 
         // Draw a tooltip on known identifiers/preprocessor symbols
@@ -2025,6 +2015,7 @@ void TextEditor::ColorizeRange(int aFromLine, int aToLine) {
     std::string buffer;
     std::cmatch results;
     std::string id;
+    const bool isLua = mLanguageDefinition.mName == "Lua"; // Smatchet
 
     int endLine = std::max(0, std::min((int)mLines.size(), aToLine));
     for (int i = aFromLine; i < endLine; ++i) {
@@ -2055,10 +2046,11 @@ void TextEditor::ColorizeRange(int aFromLine, int aToLine) {
             if (mLanguageDefinition.mTokenize != nullptr) {
                 if (mLanguageDefinition.mTokenize(first, last, token_begin, token_end, token_color))
                     hasTokenizeResult = true;
-            } else if (*first == '"' && mLanguageDefinition.mName == "Lua") {
-                // Smatchet: std::regex recurses per character in the quoted-string pattern and throws on a long string.
+            } else if (isLua && (*first == '"' || *first == '\'')) {
+                // Smatchet: std::regex recurses per character in the quoted-string patterns: a long string throws or
+                // overflows the stack, depending on the standard library.
                 const char* close = first + 1;
-                while (close < last && *close != '"')
+                while (close < last && *close != *first)
                     close += (*close == '\\' && last - close > 1) ? 2 : 1;
                 hasTokenizeResult = true;
                 token_begin = first;
@@ -2070,8 +2062,11 @@ void TextEditor::ColorizeRange(int aFromLine, int aToLine) {
                 // todo : remove
                 // printf("using regex for %.*s\n", first + 10 < last ? 10 : int(last - first), first);
 
+                // Smatchet: some standard libraries recurse for a long name or number too, so Lua tokens are matched in
+                // pieces. This can only change the colour of a very long token.
+                const char* const searchEnd = isLua && last - first > 1000 ? first + 1000 : last;
                 for (auto& p : mRegexList) {
-                    if (std::regex_search(first, last, results, p.first, std::regex_constants::match_continuous)) {
+                    if (std::regex_search(first, searchEnd, results, p.first, std::regex_constants::match_continuous)) {
                         hasTokenizeResult = true;
 
                         auto& v = *results.begin();
@@ -2276,30 +2271,47 @@ void TextEditor::ColorizeInternal() {
     }
 }
 
-float TextEditor::TextDistanceToLineStart(const Coordinates& aFrom) const {
-    auto& line = mLines[aFrom.mLine];
-    float distance = 0.0f;
-    float spaceSize = ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, " ", nullptr, nullptr).x;
-    int colIndex = GetCharacterIndex(aFrom);
-    for (size_t it = 0u; it < line.size() && it < colIndex;) {
-        if (line[it].mChar == '\t') {
-            distance =
-                (1.0f + std::floor((1.0f + distance) / (float(mTabSize) * spaceSize))) * (float(mTabSize) * spaceSize);
-            ++it;
-        } else {
-            auto d = UTF8CharLength(line[it].mChar);
-            char tempCString[7];
-            int i = 0;
-            for (; i < 6 && d-- > 0 && it < (int)line.size(); i++, it++)
-                tempCString[i] = line[it].mChar;
-
-            tempCString[i] = '\0';
-            distance +=
-                ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, tempCString, nullptr, nullptr).x;
-        }
+// Smatchet: moves `aIndex` past the character there and returns where that character ends, given where it starts.
+float TextEditor::AdvanceCharacter(const Line& aLine, size_t& aIndex, float aDistance) const {
+    const auto width = [](const char* aText) {
+        return ImGui::GetFont()->CalcTextSizeA(ImGui::GetFontSize(), FLT_MAX, -1.0f, aText, nullptr, nullptr).x;
+    };
+    if (aLine[aIndex].mChar == '\t') {
+        ++aIndex;
+        const float tabWidth = float(mTabSize) * width(" ");
+        return (1.0f + std::floor((1.0f + aDistance) / tabWidth)) * tabWidth;
     }
+    auto d = UTF8CharLength(aLine[aIndex].mChar);
+    char tempCString[7];
+    int i = 0;
+    for (; i < 6 && d-- > 0 && aIndex < aLine.size(); i++, aIndex++)
+        tempCString[i] = aLine[aIndex].mChar;
+    tempCString[i] = '\0';
+    return aDistance + width(tempCString);
+}
 
+float TextEditor::TextDistanceToLineStart(const Coordinates& aFrom) const {
+    const auto& line = mLines[aFrom.mLine];
+    float distance = 0.0f;
+    const size_t end = std::min(line.size(), (size_t)std::max(0, GetCharacterIndex(aFrom)));
+    for (size_t it = 0u; it < end;)
+        distance = AdvanceCharacter(line, it, distance);
     return distance;
+}
+
+// Smatchet: true when a whole character other than a space or a tab lies between two distances from the line start.
+bool TextEditor::HasTextBetween(int aLine, float aLeft, float aRight) const {
+    const auto& line = mLines[aLine];
+    const float tolerance = 0.5f; // float rounding
+    float distance = 0.0f;
+    for (size_t it = 0u; it < line.size() && distance < aRight;) {
+        const bool blank = line[it].mChar == ' ' || line[it].mChar == '\t';
+        const float start = distance;
+        distance = AdvanceCharacter(line, it, distance);
+        if (!blank && distance > start && start + tolerance >= aLeft && distance <= aRight + tolerance)
+            return true;
+    }
+    return false;
 }
 
 void TextEditor::EnsureCursorVisible() {

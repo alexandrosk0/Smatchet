@@ -204,8 +204,8 @@ class TextEditor {
     // Smatchet — added for the Lua console autocomplete popup.
     /// True when the editor's child window had keyboard focus while it was last rendered.
     bool WasFocusedAtLastRender() const { return mFocusedAtLastRender; }
-    /// True when the last Render() drew text inside the visible area: a line of full height, and at least a character
-    /// of it. Blank lines count only when the document has nothing else.
+    /// True when the last Render() drew text inside the visible area: a whole character other than a space or a
+    /// tab. Blank lines count only when the document has nothing else.
     bool WasTextVisibleAtLastRender() const { return mTextVisibleAtLastRender; }
     /// Screen position just below the caret, as drawn by the last Render(). `outValid` (optional) is false
     /// when the caret line was not on screen, in which case the returned position is meaningless.
@@ -330,6 +330,8 @@ class TextEditor {
     void ColorizeRange(int aFromLine = 0, int aToLine = 0);
     void ColorizeInternal();
     float TextDistanceToLineStart(const Coordinates& aFrom) const;
+    float AdvanceCharacter(const Line& aLine, size_t& aIndex, float aDistance) const;
+    bool HasTextBetween(int aLine, float aLeft, float aRight) const;
     void EnsureCursorVisible();
     int GetPageSize() const;
     std::string GetText(const Coordinates& aStart, const Coordinates& aEnd) const;

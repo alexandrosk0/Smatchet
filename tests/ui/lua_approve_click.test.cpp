@@ -914,14 +914,14 @@ class ExtraScript {
     std::string path_;
 };
 
-// The list and the closed picker show the whole name: ImGui would drop what follows "##".
+// The list shows the whole name: ImGui would drop what follows "##".
 void FileListShowsWholeName(ImGuiTestContext* ctx) {
     IM_CHECK(CanRun());
     const ApproveClickRig rig(ctx);
     IM_CHECK(rig.Ready());
     const ExtraScript script(*SmatchetActiveUiTestAppController(), "smatchet_ui_test_a.lua##b.lua", "-- whole name");
     rig.WaitForRescan();
-    rig.Pick("smatchet_ui_test_a.lua# #b.lua"); // finds the row by its label
+    rig.Pick("smatchet_ui_test_a.lua#\\\\x23b.lua"); // the row's label: an item path needs "\\\\" for one backslash
     IM_CHECK(rig.EditorShows("-- whole name"));
 }
 

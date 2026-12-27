@@ -94,15 +94,30 @@ inline int ResolveSelectedScriptIndex(const std::vector<std::string>& scriptList
     return static_cast<int>(it - scriptList.begin());
 }
 
-/// The whole script name as an ImGui label. ImGui does not show what follows "##", so a space splits each pair.
+/// Appends a byte as `\xHH`.
+inline void AppendByteEscape(std::string& text, char c) {
+    static const char kHex[] = "0123456789ABCDEF";
+    const unsigned byte = static_cast<unsigned char>(c);
+    text += "\\x";
+    text += kHex[byte >> 4];
+    text += kHex[byte & 0x0F];
+}
+
+/// The whole script name as an ImGui label, different for every name. ImGui does not show what follows "##", and
+/// repeated spaces or control characters are easy to miss: these are shown as `\xHH`, and so is a backslash.
 inline std::string ScriptPickerLabel(const std::string& name) {
     std::string label;
     label.reserve(name.size());
+    char previous = '\0';
     for (const char c : name) {
-        if (c == '#' && !label.empty() && label.back() == '#') {
-            label += ' ';
+        const unsigned byte = static_cast<unsigned char>(c);
+        const bool repeated = c == previous && (c == '#' || c == ' ');
+        if (repeated || byte < 0x20 || byte == 0x7F || c == '\\') {
+            AppendByteEscape(label, c);
+        } else {
+            label += c;
         }
-        label += c;
+        previous = c;
     }
     return label;
 }
@@ -231,7 +246,6 @@ inline size_t Utf8CharLengthAt(const std::string& s, size_t i) {
 /// `outHasEscapes` is set when a byte was shown as an escape. The text is then not the file's content, so it
 /// must not be saved over the file.
 inline std::string EditorTextForScript(const std::string& raw, bool& outHasEscapes) {
-    static const char kHex[] = "0123456789ABCDEF";
     outHasEscapes = false;
     std::string text;
     text.reserve(raw.size());
@@ -250,9 +264,7 @@ inline std::string EditorTextForScript(const std::string& raw, bool& outHasEscap
         const bool control = (byte < 0x20 && byte != '\t') || byte == 0x7F; // also the '\r' of a skipped first line
         const size_t length = control ? 0 : Utf8CharLengthAt(raw, i);
         if (length == 0) {
-            text += "\\x";
-            text += kHex[byte >> 4];
-            text += kHex[byte & 0x0F];
+            AppendByteEscape(text, raw[i]);
             outHasEscapes = true;
             ++i;
         } else {

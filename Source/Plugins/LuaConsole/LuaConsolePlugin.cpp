@@ -895,7 +895,8 @@ void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
     for (const std::string& name : pending) {
         // By name: the list can change while a button is held down. Not PushID: it ignores what comes before a "###".
         ImGui::PushOverrideID(ImHashData(name.data(), name.size(), ImGui::GetCurrentWindow()->IDStack.back()));
-        ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.", name.c_str());
+        ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.",
+                           lua_console_detail::ScriptPickerLabel(name).c_str());
         // Own line, not SameLine: after a wrapped message SameLine would place the button past the
         // pane's right edge.
         const bool clicked = ImGui::SmallButton("Approve and run");

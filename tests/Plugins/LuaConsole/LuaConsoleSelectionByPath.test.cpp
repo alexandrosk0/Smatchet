@@ -258,8 +258,12 @@ TEST_CASE("The file list shows the whole script name") {
     using lua_console_detail::ScriptPickerLabel;
     CHECK(ScriptPickerLabel("a.lua") == "a.lua");
     CHECK(ScriptPickerLabel("c#.lua") == "c#.lua");
-    CHECK(ScriptPickerLabel("a.lua##b.lua") == "a.lua# #b.lua");
-    CHECK(ScriptPickerLabel("###a.lua") == "# # #a.lua");
+    CHECK(ScriptPickerLabel("a b.lua") == "a b.lua");
+    CHECK(ScriptPickerLabel("a.lua##b.lua") == "a.lua#\\x23b.lua");
+    CHECK(ScriptPickerLabel("###a.lua") == "#\\x23\\x23a.lua");
+    CHECK(ScriptPickerLabel("a.lua   b.lua") == "a.lua \\x20\\x20b.lua");
+    CHECK(ScriptPickerLabel("a\r.lua") == "a\\x0D.lua");
+    CHECK(ScriptPickerLabel("#\\x23.lua") == "#\\x5Cx23.lua"); // not the label of "##.lua"
     CHECK(ScriptPickerLabel("").empty());
 }
 
