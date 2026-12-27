@@ -466,8 +466,8 @@ bool FieldEditPipelineService::ApplyFieldUpdateWithEditMetaRetry(const FieldEdit
                      issueId.c_str(), field.Id.c_str());
             return false;
         }
-        if (AccountChanged(ConfigManager::Load(), target)) {
-            outResult.ErrorOtherAccount = true; // the client would send the retry with the new key
+        if (SiteOrAccountChanged(ConfigManager::Load(), target)) {
+            outResult.ErrorOtherAccount = true; // the client would send the retry with the new key or site
             return false;
         }
         updateErr = mutations.UpdateIssueFields(issueId, fieldsPayload);
@@ -614,6 +614,10 @@ bool FieldEditPipelineService::AccountChanged(const TrackerConfig& cfg, const Pe
     return smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount;
 }
 
+bool FieldEditPipelineService::SiteOrAccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
+    return AccountChanged(cfg, target) || !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey).empty();
+}
+
 std::string FieldEditPipelineService::AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey) {
     const std::string auditOp = BackendAuditTrail::MakeOperationId("field-edit");
     BackendAuditTrail::AppendBegin("field_edit_diff", FieldEditAuditSource::Current(), req.IssueId, auditOp,
@@ -649,15 +653,16 @@ FieldEditCommitOutcome FieldEditPipelineService::QueueBound(const FieldEditCommi
 FieldEditCommitOutcome FieldEditPipelineService::HoldForAccount(const FieldEditCommitRequest& req,
                                                                 const PendingActionTarget& target) {
     // The same issue key may be another workspace's.
-    LOG_INFO("FieldEditPipelineService: the account changed before issue=%s field=%s was sent", req.IssueId.c_str(),
-             req.Field.Id.c_str());
+    LOG_INFO("FieldEditPipelineService: the account or site changed before issue=%s field=%s was sent",
+             req.IssueId.c_str(), req.Field.Id.c_str());
     if (FieldEditSupportsOfflineQueue(req.Field)) {
         FieldEditCommitOutcome held = QueuePreparedEdit(req, target, false);
-        held.HeldForAccount = held.Kind == FieldEditCommitKind::QueuedOffline;
+        held.HeldForAccount =
+            held.Kind == FieldEditCommitKind::QueuedOffline && AccountChanged(ConfigManager::Load(), target);
         return held;
     }
     FieldEditCommitOutcome refused;
-    refused.Error = "Not saved: the API key was changed before this edit was sent. Make the edit again.";
+    refused.Error = "Not saved: the API key or the site was changed before this edit was sent. Make the edit again.";
     return refused;
 }
 
@@ -672,8 +677,8 @@ FieldEditCommitOutcome FieldEditPipelineService::CommitOrQueueBound(const FieldE
         rejected.Error = "Read-only mode is enabled in Preferences.";
         return rejected;
     }
-    if (AccountChanged(cfg, target)) {
-        return HoldForAccount(req, target); // it waited behind another edit while the API key changed
+    if (SiteOrAccountChanged(cfg, target)) {
+        return HoldForAccount(req, target); // it waited behind another edit while the API key or the site changed
     }
     if (route == WriteRoute::QueueImmediately) {
         LOG_DEBUG("FieldEditPipelineService::CommitOrQueue tracker offline; queueing issue=%s field=%s",

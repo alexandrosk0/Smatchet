@@ -123,6 +123,14 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
     }
 }
 
+// A create held back before anything was sent: the caller may save it to the offline queue, where it waits.
+IssueCreateResult NotSentResult(const std::string& reason) {
+    IssueCreateResult held;
+    held.Error = reason;
+    held.ErrorTransient = true;
+    return held;
+}
+
 // Before the queue service exists: a staged file is not uploaded at all, because only the service opens its checked
 // copy and the path stored beside a staged id is never trusted.
 IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations, ISyncCache* cache,
@@ -225,8 +233,11 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         }
         // Staged files go through their checked copies, and the files the issue did not get are queued
         // (OfflineQueueService::RunLiveCreate).
+        const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(
+            ConfigManager::Load(), cacheBackendKey, draftCopy.QueuedAccount, draftCopy.ProjectKey);
         IssueCreateResult result =
-            offlineQueue_
+            !hold.empty() ? NotSentResult(hold)
+            : offlineQueue_
                 ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
                 : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
         result.QueuedAccount = draftCopy.QueuedAccount;

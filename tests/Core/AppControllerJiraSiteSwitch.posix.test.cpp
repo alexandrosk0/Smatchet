@@ -323,6 +323,7 @@ namespace {
 class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
   public:
     std::function<void()> OnMutations; ///< runs once, on the thread that starts the create
+    std::function<void()> OnCreate;    ///< runs on the worker, while the tracker creates the issue
     const std::shared_ptr<std::atomic<int>> Rereads = std::make_shared<std::atomic<int>>(0); ///< outlives the client
     SwitchingCreateClient() : FakeTrackerClient("Jira") {
         SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
@@ -335,6 +336,12 @@ class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
             act();
         }
         return FakeTrackerClient::Mutations();
+    }
+    Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
+        if (OnCreate) {
+            OnCreate();
+        }
+        return FakeTrackerClient::CreateIssue(fields);
     }
     Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeys(const TrackerConfig& cfg,
                                                                        const std::vector<std::string>& issueKeys,
@@ -466,8 +473,10 @@ TEST_CASE("Issue create (#2871): the read-back is skipped once the settings name
         rereads = 1;
     }
     TrackerConfig saved = ConfigManager::Load();
-    saved.LinearTeamKey = savedTeam;
+    saved.LinearTeamKey = "ENG";
     ConfigManager::Save(saved);
+    saved.LinearTeamKey = savedTeam;
+    pane.First->OnCreate = [&saved]() { ConfigManager::Save(saved); }; // earlier, and the create would be held back
     CachedTicket answer;
     answer.id = "ENG-9";
     answer.fieldValues["summary"] = "from the read-back";

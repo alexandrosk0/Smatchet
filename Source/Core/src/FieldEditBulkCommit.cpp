@@ -151,7 +151,7 @@ class FieldEditPipelineService::BatchRun {
     bool MaySendTogether() const {
         const TrackerConfig cfg = ConfigManager::Load();
         return limits_.MaxRows != 0 && !Stopping() && !trackerUnavailable_ && signInError_.empty() &&
-               !AccountChanged(cfg, target_) &&
+               !SiteOrAccountChanged(cfg, target_) &&
                smatchet::offline::RouteWrite(target_.Connectivity, queueable_, cfg.ReadOnlyMode) ==
                    smatchet::offline::WriteRoute::NetworkFirst;
     }
@@ -269,7 +269,7 @@ class FieldEditPipelineService::BatchRun {
             Load(i);
             OpenAudit(i);
             const bool otherAccount =
-                AccountChanged(ConfigManager::Load(), target_); // CommitOrQueueBound holds the row
+                SiteOrAccountChanged(ConfigManager::Load(), target_); // CommitOrQueueBound holds the row
             if (!signInError_.empty() && !otherAccount) {
                 out = FailedWith(signInError_);
             } else if (Stopping() || (trackerUnavailable_ && queueable_ && !otherAccount)) {

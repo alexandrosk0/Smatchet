@@ -197,6 +197,8 @@ class FieldEditPipelineService {
     static void StampAccount(PendingActionTarget& target);
     /// `cfg` names another account than the target's. Its issues can have the same keys, so nothing may be sent.
     static bool AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
+    /// AccountChanged, or the settings name another site than `target`'s: an edit that waited must not be sent there.
+    static bool SiteOrAccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
 
     /// The audit pair of one edit: AuditBegin returns the operation id that AuditEnd takes.
     static std::string AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey);

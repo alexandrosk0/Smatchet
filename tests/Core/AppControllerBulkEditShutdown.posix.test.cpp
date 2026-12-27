@@ -103,8 +103,18 @@ class CountingBackendFactory : public ITrackerBackendFactory {
         }
         return n;
     }
+    std::size_t CommentsSent() const { return Sum(&smatchet_tests::FakeTrackerClient::AddCommentCallCount); }
+    std::size_t CreatesSent() const { return Sum(&smatchet_tests::FakeTrackerClient::CreateIssueCallCount); }
 
   private:
+    std::size_t Sum(std::size_t (smatchet_tests::FakeTrackerClient::*count)() const) const {
+        std::lock_guard<std::mutex> lock(mu_);
+        std::size_t n = 0;
+        for (const smatchet_tests::FakeTrackerClient* c : clients_) {
+            n += (c->*count)();
+        }
+        return n;
+    }
     mutable std::mutex mu_;
     std::vector<const smatchet_tests::FakeTrackerClient*> clients_;
 };
@@ -389,6 +399,87 @@ TEST_CASE("a late row of a bulk edit takes the ticket's current estimate along, 
               nlohmann::json{{"originalEstimate", "5d"}, {"remainingEstimate", remaining[i]}});
         CHECK(queued[i].HasOriginalValue);
         CHECK(queued[i].OriginalValue == "2d");
+    }
+}
+
+TEST_CASE("a late row of a bulk edit takes along an estimate that no frame has applied yet") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("bulk_refresh_unapplied.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    GridLiveContext* const pane = OpenJiraPane(*app);
+    const std::unordered_map<std::string, std::string> estimates = {{"timeoriginalestimate", "2d"},
+                                                                    {"timeestimate", "1d"}};
+    ShowTickets(*pane, {{"PROJ-1", estimates}, {"PROJ-2", estimates}});
+    app->BeginClosing(); // queues, so that what would be sent can be read back
+    TrackerField original;
+    original.Id = "timeoriginalestimate";
+    original.Family = TrackerFieldFamily::Text;
+    TrackerField remaining = original;
+    remaining.Id = "timeestimate";
+    const PendingActionTarget target = app->LatchPendingActionTarget();
+    app->SubmitFieldEditBatch(
+        target, original, {"5d"}, {"PROJ-1", "PROJ-2"}, [&](std::size_t i, PendingActionSubmitResult&&) {
+            if (i == 0) { // a script on a worker; this thread, the UI thread, draws no frame
+                std::thread([&]() { app->QueueFieldEditWithoutSending(target, "PROJ-2", remaining, {"3h"}); }).join();
+            }
+        });
+    LocalCacheManager reopened(db.Path);
+    const std::vector<PendingFieldEditRecord> queued = reopened.LoadPendingFieldEdits();
+    REQUIRE(queued.size() == 3);
+    CHECK(queued[2].FieldId == "timeoriginalestimate");
+    CHECK(nlohmann::json::parse(queued[2].FieldsPayloadJson)["timetracking"]["remainingEstimate"] == "3h");
+}
+
+TEST_CASE("a GitHub write that waited while the site changed is queued, not sent to the new site") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("site_changed.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    ConfigManager::Save(cfg);
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "GitHub");
+    PendingActionTarget target = app->LatchPendingActionTarget();
+    target.Connectivity = TrackerConnectivityState::AuthenticatedReachable;
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+    IssueDraft draft;
+    draft.ProjectKey = "octo/one";
+    draft.IssueTypeId = draft.IssueTypeName = "issue";
+    draft.FieldValues["summary"] = "New";
+
+    SUBCASE("the same site: sent") {
+        CHECK(app->SubmitFieldEditOrQueue(target, "octo/one#1", *field, {"v"}).K ==
+              PendingActionSubmitResult::Kind::Sent);
+        CHECK(app->SubmitOrQueueComment(target, "octo/one#1", "hi").K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(app->CreateOrQueueIssueAsync(draft).get().QueuedOfflineId <= 0);
+        CHECK(factory->UpdatesSent() == 1);
+        CHECK(factory->CommentsSent() == 1);
+        CHECK(factory->CreatesSent() == 1);
+    }
+    SUBCASE("another host: queued") {
+        cfg.GitHubBaseUrl = "https://github.example.com/api/v3";
+        ConfigManager::Save(cfg); // the pane still has the client of the first host
+        const PendingActionSubmitResult edit = app->SubmitFieldEditOrQueue(target, "octo/one#1", *field, {"v"});
+        CHECK(edit.K == PendingActionSubmitResult::Kind::Queued);
+        CHECK_FALSE(edit.HeldForAccount); // no API key to switch back to
+        const PendingActionSubmitResult comment = app->SubmitOrQueueComment(target, "octo/one#1", "hi");
+        CHECK(comment.K == PendingActionSubmitResult::Kind::Queued);
+        CHECK_FALSE(comment.HeldForAccount);
+        CHECK(app->CreateOrQueueIssueAsync(draft).get().QueuedOfflineId > 0);
+        CHECK(factory->UpdatesSent() == 0);
+        CHECK(factory->CommentsSent() == 0);
+        CHECK(factory->CreatesSent() == 0);
+        LocalCacheManager reopened(db.Path);
+        REQUIRE(reopened.LoadPendingFieldEdits().size() == 1);
+        REQUIRE(reopened.LoadPendingActions().size() == 1);
+        REQUIRE(reopened.LoadPendingCreates().size() == 1);
+        CHECK(reopened.LoadPendingFieldEdits()[0].BackendKey == target.BackendKey); // waits for the first host
+        CHECK(reopened.LoadPendingActions()[0].BackendKey == target.BackendKey);
+        CHECK(reopened.LoadPendingCreates()[0].BackendKey == target.BackendKey);
     }
 }
 
@@ -795,6 +886,35 @@ TEST_CASE("offline.replay_now does not count what waits for another Linear accou
     CHECK(start.Creates == 0);
     CHECK(start.FieldEdits == 0);
     CHECK(start.Actions == 0);
+}
+
+TEST_CASE("offline.replay_now counts the creates without an account mark that a replay takes") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_unmarked.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearApiKey = "key-of-a-workspace";
+    cfg.LinearTeamId.clear();
+    ConfigManager::Save(cfg);
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "Linear");
+    app->SetNoFrameLoop(true); // counts only: nothing is sent
+    const std::string key = app->LatchPendingActionTarget().BackendKey;
+    LocalCacheManager other(db.Path);
+    IssueDraft draft;
+    draft.ProjectKey = "ENG"; // looked up in whatever account the key belongs to
+    other.EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(draft));
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "held-rows");
+    SUBCASE("a team id names one team in any account") {
+        draft.ProjectKey = "0f8fad5b-d9cb-469f-a165-70867728950e";
+        other.EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(draft));
+    }
+    SUBCASE("a row that cannot be read is moved to the failed ones by the replay") {
+        other.EnqueuePendingCreate(key, "not json");
+    }
+    const OfflineReplayStart start = app->ReplayOfflineQueuesNow(true);
+    CHECK(start.Reason == "no-frame-loop");
+    CHECK(start.Creates == 1);
 }
 
 TEST_CASE("a fetch with no tracker or no database says so instead of finding nothing (#3102)") {

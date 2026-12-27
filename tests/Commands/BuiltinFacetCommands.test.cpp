@@ -2166,19 +2166,51 @@ TEST_CASE("ticket.set_field_bulk — add mode plans each request again right bef
     CHECK(mut.LastEditValues == Strings{"blue", "extra"}); // the label is kept
 }
 
-TEST_CASE("ticket.set_field_bulk — after a send that failed on the network the rest is queued without a request") {
-    struct LosesNetwork : BatchRecordingMutations {
-        PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
-                                                         const TrackerField& field,
-                                                         const std::vector<std::string>& values) override {
-            Tried.push_back(target.Connectivity != TrackerConnectivityState::TransportDown);
-            PendingActionSubmitResult r = FakeMutations::SubmitFieldEditOrQueue(target, issueId, field, values);
-            r.K = PendingActionSubmitResult::Kind::Queued;
-            r.QueuedAfterNetworkFailure = true;
-            return r;
+// Every edit is queued because its send failed on the network.
+struct LosesNetwork : BatchRecordingMutations {
+    std::vector<bool> Tried; ///< per ticket: was it to be sent, not only queued
+    PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
+                                                     const TrackerField& field,
+                                                     const std::vector<std::string>& values) override {
+        Tried.push_back(target.Connectivity != TrackerConnectivityState::TransportDown);
+        PendingActionSubmitResult r = FakeMutations::SubmitFieldEditOrQueue(target, issueId, field, values);
+        r.K = PendingActionSubmitResult::Kind::Queued;
+        r.QueuedAfterNetworkFailure = true;
+        return r;
+    }
+};
+
+TEST_CASE("ticket.revert_bulk — after a send that failed on the network the rest is queued without a request") {
+    LosesNetwork mut;
+    mut.StatusField.Family = TrackerFieldFamily::Text;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading threading;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &threading;
+    const auto show = [&mut](const char* status) {
+        const auto tickets = std::make_shared<std::vector<CachedTicket>>();
+        for (const char* id : {"PROJ-1", "PROJ-2", "PROJ-3"}) {
+            CachedTicket ticket;
+            ticket.id = id;
+            ticket.fieldValues["status"] = status;
+            tickets->push_back(ticket);
         }
-        std::vector<bool> Tried; ///< per ticket: was it to be sent, not only queued
+        mut.Snapshot = tickets;
     };
+    show("Open");
+    const nlohmann::json ids = nlohmann::json::array({"PROJ-1", "PROJ-2", "PROJ-3"});
+    REQUIRE(reg.Dispatch("ticket.set_field_bulk", {{"ids", ids}, {"field", "status"}, {"value", "Done"}}, ctx).Ok);
+    show("Done");
+    mut.Tried.clear();
+    const CommandResult r = reg.Dispatch("ticket.revert_bulk", {{"jobId", 1}}, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["queued"] == 3);
+    CHECK(mut.RevertBases == std::vector<std::string>{"Done", "Done", "Done"});
+    CHECK(mut.Tried == std::vector<bool>{true, false, false});
+}
+
+TEST_CASE("ticket.set_field_bulk — after a send that failed on the network the rest is queued without a request") {
     LosesNetwork mut;
     CommandRegistry reg;
     smatchet::cmd::RegisterTicketMutationCommands(reg, mut);

@@ -156,7 +156,8 @@ class GatedTracker : public IAppTicketMutations {
         return queuedAccount_;
     }
 
-    std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string&) const override { return nullptr; }
+    std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string&) const override { return Field; }
+    std::shared_ptr<const TrackerField> Field; // null: not in the catalog
     PendingActionTarget LatchPendingActionTarget() const override {
         PendingActionTarget target;
         std::lock_guard<std::mutex> lock(mu_);
@@ -172,7 +173,7 @@ class GatedTracker : public IAppTicketMutations {
     bool IsShuttingDown() const override { return false; }
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget&, const std::string&,
                                                      const TrackerField&, const std::vector<std::string>&) override {
-        return PendingActionSubmitResult();
+        return WriteResult;
     }
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget&, const std::string&,
                                                            const TrackerField&,
@@ -190,9 +191,9 @@ class GatedTracker : public IAppTicketMutations {
     }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
-        return CommentResult;
+        return WriteResult;
     }
-    PendingActionSubmitResult CommentResult; // set before the dispatch
+    PendingActionSubmitResult WriteResult; // of a comment or field edit; set before the dispatch
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget&, const std::string&, const std::string&,
                                                    const std::string&, const std::string&, const std::string&,
                                                    const std::string&) override {
@@ -346,19 +347,29 @@ TEST_CASE("a write queued from the palette says when it waits for its API key") 
     const smatchet_tests::TestEnvGuard env; // a profile with no setup is read-only
     SmatchetToastManager::Instance().ClearHistory();
     GatedTracker tracker;
-    tracker.CommentResult.K = PendingActionSubmitResult::Kind::Queued;
-    SUBCASE("it waits for the tracker") { tracker.CommentResult.HeldForAccount = false; }
-    SUBCASE("it waits for the key") { tracker.CommentResult.HeldForAccount = true; }
+    tracker.WriteResult.K = PendingActionSubmitResult::Kind::Queued;
+    tracker.Field = std::make_shared<const TrackerField>();
+    const char* command = "ticket.add_comment";
+    nlohmann::json args = {{"id", "PROJ-1"}, {"body", "hi"}};
+    SUBCASE("a comment waits for the tracker") {}
+    SUBCASE("a comment waits for the key") { tracker.WriteResult.HeldForAccount = true; }
+    SUBCASE("several fields wait for the key") {
+        tracker.WriteResult.HeldForAccount = true;
+        command = "ticket.set_fields";
+        args = nlohmann::json::object();
+        args["id"] = "PROJ-1";
+        args["fields"]["summary"] = "x";
+    }
     FakeFrameLoop ui;
     CommandRegistry reg;
     smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
 
-    REQUIRE(reg.Dispatch("ticket.add_comment", {{"id", "PROJ-1"}, {"body", "hi"}}, PaletteCtx(ui)).Ok);
+    REQUIRE(reg.Dispatch(command, args, PaletteCtx(ui)).Ok);
     ui.JoinWorkers();
     CHECK(ui.Drain() == 1);
     const ToastHistoryEntry* toast = LastToast();
     REQUIRE(toast != nullptr);
-    const bool held = tracker.CommentResult.HeldForAccount;
+    const bool held = tracker.WriteResult.HeldForAccount;
     CHECK(toast->Type == (held ? ToastType::Warning : ToastType::Info));
     CHECK((toast->Message.find("API key") != std::string::npos) == held);
 }
