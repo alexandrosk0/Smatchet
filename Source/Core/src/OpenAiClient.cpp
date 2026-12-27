@@ -1,5 +1,7 @@
 #include "OpenAiClient.h"
 
+#include "AiEndpointSanitize.h"
+#include "AiChatHttp.h"
 #include "AiErrorRedact.h"
 #include "AiProbeRequest.h"
 #include "AiSseParser.h"
@@ -23,6 +25,8 @@ namespace {
 
 constexpr const char* kDefaultBaseUrl = "https://api.openai.com";
 constexpr int kDefaultMaxTokens = 4096;
+// The cap of a reasoning model also covers its hidden reasoning, so it needs more room to reach the answer.
+constexpr int kDefaultReasoningMaxTokens = 16384;
 
 std::string ResolveBaseUrl(const AiClientConfig& cfg) {
     std::string base = ResolveBaseUrlOr(cfg.BaseUrl, kDefaultBaseUrl);
@@ -36,36 +40,45 @@ std::string ResolveBaseUrl(const AiClientConfig& cfg) {
     return base;
 }
 
-nlohmann::json BuildChatBody(const AiChatRequest& req) {
+nlohmann::json BuildChatBody(const AiClientConfig& cfg, const AiChatRequest& req) {
     nlohmann::json body;
     body["model"] = req.Model;
     body["stream"] = true;
     if (req.Temperature >= 0.0f)
         body["temperature"] = req.Temperature;
-    // Always cap max_tokens so reasoning-style models (e.g. LM Studio's
-    // gemma-4-31b) don't burn their entire budget on `reasoning_content`
-    // and never reach `content`. Mirrors AnthropicClient::kDefaultMaxTokens.
-    body["max_tokens"] = (req.MaxTokens > 0) ? req.MaxTokens : kDefaultMaxTokens;
-    // Forward reasoning_effort only when the caller picked an explicit value.
-    // OpenAI's o-series + LM Studio's reasoning-model passthrough both accept
-    // "low" | "medium" | "high"; other providers silently ignore unknown
-    // parameters so it's safe to emit unconditionally per provider — we just
-    // skip the "auto" sentinel to keep the wire body minimal.
-    if (!req.ReasoningEffort.empty() && req.ReasoningEffort != "auto") {
+    // This client also serves compatible servers and gateways. On OpenAI's own
+    // API `max_tokens` is deprecated and rejected by the reasoning models, in
+    // favour of `max_completion_tokens`; compatible servers know the older name.
+    const bool isOpenAi = smatchet::ai::pure::ExtractUrlHost(ResolveBaseUrl(cfg)) == "api.openai.com";
+    const bool isReasoning = smatchet::ai::pure::IsOpenAiReasoningModel(req.Model);
+    // Always cap the length so a reasoning model doesn't burn its entire budget
+    // on hidden reasoning and never reach `content`.
+    const int defaultMaxTokens = isReasoning ? kDefaultReasoningMaxTokens : kDefaultMaxTokens;
+    body[(isOpenAi || isReasoning) ? "max_completion_tokens" : "max_tokens"] =
+        (req.MaxTokens > 0) ? req.MaxTokens : defaultMaxTokens;
+    const bool effortChosen = !req.ReasoningEffort.empty() && req.ReasoningEffort != "auto";
+    if (effortChosen && smatchet::ai::pure::AcceptsReasoningEffort(isOpenAi, req.Model))
         body["reasoning_effort"] = req.ReasoningEffort;
-    }
 
     body["messages"] = smatchet::ai::pure::BuildChatMessages(req.SystemPrompt, req.History);
     return body;
 }
 
-void DispatchOpenAiDataLine(const std::string& data, const IAiClient::DeltaCallback& onDelta, bool& sawFinal) {
+// What the events decoded so far say about the reply.
+struct OpenAiStreamState {
+    bool sawReply = false; // at least one chat event
+    bool sawFinal = false; // the reply, or the stream, is over
+    std::string error;     // redacted text of an error event; empty = none
+};
+
+void DispatchOpenAiDataLine(const std::string& data, const std::string& apiKey, const IAiClient::DeltaCallback& onDelta,
+                            OpenAiStreamState& state) {
     if (data == "[DONE]") {
         AiStreamDelta d;
         d.IsFinal = true;
         d.FinishReason = "stop";
         onDelta(d);
-        sawFinal = true;
+        state.sawFinal = true;
         return;
     }
     // The raw SSE payload is server-supplied and attacker-influenced; parse it through
@@ -80,14 +93,27 @@ void DispatchOpenAiDataLine(const std::string& data, const IAiClient::DeltaCallb
         // is run through the same redactor for symmetry. Redaction is the ONLY path
         // provider-error text reaches a log (issue #1286).
         const std::string redactedErr = smatchet::ai::pure::RedactProviderErrorBody(parseErr);
-        const std::string redacted = smatchet::ai::pure::RedactProviderErrorBody(data);
+        const std::string redacted = smatchet::ai::pure::RedactProviderErrorBody(data, apiKey);
         LOG_WARN("OpenAiClient: SSE data not valid JSON (%s): %.*s", redactedErr.c_str(),
                  static_cast<int>(redacted.size() > 200 ? 200 : redacted.size()), redacted.c_str());
         return;
     }
-    if (!j.is_object() || !j.contains("choices") || !j["choices"].is_array() || j["choices"].empty())
+    if (!j.is_object())
         return;
-    const auto& ch0 = j["choices"][0];
+    // An error sent after the 200 headers. Some servers put `"error": null` in every event.
+    const auto error = j.find("error");
+    if (error != j.end() && (error->is_object() || error->is_string())) {
+        state.error = smatchet::ai::pure::StreamErrorText(*error, apiKey);
+        state.sawFinal = true;
+        return;
+    }
+    const auto choices = j.find("choices");
+    if (choices == j.end() || !choices->is_array())
+        return;
+    state.sawReply = true;
+    if (choices->empty())
+        return;
+    const auto& ch0 = (*choices)[0];
     AiStreamDelta d;
     if (ch0.contains("delta") && ch0["delta"].is_object()) {
         const auto& delta = ch0["delta"];
@@ -98,7 +124,7 @@ void DispatchOpenAiDataLine(const std::string& data, const IAiClient::DeltaCallb
         d.FinishReason = ch0["finish_reason"].get<std::string>();
         d.IsFinal = !d.FinishReason.empty();
         if (d.IsFinal)
-            sawFinal = true;
+            state.sawFinal = true;
     }
     if (!d.TokenChunk.empty() || d.IsFinal)
         onDelta(d);
@@ -109,10 +135,12 @@ void DispatchOpenAiDataLine(const std::string& data, const IAiClient::DeltaCallb
 // Single-source wire introspection (AiWireIntrospect.h) — delegate to the same
 // anonymous-namespace builders the live Chat/Stream path uses, so ai.dump-request
 // reflects the exact wire body/URL with no drift.
-// SMATCHET_DEVIATION(rule=duplication; reason=per-provider wire-introspection entry points (AiWireIntrospect.h); each must sit in its own TU to reach that TU's anonymous-namespace builders; owner=ai-clients; revisit=never)
 namespace smatchet {
 namespace ai {
-nlohmann::json OpenAiBuildChatBodyJson(const AiChatRequest& req) { return BuildChatBody(req); }
+nlohmann::json OpenAiBuildChatBodyJson(const AiClientConfig& cfg, const AiChatRequest& req) {
+    return BuildChatBody(cfg, req);
+}
+// SMATCHET_DEVIATION(rule=duplication; reason=per-provider wire-introspection entry points (AiWireIntrospect.h); each must sit in its own TU to reach that TU's anonymous-namespace builders; owner=ai-clients; revisit=never)
 std::string OpenAiResolveChatUrl(const AiClientConfig& cfg) {
     return JoinUrl(ResolveBaseUrl(cfg), "/v1/chat/completions");
 }
@@ -122,6 +150,8 @@ std::string OpenAiResolveChatUrl(const AiClientConfig& cfg) {
 std::string OpenAiClient::GetProviderName() const { return "openai"; }
 
 std::string OpenAiClient::ProbeReachability(const AiClientConfig& cfg) {
+    if (!cfg.EndpointError.empty())
+        return cfg.EndpointError;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/v1/models");
     cpr::Header headers{{"Accept", "application/json"}};
     if (!cfg.ApiKey.empty())
@@ -136,7 +166,7 @@ std::string OpenAiClient::ProbeReachability(const AiClientConfig& cfg) {
         // key the provider rejected — and Test connection's only feedback is "Failed:
         // HTTP 401". Logging the redacted server body here closes that gap (the body
         // typically carries a key-shape hint like "your api key: ****XYZ is invalid").
-        const std::string redactedBody = smatchet::ai::pure::RedactProviderErrorBody(r.text);
+        const std::string redactedBody = smatchet::ai::pure::RedactProviderErrorBody(r.text, cfg.ApiKey);
         LOG_ERROR("OpenAiClient::ProbeReachability: HTTP %ld at %s - body: %s", static_cast<long>(r.status_code),
                   url.c_str(), redactedBody.c_str());
         return std::string("HTTP ") + std::to_string(r.status_code);
@@ -144,10 +174,13 @@ std::string OpenAiClient::ProbeReachability(const AiClientConfig& cfg) {
     return std::string();
 }
 
+// SMATCHET_DEVIATION(rule=duplication; reason=the IAiClient override signature and request set-up every client starts with; owner=ai-clients; revisit=never)
 void OpenAiClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest& req, const DeltaCallback& onDelta,
                                  const ErrorCallback& onError, const CancelToken& cancel) {
+    if (smatchet::ai::http::ReportNothingSent(cfg, ResolveBaseUrl(cfg), onError))
+        return;
     const std::string url = JoinUrl(ResolveBaseUrl(cfg), "/v1/chat/completions");
-    const std::string body = BuildChatBody(req).dump();
+    const std::string body = smatchet::ai::pure::DumpRequestBody(BuildChatBody(cfg, req));
 
     cpr::Header headers{
         {"Accept", "text/event-stream"},
@@ -158,73 +191,44 @@ void OpenAiClient::SendStreaming(const AiClientConfig& cfg, const AiChatRequest&
         headers["Authorization"] = std::string("Bearer ") + cfg.ApiKey;
 
     AiSseParser parser;
-    bool sawFinal = false;
+    OpenAiStreamState state;
+    smatchet::ai::pure::ResponseBodyPrefix bodyPrefix(cfg.ApiKey);
     bool cancelObserved = false;
 
     auto translate = [&](const AiSseParser::Event& ev) {
-        if (cancelObserved || sawFinal)
+        if (cancelObserved || state.sawFinal)
             return;
-        DispatchOpenAiDataLine(ev.Data, onDelta, sawFinal);
+        DispatchOpenAiDataLine(ev.Data, cfg.ApiKey, onDelta, state);
     };
 
-    cpr::WriteCallback wcb{[&](const std::string& chunk, intptr_t) -> bool {
-                               if (cancel && cancel->load(std::memory_order_acquire)) {
-                                   cancelObserved = true;
-                                   return false;
-                               }
-                               parser.Feed(chunk.data(), chunk.size(), translate);
-                               if (cancel && cancel->load(std::memory_order_acquire)) {
-                                   cancelObserved = true;
-                                   return false;
-                               }
-                               return !sawFinal;
-                           },
-                           0};
-
-    cpr::Response r = cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, wcb,
-                                cpr::Redirect{smatchet::ai::pure::kAiFollowRedirects, false},
-                                cpr::ConnectTimeout{cfg.ConnectTimeoutMs}, cpr::Timeout{cfg.TotalTimeoutMs});
-    NetworkUsageTracker::Instance().Record(HttpTrafficKind::Ai, static_cast<std::uint64_t>(body.size()), r);
-
-    if (!sawFinal)
+    // SMATCHET_DEVIATION(rule=duplication; reason=the call of the shared PostChat helper with the same SSE parser as AnthropicClient; owner=ai-clients; revisit=never)
+    const cpr::Response r = smatchet::ai::http::PostChat(cfg, url, headers, body, cancel, cancelObserved, bodyPrefix,
+                                                         [&](const std::string& chunk) {
+                                                             parser.Feed(chunk.data(), chunk.size(), translate);
+                                                             return !state.sawFinal;
+                                                         });
+    if (!state.sawFinal)
         parser.Flush(translate);
+    if (smatchet::ai::http::ReportRequestFailure("OpenAiClient", r, cancelObserved, bodyPrefix, onError))
+        return;
 
-    if (cancelObserved) {
-        AiStreamError err;
-        err.WasCancelled = true;
-        err.Message = "Cancelled by user";
+    if (!state.error.empty()) {
+        // The server failed after its 200 headers: the text so far is not an answer.
+        LOG_ERROR("OpenAiClient: error during the reply: %s", state.error.c_str());
+        onError(smatchet::ai::pure::StreamFailure(r.status_code, state.error));
+        return;
+    }
+
+    if (!state.sawFinal && !state.sawReply) {
+        const AiStreamError err = smatchet::ai::pure::UnfinishedReplyError(r.status_code, false, bodyPrefix);
+        LOG_ERROR("OpenAiClient: %s", err.Message.c_str());
         onError(err);
         return;
     }
 
-    if (r.error.code != cpr::ErrorCode::OK && r.error.code != cpr::ErrorCode::REQUEST_CANCELLED) {
-        LOG_ERROR("OpenAiClient: transport error - cpr code %d, message: %s", static_cast<int>(r.error.code),
-                  r.error.message.c_str());
-        AiStreamError err;
-        err.HttpStatus = r.status_code;
-        err.Message = std::string("transport: ") + r.error.message;
-        onError(err);
-        return;
-    }
-
-    if (r.status_code < 200 || r.status_code >= 300) {
-        // Provider HTTP error visibility - see parallel comment in
-        // AnthropicClient.cpp. LOG_ERROR carries the redacted body so users
-        // can diagnose 400/401/429/5xx without leaking secrets.
-        const std::string redactedBody = smatchet::ai::pure::RedactProviderErrorBody(r.text);
-        LOG_ERROR("OpenAiClient: HTTP %ld - body: %s", static_cast<long>(r.status_code), redactedBody.c_str());
-        AiStreamError err;
-        err.HttpStatus = r.status_code;
-        err.Message = std::string("HTTP ") + std::to_string(r.status_code);
-        if (!redactedBody.empty()) {
-            err.Message.append(": ");
-            err.Message.append(redactedBody);
-        }
-        onError(err);
-        return;
-    }
-
-    if (!sawFinal) {
+    if (!state.sawFinal) {
+        // Some compatible servers just close the stream after the last token, so this is
+        // not an error; "eof" lets the caller say that the reply may be incomplete.
         AiStreamDelta d;
         d.IsFinal = true;
         d.FinishReason = "eof";
