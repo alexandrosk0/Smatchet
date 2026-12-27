@@ -2268,6 +2268,8 @@ add_executable(SmatchetTests
     # LinearIssueSearch.cpp is free functions — no LinearClient vtable — and its helper TUs
     # (LinearClientHelpers / LinearIssueMappingPure / LinearQueryFromJql) are linked above.
     Core/PlaneIssueSearchHttp.test.cpp
+    # When a refresh of a Plane view may stop early, and when its list counts as complete.
+    Core/PlaneRefresh.test.cpp
     # The per-issue half of the Plane activity feed: which failures end the feed and which skip one issue.
     Core/PlaneActivityFeedHttp.test.cpp
     Core/LinearIssueSearchHttp.test.cpp
