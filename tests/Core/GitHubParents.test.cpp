@@ -2,6 +2,7 @@
 
 #include "GitHubClient.h"
 #include "HttpRequestCapture.h"
+#include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 
 #include <doctest/doctest.h>
@@ -109,4 +110,42 @@ TEST_CASE("GitHub parents: commits have no sub-issues, and nothing is asked for 
     CHECK(children.value().empty());
     CHECK_FALSE(truncated);
     CHECK(github.Fixture.RequestCount(kPath) == 0);
+}
+
+TEST_CASE("GitHub parents: a view does not show the parent yet") {
+    GitHubSite github;
+    github.Answer = [](const nlohmann::json&) {
+        nlohmann::json child = Node("r", 2, "Two");
+        child["parent"] = Node("other", 1, "The epic");
+        return SearchPage({child});
+    };
+    std::string error;
+    bool complete = false;
+    const std::vector<CachedTicket> rows = github.View(error, complete);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].GetFieldValue("parent").empty());
+}
+
+TEST_CASE("GitHub parents: an issue has no sub-issues yet, and none are asked for") {
+    GitHubSite github;
+    github.Answer = [](const nlohmann::json&) { return nlohmann::json::object(); };
+    bool truncated = true;
+    const auto children = github.Children({"o/r#1"}, truncated);
+    REQUIRE(children.has_value());
+    CHECK(children.value().empty());
+    CHECK_FALSE(truncated);
+    CHECK(github.Fixture.RequestCount(kPath) == 0);
+}
+
+TEST_CASE("GitHub parents: the parent of a new issue is not sent yet") {
+    GitHubSite github;
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Child";
+    const auto without = github.Client.BuildCreatePayload(draft, {});
+    draft.ParentKey = "o/r#1";
+    const auto with = github.Client.BuildCreatePayload(draft, {});
+    REQUIRE(without.has_value());
+    REQUIRE(with.has_value());
+    CHECK(with.value() == without.value());
 }
