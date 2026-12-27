@@ -917,7 +917,10 @@ void RunAnnotateTrackerWrite(AppController& app, SubmitFn submit, StatusFn statu
 std::function<std::string(const PendingActionSubmitResult&)> SentOrQueuedStatus(const std::string& sentText,
                                                                                 const std::string& queuedText) {
     return [sentText, queuedText](const PendingActionSubmitResult& result) {
-        return result.K == PendingActionSubmitResult::Kind::Sent ? sentText : queuedText;
+        if (result.K == PendingActionSubmitResult::Kind::Sent) {
+            return sentText;
+        }
+        return std::string(smatchet::ui::QueuedWriteText(result, queuedText.c_str()));
     };
 }
 
@@ -1071,6 +1074,10 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
                 },
                 [assignQueued](const PendingActionSubmitResult& commented) {
                     const bool commentQueued = commented.K == PendingActionSubmitResult::Kind::Queued;
+                    if (commented.HeldForAccount) {
+                        return (assignQueued->load() ? std::string() : std::string("Assigned; comment: ")) +
+                               smatchet::ui::QueuedWriteText(commented, "");
+                    }
                     if (assignQueued->load()) {
                         return std::string(commentQueued ? "Saved offline; the assignment and the comment are sent "
                                                            "when the tracker is reachable."

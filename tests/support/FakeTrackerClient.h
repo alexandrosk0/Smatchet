@@ -501,6 +501,26 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
     }
 
+    TrackerBulkLimits BulkLimits; ///< what BulkFieldEditLimits answers; default: no bulk requests
+    /// Answers BulkUpdateField. Unset: every issue is Applied.
+    std::function<std::vector<TrackerBulkRowResult>(const std::vector<std::string>&, const std::function<bool()>&)>
+        OnBulkUpdate;
+    std::vector<std::vector<std::string>> BulkUpdateCalls; ///< the issue ids of each BulkUpdateField call
+
+    TrackerBulkLimits BulkFieldEditLimits(const TrackerField& /*field*/,
+                                          const std::vector<std::string>& /*values*/) const override {
+        return BulkLimits;
+    }
+    std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& /*field*/,
+                                                      const std::vector<std::string>& /*values*/,
+                                                      const nlohmann::json& /*payload*/,
+                                                      const std::vector<std::string>& issueIds,
+                                                      const std::function<bool()>& shouldStop) override {
+        BulkUpdateCalls.push_back(issueIds);
+        return OnBulkUpdate ? OnBulkUpdate(issueIds, shouldStop)
+                            : MakeTrackerBulkRows(issueIds, TrackerBulkRowState::Applied, TrackerError::Ok());
+    }
+
     /// Default true: this fake stands in for Jira unless a test says otherwise.
     bool RequiresIssueType() const override { return requiresIssueType_; }
     bool ReplacesAllAssignees() const override { return replacesAllAssignees_; }

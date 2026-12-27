@@ -28,6 +28,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -490,6 +491,20 @@ bool GridContextDepsAdapter::HasQueuedFieldEdit(const std::string& backendKey, c
     return std::any_of(rows.begin(), rows.end(), [&](const PendingFieldEditRecord& row) {
         return row.BackendKey == backendKey && row.IssueKey == issueKey && row.FieldId == fieldId;
     });
+}
+
+std::unordered_set<std::string> GridContextDepsAdapter::IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                                                  const std::string& fieldId) const {
+    std::unordered_set<std::string> issues;
+    if (!app_.offlineQueue_) {
+        return issues;
+    }
+    for (const PendingFieldEditRecord& row : app_.offlineQueue_->GetPendingFieldEdits()) {
+        if (row.BackendKey == backendKey && row.FieldId == fieldId) {
+            issues.insert(row.IssueKey);
+        }
+    }
+    return issues;
 }
 
 // ---- IConnectivityDeps ----------------------------------------------------------------

@@ -140,6 +140,29 @@ TEST_CASE("BulkAffectedText lists the issue keys per outcome, capped, and leaves
     CHECK(BulkAffectedText(job, 1) == "Saved: A-3 + 1 more\nQueued: A-5\nFailed: A-4");
 }
 
+TEST_CASE("An unconfirmed row ends the job, has its own count and line, and makes the summary a warning") {
+    BulkFieldEditJob job;
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Saved));
+    job.Rows.push_back(MakeRow("A-2", "x", BulkRowState::Unconfirmed));
+    const BulkSummary mixed = Summarize(job);
+    CHECK(mixed.Done);
+    CHECK(mixed.Saved == 1);
+    CHECK(mixed.Unconfirmed == 1);
+    CHECK(mixed.Failed == 0);
+    CHECK(BulkSummaryText(mixed) == "1 saved, 1 not confirmed");
+    CHECK(BulkSummaryToastType(mixed) == ToastType::Warning);
+    CHECK(BulkAffectedText(job, 3) == "Saved: A-1\nNot confirmed: A-2");
+
+    // Never an error, not even beside a failed row: some of the job may have been saved.
+    BulkSummary beside;
+    beside.Unconfirmed = 1;
+    beside.Failed = 2;
+    CHECK(BulkSummaryToastType(beside) == ToastType::Warning);
+    // A late report cannot turn it into something else.
+    CHECK(SetRowState(job, "A-2", BulkRowState::Saved, ""));
+    CHECK(job.Rows[1].State == BulkRowState::Unconfirmed);
+}
+
 TEST_CASE("SetRowState finds a row by issue id and keeps the first final outcome") {
     BulkFieldEditJob job;
     job.Rows.push_back(MakeRow("A-1", "x"));

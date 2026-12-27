@@ -2,7 +2,7 @@
 
 > **Slug**: `bulk-edit-rows` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — driving the three bulk-edit PRs (P1 → P2 → P3).
+> **Status**: `active` — P1 and P2 are built. P3 is replaced by `docs/plans/bulk-edit-one-request.md` (user decision, 2026-12-26).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -22,7 +22,7 @@ Design decisions were taken by the user on 2026-11-14 (architect options A/B/C; 
 | D4 + D8 | Guardrails | Pre-check every row and skip non-editable ones, listing them; confirm when N > 10; a disallowed value still fails per row with its backend message |
 | D5 | Selection after the edit | Keep the selection by issue id across re-sorts |
 | D6 | Undo | Best-effort Revert: re-apply each row's captured before-value as a new bulk job |
-| D7 | Throughput | Up to 4 distinct issues saving in parallel, plus Jira Cloud's native bulk-edit API when online |
+| D7 | Throughput | Changed 2026-12-26 to "One bulk request": one request for many rows on Jira Cloud and Linear, plus connection reuse. Parallel saves are dropped. See `docs/plans/bulk-edit-one-request.md` |
 | — | Phasing | Three PRs (P1 → P2 → P3), one plan |
 | — | Command name | `ticket.set_field_bulk` and `ticket.revert_bulk`, keeping every write under `ticket.*` (grill, 2026-11-14) |
 
@@ -36,7 +36,7 @@ The job **fans out** into one ordinary `PendingFieldEdit` per row, tagged with a
 
 **Entry.** `DrawGridCellRightClickPopups` gains a "Set <Field> for N rows…" item whenever the clicked row is inside a selection of two or more rows. `GridKeyCellMenuCtx` is widened so data cells receive the selection and the column's `TrackerField` too. Today only the key cell receives it. The item opens a new popup, `SmatchetBulkFieldEditPopup`. For select, user and priority fields it calls `smatchet::dropdown::DrawBody` from #2432 with `RecentsScope = MakeScopeKey(<pane cache key>, field.Id)`, so a bulk pick both feeds and reads the same Recent list as single-cell edits. The header shows "N rows · mixed (k values)", or "N rows · <value>" when every row holds the same value. Above 10 rows, a confirm step ("Apply to N rows? K will be skipped") runs before fan-out.
 
-**Phase 3 throughput.** The pump's single `hasInFlightEdit` gate becomes a bounded in-flight set of up to 4 rows. It never admits two edits for the same (backend, issue), so the order of edits per issue is unchanged. For an online Jira Cloud backend, a job with no Add/Remove on rich or ADF fields is sent instead as one `POST /rest/api/3/bulk/issues/fields` request, and the returned task is polled on a worker. If that request fails with a retryable error or the backend goes offline, the job falls back to per-row fan-out, so offline-first (Pillar 6) still holds: the fast path is an optimisation that never replaces the queue.
+**Phase 3 throughput (replaced by `docs/plans/bulk-edit-one-request.md`; the first design was:)** The pump's single `hasInFlightEdit` gate becomes a bounded in-flight set of up to 4 rows. It never admits two edits for the same (backend, issue), so the order of edits per issue is unchanged. For an online Jira Cloud backend, a job with no Add/Remove on rich or ADF fields is sent instead as one `POST /rest/api/3/bulk/issues/fields` request, and the returned task is polled on a worker. If that request fails with a retryable error or the backend goes offline, the job falls back to per-row fan-out, so offline-first (Pillar 6) still holds: the fast path is an optimisation that never replaces the queue.
 
 **Commands.** `ticket.set_field_bulk` exposes the same job core to the palette, CLI, MCP and Lua through the registry, so no sol2 binding is needed. To respect Pillar 2, the handler never loops N synchronous `SubmitFieldEditOrQueue` calls on the dispatching thread. When it is dispatched on the UI thread (the palette, a Lua ticket action) it runs the rows on a tracked background worker, returns `{started, rows, field}` at once and shows the totals as a toast. On any other thread (CLI, MCP) it runs the rows on the calling thread and returns the per-row results. The split is decided by `IsOnUiThread()` (§ Open questions Q1).
 
@@ -63,7 +63,7 @@ The job **fans out** into one ordinary `PendingFieldEdit` per row, tagged with a
   BulkFieldEditJob MakeRevertJob(const BulkFieldEditJob& done, std::uint64_t newId); // P2
   ```
 - **Command** (`Source/Core/src/Commands/Builtin/BuiltinCommands_TicketMutations.cpp`): `RegisterCommand({"ticket.set_field_bulk", …})` with the parameters `ids: Json (array of string)`, `field: String`, `value: String` or `values: Json`, `mode?: String (replace|add|remove)` and `dry_run?: Bool`. `Destructive = true`, so it needs `--yes` / `__confirm`, the same as `ticket.set_field`. It returns `{rows:[{id, state, message}], saved, queued, failed, skipped}` (or `{started, rows, field}` from the UI thread), and `dry_run` returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. P2 adds `ticket.revert_bulk {jobId}`. This is an MCP schema addition only: no existing tool changes shape.
-- **`ITrackerIssueMutations`** (`Source/Core/include/ITrackerIssueMutations.h`, P3 only) gains:
+- **`ITrackerIssueMutations`** (`Source/Core/include/ITrackerIssueMutations.h`, P3 only; replaced by `docs/plans/bulk-edit-one-request.md`) gains:
   ```cpp
   virtual bool SupportsBulkFieldEdit() const { return false; }
   virtual Result<std::vector<BulkRowResult>, TrackerError>
@@ -113,6 +113,8 @@ The job **fans out** into one ordinary `PendingFieldEdit` per row, tagged with a
 - `ticket.revert_bulk {jobId}`: `ticket.set_field_bulk` returns a `jobId`; its jobs keep the previous values in memory (50 jobs, lost at exit). Add / Remove are restored by replacing with the previous set. Rows whose previous value is unknown, or that changed since, are skipped with a reason (closes Q2: the cache holds display text, and option ids are resolved at job start).
 
 **P3 — parallel saves, Jira Cloud bulk API**
+
+*Replaced by `docs/plans/bulk-edit-one-request.md`; kept as the record of the first design.*
 
 17. `SmatchetGridFieldEditPipeline.cpp:253` (`PumpGridFieldEdits`): replace `hasInFlightEdit` with a bounded in-flight set (`limits::Get().GridEditMaxInFlight`, default 4) keyed by (backend, issue).
 18. `Source/Core/include/ITrackerIssueMutations.h`: add the two defaulted virtuals (§ Interface contracts).
@@ -179,7 +181,7 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
 - **Cross-project option sets** (an assignee not assignable in another project, components that differ per project): the options come from the clicked row's catalog. A row where the value is not allowed fails at the backend with its own message (D4). Accepted: the user picked "try and report per row".
 - **Status = N workflow transitions**: each row can be refused by its workflow and is reported per row. Accepted.
 - **Revert fidelity**: Revert is best-effort. It re-applies the captured before-value, and a row changed by someone else in between gets the normal ADR-0016 conflict handling. Documented in the toast or menu tooltip.
-- **P3 parallelism ordering**: the in-flight set is keyed by (backend, issue), so two edits for the same issue never overlap and per-issue order is unchanged. P3 needs a TSan run (§ Verification).
+- **P3 parallelism ordering** (dropped with D7): the in-flight set is keyed by (backend, issue), so two edits for the same issue never overlap and per-issue order is unchanged. P3 needs a TSan run (§ Verification).
 - **P3 Jira bulk API bypasses the per-row queue and conflict gate**: mitigated. It is online-only, and on a retryable error or offline it falls back to fan-out. It writes one `field_edit_diff` pair per row from the returned per-issue result, so the audit stays per row. It is not used on Jira Server or Data Center.
 - **Save formats**: none change. Job state is in memory. `BulkJobId` is not persisted, and the offline queue schema is untouched.
 - **Backend leakage**: P1 and P2 add none. P3 adds only defaulted virtuals, and the Jira code stays in `src/Tracker/`.
@@ -213,7 +215,7 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
 - **Write set:** files 13–16.
 - **Order:** after P1 merges.
 
-**P3 (parallel pump, Jira bulk)** (`grid-engine` for files 17 and 20; `tracker-backend` for files 18 and 19)
+**P3 (parallel pump, Jira bulk; replaced by `docs/plans/bulk-edit-one-request.md`)** (`grid-engine` for files 17 and 20; `tracker-backend` for files 18 and 19)
 - These are split by subsystem. The backend virtual and the Jira implementation land in one commit before the pipeline switch.
 - **Order:** after P2 merges.
 
@@ -232,7 +234,7 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
   1. Seed 5 tickets and shift-select rows 1–5.
   2. Right-click the Assignee cell, pick a value, and check that 5 rows are saved, the summary toast shows 5 saved, and the selection is still 5 rows after the re-sort.
   3. Repeat with 12 rows and check that the confirm step appears.
-- **Bash-driver / CLI (bucket A-CLI):** `smatchet ticket.set_field_bulk --ids '["A-1","A-2"]' --field assignee --value X --dry-run` returns the from → to diff. With `--yes` it returns `rows[].state`, and the audit log shows 2 `field_edit_diff` pairs. P3 adds a TSan run of the parallel pump plus fold.
+- **Bash-driver / CLI (bucket A-CLI):** `smatchet ticket.set_field_bulk --ids '["A-1","A-2"]' --field assignee --value X --dry-run` returns the from → to diff. With `--yes` it returns `rows[].state`, and the audit log shows 2 `field_edit_diff` pairs. The TSan run planned for P3 is dropped with the parallel pump.
 - **Build gate:** `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12` (dual-target).
 - **Doc validation (blocks plan-doc PRs — keep this bullet):** the canonical `scripts/dev/test-docs.sh` suite passes.
 - **Plan stress-test — `grill-with-docs` (keep this bullet):** run `grill-with-docs` against this plan before P1 code starts, and record the outcome in § Deviations.
@@ -242,7 +244,7 @@ N/A — the plan extracts nothing. The new popup TU is new code, not a split. `S
 
 - **Q1 (resolved in P1 slice 3):** the threading model is undocumented, but `IMainThreadPoster::IsOnUiThread()` answers it directly, and `IsAutomationSource` is NOT a thread test (a Lua ticket-action script dispatches on the UI thread). The command runs the rows on `LaunchBackgroundTask` when the caller is on the UI thread and returns `{started:true}`; anywhere else it runs them on the calling thread.
 - **Q2 (probe, P2):** does `CachedTicket` keep option **ids** for select, user and priority fields, or only display names? Revert needs ids. If only names are kept, P2 resolves names to ids through the catalog at job start, and records rows it cannot resolve as not revertible.
-- **Q3 (probe, P3):** does the Jira `bulk/queue/{taskId}` result give a per-issue failure list that maps back to issue keys? If not, P3 re-fetches the job's issues to find which rows actually changed.
+- **Q3 (answered 2026-12-26 from Jira's API document: yes, per numeric issue id, not per key):** does the Jira `bulk/queue/{taskId}` result give a per-issue failure list that maps back to issue keys? If not, P3 re-fetches the job's issues to find which rows actually changed.
 - **Q4 (user, P2):** the summary toast can hold one click action. P2 makes it "Select failed rows" when any row failed and "Revert" otherwise, and keeps both in the context menu. Confirm this or prefer something else when P2 starts.
 
 ## Out of scope (flagged, not designed)

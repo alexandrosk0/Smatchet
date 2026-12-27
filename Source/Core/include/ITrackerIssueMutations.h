@@ -1,5 +1,6 @@
 #pragma once
 #include <atomic>
+#include <functional>
 #include <memory>
 #include <nlohmann/json.hpp>
 #include <string>
@@ -10,6 +11,7 @@
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
 #include "Tracker/TrackerAttachmentTypes.h"
+#include "Tracker/TrackerBulkEditTypes.h"
 
 struct IssueDraft;
 
@@ -106,5 +108,25 @@ class ITrackerIssueMutations {
 
     virtual TrackerError AddIssueToSprint(const std::string& /*issueKey*/, const std::string& /*sprintId*/) {
         return TrackerErrorInvalidRequest("AddIssueToSprint is not supported by this backend.");
+    }
+
+    /// How many issues one BulkUpdateField call takes for this field and value. Memory only, so it is safe on the UI
+    /// thread. The default says that there is no bulk request.
+    virtual TrackerBulkLimits BulkFieldEditLimits(const TrackerField& /*field*/,
+                                                  const std::vector<std::string>& /*values*/) const {
+        return TrackerBulkLimits();
+    }
+
+    /// Set-replace one field to the same value on many issues with one request. `payload` is what BuildFieldPayload
+    /// made. Exactly one result per id, in order. The write is sent at most once; when its answer is missing, the
+    /// client reads the issues back itself, from the account it wrote to. `shouldStop` ends every wait and is checked
+    /// before the write. Worker threads only.
+    virtual std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& /*field*/,
+                                                              const std::vector<std::string>& /*values*/,
+                                                              const nlohmann::json& /*payload*/,
+                                                              const std::vector<std::string>& issueIds,
+                                                              const std::function<bool()>& /*shouldStop*/) {
+        return MakeTrackerBulkRows(issueIds, TrackerBulkRowState::NotApplied,
+                                   TrackerErrorInvalidRequest("Bulk edits are not supported by this backend."));
     }
 };

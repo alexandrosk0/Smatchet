@@ -155,6 +155,7 @@ class PendingActionQueueService;
 class TicketSyncService;
 class EditMetaCacheService;
 class FieldEditPipelineService;
+struct FieldEditBatchRequest;
 struct FieldEditCommitRequest;
 struct FieldEditCommitOutcome;
 struct UnsentFieldEdits;
@@ -1431,10 +1432,20 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target, const std::string& issueId,
                                                       const TrackerField& field, const std::vector<std::string>& values,
                                                       const std::string& base, bool queueOnly) override;
+    void SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                              const std::vector<std::string>& values, const std::vector<std::string>& issueIds,
+                              const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) override;
     /// Worker-safe commit-or-queue seam (FieldEditPipelineService::CommitOrQueue, Quality Pillar 6):
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
     FieldEditCommitOutcome CommitOrQueueFieldEdit(const FieldEditCommitRequest& req);
+    /// How many rows one bulk request takes for this field and value on `target`'s tracker; 0 = none. Memory only.
+    std::size_t FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
+                                       const std::vector<std::string>& values) const;
+    /// The same for many issues that get one value (FieldEditPipelineService::CommitBatchOrQueue). A quit stops the
+    /// sending; the rest is queued. Worker only.
+    void CommitFieldEditBatchOrQueue(const FieldEditBatchRequest& batch,
+                                     const std::function<void(std::size_t, FieldEditCommitOutcome&&)>& onRow);
     /// Shutdown, UI thread (#2448): keep the grid edits a quit left unsent. ~AppController queues them on a worker
     /// once every commit worker is joined, so they replay on the next start. Returns the stash it replaces (empty
     /// unless a stash was already held).
@@ -1881,6 +1892,9 @@ class AppController : public IAppThreading,
                                                bool queueOnly, const std::string* base = nullptr);
     /// Its second half, for a request that is already built.
     PendingActionSubmitResult CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly);
+    /// Turns an edit's outcome into the caller's result, and applies a saved or queued value on the UI thread.
+    PendingActionSubmitResult FinishFieldEditSubmit_(const PendingActionTarget& target, const std::string& issueId,
+                                                     const std::string& fieldId, FieldEditCommitOutcome&& outcome);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,

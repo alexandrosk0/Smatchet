@@ -1572,25 +1572,76 @@ PendingActionSubmitResult AppController::AssignPersonOrQueue(const PendingAction
 
 PendingActionSubmitResult AppController::CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly) {
     // queueOnly sends nothing: the quit path, where no frame runs any more and the row replays on the next start.
-    FieldEditCommitOutcome outcome = queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req);
+    return FinishFieldEditSubmit_(req.Target, req.IssueId, req.Field.Id,
+                                  queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req));
+}
 
+void AppController::SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                                         const std::vector<std::string>& values,
+                                         const std::vector<std::string>& issueIds,
+                                         const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) {
+    FieldEditBatchRequest batch;
+    batch.Field = field;
+    batch.Values = values;
+    batch.Target = target.PaneId.empty() ? LatchPendingActionTarget() : target;
+    std::unordered_map<std::string, const CachedTicket*> byId;
+    const std::shared_ptr<const std::vector<CachedTicket>> tickets = TicketsSnapshotForTarget_(batch.Target);
+    if (tickets) {
+        byId.reserve(tickets->size());
+        for (const CachedTicket& ticket : *tickets) {
+            byId.emplace(ticket.id, &ticket);
+        }
+    }
+    FieldEditCommitRequest row;
+    row.Field.Id = field.Id;   // the conflict base needs the field and
+    row.Target = batch.Target; // the tracker: a blank means something else on Jira
+    for (const std::string& issueId : issueIds) {
+        static_cast<FieldEditRowRequest&>(row) = FieldEditRowRequest();
+        row.IssueId = issueId;
+        const std::unordered_map<std::string, const CachedTicket*>::const_iterator it = byId.find(issueId);
+        if (it != byId.end()) {
+            FieldEditPipelineService::CaptureTicketSnapshots(*it->second, true, row);
+        }
+        batch.Rows.push_back(static_cast<const FieldEditRowRequest&>(row));
+    }
+    batch.Refresh = [this, &batch](FieldEditRowRequest& stale) {
+        const std::shared_ptr<const std::vector<CachedTicket>> shown = TicketsSnapshotForTarget_(batch.Target);
+        if (!shown) {
+            return;
+        }
+        for (const CachedTicket& ticket : *shown) {
+            if (ticket.id == stale.IssueId) {
+                FieldEditPipelineService::RefreshSnapshots(ticket, batch.Field.Id, stale);
+                return;
+            }
+        }
+    };
+    CommitFieldEditBatchOrQueue(batch, [&](std::size_t i, FieldEditCommitOutcome&& outcome) {
+        onRow(i, FinishFieldEditSubmit_(batch.Target, issueIds[i], field.Id, std::move(outcome)));
+    });
+}
+
+PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingActionTarget& target,
+                                                                const std::string& issueId, const std::string& fieldId,
+                                                                FieldEditCommitOutcome&& outcome) {
     PendingActionSubmitResult result;
     result.QueueId = outcome.QueueId;
     result.QueuedAfterNetworkFailure = outcome.QueuedAfterTransportFailure;
     result.Error = outcome.Error;
+    result.Unconfirmed = outcome.Unconfirmed;
+    result.HeldForAccount = outcome.HeldForAccount;
     if (outcome.Kind == FieldEditCommitKind::Failed) {
         return result;
     }
     result.K = outcome.Kind == FieldEditCommitKind::QueuedOffline ? PendingActionSubmitResult::Kind::Queued
                                                                   : PendingActionSubmitResult::Kind::Sent;
-    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(req.Field.Id);
+    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(fieldId);
     if (shownIt != outcome.Apply.UpdatedDisplayValues.end()) {
         result.AppliedDisplay = shownIt->second;
         result.HasAppliedDisplay = true;
     }
     // The local update and the probe request touch UI-thread state: run them there.
-    const PendingActionTarget applyTarget = req.Target;
-    const std::string issueId = req.IssueId;
+    const PendingActionTarget applyTarget = target;
     const bool probeNow = outcome.QueuedAfterTransportFailure;
     std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow]() {
         const VoidResult applied = fieldEdit_->ApplyFieldEditResult(applyTarget, issueId, apply);
@@ -1612,6 +1663,16 @@ PendingActionSubmitResult AppController::CommitAndApplyFieldEdit_(const FieldEdi
 
 FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditCommitRequest& req) {
     return fieldEdit_->CommitOrQueue(req);
+}
+
+std::size_t AppController::FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
+                                                  const std::vector<std::string>& values) const {
+    return fieldEdit_->BulkChunkSize(target, field, values);
+}
+
+void AppController::CommitFieldEditBatchOrQueue(
+    const FieldEditBatchRequest& batch, const std::function<void(std::size_t, FieldEditCommitOutcome&&)>& onRow) {
+    fieldEdit_->CommitBatchOrQueue(batch, [this]() { return IsShuttingDown(); }, onRow);
 }
 
 VoidResult AppController::ApplyFieldEditResult(const PendingActionTarget& target, const std::string& issueId,

@@ -809,6 +809,10 @@ const TranslationEntry kEntries[] = {
      u8"aussi télécharger les versions depuis la page GitHub."},
     {"prefs.assistant.test_internal_error", "the request could not be completed — check the endpoint URL and try again",
      u8"la requête n'a pas pu aboutir — vérifiez l'URL du point d'accès et réessayez"},
+    {"fieldedit.unconfirmed",
+     "Not confirmed. The tracker may still apply this change. Check the issue after the next sync.",
+     u8"Non confirmé. Le suivi peut encore appliquer cette modification. Vérifiez le ticket après la prochaine "
+     u8"synchronisation."},
     {"fieldedit.cache_unavailable",
      "Local cache is unavailable, so this edit cannot be applied. Restart Smatchet or check Preferences "
      "-> General -> Local database.",
@@ -1140,6 +1144,10 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.waits_for_key",
+     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
+     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
+     u8"retour de cette clé."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 
@@ -1747,6 +1755,7 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_saved", "Saved:", u8"Enregistrées :"},
     {"grid.bulk.toast_queued", "Queued:", u8"En file d'attente :"},
     {"grid.bulk.toast_failed", "Failed:", u8"En échec :"},
+    {"grid.bulk.toast_unconfirmed", "Not confirmed:", u8"Non confirmées :"},
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
@@ -1764,6 +1773,7 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.n_saved", "%d saved", u8"%d enregistrées"},
     {"grid.bulk.n_queued", "%d queued", u8"%d en file d'attente"},
     {"grid.bulk.n_failed", "%d failed", u8"%d en échec"},
+    {"grid.bulk.n_unconfirmed", "%d not confirmed", u8"%d non confirmées"},
     {"grid.bulk.n_skipped", "%d skipped", u8"%d ignorées"},
     {"grid.bulk.done_title", "Bulk edit: %s", u8"Modification en masse : %s"},
     {"grid.bulk.job_id", "Job id: %s", u8"Numéro de tâche : %s"},

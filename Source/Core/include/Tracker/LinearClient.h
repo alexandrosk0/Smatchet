@@ -11,9 +11,11 @@
 
 #include <atomic>
 #include <cstddef>
+#include <functional>
 #include <mutex>
 #include <string>
 #include <unordered_map>
+#include <vector>
 
 // LinearClient — fourth tracker backend (docs/plans/linear-tracker-backend.md).
 // Linear's API is GraphQL at https://api.linear.app/graphql (POST only); personal
@@ -97,6 +99,13 @@ class LinearClient : public ITrackerBackend,
     Result<nlohmann::json, TrackerError> BuildUpdatePayload(const IssueDraft& draft,
                                                             const std::vector<TrackerField>& catalog) override;
     Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override;
+    // One value for many issues with issueBatchUpdate (LinearIssueBatchMutation.cpp).
+    TrackerBulkLimits BulkFieldEditLimits(const TrackerField& field,
+                                          const std::vector<std::string>& values) const override;
+    std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& field, const std::vector<std::string>& values,
+                                                      const nlohmann::json& payload,
+                                                      const std::vector<std::string>& issueIds,
+                                                      const std::function<bool()>& shouldStop) override;
 
     // === ITrackerCollaboration overrides (slice 3: commentCreate) ===
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,

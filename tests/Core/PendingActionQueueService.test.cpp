@@ -749,6 +749,38 @@ TEST_CASE("PendingActionQueueService a comment queued after a failed send belong
     CHECK(rig.Cache().LoadPendingActions().empty());
 }
 
+TEST_CASE("PendingActionQueueService a comment written for another account is kept for it, not sent" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    SwitchLinearKey("lin_api_first_workspace");
+    Rig rig;
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    rig.deps.CacheBackendKeyImpl = key;
+    PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    target.BackendKey = key;
+    target.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), key);
+    SwitchLinearKey("lin_api_second_workspace"); // before the worker starts
+    const PendingActionSubmitResult held =
+        rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "ENG-1", CommentPayload("hello"));
+    CHECK(held.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(held.HeldForAccount); // the toast names the reason
+    rig.ReplayNow();
+    CHECK(rig.Tracker().AddCommentCalls().empty());
+    SwitchLinearKey("lin_api_first_workspace");
+    rig.ReplayNow();
+    REQUIRE(rig.Tracker().AddCommentCalls().size() == 1u);
+    CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_workspace");
+
+    SwitchLinearKey("lin_api_second_workspace"); // a comment that waits for its file says so too
+    PendingAttachmentRef file;
+    file.StagedId = "staged-1";
+    file.FileName = "log.txt";
+    const PendingActionSubmitResult withFile =
+        rig.svc.SubmitOrQueueCommentWithAttachments(target, "ENG-2", "see the log", {file}, nullptr);
+    CHECK(withFile.K == PendingActionSubmitResult::Kind::Queued);
+    CHECK(withFile.HeldForAccount);
+}
+
 TEST_CASE("PendingActionQueueService an account switch during the already-posted check sends nothing" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
