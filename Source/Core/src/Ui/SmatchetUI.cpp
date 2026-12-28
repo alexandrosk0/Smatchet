@@ -31,6 +31,7 @@
 #include "UiPerfMonitor.h"
 #include "SmatchetPerfUi.h"
 #include "SmatchetPlanDocViewerUi.h"
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetBugReportUi.h"
 #include "SmatchetQuickCreateIssueUi.h"
@@ -1059,6 +1060,7 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
 }
 
 SmatchetUI::~SmatchetUI() {
+    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
     if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
         return;
     }

@@ -531,6 +531,7 @@ TEST_CASE("MapIssueOrPullRequestJsonToCachedTicket — stamps github.kind=issue 
     issue["state"] = "open";
     const CachedTicket t = MapIssueOrPullRequestJsonToCachedTicket(issue, "o", "r");
     CHECK(GetField(t, "github.kind") == "issue");
+    CHECK_FALSE(IsCommitRow(t));
 }
 
 TEST_CASE("MapIssueOrPullRequestJsonToCachedTicket — stamps github.kind=pull_request on PRs") {
@@ -647,6 +648,7 @@ TEST_CASE("MapCommitJsonToCachedTicket — full payload maps all commit columns"
     CHECK(t.id == "alexandrosk0/Smatchet@a1b2c3d4e5f60718293a4b5c6d7e8f9012345678");
     CHECK(GetField(t, "key") == t.id);
     CHECK(GetField(t, "github.kind") == "commit");
+    CHECK(IsCommitRow(t));
     CHECK(GetField(t, "summary") == "[commit a1b2c3d] Fix the thing");
     CHECK(StartsWith(GetField(t, "description"), "Fix the thing"));
     CHECK(GetField(t, "status") == "commit");

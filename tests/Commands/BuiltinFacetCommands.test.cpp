@@ -292,6 +292,7 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionSubmitResult::Kind CommentOutcome = PendingActionSubmitResult::Kind::Sent;
     PendingActionSubmitResult::Kind WorklogOutcome = PendingActionSubmitResult::Kind::Sent;
     bool HeldForAccount = false; ///< a queued edit waits for its API key
+    bool HeldForSite = false;    ///< a queued comment waits for its server
     std::int64_t QueuedId = 77;
     bool CreateOk = true;
     std::string LastEditIssue;
@@ -373,7 +374,9 @@ struct FakeMutations : IAppTicketMutations {
     void StashUnrunFieldEdits(UnrunFieldEditJob job) override { UnrunJobs.push_back(std::move(job)); }
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
                                                    const std::string&) override {
-        return Outcome(CommentOutcome, "comment rejected");
+        PendingActionSubmitResult r = Outcome(CommentOutcome, "comment rejected");
+        r.HeldForSite = HeldForSite;
+        return r;
     }
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget&, const std::string&,
                                                    const std::string& timeSpent, const std::string&, const std::string&,
@@ -1470,6 +1473,13 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         CHECK((*c.Data)["ok"] == true);
         CHECK((*c.Data)["queued"] == true);
         CHECK((*c.Data)["offlineId"] == 42);
+        CHECK_FALSE(c.Data->contains("message"));
+        mut.HeldForSite = true; // the tracker is reachable, but the settings name another server: say so
+        const CommandResult held = reg.Dispatch("ticket.add_comment", {{"id", "PROJ-1"}, {"body", "hi"}}, yes);
+        REQUIRE(held.Ok);
+        CHECK((*held.Data)["queued"] == true);
+        CHECK((*held.Data)["message"].get<std::string>().find("another server") != std::string::npos);
+        mut.HeldForSite = false;
         mut.WorklogOutcome = PendingActionSubmitResult::Kind::Queued;
         const CommandResult w = reg.Dispatch("ticket.add_worklog", {{"id", "PROJ-1"}, {"seconds", 60}}, yes);
         REQUIRE(w.Ok);

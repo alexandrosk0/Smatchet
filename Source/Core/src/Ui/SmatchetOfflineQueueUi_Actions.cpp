@@ -13,6 +13,7 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -247,6 +248,14 @@ bool HasRows(const IAppPendingActions& app) {
     return !snap->Pending.empty() || !snap->Dead.empty();
 }
 
+float TableOuterHeight(std::size_t rowCount) {
+    const int visibleDataRows = static_cast<int>((std::min)(rowCount, std::size_t(10)));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float headerH = ImGui::GetFrameHeightWithSpacing();
+    const float rowH = ImGui::GetTextLineHeightWithSpacing();
+    return headerH + static_cast<float>(visibleDataRows) * rowH + st.CellPadding.y * 2.0f + 2.0f;
+}
+
 void Draw(IAppPendingActions& app) {
     const std::shared_ptr<const PendingActionsSnapshot> snap = app.GetPendingActionsSnapshot();
     if (snap != s_viewSource) {
@@ -268,7 +277,8 @@ void Draw(IAppPendingActions& app) {
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("pendingActionsTbl", columnCount,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
-                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings)) {
+                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoSavedSettings,
+                          ImVec2(0.0f, TableOuterHeight(s_views.size())))) {
         for (const ColumnSpec& column : kColumns) {
             ImGui::TableSetupColumn(column.Name,
                                     column.Width > 0.0f ? ImGuiTableColumnFlags_WidthFixed

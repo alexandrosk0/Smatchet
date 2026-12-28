@@ -880,6 +880,12 @@ RequiredFieldSet AppController::GetCreateMetaFieldSet(const std::string& project
     return result; // empty -> hard minimum only
 }
 
+std::vector<TrackerIssueTypeCreateMeta> AppController::CopyIssueTypeCreateMeta() const {
+    const GridContextFieldCatalog& cat = fieldCatalog();
+    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
+    return cat.AvailableIssueTypeMeta;
+}
+
 namespace {
 
 std::string CatalogProjectKeyOf(const GridContextFieldCatalog& cat) {

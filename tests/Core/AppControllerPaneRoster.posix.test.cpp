@@ -2,7 +2,8 @@
 // (docs/plans/cache-hardening.md RP-2): the refresh reads only the ids the pane's own sync recorded, a recorded
 // empty set renders empty, and UpdateTicket applies the saved row to the pane in memory (admitting it into the pane's
 // recorded set) instead of re-reading the namespace. Real headless AppController over a file database; the ordering
-// of an in-flight read against a save is covered where it is decided, in ActiveRowMerge.test.cpp.
+// of an in-flight read against a save is covered where it is decided, in ActiveRowMerge.test.cpp. Also what a pane
+// keeps of its tracker's group members.
 
 #include <doctest/doctest.h>
 
@@ -10,6 +11,7 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
@@ -24,6 +26,7 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -355,4 +358,106 @@ TEST_CASE("pane roster: rows a running sync loaded keep their place in the grid 
     }
     rig.App.RefreshLocalData();
     CHECK(IdsInOrder(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>({"A-2", "A-1"}));
+}
+
+namespace {
+
+TrackerUser Member(const std::string& name) {
+    TrackerUser user;
+    user.AccountId = name;
+    user.DisplayName = name;
+    return user;
+}
+
+/// Answers with one member and counts the lookups. `OnFetch` runs once, while a lookup is out.
+class GroupClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    int Lookups = 0;
+    bool Down = false;
+    std::function<void()> OnFetch;
+    explicit GroupClient(const std::string& member) : FakeTrackerClient("Jira") {
+        EnableActivity(true);
+        SetGroupMembers("team", {Member(member)});
+    }
+    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
+                                                                     const std::string& groupName) override {
+        ++Lookups;
+        const std::function<void()> act = std::move(OnFetch);
+        OnFetch = nullptr;
+        if (act) {
+            act();
+        }
+        if (Down) {
+            return Result<std::vector<TrackerUser>, TrackerError>::Err(TrackerErrorTransport("unreachable"));
+        }
+        return FakeTrackerClient::FetchGroupMembers(cfg, groupName);
+    }
+};
+
+/// Makes `domain` the Jira site of the settings and returns its cache key.
+std::string UseSite(const std::string& domain) {
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = domain;
+    cfg.Email = "a@example.com";
+    cfg.ApiToken = "token";
+    ConfigManager::Save(cfg);
+    return smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+}
+
+std::string OnlyMember(const Result<std::vector<TrackerUser>>& r) {
+    return r.has_value() && r.value().size() == 1u ? r.value().front().DisplayName : std::string();
+}
+
+} // namespace
+
+TEST_CASE("group members: a pane asks its tracker once and keeps the answer") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto first = std::make_shared<GroupClient>("Ana");
+    const std::string firstKey = UseSite("first.atlassian.net");
+    (void)pane->InstallBackend(first, firstKey);
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(first->Lookups == 1);
+
+    // Known bug #2990: the names of the first site also answer for the second one.
+    const auto second = std::make_shared<GroupClient>("Bo");
+    const std::string secondKey = UseSite("second.atlassian.net");
+    REQUIRE(secondKey != firstKey);
+    (void)pane->InstallBackend(second, secondKey);
+    REQUIRE(pane->LatchBackend().CacheKey == secondKey);
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(first->Lookups == 1);
+    CHECK(second->Lookups == 0);
+}
+
+TEST_CASE("group members: an answer that arrives after a site switch") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto first = std::make_shared<GroupClient>("Ana");
+    const auto second = std::make_shared<GroupClient>("Bo");
+    (void)pane->InstallBackend(first, UseSite("first.atlassian.net"));
+    first->OnFetch = [&]() { (void)pane->InstallBackend(second, UseSite("second.atlassian.net")); };
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+
+    // Known bug #2990: the late answer of the first site is kept for the second one.
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(first->Lookups == 1);
+    CHECK(second->Lookups == 0);
+}
+
+TEST_CASE("group members: a failed lookup is reported and asked again") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto client = std::make_shared<GroupClient>("Ana");
+    client->Down = true;
+    (void)pane->InstallBackend(client, UseSite("first.atlassian.net"));
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "team").has_value());
+    client->Down = false;
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(client->Lookups == 2);
 }

@@ -135,6 +135,12 @@ class GitHubClient : public ITrackerBackend,
     bool IssueEditMetaVariesPerIssue(const std::string& issueKeyOrId) const override;
 
     // === ITrackerCollaboration overrides (issue-comments PR-A) ===
+    /// Subscribes the signed-in user to an issue or a pull request.
+    TrackerError AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) override;
+    bool SupportsWatch() const override { return true; }
+    /// Always an InvalidRequest, without a request: GitHub does not say who else watches an issue.
+    Result<std::vector<TrackerUser>, TrackerError> FetchIssueWatchers(const TrackerConfig& cfg,
+                                                                      const std::string& issueKey) override;
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override;
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
@@ -226,9 +232,11 @@ class GitHubClient : public ITrackerBackend,
     std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)
     mutable std::atomic<std::size_t> lastLoggedPatBytes_; // rotation-visibility log dedup (issue #979)
 
-    // Cancel flag for the in-flight FetchUserActivity run — checked inside the
-    // page loop, raised by ClearUserActivity from any thread.
-    std::atomic<bool> activityCancel_{false};
+    /// True once ClearUserActivity was called after this call. Hand it to the requests of one User Info read.
+    CancelCallback ActivityCancelProbe() const;
+    // Counts the calls of ClearUserActivity, from any thread. A flag would need a reset, and one read starting would
+    // then undo the cancel of another that is running (activity and groups load side by side).
+    std::atomic<unsigned> activityCancels_{0};
 
     // Projects v2 catalog cache (see EnsureProjectV2Catalog). Guarded by pv2Mutex_.
     mutable std::mutex pv2Mutex_;

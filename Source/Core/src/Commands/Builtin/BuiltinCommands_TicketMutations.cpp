@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -53,7 +54,7 @@ const char* const kWaitsForKeyMessage =
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
 // worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
-// its API key and not for the tracker.
+// its API key or its server and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -64,6 +65,10 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
         }
         if (result.HeldForAccount) {
             data["message"] = kWaitsForKeyMessage;
+        }
+        if (result.HeldForSite) {
+            data["message"] = "not sent: the settings name another server than this ticket's; it waits in the offline "
+                              "queue until those settings are back";
         }
     }
     return data;
@@ -189,6 +194,7 @@ static void RegisterAddWorklogCommand(CommandRegistry& reg, IAppTicketMutations&
         // for any path that resolves args without the validator (the BuiltinCommands_Debug
         // `lines` param sets the same belt-and-braces precedent).
         ps.MinInt = std::make_shared<long long>(1);
+        ps.MaxInt = std::make_shared<long long>(INT_MAX); // the handler reads an int
         c.Params.push_back(std::move(ps));
     }
     c.Params.push_back(PString("id", "Ticket id.", true));

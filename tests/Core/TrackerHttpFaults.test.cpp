@@ -207,12 +207,13 @@ TEST_CASE("A reply cut off inside its body is a connection error, never a succes
 }
 
 TEST_CASE("A cancel ends a read that is still waiting for its answer, and never a write (#2919)") {
-    JiraCatalogHttpFixture fx;
-    const TrackerConfig cfg = fx.Config();
     std::atomic<bool> arrived{false};
     std::promise<void> release;
     const std::shared_future<void> released = release.get_future().share();
     std::chrono::milliseconds serverWait(20000);
+    // After what its handler uses: a cancelled read returns while the handler still waits, and ~fx joins it.
+    JiraCatalogHttpFixture fx;
+    const TrackerConfig cfg = fx.Config();
     const auto cancelled = [&arrived]() { return arrived.load(); };
     const auto slow = [&](const httplib::Request&) {
         arrived = true;

@@ -42,6 +42,17 @@ Result<nlohmann::json, TrackerError> PostLinearObjectQuery(const LinearRequestAu
 Result<nlohmann::json, TrackerError> PostLinearMutation(const LinearRequestAuth& auth, const std::string& document,
                                                         const nlohmann::json& variables, const char* mutationName);
 
+/// Reads a list that belongs to one issue page by page, with `document($id, $after)`. `takePage` keeps one reply's
+/// `data`, sets `cursor` to the next page (empty at the end) and returns false when it cannot read it. A list that is
+/// not read to its end is an error, named by `what` ("comments"), so that a cut one never passes for the whole.
+TrackerError ReadIssuePages(const LinearRequestAuth& auth, const std::string& document, const std::string& identifier,
+                            const char* what, int maxPages,
+                            const std::function<bool(const nlohmann::json& data, std::string& cursor)>& takePage);
+
+/// The issue UUID behind a Linear identifier ("ENG-123"), which the grid carries (CachedTicket.id) and a write needs.
+/// An Err keeps its kind and has RequestNotSent, since the write it is for was not sent.
+Result<std::string, TrackerError> ResolveIssueUuid(const LinearRequestAuth& auth, const std::string& identifier);
+
 } // namespace linear
 } // namespace smatchet
 

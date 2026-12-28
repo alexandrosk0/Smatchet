@@ -31,12 +31,14 @@
 
 #include "IconsFontAwesome6.h"
 #include "imgui.h"
+#include "imgui_internal.h" // SetFocusID
 
 #include <algorithm>
 #include <cctype>
 #include <cstddef>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 namespace {
@@ -67,16 +69,11 @@ const char* FacetFieldLabel(const std::string& fieldId) {
     return fieldId.c_str();
 }
 
-// The pane's own view, or null. The focused view counts only when it is this pane's; otherwise the pane's resolved
-// snapshot (the query its rows were fetched with), held in `hold` for the frame.
+// The pane's own view, or null: the loaded view when it is this pane's, else the one its own tracker's bucket holds
+// now, so a Save, an applied query or a view switch made while the pane was focused shows here too.
 const ViewDefinition* PaneOwnView(const GridFacetPaneSource& src, const GridPane& pane,
-                                  const ViewDefinition* activeViewForGrid,
-                                  std::shared_ptr<const ViewDefinition>& hold) {
-    if (activeViewForGrid != nullptr && activeViewForGrid->Id == pane.viewId) {
-        return activeViewForGrid;
-    }
-    hold = src.ResolvedView(pane.id);
-    return hold && hold->Id == pane.viewId ? hold.get() : nullptr;
+                                  const ViewDefinition* activeViewForGrid) {
+    return PaneOwnsView(pane, activeViewForGrid) ? activeViewForGrid : src.StoredView(pane);
 }
 
 // A chip's value as shown: a Jira account id becomes the person's name from the saved roster, else stays the id.
@@ -185,7 +182,7 @@ void LatchFacetApply(UiDrawSession& d, const GridPane& pane, const std::string& 
     d.paneDeferredSearchText = newQuery;
     d.paneDeferredFacetSource = source;
     d.paneDeferredFacetViewId = viewId;
-    d.paneDeferredFacetWaitFrames = 0;
+    d.paneDeferredWaitFrames = 0;
 }
 
 const TrackerField* FindCatalogField(const std::vector<TrackerField>* fields, const std::string& fieldId) {
@@ -210,18 +207,61 @@ std::vector<std::string> CandidateValues(const GridFacetPaneSource& src, const G
     const std::shared_ptr<const std::vector<TrackerField>> catalog = src.Catalog(pane.id);
     if (const TrackerField* f = FindCatalogField(catalog.get(), fieldId)) {
         for (const TrackerFieldOption& o : f->AllowedValueOptions) {
-            gf::AppendCellValues(o.Value, out, seen);
+            gf::AppendWholeValue(o.Value, out, seen);
         }
         for (const std::string& v : f->AllowedValues) {
-            gf::AppendCellValues(v, out, seen);
+            gf::AppendWholeValue(v, out, seen);
         }
     }
     if (pane.ticketsSnapshot) {
         const std::string rowKey = gf::RowFieldKey(fieldId);
+        const bool joined = gf::RowCellIsJoinedList(fieldId);
+        // Only a catalog name with a comma in it needs the longest-known-value reading of a joined cell.
+        const bool commaNames =
+            std::any_of(out.begin(), out.end(), [](const std::string& v) { return v.find(',') != std::string::npos; });
         for (const CachedTicket& t : *pane.ticketsSnapshot) {
-            gf::AppendCellValues(t.GetFieldValueRef(rowKey), out, seen);
+            const std::string& cell = t.GetFieldValueRef(rowKey);
+            if (joined && commaNames) {
+                gf::AppendJoinedCell(cell, out, seen);
+            } else if (joined) {
+                gf::AppendCellValues(cell, out, seen);
+            } else {
+                gf::AppendWholeValue(cell, out, seen);
+            }
         }
     }
+    return out;
+}
+
+// The people a GitHub or Linear pane knows besides its saved roster, which neither tracker fills: the catalog's
+// assignee options (a Linear team's members), then the people named in the loaded rows, then those an earlier picker
+// listed (`remembered`, which this call brings up to date).
+std::vector<std::string> PeopleFromCatalogAndRows(const GridFacetPaneSource& src, const GridPane& pane,
+                                                  qf::FacetDialect dialect, const std::string& fieldId,
+                                                  std::vector<std::string>& remembered) {
+    static const std::string kCommitAuthorKey = "commit.author_name";
+    constexpr std::size_t kMaxRemembered = 500;
+    std::vector<std::string> out;
+    std::unordered_set<std::string> seen;
+    const std::shared_ptr<const std::vector<TrackerField>> catalog = src.Catalog(pane.id);
+    if (const TrackerField* f = FindCatalogField(catalog.get(), "assignee")) {
+        for (const TrackerFieldOption& o : f->AllowedValueOptions) {
+            gf::AppendWholeValue(o.Value, out, seen);
+        }
+    }
+    if (pane.ticketsSnapshot) {
+        const std::string rowKey = gf::PersonRowKey(dialect, fieldId);
+        for (const CachedTicket& t : *pane.ticketsSnapshot) {
+            const std::string& person = t.GetFieldValueRef(rowKey);
+            if (gf::PersonFromRowUsable(dialect, person, t.GetFieldValueRef(kCommitAuthorKey))) {
+                gf::AppendWholeValue(person, out, seen);
+            }
+        }
+    }
+    for (const std::string& person : remembered) {
+        gf::AppendWholeValue(person, out, seen);
+    }
+    remembered.assign(out.begin(), out.begin() + static_cast<std::ptrdiff_t>(std::min(out.size(), kMaxRemembered)));
     return out;
 }
 
@@ -280,6 +320,14 @@ void BuildFacetPicker(const GridFacetPaneSource& src, UiDrawSession& d, const Gr
                 AddPickerOption(pk, dialect, value, u.DisplayName.empty() ? value : u.DisplayName, current);
             }
         }
+        if (dialect != qf::FacetDialect::Jql) { // a Jira row holds a name, and its clause needs the account id
+            std::vector<std::string>& remembered =
+                d.gridFacetPeopleSeen[src.CacheBackendKey(pane.id) + "|" + gf::PersonRowKey(dialect, fieldId)];
+            for (const std::string& v : PeopleFromCatalogAndRows(src, pane, dialect, fieldId, remembered)) {
+                AddPickerOption(pk, dialect, v, v, current);
+            }
+        }
+        pk.NoPeople = pk.Ids.size() <= 1; // only "Me"
     } else {
         for (const std::string& v : CandidateValues(src, pane, dialect, fieldId)) {
             AddPickerOption(pk, dialect, v, v, current);
@@ -346,6 +394,10 @@ void DrawFacetPicker(const GridFacetPaneSource& src, UiDrawSession& d, const Gri
     const bool offline = src.TrackerOffline();
     if (offline) {
         DataFreshnessCue::Draw(smatchet::offline::DataFreshness::CachedOffline);
+    }
+    if (pk.NoPeople) {
+        ImGui::TextDisabled(
+            "%s", SmatchetLocalization::T("gridfacet.no_people", "No other people are known for this pane yet."));
     }
     std::vector<smatchet::dropdown::Item> items(pk.Ids.size());
     for (std::size_t i = 0; i < pk.Ids.size(); ++i) {
@@ -425,8 +477,61 @@ std::string DrawFacetMenu(const GridPane& pane, qf::FacetDialect dialect, int& c
     return picked;
 }
 
-// One chip with its remove cross. Returns true when the chip asked to remove itself (the cross, or Delete while the
-// chip has keyboard focus); sets `open` when it was clicked.
+// Remembers that chip `chip` was removed, so TakeFocusAfterRemoval can hand the focus on.
+void NoteFacetRemoval(GridPane& pane, int chip) {
+    constexpr int kFramesToWait = 30; // the query changes on the next frame; a refused edit leaves the chip there
+    GridPane::FacetRemoval& r = pane.facetRemoval;
+    r = GridPane::FacetRemoval();
+    r.WaitUntilFrame = ImGui::GetFrameCount() + kFramesToWait;
+    r.ChipIndex = chip;
+    r.ChipsBefore = pane.facetChipText.size();
+    r.ViewId = pane.viewId;
+    r.ActiveIssueId = pane.gridState.ActiveIssueId;
+    r.ActiveFieldId = pane.gridState.ActiveFieldId;
+}
+
+// Forgets the removal once its wait is over, or the user picked another cell or view. Before the chips are drawn.
+void ExpireFacetRemoval(GridPane& pane) {
+    GridPane::FacetRemoval& r = pane.facetRemoval;
+    if (r.WaitUntilFrame < 0 && !r.OnAddButton) {
+        return;
+    }
+    const bool movedOn = r.ViewId != pane.viewId || r.ActiveIssueId != pane.gridState.ActiveIssueId ||
+                         r.ActiveFieldId != pane.gridState.ActiveFieldId;
+    if (movedOn || (!r.OnAddButton && ImGui::GetFrameCount() > r.WaitUntilFrame)) {
+        r = GridPane::FacetRemoval();
+    }
+}
+
+// After the item that may take the focus over was drawn: focuses it when it is the one. `chip`: the item's chip index,
+// -1 for the "+ Filter" button.
+void TakeFocusAfterRemoval(GridPane& pane, int chip) {
+    GridPane::FacetRemoval& r = pane.facetRemoval;
+    const int chips = static_cast<int>(pane.facetChipText.size());
+    if (r.WaitUntilFrame < 0 || pane.facetChipText.size() >= r.ChipsBefore ||
+        chip != std::min(r.ChipIndex, chips - 1)) {
+        return;
+    }
+    r.WaitUntilFrame = -1;
+    if (!ImGui::IsWindowFocused(ImGuiFocusedFlags_RootAndChildWindows)) {
+        return; // the user went to another window meanwhile
+    }
+    ImGui::SetFocusID(ImGui::GetItemID(), ImGui::GetCurrentWindow());
+    r.OnAddButton = chip < 0;
+}
+
+// Keeps Delete from the grid while the focus is on its way, and while the "+ Filter" button it ended on has it. Right
+// after that button.
+void KeepDeleteAfterRemoval(GridPane& pane) {
+    GridPane::FacetRemoval& r = pane.facetRemoval;
+    r.OnAddButton = r.OnAddButton && ImGui::IsItemFocused();
+    if (r.WaitUntilFrame >= 0 || r.OnAddButton) {
+        pane.gridState.DeleteKeyElsewhere = true;
+    }
+}
+
+// One chip with its remove cross. Returns true when the chip asked to remove itself (the cross, or Delete while either
+// has keyboard focus); sets `open` when it was clicked.
 bool DrawFacetChip(GridPane& pane, std::size_t i, const std::string& query, bool& open) {
     const std::string& text = pane.facetChipText[i];
     const qf::FacetClause& c = pane.facetParse.Clauses[i];
@@ -435,15 +540,16 @@ bool DrawFacetChip(GridPane& pane, std::size_t i, const std::string& query, bool
     if (ImGui::IsItemHovered() && c.At < query.size()) {
         ImGui::SetTooltip("%s", query.substr(c.At, c.Len).c_str());
     }
-    if (ImGui::IsItemFocused()) {
-        pane.gridState.DeleteKeyElsewhere = true; // Delete removes this chip, not the grid's cells
-    }
-    bool remove = ImGui::IsItemFocused() && ImGui::IsKeyPressed(ImGuiKey_Delete, false);
+    TakeFocusAfterRemoval(pane, static_cast<int>(i));
+    bool focused = ImGui::IsItemFocused();
     ImGui::SameLine(0.0f, 2.0f);
     const char* cross = SmatchetAreFaIconsLoaded() ? ICON_FA_XMARK "###facet_remove" : "x###facet_remove";
-    if (ImGui::SmallButton(cross)) {
-        remove = true;
+    const bool crossClicked = ImGui::SmallButton(cross);
+    focused = focused || ImGui::IsItemFocused();
+    if (focused) {
+        pane.gridState.DeleteKeyElsewhere = true; // Delete removes this chip, not the grid's cells
     }
+    const bool remove = crossClicked || (focused && ImGui::IsKeyPressed(ImGuiKey_Delete, false));
     if (ImGui::IsItemHovered()) {
         ImGui::SetTooltip("%s", SmatchetLocalization::T("gridfacet.remove", "Remove this condition (Delete)"));
     }
@@ -473,8 +579,7 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     qf::FacetDialect dialect = qf::FacetDialect::Jql;
     const bool hasDialect =
         gf::DialectForBackend(smatchet::gridsearch::GridSearchBackendFromKey(pane.backendKey), dialect);
-    std::shared_ptr<const ViewDefinition> hold;
-    const ViewDefinition* view = PaneOwnView(src, pane, activeViewForGrid, hold);
+    const ViewDefinition* view = PaneOwnView(src, pane, activeViewForGrid);
     pane.facetFromLiveView = view != nullptr && view == activeViewForGrid;
     if (view != nullptr) {
         RefreshFacetMemo(src, pane, *view, hasDialect, dialect);
@@ -488,6 +593,7 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     ImGui::PushID("facet_row");
     int removeChip = -1;
     int openChip = -1;
+    ExpireFacetRemoval(pane);
     if (view != nullptr && hasDialect) {
         for (std::size_t i = 0; i < pane.facetChipText.size() && i < parse.Clauses.size(); ++i) {
             bool open = false;
@@ -507,6 +613,8 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
     const std::string addLabel = std::string(SmatchetLocalization::T("gridfacet.add", "+ Filter")) + "###facet_add";
     const bool menuClicked = ImGui::SmallButton(addLabel.c_str());
     ImGui::EndDisabled();
+    TakeFocusAfterRemoval(pane, -1);
+    KeepDeleteAfterRemoval(pane);
     if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
         ImGui::SetTooltip("%s",
                           block == gf::FacetMenuBlock::None
@@ -541,6 +649,7 @@ void DrawGridFacetChips(const GridFacetPaneSource& src, UiDrawSession& d, GridPa
             ImGui::OpenPopup(kFacetPickerPopup);
         }
         if (removeChip >= 0) {
+            NoteFacetRemoval(pane, removeChip);
             LatchFacetApply(d, pane, gf::QueryWithoutChip(query, parse, removeChip), query, view->Id);
         }
     }

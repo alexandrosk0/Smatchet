@@ -119,6 +119,7 @@ class SmatchetUserInfoUi {
     std::string displayName_;
     std::string email_;
     std::string accountId_;
+    std::string gitAuthor_; // for the commit feed; empty when nobody is known on GitHub
     bool supportsActivity_ = false;
     /// Bumped on every retarget and close; stale worker payloads (older Gen) are dropped.
     int generation_ = 0;

@@ -71,6 +71,10 @@ std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& 
 /// The site half of QueuedWriteHoldReason. A replay loop asks for the whole of it.
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key);
 
+/// True when `key` names a GitHub server and `cfg` names another one. The repository may differ: an issue key holds its
+/// own. For a write made now, which GitHubClient would send to the server of `cfg`.
+bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key);
+
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
 /// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
 /// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty

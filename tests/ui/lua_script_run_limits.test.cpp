@@ -15,6 +15,8 @@
 #include <sol/sol.hpp>
 
 #include "AppController.h"
+#include "ConfigManager.h"
+#include "LuaScriptConsent.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
@@ -62,10 +64,16 @@ std::string UniqueStamp() {
 
 std::string UniqueScriptName(const std::string& stem) { return stem + "_" + UniqueStamp() + ".lua"; }
 
+enum class ApprovedBy {
+    User,           ///< through the approve call
+    EarlierVersion, ///< already in the config: older versions approved precompiled chunks, this one does not
+};
+
 /// A script in the scripts folder, approved as written; revoked and deleted on destruction.
 class ScopedApprovedScript {
   public:
-    ScopedApprovedScript(AppController& app, const std::string& name, const std::string& bytes)
+    ScopedApprovedScript(AppController& app, const std::string& name, const std::string& bytes,
+                         ApprovedBy by = ApprovedBy::User)
         : app_(app), name_(name), path_(ghc::filesystem::u8path(app.ResolveLuaScriptPath(name))) {
         std::error_code ec;
         createdDir_ = ghc::filesystem::create_directory(path_.parent_path(), ec);
@@ -74,6 +82,18 @@ class ScopedApprovedScript {
             out << bytes;
         }
         approved_ = app_.ApproveLuaScript(name_).has_value();
+        if (by == ApprovedBy::EarlierVersion) {
+            const std::string resolved = app_.ResolveLuaScriptPath(name_);
+            const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+            bool stored = false;
+            ConfigManager::Update(
+                [&](TrackerConfig& cfg) {
+                    cfg.ApprovedLuaScripts = smatchet::lua_consent::WithApproval(cfg.ApprovedLuaScripts, resolved, sha);
+                    cfg.LuaScriptConsentInitialized = true;
+                },
+                &stored);
+            approved_ = !approved_ && stored; // the approve call itself must refuse the chunk
+        }
     }
     ~ScopedApprovedScript() {
         app_.RevokeLuaScript(name_);
@@ -163,7 +183,7 @@ void RegisterPrecompiledFileCase(ImGuiTestEngine* engine) {
         AppController* app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
         const std::string kName = UniqueScriptName("smatchet_ui_test_precompiled");
-        const ScopedApprovedScript script(*app, kName, PrecompiledChunk("return 'ran'"));
+        const ScopedApprovedScript script(*app, kName, PrecompiledChunk("return 'ran'"), ApprovedBy::EarlierVersion);
         IM_CHECK(script.Approved());
 
         std::string err;
@@ -182,7 +202,8 @@ void RegisterPrecompiledJobCase(ImGuiTestEngine* engine) {
         log.Clear();
 
         const std::string kFlat = UniqueScriptName("smatchet_ui_test_precompiled_flat");
-        const ScopedApprovedScript flat(*app, kFlat, PrecompiledChunk("log_info('flat probe ran')"));
+        const ScopedApprovedScript flat(*app, kFlat, PrecompiledChunk("log_info('flat probe ran')"),
+                                        ApprovedBy::EarlierVersion);
         IM_CHECK(flat.Approved());
         app->RunFlatScriptAsync(kFlat);
         IM_CHECK(log.WaitFor(ctx, kBinaryRefused));
@@ -191,7 +212,8 @@ void RegisterPrecompiledJobCase(ImGuiTestEngine* engine) {
 
         const std::string kAuto = UniqueScriptName("smatchet_ui_test_precompiled_auto");
         const ScopedApprovedScript perTicket(
-            *app, kAuto, PrecompiledChunk("log_info('auto probe ran') function process_ticket() end"));
+            *app, kAuto, PrecompiledChunk("log_info('auto probe ran') function process_ticket() end"),
+            ApprovedBy::EarlierVersion);
         IM_CHECK(perTicket.Approved());
         app->RunAutoScript(kAuto, {});
         IM_CHECK(log.WaitFor(ctx, kBinaryRefused));
@@ -314,7 +336,8 @@ void RegisterPrecompiledSetupCase(ImGuiTestEngine* engine) {
         log.Clear();
 
         const std::string kName = UniqueScriptName("smatchet_ui_test_precompiled_setup");
-        const ScopedApprovedScript script(*app, kName, PrecompiledChunk("log_info('setup probe ran')"));
+        const ScopedApprovedScript script(*app, kName, PrecompiledChunk("log_info('setup probe ran')"),
+                                          ApprovedBy::EarlierVersion);
         IM_CHECK(script.Approved());
         app->RunLuaSetupScript(kName);
         IM_CHECK_EQ(log.Count(kBinaryRefused), 1);

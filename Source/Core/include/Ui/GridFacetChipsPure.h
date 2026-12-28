@@ -219,6 +219,30 @@ inline std::string RowFieldKey(const std::string& fieldId) {
     return fieldId;
 }
 
+/// The row field that names the person of user field `fieldId`: a Linear row keeps the issue's creator, which the
+/// `reporter` condition filters by, under `author`.
+inline std::string PersonRowKey(query_facets::FacetDialect d, const std::string& fieldId) {
+    return d == query_facets::FacetDialect::LinearSubset && fieldId == "reporter" ? std::string("author") : fieldId;
+}
+
+/// Whether a person named in a loaded row can be written as a condition's value. A GitHub login has no space; a commit
+/// row whose author has no account holds the plain git name (`commitAuthorName`, empty on every other row), which no
+/// GitHub search finds.
+inline bool PersonFromRowUsable(query_facets::FacetDialect d, const std::string& value,
+                                const std::string& commitAuthorName) {
+    return d != query_facets::FacetDialect::GitHubSubset ||
+           (value.find(' ') == std::string::npos && (commitAuthorName.empty() || value != commitAuthorName));
+}
+
+/// Appends `value` to `out` as one value, once, whatever it holds (a person's name or a catalog option's name may
+/// have a comma in it). `seen` is as in AppendCellValues.
+inline void AppendWholeValue(const std::string& value, std::vector<std::string>& out,
+                             std::unordered_set<std::string>& seen) {
+    if (!value.empty() && seen.insert(value).second) {
+        out.push_back(value);
+    }
+}
+
 /// Appends each comma-separated, trimmed part of a row's cell text to `out` once (a labels cell holds several).
 /// `seen` holds every value already in `out`; it is kept by the caller so a scan over many rows stays O(1) per value.
 inline void AppendCellValues(const std::string& cell, std::vector<std::string>& out,
@@ -243,6 +267,34 @@ inline void AppendCellValues(const std::string& cell, std::vector<std::string>& 
                 out.push_back(std::move(v));
             }
         }
+        start = end + 1;
+    }
+}
+
+/// True for a field whose row cell joins several values with commas; every other cell is one value, commas included.
+inline bool RowCellIsJoinedList(const std::string& fieldId) {
+    return fieldId == "labels" || fieldId == "component" || fieldId == "fixVersion";
+}
+
+/// Appends the values of a joined cell. The join does not mark where a value ends, so at each value the longest run of
+/// parts that is a known value (one in `seen`: a catalog option) is taken as one, and only the rest is split.
+inline void AppendJoinedCell(const std::string& cell, std::vector<std::string>& out,
+                             std::unordered_set<std::string>& seen) {
+    std::size_t start = 0;
+    while (start < cell.size()) {
+        if (cell[start] == ' ' || cell[start] == ',') {
+            ++start;
+            continue;
+        }
+        const std::size_t first = (std::min)(cell.find(',', start), cell.size());
+        std::size_t end = first; // a known name is looked for in the next few parts only: no real one has more commas
+        for (int part = 0; part < 8 && end < cell.size(); ++part) {
+            end = (std::min)(cell.find(',', end + 1), cell.size());
+        }
+        while (end > first && seen.find(cell.substr(start, end - start)) == seen.end()) {
+            end = cell.rfind(',', end - 1); // stops at `first` at the latest
+        }
+        AppendCellValues(end > first ? std::string() : cell.substr(start, first - start), out, seen);
         start = end + 1;
     }
 }

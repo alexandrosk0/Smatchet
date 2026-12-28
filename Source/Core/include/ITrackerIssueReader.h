@@ -97,8 +97,8 @@ class ITrackerIssueReader {
     /// Used to pull a visible ticket's children into the cache when the active view's own
     /// filter doesn't independently return them (e.g. a `key = EPIC-1` view showing just the
     /// epic itself). The default is the safe no-op (empty result, Ok) — matches the existing
-    /// missing-parent-fetch precedent for backends (Plane) that don't map a
-    /// `parent` field at all; a concrete backend overrides with a native "children of" query.
+    /// missing-parent-fetch precedent for backends that cannot ask for the
+    /// children of an issue (Plane); a concrete backend overrides with a native "children of" query.
     virtual Result<std::vector<CachedTicket>, TrackerError>
     FetchChildrenOfKeys(const TrackerConfig& /*cfg*/, const std::vector<std::string>& /*parentKeys*/,
                         const ViewsStore& /*views*/) {

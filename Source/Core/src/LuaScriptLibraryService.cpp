@@ -366,7 +366,26 @@ std::string LuaScriptLibraryService::HeldBackVersion(const std::string& scriptNa
     const std::string resolved = ResolveLuaScriptPath(scriptName);
     std::lock_guard<std::mutex> lock(heldBackMutex_);
     const auto it = heldBack_.find(resolved);
-    return it == heldBack_.end() ? std::string() : it->second;
+    if (it == heldBack_.end()) {
+        return std::string();
+    }
+    const auto loaded = editorLoaded_.find(smatchet::lua_consent::LuaScriptBasenameKey(scriptName));
+    return loaded == editorLoaded_.end() || loaded->second == it->second ? it->second : std::string();
+}
+
+bool LuaScriptLibraryService::IsHeldBack(const std::string& scriptName, const std::string& sha256) const {
+    const std::string resolved = ResolveLuaScriptPath(scriptName);
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    const auto it = heldBack_.find(resolved);
+    return it != heldBack_.end() && it->second == sha256;
+}
+
+void LuaScriptLibraryService::NoteVersionInEditor(const std::string& scriptName, const std::string& sha256) {
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    std::string& shown = editorLoaded_[smatchet::lua_consent::LuaScriptBasenameKey(scriptName)];
+    if (!sha256.empty()) {
+        shown = sha256;
+    }
 }
 
 bool LuaScriptLibraryService::CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes,
@@ -411,7 +430,7 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
     if (onlyVersion != nullptr && *onlyVersion != sha) {
         // The click approved the version held back then. Other bytes on disk now (an edit by another
         // program, or by the user in the Scripting editor) were never shown as the version to approve:
-        // refuse once, and make them the version the next click approves.
+        // refuse, and hold them back instead (HeldBackVersion says when a later click may approve them).
         {
             std::lock_guard<std::mutex> lock(heldBackMutex_);
             heldBack_[resolved] = sha;
@@ -419,7 +438,14 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
         LOG_INFO("Lua consent: %s changed since it was held back; not approved", resolved.c_str());
         return VoidResult::Err(
             scriptName +
-            " changed since it was held back for approval; use Reload from disk to review it, then approve again");
+            " changed since it was held back or reviewed; open it in the Scripting editor to review it, then approve "
+            "again");
+    }
+    if (bytes.find('\0') != std::string::npos) {
+        LOG_INFO("Lua consent: %s contains a NUL byte; not approved", resolved.c_str());
+        return VoidResult::Err(scriptName +
+                               " contains a NUL byte, so it is not plain Lua source. Use the source text, saved "
+                               "as UTF-8 (not a compiled script), and write \\0 inside a string");
     }
 
     // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config
