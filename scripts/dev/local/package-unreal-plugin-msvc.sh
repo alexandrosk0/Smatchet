@@ -139,7 +139,7 @@ reset_build_dir() {
 cache_value() {
     # cache_value <cache-file> <NAME> -> value, or empty when absent.
     [ -f "$1" ] || return 0
-    sed -n "s/^$2:[^=]*=//p" "$1" | head -1 | tr -d '\r'
+    sed -n "s/^$2:[^=]*=//p" "$1" | head -1 | tr -d '\r' || true
 }
 
 # FetchContent_MakeAvailable drives a per-dependency "<dep>-subbuild" CMake
@@ -194,12 +194,12 @@ resolve_vs_generator() {
 
     version="$("$vswhere" -version "[17.0,18.0)" -products '*' \
         -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
-        -property installationVersion 2>/dev/null | head -1 | tr -d '\r')"
+        -property installationVersion 2>/dev/null | head -1 | tr -d '\r' || true)"
     [ -n "$version" ] && { printf '%s' "$fallback"; return 0; }
 
     version="$("$vswhere" -latest -products '*' \
         -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 \
-        -property installationVersion 2>/dev/null | head -1 | tr -d '\r')"
+        -property installationVersion 2>/dev/null | head -1 | tr -d '\r' || true)"
     [ -n "$version" ] || { printf '%s' "$fallback"; return 0; }
 
     major="${version%%.*}"
