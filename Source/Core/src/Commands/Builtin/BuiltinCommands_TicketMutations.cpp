@@ -29,6 +29,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <exception>
 #include <future>
@@ -189,6 +190,7 @@ static void RegisterAddWorklogCommand(CommandRegistry& reg, IAppTicketMutations&
         // for any path that resolves args without the validator (the BuiltinCommands_Debug
         // `lines` param sets the same belt-and-braces precedent).
         ps.MinInt = std::make_shared<long long>(1);
+        ps.MaxInt = std::make_shared<long long>(INT_MAX); // the handler reads an int
         c.Params.push_back(std::move(ps));
     }
     c.Params.push_back(PString("id", "Ticket id.", true));

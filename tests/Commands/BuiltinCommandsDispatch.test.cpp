@@ -339,6 +339,17 @@ TEST_CASE("builtins — debug.log_tail rejects an out-of-range line count at the
     CHECK(tooFew.Error.Code == ErrorCode::ValidationError);
 }
 
+// The handler reads `seconds` as int: 2^32 + 1 used to be logged as one second.
+TEST_CASE("builtins — ticket.add_worklog rejects seconds beyond int's range at the validator") {
+    BuiltinsFixture fx;
+    const auto dispatch = [&fx](long long seconds) {
+        return fx.Reg.Dispatch("ticket.add_worklog", {{"id", "PROJ-1"}, {"seconds", seconds}}, fx.Ctx).Error.Code;
+    };
+    CHECK(dispatch(4294967297LL) == ErrorCode::ValidationError);
+    CHECK(dispatch(2147483648LL) == ErrorCode::ValidationError);
+    CHECK(dispatch(2147483647LL) == ErrorCode::ConfirmRequired); // past the validator; unconfirmed, so nothing runs
+}
+
 TEST_CASE("builtins — debug.dump_self reports the capability as absent with no provider installed") {
     // The POSIX gate installs no writer (the Win32 one lives in Source/Standalone), so
     // this target exercises the not-available branch: a host without a provider must
