@@ -203,6 +203,22 @@ std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& ke
     return "Waiting: this was written for " + DescribeCacheBackendKey(key) + ", but the settings name another site.";
 }
 
+bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key) {
+    // "GitHub@<host>/<owner>/<repo>"; a bare "GitHub" names no server.
+    const std::string::size_type repo = key.rfind('/');
+    if (CacheBackendKeyKind(key) != "GitHub" || repo == std::string::npos || repo == 0) {
+        return false;
+    }
+    const std::string::size_type owner = key.rfind('/', repo - 1);
+    if (owner == std::string::npos) {
+        return false;
+    }
+    TrackerConfig sameRepo = cfg;
+    sameRepo.GitHubOwner = key.substr(owner + 1, repo - owner - 1);
+    sameRepo.GitHubRepo = key.substr(repo + 1);
+    return !ConfigNamesCacheKeySite(sameRepo, key);
+}
+
 std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
     const std::string site = QueuedSiteHoldReason(cfg, key);
     if (!site.empty() || QueuedAccountMark(cfg, key) == storedMark) {

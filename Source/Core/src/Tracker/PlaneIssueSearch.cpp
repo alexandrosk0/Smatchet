@@ -980,10 +980,15 @@ std::function<std::string(const std::string&)> PlaneClient::IdentifierLookup(con
     const auto known = std::make_shared<std::unordered_map<std::string, std::string>>();
     (*known)[own.Id] = own.Identifier;
     const auto listed = std::make_shared<bool>(false);
-    return [this, &cfg, &shouldCancel, &outFailed, known, listed](const std::string& projectId) {
+    const auto listFailed = std::make_shared<bool>(false);
+    return [this, &cfg, &shouldCancel, &outFailed, known, listed, listFailed](const std::string& projectId) {
         const auto found = known->find(projectId);
-        if (found != known->end() || *listed) {
-            return found != known->end() ? found->second : std::string();
+        if (found != known->end()) {
+            return found->second;
+        }
+        if (*listed) {
+            outFailed = outFailed || *listFailed; // the older list named an earlier project, but not this one
+            return std::string();
         }
         *listed = true;
         const ProjectListResult projects = ListProjectsFor(cfg, shouldCancel);
@@ -994,12 +999,13 @@ std::function<std::string(const std::string&)> PlaneClient::IdentifierLookup(con
             LOG_WARN("PlaneClient: parents of other projects may be missing: %s", projects.error().Detail.c_str());
             std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
             rows = cachedProjects_; // an older list still names the projects
+            *listFailed = true;
         }
         for (const RemoteProject& project : rows) {
             known->emplace(project.id, project.key);
         }
         const auto now = known->find(projectId);
-        outFailed = outFailed || (!projects && now == known->end());
+        outFailed = outFailed || (*listFailed && now == known->end());
         return now != known->end() ? now->second : std::string();
     };
 }

@@ -1,4 +1,5 @@
-// The people of a Linear workspace: LinearClient::SearchUsersByQuery, and the profile address a mention is sent as.
+// The people of a Linear workspace: LinearClient::SearchUsersByQuery, who watches an issue, and the profile address a
+// mention is sent as.
 
 #include "ConfigManager.h" // TrackerConfig
 #include "LinearClient.h"
@@ -61,9 +62,50 @@ std::unordered_map<std::string, std::string> AddressesOf(const nlohmann::json& n
     return addresses;
 }
 
+// The person, named as rows and the assignee list do.
+TrackerUser PersonOf(const nlohmann::json& node) {
+    TrackerUser user;
+    user.AccountId = smatchet::linear::StringOrEmpty(node, "id");
+    user.DisplayName = smatchet::linear::LinearPersonName(node);
+    user.EmailAddress = smatchet::linear::StringOrEmpty(node, "email");
+    return user;
+}
+
 bool IsTrue(const nlohmann::json& node, const char* key) {
     const auto it = node.find(key);
     return it != node.end() && it->is_boolean() && it->get<bool>();
+}
+
+const char* const kWatchersQuery = "query($id:String!,$after:String){ issue(id:$id){ "
+                                   "subscribers(first:100, after:$after){ nodes{ id name displayName email } "
+                                   "pageInfo{ hasNextPage endCursor } } } }";
+
+// Adds one page of an issue's watchers; `cursor` stays empty on the last one. False when the page is unreadable.
+bool AppendWatchersPage(const nlohmann::json& data, std::vector<TrackerUser>& users, std::string& cursor) {
+    const nlohmann::json* list = &data;
+    for (const char* const key : {"issue", "subscribers"}) {
+        const auto next = list->find(key); // end() too when *list is no object
+        if (next == list->end()) {
+            return false;
+        }
+        list = &*next;
+    }
+    const auto nodes = list->find("nodes");
+    const auto pageInfo = list->find("pageInfo");
+    if (nodes == list->end() || !nodes->is_array() || pageInfo == list->end() || !pageInfo->is_object()) {
+        return false;
+    }
+    for (const nlohmann::json& node : *nodes) {
+        TrackerUser user = PersonOf(node);
+        if (!user.AccountId.empty()) {
+            users.push_back(std::move(user));
+        }
+    }
+    if (!IsTrue(*pageInfo, "hasNextPage")) {
+        return true;
+    }
+    cursor = smatchet::linear::StringOrEmpty(*pageInfo, "endCursor");
+    return !cursor.empty();
 }
 
 nlohmann::json Condition(const char* field, const char* comparison, const std::string& text) {
@@ -98,18 +140,50 @@ Result<std::vector<TrackerUser>, TrackerError> LinearClient::SearchUsersByQuery(
     std::vector<TrackerUser> users;
     users.reserve(people.value().size());
     for (const nlohmann::json& node : people.value()) {
-        TrackerUser user;
-        user.AccountId = smatchet::linear::StringOrEmpty(node, "id");
+        TrackerUser user = PersonOf(node);
         // The ids are used for both, so whoever can only be mentioned or only be assigned is left out.
         if (!IsUuid(user.AccountId) || !IsTrue(node, "isAssignable") || !IsTrue(node, "isMentionable")) {
             continue;
         }
-        user.DisplayName = smatchet::linear::LinearPersonName(node); // as rows and the assignee list show it
-        user.EmailAddress = smatchet::linear::StringOrEmpty(node, "email");
         users.push_back(std::move(user));
     }
     RememberProfileAddresses(AddressesOf(people.value()));
     return UsersResult::Ok(std::move(users));
+}
+
+TrackerError LinearClient::AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) {
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    if (!auth) {
+        return auth.error();
+    }
+    const Result<std::string, TrackerError> uuid = smatchet::linear::ResolveIssueUuid(auth.value(), issueKey);
+    if (!uuid) {
+        return uuid.error();
+    }
+    nlohmann::json variables = nlohmann::json::object();
+    variables["id"] = uuid.value();
+    const Result<nlohmann::json, TrackerError> subscribed = smatchet::linear::PostLinearMutation(
+        auth.value(), "mutation($id:String!){ issueSubscribe(id:$id){ success } }", variables, "issueSubscribe");
+    if (!subscribed) {
+        LOG_ERROR("LinearClient::AddIssueWatcher: %s failed — %s", issueKey.c_str(), subscribed.error().Detail.c_str());
+        return subscribed.error();
+    }
+    return TrackerError::Ok();
+}
+
+Result<std::vector<TrackerUser>, TrackerError> LinearClient::FetchIssueWatchers(const TrackerConfig& cfg,
+                                                                                const std::string& issueKey) {
+    using UsersResult = Result<std::vector<TrackerUser>, TrackerError>;
+    constexpr int kMaxPages = 20;
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    if (!auth) {
+        return UsersResult::Err(auth.error());
+    }
+    std::vector<TrackerUser> users;
+    const TrackerError error = smatchet::linear::ReadIssuePages(
+        auth.value(), kWatchersQuery, issueKey, "watchers", kMaxPages,
+        [&users](const nlohmann::json& data, std::string& cursor) { return AppendWatchersPage(data, users, cursor); });
+    return error.IsOk() ? UsersResult::Ok(std::move(users)) : UsersResult::Err(error);
 }
 
 void LinearClient::RememberProfileAddresses(const ProfileAddresses& addresses) {

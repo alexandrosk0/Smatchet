@@ -22,8 +22,9 @@ namespace github {
 
 /// One GraphQL POST, its answer parsed within the bounded-JSON limits and every failure classified. `what` names the
 /// call in errors and logs. `tolerateErrors` returns an answer that also lists errors (the dual org/user project query
-/// has one by design); the caller then judges the data. `shouldCancel` ends it with a Cancelled error. For a query
-/// only: it may be sent again after a lost reply, which a mutation must not be. Used by GitHubPeople.cpp too.
+/// has one by design); the caller then judges the data. `shouldCancel` ends it with a Cancelled error. With it,
+/// a lost reply is sent again, so of the mutations only one that sets a state may use this. Used by GitHubPeople.cpp
+/// too.
 Result<nlohmann::json, TrackerError> RunGraphQlQuery(const std::string& baseUrl, const std::string& pat,
                                                      const char* document, const nlohmann::json& variables,
                                                      const char* what, bool tolerateErrors,

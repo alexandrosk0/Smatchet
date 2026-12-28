@@ -131,6 +131,8 @@ struct PendingActionSubmitResult {
     bool NeedsReview = false;
     /// Queued only: the settings name another account now, so it waits for that API key and not for the tracker.
     bool HeldForAccount = false;
+    /// Queued only: the settings name another GitHub server now, so it waits until they name its own again.
+    bool HeldForSite = false;
     /// Failed only: a field edit that was sent and may have been applied, or may still be. Neither queued nor resent.
     bool Unconfirmed = false;
     std::string Error;

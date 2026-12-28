@@ -880,10 +880,25 @@ TEST_CASE("PendingActionQueueService a GitHub action while the settings name ano
         CHECK(watch().K == PendingActionSubmitResult::Kind::Sent);
         CHECK(rig.Cache().LoadPendingActions().empty());
     }
-    SUBCASE("another server: sent there") {
+    SUBCASE("another server: kept for the one it was made for") {
         useGitHub("https://api.github.com", "one");
-        CHECK(comment().K == PendingActionSubmitResult::Kind::Sent);
-        CHECK(watch().K == PendingActionSubmitResult::Kind::Sent);
+        for (const PendingActionSubmitResult& held : {comment(), watch()}) {
+            CHECK(held.K == PendingActionSubmitResult::Kind::Queued);
+            CHECK(held.HeldForSite);
+            CHECK_FALSE(held.HeldForAccount);
+        }
+        PendingAttachmentRef file; // a comment that waits for its file says so too
+        file.StagedId = "staged-1";
+        file.FileName = "log.txt";
+        CHECK(rig.svc.SubmitOrQueueCommentWithAttachments(target, "octo/one#7", "see the log", {file}, nullptr)
+                  .HeldForSite);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().AddCommentCalls().empty());
+        CHECK(rig.Tracker().AddWatcherCalls().empty());
+        useGitHub("https://git.example.com/api/v3", "one");
+        rig.ReplayNow();
+        CHECK(rig.Tracker().AddWatcherCalls().size() == 1u);
+        CHECK_FALSE(rig.Tracker().AddCommentCalls().empty());
     }
 }
 

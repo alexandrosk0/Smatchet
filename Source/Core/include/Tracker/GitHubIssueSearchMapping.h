@@ -61,6 +61,9 @@ CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue
 CachedTicket MapCommitJsonToCachedTicket(const nlohmann::json& commit, const std::string& owner,
                                          const std::string& repo);
 
+/// True for a commit row, which is no issue: nobody can watch it or comment on it.
+bool IsCommitRow(const CachedTicket& ticket);
+
 /// Enrich a ticket already mapped from a list/search response with the
 /// 4 PR-only fields (pr.head, pr.base, pr.mergeable, pr.draft) extracted from
 /// a per-PR `/repos/{o}/{r}/pulls/{n}` payload. Tolerant of missing/null
