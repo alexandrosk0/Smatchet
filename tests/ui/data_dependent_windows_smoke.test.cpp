@@ -1130,6 +1130,7 @@ void RegisterDraftRowOpensOnCreate(ImGuiTestEngine* engine) {
             g_ui.newIssueScrollDraftRowIntoViewPending = true;
             g_ui.newIssueFocusSummaryPending = true;
             ctx->Yield(6);
+            IM_CHECK_NO_RET(!g_ui.newIssueScrollDraftRowIntoViewPending); // or the grid could not be scrolled any more
             const ImGuiTestItemInfo create = ctx->ItemInfo("**/newissue_draft_id/Create", ImGuiTestOpFlags_NoError);
             if (create.ID == 0) { // the engine looks nothing up after an error, so the other heights would tell nothing
                 ctx->LogError("Create is not drawn in a table %.0f px high", height);
