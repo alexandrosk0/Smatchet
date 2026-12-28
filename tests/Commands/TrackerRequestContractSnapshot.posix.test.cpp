@@ -413,11 +413,16 @@ nlohmann::json GitHubAnswer(const httplib::Request& request) {
     return nlohmann::json::array();
 }
 
-nlohmann::json LinearAnswer(const httplib::Request&) {
+nlohmann::json LinearAnswer(const httplib::Request& request) {
     const nlohmann::json issue = {{"id", kLinearIssueUuid}, {"identifier", "ENG-7"}};
     nlohmann::json data;
     data["issue"] = issue;
-    data["issues"] = {{"nodes", nlohmann::json::array()}, {"pageInfo", {{"hasNextPage", false}}}};
+    // Only the bulk edit's id lookup finds the issue, so that the bulk write that follows it is sent and
+    // recorded. Every other issues query gets an empty page and stops after its first request.
+    const bool bulkLookup = request.body.find("nodes{ id identifier }") != std::string::npos;
+    data["issues"] = {{"nodes", bulkLookup ? nlohmann::json::array({issue}) : nlohmann::json::array()},
+                      {"pageInfo", {{"hasNextPage", false}}}};
+    data["issueBatchUpdate"] = {{"success", true}, {"issues", nlohmann::json::array({issue})}};
     data["teams"] = {{"nodes", {{{"id", "team-1"}, {"key", "ENG"}}}}};
     data["viewer"] = {{"id", "viewer-1"}, {"name", "Fixture"}};
     data["issueUpdate"] = {{"success", true}, {"issue", issue}};

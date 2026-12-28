@@ -39,6 +39,7 @@ Mutations.BuildFieldPayload #00 => sends-no-request
 Mutations.BuildUpdatePayload #00 => sends-no-request
 Mutations.BulkFieldEditLimits #00 => sends-no-request
 Mutations.BulkUpdateField #01 => POST /graphql | headers: accept: */*; authorization: <redacted>; content-type: application/json | body: {"query":"query($filter: IssueFilter, $first: Int){ issues(filter:$filter, first:$first){ nodes{ id identifier } } }","variables":{"filter":{"or":[{"number":{"eq":7},"team":{"key":{"eq":"ENG"}}}]},"first":1}}
+Mutations.BulkUpdateField #02 => POST /graphql | headers: accept: */*; authorization: <redacted>; content-type: application/json | body: {"query":"mutation($ids: [UUID!]!, $input: IssueUpdateInput!){ issueBatchUpdate(ids:$ids, input:$input){ success issues{ id } } }","variables":{"ids":["33333333-aaaa-bbbb-cccc-000000000003"],"input":{"title":"New title"}}}
 Mutations.CreateIssue #01 => POST /graphql | headers: accept: */*; authorization: <redacted>; content-type: application/json | body: {"query":"query($key:String!){ teams(first:1, filter:{ key:{ eqIgnoreCase:$key } }){ nodes{ id key } } }","variables":{"key":"ENG"}}
 Mutations.CreateIssue #02 => POST /graphql | headers: accept: */*; authorization: <redacted>; content-type: application/json | body: {"query":"mutation($input: IssueCreateInput!){ issueCreate(input:$input){ success issue{ id identifier url } } }","variables":{"input":{"teamId":"team-1","title":"A new issue"}}}
 Mutations.ListIssueAttachments #00 => sends-no-request
