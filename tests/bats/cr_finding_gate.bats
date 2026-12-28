@@ -3687,32 +3687,44 @@ recheck_run() {
     v1_retry "$(cs_payload "$b" "$thr" 7 "$ans")"
 }
 
-@test "post(): a write is tried three times, and a correction that cannot be written ends the step" {
+@test "post(): a write is tried three times, and a pass that should be gone ends the step" {
     awk '/^        post\(\) \{/{f=1} f{print} f && /^        \}$/{exit}' "$ACTION" > "$BATS_TEST_TMPDIR/post.fn"
     grep -q 'statuses/' "$BATS_TEST_TMPDIR/post.fn"
-    # write <failures> <state> [answers_reread] -> tries made, then how the step went on
+    # write <failures> <state> <standing state; "-" is a failed read> -> how the step went on, tries made
     write() {
+        local rc=0
         ( set +e -uo pipefail
           # shellcheck disable=SC2034
-          SHA=HEAD OWNER=o REPO=r CONTEXT=c waiver_check_ready=false
-          fail="$1" tries="$BATS_TEST_TMPDIR/tries"; : > "$tries"
-          # shellcheck disable=SC2034
-          [ -z "${3:-}" ] || answers_reread="$3"
-          gh() { echo >> "$tries"; [ "$(wc -l < "$tries")" -gt "$fail" ]; }
+          SHA=HEAD OWNER=o REPO=r CONTEXT='CR findings (0 actionable)' waiver_check_ready=false
+          fail="$1" now="$3" tries="$BATS_TEST_TMPDIR/tries"; : > "$tries"
+          gh() {
+              case "$2" in
+                  */commits/HEAD/status\?*)
+                      [ "$now" != - ] || return 1
+                      jq -nc --arg s "$now" '{statuses:[{context:"other",state:"success"},
+                          (if $s == "" then empty else {context:"CR findings (0 actionable)",state:$s} end)]}' | jq -r "$4" ;;
+                  */statuses/HEAD) echo >> "$tries"; [ "$(wc -l < "$tries")" -gt "$fail" ] ;;
+                  *) echo "unexpected: $*"; return 1 ;;
+              esac
+          }
           sleep() { :; }
           # shellcheck disable=SC1091
           source "$BATS_TEST_TMPDIR/post.fn"
           post "$2" text >/dev/null 2>&1
-          echo "went on" )
-        echo "rc=$? tries=$(wc -l < "$BATS_TEST_TMPDIR/tries")"
+          echo "went on" ) || rc=$?
+        echo "rc=$rc tries=$(wc -l < "$BATS_TEST_TMPDIR/tries")"
     }
-    [ "$(write 0 failure true)" = $'went on\nrc=0 tries=1' ]
-    [ "$(write 2 failure true)" = $'went on\nrc=0 tries=3' ]
-    # The pass posted before the reread still stands: the fallback has to post.
-    [ "$(write 9 failure true)" = 'rc=1 tries=3' ]
-    [ "$(write 9 pending true)" = 'rc=1 tries=3' ]
-    # Any other verdict only warns, as before (a fork's token cannot write at all).
-    [ "$(write 9 failure)" = $'went on\nrc=0 tries=3' ]
+    [ "$(write 0 failure success)" = $'went on\nrc=0 tries=1' ]
+    [ "$(write 2 failure success)" = $'went on\nrc=0 tries=3' ]
+    # A pass still stands, or nobody can tell: the workflow's fallback has to post.
+    for s in failure pending error; do
+        [ "$(write 9 "$s" success)" = 'rc=1 tries=3' ]
+        [ "$(write 9 "$s" -)" = 'rc=1 tries=3' ]
+    done
+    # No pass stands (a fork's token can never write one): only a warning.
+    [ "$(write 9 failure '')" = $'went on\nrc=0 tries=3' ]
+    [ "$(write 9 failure pending)" = $'went on\nrc=0 tries=3' ]
+    [ "$(write 9 success failure)" = $'went on\nrc=0 tries=3' ]
 }
 
 @test "v1 change-stack: the query asks for what the matching reads, and an answer re-runs the gate" {

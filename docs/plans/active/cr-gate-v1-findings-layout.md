@@ -253,18 +253,28 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   finding.
 
 - A pass that rests on an answer is read again after it is posted, so a run that
-  began before an answer was edited away or deleted corrects its own pass. If that
-  correction cannot be written in three tries, the step fails and the workflow's
-  fallback tries to post pending.
+  began before an answer was edited away or deleted corrects its own pass. Any
+  verdict that cannot be written in three tries while a pass stands fails the step,
+  and the workflow's fallback tries to post pending. If that write fails too, the
+  old pass stands until the next run.
 - A review with a section the gate does not know stays pending, also when every
   finding it can count is settled.
 - Only a marker at the start of a line and outside code stands for a finding with a
   thread or an answer. A quoted one, in any kind of fence, never hides a finding.
 
-Limits: only the newest 100 PR comments are read. Editing or deleting an answer
-starts a run, and until that run posts, the old pass stands.
-A marker of another kind quoted in the review's fix prompt keeps the head
-pending until a push or the waiver.
+Limits, all known and accepted:
+
+- An answer can be withdrawn. Editing or deleting it starts a run at once, but that
+  run belongs to develop's head, so it does not hold the PR: the old pass stands
+  until the run posts.
+- A status does not say which version of the gate wrote it. A clean pass from before
+  this change can still be carried to a head that only merges develop in. The open
+  PRs are checked again by hand after the merge.
+- Only the newest 100 PR comments are read, to keep the read bounded. An answer that
+  has moved out of them no longer counts, and the gate turns red, never green. The
+  log says to write it again.
+- A marker of another kind quoted in the review's fix prompt keeps the head
+  pending until a push or the waiver.
 
 ## Deviations from plan
 

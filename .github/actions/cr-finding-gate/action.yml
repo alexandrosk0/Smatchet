@@ -103,11 +103,19 @@ runs:
             [ "$write" = 3 ] || sleep 5
           done
           echo "WARN: gh api statuses POST failed (fork PR / missing statuses:write?)" >&2
-          # Unwritten here means that the pass this run posted before it read the
-          # answers again still stands: end the step, so that the workflow's
-          # fallback posts pending. Elsewhere only warn: a fork's token can never
-          # write, and this must not fail its job.
-          [ "${answers_reread:-}" != true ] || exit 1
+          # If a pass stands that this verdict had to replace, or nobody can tell,
+          # end the step, so that the workflow's fallback tries to post pending.
+          # Otherwise the warning is enough: nothing is green, and the token of a
+          # fork's PR can never write, which must not fail its job.
+          [ "$state" != success ] || return 0
+          local standing
+          standing=$(gh api "repos/${OWNER}/${REPO}/commits/${SHA}/status?per_page=100" \
+            --jq "[.statuses[] | select(.context == \"${CONTEXT}\")][0].state // \"\"" 2>/dev/null) || standing=unknown
+          case "$standing" in
+            success|unknown)
+              echo "CR finding gate: '${state}' could not be written and the status on ${SHA:0:12} is '${standing}'; ending the step for the fallback" >&2
+              exit 1 ;;
+          esac
         }
 
         # --- Stale-evidence auto-nudge (shapes 1-2 of the 2026-08-12 entry) ----
