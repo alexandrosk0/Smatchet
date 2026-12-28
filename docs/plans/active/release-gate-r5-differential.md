@@ -1,0 +1,245 @@
+# Plan — Release gate R5: differential run against the previous release
+<!-- plan-date: 2026-12-28 -->
+
+> **Slug**: `release-gate-r5-differential` (matches this file's basename without `.md`).
+>
+> **Status**: `active`
+
+<!-- index-summary: Release gate R5 — drive the previous release and the candidate with one generated script, compare command answers, tracker requests, cache database, settings files and screenshots, and fail on any difference the approved-changes file does not name. -->
+
+## Context
+
+[`docs/audits/TESTING_INFRA_AUDIT.md`](../../audits/TESTING_INFRA_AUDIT.md) § 6.3 names the gate:
+
+> **R5. Differential run against the previous release.** Drive the previous release's exe and the candidate with the same script (every CLI command, MCP tool and Lua binding against the fixture backends, plus the screenshot scenarios) and diff the JSON, the outgoing HTTP requests, the resulting database and the images. Each difference must match an entry in an approved-changes file reviewed with the release. This is the mechanical form of "existing functionality did not change".
+
+R1 to R4 and R6 are merged. R6 (`tests/contracts/*.snap`) freezes what the candidate's surface *is*, in a Linux test build. R3 (`scripts/publish/upgrade-matrix.py`) follows one user's data across an upgrade. Neither compares what two shipped binaries *do* with the same input. After this lands, a release stays a draft unless every difference in behaviour between the newest published release and the candidate, over the script below, is named in a reviewed file.
+
+Facts found while planning (from source at `a00fe5a3d` and at the two tags; no build was run here):
+
+- A running build lists its own commands with flags and argument schemas (`commands.list {"full":true}`), its tools (`GET /mcp/tools/list`, JSON-RPC `tools/list` on `/mcp/messages`) and, through a `pairs(_G)` walk in `debug.lua_eval` and `run_lua`, its Lua bindings. So the script can be generated from the candidate.
+- All four tracker clients accept a base URL on `127.0.0.1` in v0.6.9, v0.7.0 and the current code. Only Jira has a stand-in (`scripts/publish/lib/recording_jira.py`) and only Jira has been driven that way on shipped builds.
+- No build offers a fixed clock or a random seed.
+- The seven screenshot scenarios of `scripts/dev/test-screenshot-diff.sh` are registered in both published releases and draw on an empty profile.
+- `/mcp/tools/call` is rate-limited (burst 20, then 5 a second) in all three versions.
+- v0.6.9 and v0.7.0 end with `0xC0000409` when they quit with two panes and the tracker out of reach (#2282).
+
+## Approach
+
+One script, `scripts/publish/differential-run.py`, with the pure parts in `scripts/publish/lib/differential.py`. It never builds. `run` installs two builds one after the other on a disposable machine, drives each with the same script, records what each did into a **record** (a directory of JSON files), compares the two records and applies the approved-changes file. `compare` does the last two steps on two existing records, which is also how the tests reach the comparison without a build.
+
+### 1. The script both builds run
+
+**Generated from the candidate.** The candidate is installed and driven first. Its `commands.list {"full":true}` (paged to the end), `tools/list` and Lua walk are its **surface**. The driver expands the surface into a list of **steps** with a committed table, `SCRIPT` in `scripts/publish/lib/differential_script.py`: command name to one of
+
+| Class | What is sent | Used for |
+|---|---|---|
+| `call` | the listed argument sets, executed | reads, and writes that land on the stand-in or in the disposable profile |
+| `dry-run` | the listed argument sets with `__dry_run` | destructive commands that support it |
+| `unconfirmed` | the call without `__confirm` | destructive commands that must not run; the answer must be `confirm-required` in both builds |
+| `shape` | as `call`, compared by keys and JSON types, not values | answers that are timings or process facts (`perf.*`, `debug.thread_dump`) |
+| `excluded` | nothing, with a reason | leaves the machine, ends the process, or needs hardware |
+
+The same steps, in the same order, are then sent to the old build. Nothing about the old build shapes the script.
+
+**A command cannot be forgotten, twice over.** At run time a command the candidate lists that `SCRIPT` does not name is not called and fails the run (`not classified`). At pull-request time a bats case compares `SCRIPT` with `tests/contracts/commands.snap` and `lua-api.snap`, so the pull request that adds a command or a binding fails until it classifies it. The snapshot profile lacks the AI, Whisper and three toggle commands; those are classified by hand and the run-time check covers them.
+
+**A command the old build lacks or types differently is a difference, not a crash.** The two surfaces are compared entry by entry (stream `surface`): a command, an argument, a flag, a default, an enum value, a tool's schema, a Lua name. Steps for a command the old build does not list are still sent to the candidate (it must not crash) and are reported as *not compared: new in the candidate*; the one difference to approve is the surface entry. An unknown command, a refused argument, a timeout and a dead process are recorded as that step's answer and compared like any other.
+
+**Sessions** (one hidden `--ephemeral` instance each, as R3 and R4 start a build; each must exit 0):
+
+1. *setup*: tracker settings through the build's own `config.set`; Lua over the endpoint switched on.
+2. *reads*, tracker in reach and synced: every `call`/`dry-run`/`unconfirmed`/`shape` step that changes nothing; the JSON-RPC envelope (`initialize`, `tools/list`, `resources/list`, `resources/read`, an unknown method, `tools/call` for the no-argument reads); the Lua walk and one snippet per Smatchet binding that changes nothing.
+3. *writes*, tracker in reach: create, field edits, comment, worklog, transition, the Lua create and edit bindings; each is a real request at the stand-in.
+4. *queue*, one pane, tracker out of reach then in reach: queued creates, `offline.list_pending`, then the replay. One pane only, so the published builds' exit defect (#2282) is not provoked.
+5. *interface*, tracker in reach: every view, pane, grid, `ui.*` and toggle command once, in name order, then the state read back.
+6. *command line*: eight `Smatchet.exe cmd ... --spawn` runs (a read, a list, an unknown command, a missing argument, a destructive command without `--yes`, `--dry-run`, `--pretty`, `--help`): exit code, stdout and stderr.
+7. *screenshots*: the seven scenarios, each captured twice, on an empty profile with the update check off in the seeded config.
+
+After each of sessions 1 to 5 the cache database and the user-data files are read into the record.
+
+Calls are paced, and a `rate-limited` answer is waited out and sent again (bounded, not recorded). Every wait has a deadline; every HTTP call has a timeout.
+
+### 2. What is compared, and how
+
+| Stream | Unit of comparison | Made comparable by |
+|---|---|---|
+| `surface` | one entry of the command list, tool list or Lua walk | nothing |
+| `answers` | one JSON path in one step's envelope (or exit code, stdout, stderr) | same script, same order |
+| `requests` | writes: the ordered list per session, each method, path, query, body and the headers `content-type`, `accept`, `user-agent`, and whether `authorization` carried the fixture credential. Reads: the set of distinct requests per session | the same stand-in port for both builds |
+| `database` | schema: one `sqlite_master` entry, `user_version`. Rows: one column of one row, rows found by primary key | read from a copy with its `-wal` |
+| `files` | one JSON path in `smatchet_config.json`, `smatchet_views.json`, `smatchet_panes.json`; one key of one section of `imgui.ini`; the set of file names in the user-data directory | same install and user-data paths for both builds |
+| `images` | one scenario: its size, and the box around its differing pixels | see § 3 |
+
+**Determinism before masking.** The two builds run on one machine, one after the other, at the same install path and user-data path, against one stand-in on one port with fixed issue data and fixed dates, with one endpoint port and the same step order. That removes paths, ports, tracker data and ordering from the list of things to normalise.
+
+**Normalisation: five rules, each a function in `differential.py` with its own tests, including a case it must not hide.**
+
+| Rule | Replaces | Must not hide |
+|---|---|---|
+| `run-clock` | a date-time or an epoch number that lies inside the run's own time window, by `<now>` (format kept) | a date outside the window: the stand-in's fixed dates are in January 2026 and stay as they are |
+| `build-version` | the exact version each build was installed as, by `<version>` | any other version string; a build that reports the wrong version fails its own check |
+| `encrypted-setting` | the value of a `*_enc` setting, by `<encrypted>`; the value is never read into the record or a log | the key appearing or disappearing |
+| `volatile-column` | the columns `claimed_by`, `claimed_at`, `attempts` of the queue tables, by `<set>` or null; `last_error` is compared when both builds have one | any other column; a table not in the list |
+| `row-identity` | nothing: rows are matched by primary key without `backend_key`, which is compared as a value | a row gone, added or re-keyed |
+
+Two declared limits, not rules: read requests are compared as a set (a build that polls once more is timing, so a build that sends a read ten times as often is not seen here), and `shape` steps compare keys and types only. Both are counted in the report. Log files, `instance.json` and lock files are not compared; their names are.
+
+### 3. Images
+
+Both builds draw on the same runner in the same job on DX12/WARP, so they are compared with each other and no golden is stored. Each scenario is captured twice per build. A pixel that differs between two captures of the *same* build by more than the tolerance is noise by construction and is left out of the cross-build comparison; if such pixels exceed 0.5% of the image for either build, the scenario fails as *unstable* and is not passed. Outside that mask, a pixel whose channels differ by more than 4 (the tolerance `test-screenshot-diff.sh` uses) between the builds is a difference. The report gives the count and the bounding box and writes a diff image. A different size is its own difference. PNGs are decoded with the standard library (8-bit RGB and RGBA, not interlaced, which is what the builds write); any other PNG fails the scenario.
+
+### 4. The approved-changes file
+
+`scripts/publish/differential-approved.json`, read by `--approved`. JSON, because the driver parses it with the standard library on any runner and a reviewer reads one object per change:
+
+```json
+{"baseline": "v0.7.0",
+ "entries": [
+  {"stream": "surface", "where": "commands/sync.stats", "from": "<absent>", "to": "<present>",
+   "kind": "intended", "why": "new command: sync statistics", "ref": "#2871"}
+ ]}
+```
+
+- `where` is the difference's path. Each segment is literal. `*` stands for exactly one segment and is accepted only where the path format marks a row key or a list index; it cannot stand for a stream, a session, a file, a table or a column.
+- `from` and `to` are the exact values (or `<absent>`). An image entry carries `region` instead: every differing pixel must lie inside it.
+- `kind` is `intended` or `regression`. A `regression` entry needs an Issue in `ref` and is refused unless the candidate is itself a published release (the pull-request lane); a release cannot approve a regression.
+- An entry that matches no difference fails the run. A difference no entry matches fails the run. A duplicate entry, an unknown key and a missing `why` or `ref` fail the run.
+- `baseline` must be the release the candidate is compared with. After a release the file is reset to the new baseline with no entries, as `package-contents-approved.txt` is; stale entries would fail anyway.
+
+The report lists every entry with the number of differences it matched, so a reviewer sees an entry that swallowed more than expected.
+
+### 5. Trackers
+
+**Jira only.** The request stream needs a server on `127.0.0.1` per tracker, and only Jira has one. GitHub, Linear and Plane are **not covered by R5**: their request shapes are frozen for the candidate by R6 (`requests-{github,linear,plane}.snap`), but no two shipped builds are compared on them. Reason for not doing it now: three stand-ins, two of them GraphQL, is a slice of its own, and the gate is useful on one tracker first. The report, the release summary and the docs say "Jira" wherever they say what was compared. Follow-up entry under `docs/self-improvement/categories/test/`.
+
+The stand-in grows the routes the *writes* session needs (edit, comment, worklog, transitions, a small field catalog) in a subclass in `scripts/publish/lib/differential_jira.py`, so R3's stand-in answers exactly as before. The base class gains only the optional recording of the compared headers.
+
+### 6. Where it runs
+
+- `release.yml`, job `verify-differential` (Windows, `needs: [prove-commit, release]`, no `if`): the candidate is the installer the run built, the old build is the newest published release, `--expect-latest` on a publishing run. `publish` needs it. Timeout 60 minutes, as `verify-upgrade`.
+- `.github/workflows/release-differential.yml`, on pull requests that touch the harness and on dispatch: the published v0.7.0 stands in as the candidate against v0.6.9 (`--candidate-is-published`), with its own approved-changes file `tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json`.
+- Runtime is measured on the first lane run and recorded in § Verification (actual). Estimate: two installs, about fourteen sessions and 28 screenshot runs, 15 to 25 minutes.
+
+### 7. The first real run
+
+v0.7.0 against v0.6.9 will show differences. Each is an intended change (an entry citing its pull request) or a regression (an Issue after a dedup search, and a `regression` entry so the lane states it). The list goes to the audit session before the entries are final. No product code changes here.
+
+**Fail closed.** No skip flag. A build that does not install or start, a session that does not exit 0, a step that could not be sent, a stream that could not be read, an unclassified command, an unstable screenshot, an unreadable approved-changes file: each fails the run. `--disposable-machine` is required, as for R3.
+
+## Interface contracts
+
+N/A for product interfaces: no C++, command, MCP, config or cache change. Script contracts added:
+
+- `differential-run.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir> --approved <file> --disposable-machine [--candidate-tag <tag>] [--candidate-version <v>] [--old-tag <tag>] [--expect-latest] [--candidate-is-published] [--renderer dx12]`. Exit 0 no unapproved difference and no stale entry · 1 otherwise, or a build could not be driven · 2 bad usage.
+- `differential-run.py compare --old <record> --new <record> --approved <file> [--report <file>] [--candidate-is-published]`. Same exit codes.
+- `differential-run.py coverage --commands-snap <file> --lua-snap <file>`: prints how many commands and bindings each class holds and every exclusion with its reason; exit 1 when a snapshot entry is not classified.
+- `release.yml`: job id `verify-differential`; `publish.needs` gains it.
+- `recording_jira.RecordingJira(..., record_headers=())`: optional, default unchanged.
+
+## Files to modify
+
+1. `scripts/publish/differential-run.py` (new) — the driver: installs, sessions, records, `run` / `compare` / `coverage`.
+2. `scripts/publish/lib/differential.py` (new) — pure: normalisation rules, stream comparison, approval matching, PNG decode and image comparison.
+3. `scripts/publish/lib/differential_script.py` (new) — the `SCRIPT` table: every command and Lua binding with its class, arguments or exclusion reason.
+4. `scripts/publish/lib/differential_jira.py` (new) — the stand-in's extra routes for the writes session.
+5. `scripts/publish/lib/recording_jira.py` — optional recording of the compared headers.
+6. `scripts/publish/differential-approved.json` (new) — approved changes for the next release, baseline v0.7.0.
+7. `tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json` (new) — approved changes of the pull-request lane's pair.
+8. `tests/bats/release_differential.bats` (new) — comparison, each normalisation rule, approval matching, the whole run against stub builds.
+9. `tests/support/differential_stub.py` (new) — stub installer and app with one switchable difference per stream.
+10. `scripts/dev/test-release-differential-bats.sh` (new) — bats wrapper.
+11. `.github/workflows/release-differential.yml` (new) — the pull-request and dispatch lane.
+12. `scripts/publish/release-gate.json` — classify the new workflow.
+13. `.github/workflows/all-checks-green.yml` — name the new workflow.
+14. `.github/workflows/release.yml` — job `verify-differential`; `publish` needs it; header comment. Last step, after merging `develop`.
+15. `scripts/publish/release-workflow-lint.py` — the new job is a gate job that always runs; its step is pinned.
+16. `tests/bats/release_workflow_shape.bats` — weakening cases for the new job.
+17. `scripts/publish/SIGNING.md` — what a release run checks; how a reviewer reads the approved changes; reset after a release.
+18. `scripts/publish/INSTALLER_SMOKE_TEST.md` — points at the differential run.
+19. `docs/audits/TESTING_INFRA_AUDIT.md` — the R5 row's status.
+20. `docs/self-improvement/categories/test/2026-12-28-differential-run-jira-only.md` (new) — the three trackers not covered.
+21. `docs/plans/INDEX.md` — regenerated.
+
+## Existing utilities reused
+
+- `Machine`, `Session`, `session`, `clean_environment`, `fetch_installer`, `run_tool`, `known_exit_defect` — `scripts/publish/upgrade-matrix.py`: installing, wiping and starting a build on the disposable machine. Imported by path, not copied.
+- `Instance`, `unwrap_result`, `items_of`, `sha256_file`, `read_json`, `write_json`, `copy_database_for_reading` — `scripts/publish/capture-release-fixtures.py`.
+- `RecordingJira` — `scripts/publish/lib/recording_jira.py`: subclassed.
+- `package-contents.py releases | fetch | baseline` — listing and downloading published installers, digest-checked.
+- The scenario invocation and the tolerance of `scripts/dev/test-screenshot-diff.sh`; its C++ diff tool is not used because the release job has no compiler step and the comparison needs a noise mask and a bounding box.
+- `tests/support/upgrade_matrix_stub.py` — the shape of a stub build (launchers, endpoint, fault switch); the R5 stub is its own file because its faults are differences between two builds, not defects of an upgrade.
+
+## Extraction sizing (when this plan EXTRACTS or SPLITS code/docs)
+
+N/A — nothing is extracted or split.
+
+## UX Pillar callouts
+
+- **Pillar 1, 2, 4**: no impact (no product code).
+- **Pillar 3 (never crash)**: gains a gate — every session of the candidate must exit 0 over the whole script, including the steps for commands the old build lacks.
+- **Pillar 6 (offline-first)**: gains a gate — what a build queues and what it sends on replay is compared with the previous release.
+
+## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
+
+N/A — the diff is scripts, workflows, tests and docs; nothing under `Source/`.
+
+## Risks / non-goals
+
+- **A normaliser hides a real difference.** The main risk. Five rules, each with a must-not-hide test; the two declared limits are counted in every report.
+- **The harness cannot run a real build here.** Mitigation: the stub cases run the whole driver on Linux; the pull-request lane runs it on two published builds on a Windows runner. Each lane run takes a push, so the driver records everything and never stops at the first difference.
+- **Timing differences that are not regressions** (a sync that lands a step later, a screenshot caught mid-frame). Mitigation: the script waits on state, not time, before each session's reads; screenshots carry the same-build noise mask. What remains after the first runs is fixed in the script's waits, not masked.
+- **The next release differs from v0.7.0 by about a thousand commits** (audit finding 25), so the release file's first set of entries is large. It can only be produced by a run on a built candidate (the installer lane of `build-and-test.yml` on dispatch). See § Open questions.
+- **`release.yml` is shared** with #3466 and the R7 session. The wiring is the last step, after merging `develop`.
+- Non-goals: GitHub, Linear and Plane requests (§ 5); the Unreal plugin; ARM64; the light build; perf timings; scenarios other than the seven screenshot ones (listed and compared by name, not run: their output is timings, which R2 runs on the candidate).
+
+## Implementation handoff
+
+N/A — single slice, this session. Order: plan → tests for comparison, normalisation and approvals with hand-written records → `differential.py` → stub and whole-run tests → driver, script table and stand-in → the pull-request lane, `release-gate.json`, `all-checks-green.yml` → first real run and its list → docs → merge `develop` → `release.yml`, lint and shape tests.
+
+## Verification
+
+- **Test-first (keep this bullet)**: no existing behaviour changes. `recording_jira.py` gains an optional argument: `tests/bats/release_upgrade_matrix.bats` pins its current behaviour and must stay green unmodified. New behaviour lands with its tests, the comparison tests before the comparison code.
+- **Bucket A (CLI, bats), `compare` on hand-written records**: equal records pass; one case per stream where a single difference fails and is named (surface entry, answer value, answer key, exit code, write request body, write order, a new distinct read, schema entry, `user_version`, row value, row gone, config key, layout key, file name, image pixel, image size).
+- **Bucket A, normalisation**: for each rule one case it normalises and one it must not: a date inside and outside the window; the build's version and another version; an `*_enc` value and an `*_enc` key that disappears; a volatile column and its neighbour; a re-keyed row and a missing row.
+- **Bucket A, approvals**: an exact entry approves; a stale entry fails; an entry with the wrong `from` or `to` does not approve; `*` in a segment that is not a row key is refused; an entry for one row does not approve another; an image entry does not approve pixels outside its region; a `regression` entry is refused for a candidate that is not published; a duplicate, an unknown key, a missing `why` or `ref`, a wrong `baseline` fail.
+- **Bucket A, images**: same-build noise is masked; noise over the cap fails as unstable; a cross-build change outside the mask fails; an interlaced or 16-bit PNG fails.
+- **Bucket A, the whole run against stub builds**: two equal stubs pass; one stub fault per stream fails and is named; a command only the candidate has is one surface difference and its steps are not compared; an unclassified command fails; a build that will not start, a session that exits non-zero, a run without `--disposable-machine` fail.
+- **Bucket A, coverage**: `SCRIPT` covers every command of `commands.snap` and every member of `lua-api.snap`.
+- **Bucket A (lint)**: `publish` not needing `verify-differential`; the job given an `if`; its step changed; `continue-on-error`; `--candidate-is-published` passed in `release.yml`.
+- **Live, Windows runner**: `release-differential.yml` on this pull request, v0.7.0 against v0.6.9.
+- **Bucket E / build gate**: N/A — no product code.
+- **Doc validation (blocks plan-doc PRs — keep this bullet)**: `scripts/dev/test-docs.sh` green.
+- **Plan stress-test — `grill-with-docs` (keep this bullet)**: run before finalising; outcome recorded in § Deviations.
+- **Manual residue**: the release reviewer reads the approved-changes entries; that is the gate's human step, by design.
+
+## Open questions
+
+None that stops the work. One is the owner's and is reported, not asked: who writes the release file's first entries (candidate against v0.7.0). This plan produces them from one dispatch of the installer lane if the run is allowed from this branch, attributes what it can to pull requests, and reports the rest.
+
+## Out of scope (flagged, not designed)
+
+**Deferral residue-sweep (keep this note)** — per `AGENTS.md` § Process rules § Scope-reduction edits: before finalising, grep `**/CONTEXT*.md`, `docs/adr/`, `agents/*.md`, and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them.
+
+- **GitHub, Linear and Plane stand-ins** — § 5; follow-up entry (file 20).
+- **A fixed clock and seed in the product** — would retire the `run-clock` rule; a product change.
+- **Running every registered scenario** — about thirty exist; only the seven that produce an image are run.
+- **`imgui.*` Lua draw calls** — valid only inside a window callback; compared by name.
+
+## Implementation log
+
+_To be filled after the work ships._
+
+## Deviations from plan
+
+_To be filled after the work ships._
+
+## Verification (actual)
+
+_To be filled after the work ships._
+
+## Archive (post-ship — DO IN THIS PR, never a follow-up)
+
+- [ ] § Implementation log, § Deviations and § Verification (actual) filled.
+- [ ] `> **Status**:` set to `shipped` and the file moved to `docs/plans/shipped/` in the same pull request.
+- [ ] `docs/plans/INDEX.md` regenerated.
