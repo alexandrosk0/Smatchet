@@ -257,6 +257,10 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   verdict that cannot be written in three tries while a pass stands fails the step,
   and the workflow's fallback tries to post pending. If that write fails too, the
   old pass stands until the next run.
+- A section title counts in every form Markdown has: `#`, underlined, HTML, in a
+  quote or list, or a line all in bold that is no sentence. In code it does not.
+- A comment that shows code or a quote as a block, hides text in an HTML comment, or
+  has a code span over several lines holds no answer: a line in it may be an example.
 - The workflow reads the PR before the checkout and in three tries. If it cannot, the
   job fails; it used to skip the evaluation and end green, with an older pass left
   in place. If the checkout fails, the fallback posts pending.
