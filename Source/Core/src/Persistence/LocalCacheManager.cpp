@@ -3,6 +3,7 @@
 
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "Persistence/CacheFormatVersionPure.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
 #include "UiThreadAffinity.h"
 
@@ -80,6 +81,7 @@ void InitFieldEditQueueSchema(const LocalCacheManager::ConnGuard& guard, SQLite:
     // Multi-grid Slice 1c (ADR-0018 decision 4): additive backend namespace for queue rows.
     // Legacy rows land as '' and are backfilled once by RunOneTimePendingQueueBackendKeyStamp.
     AddColumnIfMissing(guard, db, "pending_field_edits", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_field_edits", "queued_account", "TEXT NOT NULL DEFAULT ''");
     db.exec("CREATE TABLE IF NOT EXISTS pending_field_edits_dead ("
             "dead_id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "original_id INTEGER NOT NULL, "
@@ -104,6 +106,7 @@ void InitFieldEditQueueSchema(const LocalCacheManager::ConnGuard& guard, SQLite:
     // Multi-grid Slice 1c: backend-namespace twin on the dead-letter table (carried over on
     // archive so the UI can attribute the row and a restore re-queues under the same backend).
     AddColumnIfMissing(guard, db, "pending_field_edits_dead", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_field_edits_dead", "queued_account", "TEXT NOT NULL DEFAULT ''");
     db.exec("CREATE INDEX IF NOT EXISTS idx_pending_field_edits_dead_archived_at "
             "ON pending_field_edits_dead(archived_at DESC)");
 }
@@ -475,6 +478,9 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     // Multi-grid Slice 1c (ADR-0018 decision 4): additive backend namespace for queue rows.
     // Legacy rows land as '' and are backfilled once by RunOneTimePendingQueueBackendKeyStamp.
     AddColumnIfMissing(guard, db, "pending_creates", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    // Who claimed a row for a send, and when; an older file's rows read as never claimed (#2892).
+    AddColumnIfMissing(guard, db, "pending_creates", "claimed_by", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_creates", "claimed_at", "INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE TABLE IF NOT EXISTS pending_creates_dead ("
             "dead_id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "original_id INTEGER NOT NULL, "
@@ -491,6 +497,9 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     AddColumnIfMissing(guard, db, "pending_creates_dead", "archived_at", "INTEGER NOT NULL DEFAULT 0");
     // Multi-grid Slice 1c: backend-namespace twin on the dead-letter table.
     AddColumnIfMissing(guard, db, "pending_creates_dead", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    // A create discarded while it is being sent keeps its claim, so that Undo cannot get it sent a second time.
+    AddColumnIfMissing(guard, db, "pending_creates_dead", "claimed_by", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_creates_dead", "claimed_at", "INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE INDEX IF NOT EXISTS idx_pending_creates_dead_archived_at "
             "ON pending_creates_dead(archived_at DESC)");
     db.exec("CREATE TABLE IF NOT EXISTS cache_meta ("
@@ -517,6 +526,71 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
             "pinned INTEGER NOT NULL DEFAULT 0)");
     db.exec("CREATE INDEX IF NOT EXISTS idx_ai_chat_messages_id_desc ON ai_chat_messages(id DESC)");
 #endif
+    // Last, so a file is stamped only once every table above exists.
+    StampFormatVersion_(guard);
+}
+
+namespace {
+
+/// Logging allocates, so it can throw; nothing may leave the noexcept stamp.
+void LogStampFailure(const char* what) noexcept {
+    try {
+        LOG_WARN("LocalCacheManager: could not stamp the cache format version (a later open retries): %s", what);
+    } catch (...) {
+        // catch-all-ok: a logging failure must not escape a noexcept function
+    }
+}
+
+} // namespace
+
+void LocalCacheManager::StampFormatVersion_(const ConnGuard& guard) noexcept {
+    using smatchet::persistence::CacheFormatStamp;
+    using smatchet::persistence::DecideCacheFormatStamp;
+    using smatchet::persistence::kCacheFormatVersion;
+    try {
+        SQLite::Database& db = conn(guard);
+        // Read without a write lock first, so an already stamped file costs no write on open.
+        int onDisk = db.execAndGet("PRAGMA user_version").getInt();
+        CacheFormatStamp decision = DecideCacheFormatStamp(onDisk);
+        if (decision == CacheFormatStamp::Stamp) {
+            // Decide again under the write lock: another process (a newer build) may have stamped the file since
+            // the read, and its higher number must never be lowered. The header field is written with the
+            // transaction, so an interrupted stamp leaves the old value and the next open stamps again.
+            SQLite::Transaction txn(db, SQLite::TransactionBehavior::IMMEDIATE);
+            onDisk = db.execAndGet("PRAGMA user_version").getInt();
+            decision = DecideCacheFormatStamp(onDisk);
+            if (decision == CacheFormatStamp::Stamp) {
+                // The value is a compile-time integer, never user input.
+                db.exec("PRAGMA user_version = " + std::to_string(kCacheFormatVersion));
+                txn.commit();
+                LOG_INFO("LocalCacheManager: stamped cache format %d on '%s' (was %d)", kCacheFormatVersion,
+                         dbPath_.c_str(), onDisk);
+                return;
+            }
+        }
+        if (decision == CacheFormatStamp::NewerOnDisk) {
+            // Additive-only schema: everything this build knows is still there. The stamp is left for the newer
+            // build the user may return to.
+            LOG_WARN("LocalCacheManager: cache file '%s' was written by a newer build (format %d, this build %d); "
+                     "opening it as is",
+                     dbPath_.c_str(), onDisk, kCacheFormatVersion);
+        }
+    } catch (const SQLite::Exception& ex) {
+        NoteIfCorruption_("StampFormatVersion", ex);
+        LogStampFailure(ex.what());
+    } catch (const std::exception& ex) {
+        LogStampFailure(ex.what());
+    }
+}
+
+int LocalCacheManager::ReadFormatVersion() {
+    try {
+        const ConnGuard guard(*this, "ReadFormatVersion");
+        return conn(guard).execAndGet("PRAGMA user_version").getInt();
+    } catch (const std::exception& ex) {
+        LOG_ERROR("LocalCacheManager::ReadFormatVersion failed err=%s", ex.what());
+        throw;
+    }
 }
 
 SQLite::Statement& LocalCacheManager::stmt(const ConnGuard& guard, std::unique_ptr<SQLite::Statement>& slot,

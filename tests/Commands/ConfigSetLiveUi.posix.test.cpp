@@ -119,9 +119,9 @@ TEST_CASE("every copy the UI session keeps of a config.set key follows the confi
     d.cfg.GitCommitRepos = "C:/repos/one," + std::string(400, 'r'); // a list of any length
     sync("git_commit_repos");
     CHECK(d.gitCommitReposBuf == d.cfg.GitCommitRepos);
-    d.cfg.ProductionGroupKeyword = std::string(sizeof(d.productionGroupKeywordBuf) + 10, 'x'); // cut, still terminated
+    d.cfg.ProductionGroupKeyword = std::string(1000, 'x'); // whole, whatever its length
     sync("production_group_keyword");
-    CHECK(std::string(d.productionGroupKeywordBuf) == std::string(sizeof(d.productionGroupKeywordBuf) - 1, 'x'));
+    CHECK(d.productionGroupKeywordBuf == std::string(1000, 'x'));
     d.cfg.UserActivityDayWindow = d.userActivityDayWindow + 1;
     sync("user_activity_day_window");
     CHECK(d.userActivityDayWindow == d.cfg.UserActivityDayWindow);

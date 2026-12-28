@@ -1520,10 +1520,7 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
     // "user has not picked a path"; only here do we know the platform shared dir. Resolving at
     // construct time would lose the ability to distinguish blank-by-default from blank-by-user.
     if (cfg.AgentsMdGlobalPath.empty()) {
-        const std::string shared = ConfigManager::GetPlatformSharedUserDataDirectory();
-        if (!shared.empty()) {
-            cfg.AgentsMdGlobalPath = shared + "agents.md";
-        }
+        cfg.AgentsMdGlobalPath = smatchet::config_detail::DefaultAgentsMdPath();
     }
 
 #if defined(_WIN32) || defined(__ANDROID__)
@@ -1570,6 +1567,11 @@ TrackerConfig LoadImpl(const ConfigManager::CliOverrides& cli, bool forWriteLock
 }
 
 } // namespace
+
+std::uint64_t ConfigManager::ChangeCount() {
+    std::lock_guard<std::mutex> lock(GetCacheMutexRef());
+    return smatchet::config_detail::GetConfigCacheGenerationRef();
+}
 
 TrackerConfig ConfigManager::Load(const CliOverrides& cli) { return LoadImpl(cli, /*forWriteLock=*/false); }
 

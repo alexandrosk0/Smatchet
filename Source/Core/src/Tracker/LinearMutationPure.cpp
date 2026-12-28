@@ -6,6 +6,7 @@
 #include "LinearClientHelpers.h" // ParseLinearIssueKey
 #include "LinearMentionPure.h"
 #include "ParentHierarchyPure.h"
+#include "TrackerLabelsPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -105,9 +106,20 @@ Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& f
             input["assigneeId"] = ResolveOptionUuid(field, first);
         }
     } else if (id == "labels") {
+        std::vector<std::string> known;
+        known.reserve(field.AllowedValueOptions.size());
+        for (const TrackerFieldOption& option : field.AllowedValueOptions) {
+            known.push_back(option.Value);
+        }
+        std::vector<std::string> wanted = values;
+        std::string unclearLabel;
+        if (!TrackerLabelsPure::RejoinKnownLabels(known, wanted, unclearLabel)) {
+            return Result<nlohmann::json, TrackerError>::Err(
+                TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel)));
+        }
         nlohmann::json labelIds = nlohmann::json::array();
-        for (std::size_t i = 0; i < values.size(); ++i) {
-            labelIds.push_back(ResolveOptionUuid(field, values[i]));
+        for (const std::string& label : wanted) {
+            labelIds.push_back(ResolveOptionUuid(field, label));
         }
         input["labelIds"] = labelIds; // set-replace: full intended set
     } else if (id == "priority") {
@@ -324,6 +336,18 @@ bool MutationSaysFailed(const nlohmann::json& parsed, const char* mutationName) 
     const nlohmann::json& payload = parsed["data"][mutationName];
     const auto success = payload.find("success");
     return success != payload.end() && success->is_boolean() && !success->get<bool>();
+}
+
+bool LinearErrorFollowsMutation(const nlohmann::json& parsed, const char* mutationName) {
+    const auto errors = parsed.is_object() ? parsed.find("errors") : parsed.end();
+    if (!parsed.is_object() || errors == parsed.end() || !errors->is_array()) {
+        return false;
+    }
+    return std::any_of(errors->begin(), errors->end(), [mutationName](const nlohmann::json& error) {
+        const auto path = error.is_object() ? error.find("path") : error.end();
+        return error.is_object() && path != error.end() && path->is_array() && path->size() > 1 &&
+               path->front() == mutationName;
+    });
 }
 
 bool HasMutationPayload(const nlohmann::json& parsed, const char* mutationName) {

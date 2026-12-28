@@ -98,6 +98,7 @@
       "release.yml": {"reason": "The release run itself, and earlier attempts for the same tag."},
       "actions-storage-cleanup.yml": {"reason": "Deletes old caches and artifacts; does not test the commit."},
       "all-checks-green.yml": {"reason": "Aggregates the checks of open pull requests; its runs on develop are about other commits."},
+      "all-checks-green-sweep.yml": {"reason": "Same as all-checks-green.yml, for every open pull request at once."},
       "android-gradle-cache-warm.yml": {"reason": "Warms a dependency cache; does not test the commit."},
       "automated-pr-guard.yml": {"reason": "Polices bot pull requests; does not test the commit."},
       "cr-finding-gate.yml": {"reason": "Tracks review findings on a pull request; does not test the commit."},
@@ -111,7 +112,8 @@
       "lock-staleness.yml": {"reason": "Reports stale plan locks."},
       "locks-render.yml": {"reason": "Renders the plan-lock table."},
       "plan-lock-gate.yml": {"reason": "Checks a pull request against plan locks; does not test the commit."},
-      "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."}
+      "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."},
+      "release-fixtures-capture.yml": {"reason": "Runs builds that are already published to record the data they write; does not test the commit."}
     }
   }
 }

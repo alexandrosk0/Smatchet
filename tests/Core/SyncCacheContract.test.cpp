@@ -124,6 +124,37 @@ TEST_CASE_TEMPLATE("ISyncCache: LoadPendingCreates is FIFO by enqueue id and car
     CHECK(c->LoadPendingCreates().size() == 2u);
 }
 
+// --- Pending creates: the claim a send takes first (#2892) ---
+TEST_CASE_TEMPLATE("ISyncCache: a pending create is claimed once, and only a release makes it claimable again", M,
+                   RealCacheMaker, FakeCacheMaker) {
+    auto c = M::Make();
+    const std::int64_t id = c->EnqueuePendingCreate("Jira", "p");
+    CHECK(c->LoadPendingCreates()[0].ClaimedAtEpochSec == 0);
+    CHECK_FALSE(c->LoadPendingCreates()[0].ClaimIsOwn);
+    CHECK(c->ClaimPendingCreate(id));
+    CHECK_FALSE(c->ClaimPendingCreate(id));
+    CHECK_FALSE(c->ClaimPendingCreate(id + 100)); // no such row
+
+    c->UpdatePendingCreate(id, 1, "still claimed");
+    std::vector<PendingCreate> rows = c->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].ClaimedAtEpochSec > 0);
+    CHECK(rows[0].ClaimIsOwn);
+
+    c->ReleasePendingCreate(id, 2, "refused");
+    rows = c->LoadPendingCreates();
+    CHECK(rows[0].ClaimedAtEpochSec == 0);
+    CHECK_FALSE(rows[0].ClaimIsOwn);
+    CHECK(rows[0].Attempts == 2);
+    CHECK(rows[0].LastError == "refused");
+    CHECK(c->ClaimPendingCreate(id));
+
+    // A restored row is a new one: nobody has claimed it.
+    c->ArchivePendingCreate(id, "ambiguous_create", "");
+    REQUIRE(c->RestoreDeadPendingCreate(id));
+    CHECK(c->LoadPendingCreates()[0].ClaimedAtEpochSec == 0);
+}
+
 // --- Dead-letter creates: archive → newest-first load → restore (key preserved, attempts reset) ---
 TEST_CASE_TEMPLATE("ISyncCache: create dead-letters load newest-first; restore re-queues under the same key", M,
                    RealCacheMaker, FakeCacheMaker) {
@@ -253,8 +284,8 @@ TEST_CASE_TEMPLATE("ISyncCache: dead-letter rows carry the key; restore re-queue
     CHECK(active.front().BackendKey == "Plane"); // original key, NOT any focused context's key
     CHECK(active.front().Attempts == 0);
 
-    const std::int64_t editId =
-        c->EnqueuePendingFieldEdit("GitHub", "OWN/REPO#7", "summary", "{}", "rich base", "scalar base", true);
+    const std::int64_t editId = c->EnqueuePendingFieldEdit("GitHub", "OWN/REPO#7", "summary", "{}", "rich base",
+                                                           "scalar base", true, "account");
     c->ArchivePendingFieldEdit(editId, "replay_rejected", "terminal");
     std::vector<DeadPendingFieldEdit> deadEdits = c->LoadDeadPendingFieldEdits();
     REQUIRE(deadEdits.size() == 1u);
@@ -277,13 +308,15 @@ TEST_CASE_TEMPLATE("ISyncCache: dead-letter rows carry the key; restore re-queue
     CHECK(activeEdits.front().OriginalRichValue == "rich base");
     CHECK(activeEdits.front().OriginalValue == "scalar base");
     CHECK(activeEdits.front().HasOriginalValue);
+    CHECK(activeEdits.front().QueuedAccount == "account"); // else a restored edit could go to another account
 }
 
 // --- Resolve clears BOTH bases (production UPDATE column list; HasOriginalValue untouched) --
 TEST_CASE_TEMPLATE("ISyncCache: ResolveFieldEditConflict clears flag, context, and both bases", M, RealCacheMaker,
                    FakeCacheMaker) {
     auto c = M::Make();
-    const std::int64_t e = c->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", "{}", "rich", "scalar", true);
+    const std::int64_t e =
+        c->EnqueuePendingFieldEdit("Jira", "PROJ-1", "summary", "{}", "rich", "scalar", true, "account");
     c->MarkFieldEditConflict(e, "{\"kind\":\"scalar\"}");
     c->ResolveFieldEditConflict(e, "{\"summary\":\"r\"}");
     std::vector<PendingFieldEditRecord> rows = c->LoadPendingFieldEdits();
@@ -293,6 +326,7 @@ TEST_CASE_TEMPLATE("ISyncCache: ResolveFieldEditConflict clears flag, context, a
     CHECK(rows[0].OriginalRichValue.empty());
     CHECK(rows[0].OriginalValue.empty());
     CHECK(rows[0].FieldsPayloadJson == "{\"summary\":\"r\"}");
+    CHECK(rows[0].QueuedAccount == "account");
 }
 
 // --- Pending actions (comments / worklogs / watch; Quality Pillar 6) ---------------------------
@@ -693,6 +727,61 @@ TEST_CASE_TEMPLATE("ISyncCache: an undone discard is the same row in the same pl
     REQUIRE(cache->DiscardPendingRow(SyncQueue::Actions, idle));
     REQUIRE(cache->RestoreDeadPendingAction(idle));
     CHECK(cache->LoadPendingActions().back().ClaimedAtEpochSec == 0);
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: a create discarded while it is being sent keeps its claim until the send ends (#2892)",
+                   M, RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::int64_t id = cache->EnqueuePendingCreate("Jira", "{}");
+    REQUIRE(cache->ClaimPendingCreate(id));
+    const std::int64_t claimedAt = cache->LoadPendingCreates()[0].ClaimedAtEpochSec;
+    REQUIRE(claimedAt > 0);
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::Creates, id));
+    CHECK_FALSE(cache->ClaimPendingCreate(id));
+    SUBCASE("undone during the send") {
+        REQUIRE(cache->UndoDiscardedRow(SyncQueue::Creates, id));
+        REQUIRE(cache->LoadPendingCreates().size() == 1);
+        CHECK(cache->LoadPendingCreates()[0].ClaimedAtEpochSec == claimedAt);
+        CHECK(cache->LoadPendingCreates()[0].ClaimIsOwn);
+        CHECK_FALSE(cache->ClaimPendingCreate(id)); // not free for a second send
+    }
+    SUBCASE("undone after the send was refused") {
+        cache->ReleasePendingCreate(id, 2, "timeout");
+        REQUIRE(cache->UndoDiscardedRow(SyncQueue::Creates, id));
+        REQUIRE(cache->LoadPendingCreates().size() == 1);
+        CHECK(cache->LoadPendingCreates()[0].Attempts == 2);
+        CHECK(cache->LoadPendingCreates()[0].LastError == "timeout");
+        CHECK(cache->LoadPendingCreates()[0].ClaimedAtEpochSec == 0);
+        CHECK(cache->ClaimPendingCreate(id));
+    }
+    SUBCASE("retried from the failed rows, where a crash leaves it") {
+        REQUIRE(cache->RestoreDeadPendingCreate(id));
+        REQUIRE(cache->LoadPendingCreates().size() == 1);
+        CHECK(cache->LoadPendingCreates()[0].ClaimedAtEpochSec == claimedAt);
+    }
+    SUBCASE("retried after its send was found to have failed for good") {
+        cache->ArchivePendingCreate(id, "ambiguous_create", "response lost");
+        REQUIRE(cache->RestoreDeadPendingCreate(id));
+        REQUIRE(cache->LoadPendingCreates().size() == 1);
+        CHECK(cache->LoadPendingCreates()[0].ClaimedAtEpochSec == 0); // the user checked: it may go out again
+    }
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: an undone field edit still belongs to the account it was written with", M,
+                   RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    PendingFieldEditRecord edit;
+    edit.BackendKey = "Linear";
+    edit.IssueKey = "ENG-1";
+    edit.FieldId = "title";
+    edit.FieldsPayloadJson = "{\"title\":\"x\"}";
+    edit.QueuedAccount = "0123456789abcdef";
+    const std::int64_t id = cache->AddPendingFieldEdit(edit);
+    REQUIRE(id > 0);
+    REQUIRE(cache->DiscardPendingRow(SyncQueue::FieldEdits, id));
+    REQUIRE(cache->UndoDiscardedRow(SyncQueue::FieldEdits, id));
+    REQUIRE(cache->LoadPendingFieldEdits().size() == 1);
+    CHECK(cache->LoadPendingFieldEdits()[0].QueuedAccount == "0123456789abcdef");
 }
 
 TEST_CASE_TEMPLATE("ISyncCache: a discarded row that was sent or failed meanwhile cannot be undone", M, RealCacheMaker,

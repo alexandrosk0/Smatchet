@@ -59,6 +59,7 @@
 #include "TrackerFieldSchema.h"                    // TrackerField
 #include "FakeTrackerClient.h"                     // a tracker per pane
 #include "SmatchetLocalization.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Tracker/TrackerDateTimePure.h"
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/TextCapPure.h"   // the cap of a growing text field
@@ -233,7 +234,7 @@ void RegisterChangeThenCommit(ImGuiTestEngine* engine) {
         if (!g_state.pendingEdits.empty()) {
             const PendingFieldEdit& e = g_state.pendingEdits.front();
             IM_CHECK_STR_EQ(e.IssueId.c_str(), kIssueId);
-            IM_CHECK_STR_EQ(e.Field.Id.c_str(), kFieldId);
+            IM_CHECK_STR_EQ(e.Field->Id.c_str(), kFieldId);
             IM_CHECK_EQ(static_cast<int>(e.Values.size()), 1);
             if (!e.Values.empty()) {
                 IM_CHECK_STR_EQ(e.Values.front().c_str(), "2h");
@@ -664,6 +665,8 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
         std::string TargetBackendKey;
         /// What the send-or-queue route was told about the tracker.
         TrackerConnectivityState TargetConnectivity = TrackerConnectivityState::Unknown;
+        std::string TimeRemaining;
+        std::string AdjustEstimate;
         std::string Started;
     };
 
@@ -709,13 +712,23 @@ class RecordingWorklogMutations final : public IAppTicketMutations {
     }
     // Runs on the dialog's worker thread.
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget& target, const std::string& issueId,
-                                                   const std::string& timeSpent, const std::string&, const std::string&,
+                                                   const std::string& timeSpent, const std::string& timeRemaining,
+                                                   const std::string& adjustEstimate,
                                                    const std::string& workDescription,
                                                    const std::string& started) override {
         {
             std::lock_guard<std::mutex> lock(m_Mutex);
-            m_Calls.push_back(Call{issueId, timeSpent, workDescription, target.PaneId, target.BackendKey,
-                                   target.Connectivity, started});
+            Call call;
+            call.IssueId = issueId;
+            call.TimeSpent = timeSpent;
+            call.Description = workDescription;
+            call.TargetPaneId = target.PaneId;
+            call.TargetBackendKey = target.BackendKey;
+            call.TargetConnectivity = target.Connectivity;
+            call.TimeRemaining = timeRemaining;
+            call.AdjustEstimate = adjustEstimate;
+            call.Started = started;
+            m_Calls.push_back(std::move(call));
         }
         while (m_Hold.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(2));
@@ -1037,6 +1050,112 @@ void RegisterWorklogCtrlEnterFromDescription(ImGuiTestEngine* engine) {
             if (calls.size() == 1) {
                 IM_CHECK_STR_EQ_NO_RET(calls.front().TimeSpent.c_str(), "1h");
                 IM_CHECK_STR_EQ_NO_RET(calls.front().Description.c_str(), "notes");
+            }
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
+// #2981: a Time remaining that was typed and never confirmed with Enter is what Save sends.
+void RegisterWorklogTypedRemainingIsSent(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_TypedTimeRemaining_SentWithoutEnter");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+        ctx->KeyChars("1h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogDesc"); // closes the suggestions that opened under Time spent
+            ctx->Yield(2);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemainingManuallyEdited);
+            ctx->ItemClick("Save");
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (calls.size() == 1) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeRemaining.c_str(), "2h");
+                IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "new");
+            }
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
+// #2981: a Time remaining that was cleared names no estimate, so the tracker works it out: "new" without one is
+// refused.
+void RegisterWorklogBlankRemainingIsAuto(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_ClearedTimeRemaining_LeavesItToTheTracker");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+        ctx->KeyChars("1h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogDesc"); // closes the suggestions that opened under Time spent
+            ctx->Yield(2);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyPress(ImGuiKey_Delete);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemainingManuallyEdited);
+            ctx->ItemClick("Save");
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (calls.size() == 1) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeRemaining.c_str(), "");
+                IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "auto");
+            }
+        }
+        CloseWorklogDialog(ctx);
+    };
+}
+
+// #2981: a kept Time remaining corrected to the issue's own figure is still a typed one, because the kept Time spent
+// makes the dialog's figure another one.
+void RegisterWorklogRestoredRemainingCorrected(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_TypedTimeRemaining_CorrectedAfterRestore");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        smatchet::drafts::ResetForTests();
+        smatchet::drafts::Put("worklog.time", WorklogDraftScopeForTest(), "1h");
+        smatchet::drafts::Put("worklog.remaining", WorklogDraftScopeForTest(), "2h");
+        if (!OpenWorklogDialogForTest(ctx, /*keepDrafts=*/true)) {
+            return;
+        }
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemaining.c_str(), "2h");
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("4h"); // what the issue has
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GetWorklogDialogSnapshotForTests().TimeRemainingManuallyEdited);
+            ctx->ItemClick("Save");
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (calls.size() == 1) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeRemaining.c_str(), "4h");
+                IM_CHECK_STR_EQ_NO_RET(calls.front().AdjustEstimate.c_str(), "new");
             }
         }
         CloseWorklogDialog(ctx);
@@ -1868,15 +1987,8 @@ static void RegisterTextCellLongValue(ImGuiTestEngine* engine) {
     };
 }
 
-// How often the text limit was announced. The running app can bring up other notices meanwhile, so only this one
-// counts.
-static int LimitNoticeCount() {
-    const std::string title = SmatchetLocalization::T("input.text_limit_title", "Text limit reached");
-    int count = 0;
-    for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
-        count += entry.Title == title ? 1 : 0;
-    }
-    return count;
+static std::size_t CountTextLimitToasts() {
+    return toast_ui_test::CountToasts(SmatchetLocalization::T("input.text_limit_title", "Text limit reached"));
 }
 
 // Text past the cap is left out and a toast says so.
@@ -1894,7 +2006,7 @@ static void RegisterTextCellCap(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), smatchet::textinput::kMaxFieldChars);
         IM_CHECK_STR_EQ_NO_RET(g_state.state.EditText.substr(0, 4).c_str(), "Oldp");
-        IM_CHECK_EQ_NO_RET(LimitNoticeCount(), 1);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(CountTextLimitToasts()), 1);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
         SmatchetToastManager::Instance().DismissAllLive();
@@ -1919,7 +2031,7 @@ static void RegisterTextCellPastCapUndo(ImGuiTestEngine* engine) {
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Z, 3);
         ctx->Yield(2);
         IM_CHECK_EQ_NO_RET(g_state.state.EditText.size(), value.size());
-        IM_CHECK_EQ_NO_RET(LimitNoticeCount(), 0);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(CountTextLimitToasts()), 0);
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield(2);
     };
@@ -2202,7 +2314,7 @@ void CheckTouchCommit(ImGuiTestContext* ctx) {
             CloseTouchCell(ctx);
             IM_CHECK_EQ_NO_RET(static_cast<int>(g_touch->pendingEdits.size()), 1);
             if (!g_touch->pendingEdits.empty()) {
-                IM_CHECK_STR_EQ_NO_RET(g_touch->pendingEdits.front().Field.Id.c_str(), cell.FieldId);
+                IM_CHECK_STR_EQ_NO_RET(g_touch->pendingEdits.front().Field->Id.c_str(), cell.FieldId);
                 IM_CHECK_NO_RET(g_touch->pendingEdits.front().Values == cell.Queued);
             }
         }
@@ -2421,7 +2533,10 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogUnreadableDateWaysOut(engine);
     RegisterWorklogReopenAfterUnreadableDate(engine);
     RegisterWorklogClickedDateTakesTyping(engine);
-    RegisterWorklogCancelKeepsEntry(engine);                   // M: Esc Esc keeps the entry, reopen restores
+    RegisterWorklogCancelKeepsEntry(engine); // M: Esc Esc keeps the entry, reopen restores
+    RegisterWorklogTypedRemainingIsSent(engine);
+    RegisterWorklogBlankRemainingIsAuto(engine);
+    RegisterWorklogRestoredRemainingCorrected(engine);
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder
     RegisterWorklogKeptEntryStaysOnItsSite(engine);            // O: the kept entry is per tracker site
     RegisterWorklogActsForThePaneThatDrawsIt(engine);          // P: a click in a pane focus has not reached

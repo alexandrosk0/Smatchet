@@ -7,11 +7,11 @@ Activity.FetchGroupMembers #00 => sends-no-request
 Activity.FetchUserActivity #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Activity.FetchUserActivity #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Activity.FetchUserGroupNames #00 => sends-no-request
-Collaboration.AddIssueCommentPlain #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Collaboration.AddIssueCommentPlain #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Collaboration.AddIssueCommentPlain #02 => POST /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/22222222-aaaa-bbbb-cccc-000000000002/comments/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: {"comment_html":"<p>A comment.</p>"}
 Collaboration.AddIssueWatcher #00 => sends-no-request
 Collaboration.AddWorklog #00 => sends-no-request
-Collaboration.FetchIssueComments #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Collaboration.FetchIssueComments #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Collaboration.FetchIssueComments #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/22222222-aaaa-bbbb-cccc-000000000002/comments/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Collaboration.FetchIssueVotes #00 => sends-no-request
 Collaboration.FetchIssueWatchers #00 => sends-no-request
@@ -19,6 +19,8 @@ Collaboration.FetchUsersByAccountIds #00 => sends-no-request
 Collaboration.SearchUsersByQuery #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Collaboration.SearchUsersByQuery #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/members/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Collaboration.SupportsMentions #00 => sends-no-request
+Collaboration.SupportsWatch #00 => sends-no-request
+Collaboration.SupportsWorklog #00 => sends-no-request
 Connectivity.ExtractProjectFromQuery #00 => sends-no-request
 Connectivity.GetTrackerType #00 => sends-no-request
 Connectivity.ListProjectsTyped #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
@@ -37,12 +39,14 @@ FieldCatalog.IssueEditMetaVariesPerIssue #00 => sends-no-request
 FieldCatalog.LabelListIsPerProject #00 => sends-no-request
 FieldCatalog.SupportsIssueTransitions #00 => sends-no-request
 FieldCatalog.SupportsLabelList #00 => sends-no-request
-Mutations.AddIssueToSprint #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Mutations.AddIssueToSprint #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Mutations.AddIssueToSprint #02 => POST /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/cycles/42/cycle-issues/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: {"issues":["22222222-aaaa-bbbb-cccc-000000000002"]}
 Mutations.AttachFilesToIssue #00 => sends-no-request
 Mutations.BuildCreatePayload #00 => sends-no-request
 Mutations.BuildFieldPayload #00 => sends-no-request
 Mutations.BuildUpdatePayload #00 => sends-no-request
+Mutations.BulkFieldEditLimits #00 => sends-no-request
+Mutations.BulkUpdateField #00 => sends-no-request
 Mutations.CreateIssue #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Mutations.CreateIssue #02 => POST /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: {"name":"A new issue"}
 Mutations.ListIssueAttachments #00 => sends-no-request
@@ -50,9 +54,9 @@ Mutations.ReplacesAllAssignees #00 => sends-no-request
 Mutations.RequiresIssueType #00 => sends-no-request
 Mutations.SetMutationCancelToken #00 => sends-no-request
 Mutations.SupportsAttachments #00 => sends-no-request
-Mutations.UpdateField #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Mutations.UpdateField #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Mutations.UpdateField #02 => PATCH /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/22222222-aaaa-bbbb-cccc-000000000002/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: {"name":"New title"}
-Mutations.UpdateIssueFields #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Mutations.UpdateIssueFields #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Mutations.UpdateIssueFields #02 => PATCH /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/22222222-aaaa-bbbb-cccc-000000000002/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: {"summary":"New title"}
 Mutations.UploadIssueAttachment #00 => sends-no-request
 Reader.BuildBrowseUrl #00 => sends-no-request
@@ -62,21 +66,21 @@ Reader.FetchChildRosterOfKeys #00 => sends-no-request
 Reader.FetchChildrenOfKeys #00 => sends-no-request
 Reader.FetchChildrenOfKeysCancellable #00 => sends-no-request
 Reader.FetchChildrenOfKeysReportingTruncation #00 => sends-no-request
-Reader.FetchIssueFieldChanges #00 => sends-no-request
+Reader.FetchIssueFieldChanges #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssueFieldChanges #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/22222222-aaaa-bbbb-cccc-000000000002/activities/ ?order_by=-created_at&per_page=25 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssueKeysForView #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssueKeysForView #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/states/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssueKeysForView #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssueKeysForView #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?fields=id,sequence_id&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssues #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssues #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/states/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssues #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssues #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state,parent&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssuesChangedSince #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssuesChangedSince #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/states/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssuesChangedSince #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state&per_page=100&updated_at__gte=<time dddd-dd-ddTdd:dd:ddZ> | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssuesForKeys #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssuesForKeysCancellable #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssuesChangedSince #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state,parent&order_by=-updated_at&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssuesForKeys #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssuesForKeysCancellable #01 => GET /api/v1/workspaces/ws/work-items/SMT-7/ ?expand=assignees,labels,state,parent | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssuesStreamed #01 => GET /api/v1/workspaces/ws/projects/ ?per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchIssuesStreamed #02 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/states/ | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
-Reader.FetchIssuesStreamed #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
+Reader.FetchIssuesStreamed #03 => GET /api/v1/workspaces/ws/projects/11111111-aaaa-bbbb-cccc-000000000001/work-items/ ?expand=assignees,labels,state,parent&per_page=100 | headers: accept: application/json; content-type: application/json; x-api-key: <redacted> | body: none
 Reader.FetchRosterForKeys #00 => sends-no-request
 Reader.FetchViewRoster #00 => sends-no-request
 Reader.ProbeIssueExists #00 => sends-no-request

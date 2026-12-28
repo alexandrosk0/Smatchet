@@ -11,6 +11,7 @@
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
+#include "Sync/RefusalIsolatingFetchPure.h"
 #include "TestEnvGuard.h"
 
 #include "DefaultTrackerBackendFactory.h"
@@ -270,6 +271,15 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
         CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", nlohmann::json::array()}}).IsOk());
         CHECK(fx.RequestCount(itemPath) == 2);
+        // An answer that is not a list proves nothing about the label, so the edit is not sent unchecked.
+        fx.ScriptRaw(projects[1] + "/labels/", 200, "<html>Sign in</html>", "text/html");
+        const TrackerError unread = client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}});
+        CHECK(unread.Kind == TrackerErrorKind::Parse);
+        CHECK(unread.RequestNotSent);
+        fx.ScriptRaw(projects[1] + "/labels/", 403, "{}", "application/json"); // not readable for this account
+        CHECK(fx.RequestCount(itemPath) == 2);
+        CHECK(client.UpdateIssueFields("WEB-4", nlohmann::json{{"labels", {kLabel[1]}}}).IsOk());
+        CHECK(fx.RequestCount(itemPath) == 3);
     }
     SUBCASE("a list that cannot be read keeps the create queued") {
         fx.ScriptStatus(projects[1] + "/labels/", 503);
@@ -286,6 +296,110 @@ TEST_CASE("Plane names are looked up in the project a write goes to, not the one
         CHECK(created.error().ProvablyNotApplied());
         CHECK(capture.Snapshot().empty());
     }
+}
+
+TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    TrackerConfig cfg = ConfigManager::Load();
+    const std::string viewQuery = cfg.JqlQuery;
+    cfg.JqlQuery.clear();
+    ConfigManager::Save(cfg);
+    HttpRequestCapture capture;
+    Record(fx, kItemPath, "PATCH", capture, nlohmann::json{{"id", kIssueUuid}});
+    PlaneClient client;
+    const nlohmann::json edit = {{"name", "x"}};
+
+    SUBCASE("several projects: it waits, also once a field list is loaded, until a view names the project") {
+        ScriptTwoProjects(fx);
+        const auto waits = [](const TrackerError& error) {
+            return error.Kind == TrackerErrorKind::InvalidRequest && error.WaitsForSetup && error.RequestNotSent;
+        };
+        {
+            const smatchet_tests::AuditEventWindow audit; // the queue asks again on every pass, so no entries
+            CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
+            CHECK(waits(client.AddIssueToSprint(kIssueUuid, "c1")));
+            bool read = false;
+            CHECK(audit.FailedResults("issue_update_fields", read).empty());
+            CHECK(read);
+            CHECK(audit.FailedResults("issue_add_to_sprint", read).empty());
+            CHECK(read);
+        }
+        REQUIRE(client.FetchFieldCatalog(cfg, "WEB").has_value());
+        CHECK(waits(client.UpdateIssueFields(kIssueUuid, edit)));
+        const auto read = client.FetchIssuesForKeys(cfg, {kIssueUuid}, ViewsStore());
+        REQUIRE_FALSE(read.has_value());
+        CHECK(waits(read.error()));
+        CHECK_FALSE(smatchet::sync::IsTrackerRefusal(read.error())); // the tracker was not asked about the issue
+        CHECK(capture.Snapshot().empty());
+        cfg.JqlQuery = viewQuery;
+        ConfigManager::Save(cfg);
+        CHECK(client.UpdateIssueFields(kIssueUuid, edit).IsOk());
+        CHECK(capture.Snapshot().size() == 1);
+    }
+    SUBCASE("the only project of the workspace takes it") {
+        ScriptProjectResolve(fx);
+        CHECK(client.UpdateIssueFields(kIssueUuid, edit).IsOk());
+        CHECK(capture.Snapshot().size() == 1);
+    }
+}
+
+TEST_CASE("Plane create payload — lists loaded by a project's display name are known as that project's") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    const char* const labelId = "aaaaaaaa-0000-0000-0000-000000000001";
+    fx.ScriptJson(kWorkspacePath + "projects/" + kOtherProjectUuid + "/labels/",
+                  nlohmann::json{{"results", {{{"id", labelId}, {"name", "ui"}}}}});
+    PlaneClient client;
+    const auto catalog = client.FetchFieldCatalog(ConfigManager::Load(), "Website");
+    REQUIRE(catalog.has_value());
+    IssueDraft draft;
+    draft.ProjectKey = "Website";
+    draft.FieldValues["summary"] = "x";
+    draft.FieldValues["labels"] = "ui";
+    const auto payload = client.BuildCreatePayload(draft, catalog.value().Fields);
+    REQUIRE(payload.has_value());
+    CHECK(payload.value()["labels"] == nlohmann::json::array({labelId})); // a name when the lists are another project's
+}
+
+TEST_CASE("Plane create after a sync goes to the project that has the name now") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptTwoProjects(fx);
+    const std::string newWebItems = kWorkspacePath + "projects/88888888-aaaa-bbbb-cccc-000000000008/work-items/";
+    HttpRequestCapture first;
+    HttpRequestCapture second;
+    Record(fx, kOtherItemsPath, "POST", first, nlohmann::json{{"id", kOtherIssueUuid}, {"sequence_id", 4}});
+    Record(fx, newWebItems, "POST", second, nlohmann::json{{"id", kIssueUuid}, {"sequence_id", 1}});
+    fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
+    PlaneClient client;
+    IssueDraft draft;
+    draft.ProjectKey = "WEB";
+    draft.FieldValues["summary"] = "for the website";
+    const auto create = [&]() {
+        const auto payload = client.BuildCreatePayload(draft, {});
+        return payload.has_value() && client.CreateIssue(payload.value()).has_value();
+    };
+    REQUIRE(create());
+    CHECK(first.Snapshot().size() == 1);
+
+    // WEB is renamed, and another project takes the identifier.
+    fx.ScriptJson(
+        kProjectsPath,
+        nlohmann::json{
+            {"results",
+             {{{"id", kProjectUuid}, {"identifier", "SMT"}, {"name", "Smatchet"}},
+              {{"id", kOtherProjectUuid}, {"identifier", "OLD"}, {"name", "Old website"}},
+              {{"id", "88888888-aaaa-bbbb-cccc-000000000008"}, {"identifier", "WEB"}, {"name", "Website"}}}}});
+    const TrackerConfig cfg = ConfigManager::Load();
+    (void)client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, nullptr, &cfg, nullptr);
+    REQUIRE(create());
+    CHECK(first.Snapshot().size() == 1);
+    CHECK(second.Snapshot().size() == 1);
 }
 
 TEST_CASE("Plane writes stay with the workspace their client was made for (#2922)") {
@@ -839,5 +953,42 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         const auto comments = client.FetchIssueComments(kIssueUuid);
         REQUIRE_FALSE(comments.has_value());
         CHECK(comments.error().Kind == TrackerErrorKind::NotFound);
+    }
+}
+
+// #2951: labels are edited as comma-joined text, so a label with a comma in its name arrives as its parts.
+TEST_CASE("Plane BuildFieldPayload sends the id of a label with a comma in its name") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptProjectResolve(fx);
+    fx.ScriptJson(std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid + "/labels/",
+                  nlohmann::json{{"results",
+                                  {{{"id", "l-1"}, {"name", "bug, urgent"}},
+                                   {{"id", "l-2"}, {"name", "new"}},
+                                   {{"id", "l-3"}, {"name", "a"}},
+                                   {{"id", "l-4"}, {"name", "a, b"}},
+                                   {{"id", "l-5"}, {"name", "b"}}}}});
+    PlaneClient client;
+    REQUIRE(client.FetchFieldCatalog(LoopbackPlaneConfig(fx), "SMT").has_value());
+
+    TrackerField labels;
+    labels.Id = "labels";
+    const auto built = client.BuildFieldPayload(labels, {"bug", "new", "urgent"});
+    REQUIRE(built.has_value());
+    CHECK(built.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-2", "l-1"})}});
+
+    // A command hands the whole text over as one value.
+    const auto joined = client.BuildFieldPayload(labels, {"bug, urgent, new"});
+    REQUIRE(joined.has_value());
+    CHECK(joined.value() == built.value());
+    const auto whole = client.BuildFieldPayload(labels, {"a, b"}); // names one label exactly
+    REQUIRE(whole.has_value());
+    CHECK(whole.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-4"})}});
+
+    for (const std::vector<std::string>& values : {std::vector<std::string>{"a", "b"}, {"a, b, new"}}) {
+        const auto unclear = client.BuildFieldPayload(labels, values); // "a, b", or the two labels?
+        REQUIRE_FALSE(unclear.has_value());
+        CHECK(unclear.error().Detail.find("a, b") != std::string::npos);
     }
 }

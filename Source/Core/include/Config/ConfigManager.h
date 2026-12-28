@@ -496,8 +496,8 @@ struct TrackerConfig {
     /// Reasoning effort (OpenAI `reasoning_effort` parameter on o-series / reasoning-tuned
     /// models; LM Studio passes it through to local reasoning models such as Qwen3 / gemma-3).
     /// Allowed values: "auto" | "low" | "medium" | "high". "auto" means "do not send the
-    /// parameter — let the server decide". The default-applies-to-all-providers semantics
-    /// match the existing model field; providers that don't understand the param ignore it.
+    /// parameter — let the server decide". One value for all providers; OpenAiClient leaves it
+    /// out for OpenAI models without reasoning, and the Anthropic / Ollama clients never send it.
     std::string AiReasoningEffort = "auto";
     bool AssistantPanelOpen = false;
     // Historical floating-window width; deprecated since the panel was dock-integrated.
@@ -831,7 +831,8 @@ struct AnnotateAnalysisConfig {
     P4RunCommandFn P4RunOverride;
     std::string P4Executable = "p4";
     std::string P4VcExecutable = "p4vc";
-    /** If non-empty, used instead of default `p4vc timelapse -l {line} {file}`. Placeholders: {file}, {line}, {cl}. */
+    /** If non-empty, used instead of the default p4vc call, e.g. `p4vc timelapse -l {line} "{file}"`. Placeholders:
+     *  {file}, {line}, {cl}. */
     std::string TimelapseCommandTemplate;
     /** If non-empty, used instead of default `p4vc change {cl}`. Placeholders: {cl}, {file}, {line}. */
     std::string ChangeCommandTemplate;
@@ -1038,6 +1039,9 @@ class ConfigManager {
     /// What the next start loads: `Load` without the running values of `KeyEffect::Restart` keys. Environment
     /// overrides and clamps apply. Never waits for the config write lock.
     static TrackerConfig LoadSaved();
+    /// Grows whenever the settings `Load` gives may have changed. Work that waits for a setting looks again when this
+    /// differs from the value read before its last look. Any thread; no file access.
+    static std::uint64_t ChangeCount();
     /// UI thread. Give `live` the value of a `KeyEffect::Live` write, and let its later saves carry whatever value
     /// `live` then has. Pass null when the live config is not loaded yet: its first load reads the file. Never waits
     /// for another thread's config write: on `Busy` nothing changed, try again in a later frame.

@@ -87,6 +87,11 @@ class ITrackerCollaboration {
     /// so a capability flag that defaults to false (precedent: ITrackerFieldCatalog::SupportsIssueTransitions).
     virtual bool SupportsMentions() const { return false; }
 
+    /// True when AddWorklog works; callers refuse a worklog up front otherwise, offline included.
+    virtual bool SupportsWorklog() const { return false; }
+    /// True when AddIssueWatcher works. A watcher list may still be unavailable (GitHub).
+    virtual bool SupportsWatch() const { return false; }
+
     virtual TrackerError AddWorklog(const TrackerConfig& /*cfg*/, const std::string& /*issueKey*/,
                                     const std::string& /*timeSpent*/, const std::string& /*timeRemaining*/,
                                     const std::string& /*adjustEstimate*/, const std::string& /*workDescription*/,

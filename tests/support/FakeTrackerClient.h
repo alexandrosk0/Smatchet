@@ -501,6 +501,26 @@ class FakeTrackerClient : public ITrackerBackend,
         return Result<nlohmann::json, TrackerError>::Ok(nlohmann::json{{"values", std::move(arr)}});
     }
 
+    TrackerBulkLimits BulkLimits; ///< what BulkFieldEditLimits answers; default: no bulk requests
+    /// Answers BulkUpdateField. Unset: every issue is Applied.
+    std::function<std::vector<TrackerBulkRowResult>(const std::vector<std::string>&, const std::function<bool()>&)>
+        OnBulkUpdate;
+    std::vector<std::vector<std::string>> BulkUpdateCalls; ///< the issue ids of each BulkUpdateField call
+
+    TrackerBulkLimits BulkFieldEditLimits(const TrackerField& /*field*/,
+                                          const std::vector<std::string>& /*values*/) const override {
+        return BulkLimits;
+    }
+    std::vector<TrackerBulkRowResult> BulkUpdateField(const TrackerField& /*field*/,
+                                                      const std::vector<std::string>& /*values*/,
+                                                      const nlohmann::json& /*payload*/,
+                                                      const std::vector<std::string>& issueIds,
+                                                      const std::function<bool()>& shouldStop) override {
+        BulkUpdateCalls.push_back(issueIds);
+        return OnBulkUpdate ? OnBulkUpdate(issueIds, shouldStop)
+                            : MakeTrackerBulkRows(issueIds, TrackerBulkRowState::Applied, TrackerError::Ok());
+    }
+
     /// Default true: this fake stands in for Jira unless a test says otherwise.
     bool RequiresIssueType() const override { return requiresIssueType_; }
     bool ReplacesAllAssignees() const override { return replacesAllAssignees_; }
@@ -922,6 +942,9 @@ class FakeTrackerClient : public ITrackerBackend,
         return PopWriteReply(addWatcherReplies_);
     }
 
+    /// Default true, Jira's; SetSupportsWorklog/Watch(false) makes the fake a tracker without the feature.
+    bool SupportsWorklog() const override { return supportsWorklog_; }
+    bool SupportsWatch() const override { return supportsWatch_; }
     bool SupportsMentions() const override { return supportsMentions_.load(std::memory_order_acquire); }
 
     Result<std::vector<TrackerUser>, TrackerError> SearchUsersByQuery(const TrackerConfig& cfg,
@@ -1356,6 +1379,8 @@ class FakeTrackerClient : public ITrackerBackend,
     }
     const std::vector<AddWorklogCall>& AddWorklogCalls() const { return addWorklogCalls_; }
     void EnqueueAddWorklogResult(TrackerError error) { addWorklogReplies_.push_back(std::move(error)); }
+    void SetSupportsWorklog(bool on) { supportsWorklog_ = on; }
+    void SetSupportsWatch(bool on) { supportsWatch_ = on; }
     void SetSupportsMentions(bool on) { supportsMentions_.store(on, std::memory_order_release); }
     /// What SearchUsersByQuery returns for exactly `query`; any other query finds nobody.
     void SetUserSearchResult(const std::string& query, std::vector<TrackerUser> users) {
@@ -1616,6 +1641,8 @@ class FakeTrackerClient : public ITrackerBackend,
     std::shared_future<void> uploadAttachmentHold_;
     std::mutex updateIssueFieldsHoldMutex_;
     std::shared_future<void> updateIssueFieldsHold_;
+    bool supportsWorklog_ = true;
+    bool supportsWatch_ = true;
     std::vector<AddWorklogCall> addWorklogCalls_;
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;

@@ -856,8 +856,11 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
             // An inherit-list edit is staged work: the Tracker page reads dirty, and the save commits
             // it without a backend re-sync, since no tracker field changed.
             originalInheritBuf = g_ui.newIssueInheritFieldsBuf;
-            const std::string staged =
-                originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf + ",labels";
+            // A list of any length: the last id is saved too.
+            std::string staged = originalInheritBuf.empty() ? std::string("labels") : originalInheritBuf;
+            for (int i = 0; i < 60; ++i) {
+                staged += ",customfield_" + std::to_string(10000 + i);
+            }
             g_ui.newIssueInheritFieldsBuf = staged;
             ctx->Yield();
             IM_CHECK_NO_RET(PrefsSaveAndSyncHasWork(g_ui));
@@ -868,7 +871,7 @@ static void RegisterSaveAndSyncNeedsStagedWork(ImGuiTestEngine* engine) {
                 ctx->Yield();
                 syncStarted = syncStarted || SaveStartedBackendWork(app, syncsBeforeSave);
                 const std::vector<std::string>& ids = g_ui.cfg.NewIssueInheritFieldIds;
-                committed = committed || std::find(ids.begin(), ids.end(), "labels") != ids.end();
+                committed = committed || (!ids.empty() && ids.back() == "customfield_10059");
             }
             IM_CHECK_NO_RET(committed);
             IM_CHECK_NO_RET(!syncStarted);

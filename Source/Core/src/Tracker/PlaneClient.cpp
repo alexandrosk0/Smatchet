@@ -217,8 +217,17 @@ TrackerError PlaneClient::CheckSite(const TrackerConfig& cfg) const {
     return other;
 }
 
+TrackerError PlaneClient::ProjectNotKnownYet(const std::string& issueKey) {
+    TrackerError error = TrackerErrorInvalidRequest("Plane issue " + issueKey +
+                                                    " has no key that names its project. Open a view that names it.");
+    error.RequestNotSent = true;
+    error.WaitsForSetup = true;
+    return error;
+}
+
 Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const TrackerConfig& cfg,
-                                                                          const std::string& projectKey) {
+                                                                          const std::string& projectKey,
+                                                                          const CancelCallback& shouldCancel) {
     using ProjectResult = Result<ProjectRef, TrackerError>;
     TrackerError error = CheckSite(cfg);
     if (error.IsOk() && projectKey.empty()) {
@@ -242,7 +251,7 @@ Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const 
     ProjectRef project;
     if (!smatchet::plane_detail::ResolvePlaneProject(smatchet::plane_detail::NormalizePlaneApiBase(cfg.PlaneUrl), cfg,
                                                      projectKey, headers, project.Id, project.Identifier, nullptr,
-                                                     &error, CancelCheck())) {
+                                                     &error, CancelCheckOr(shouldCancel))) {
         error.RequestNotSent = true;
         return ProjectResult::Err(std::move(error));
     }
@@ -251,14 +260,20 @@ Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const 
     return ProjectResult::Ok(std::move(project));
 }
 
+std::function<bool()> PlaneClient::CancelCheckOr(const CancelCallback& shouldCancel) const {
+    std::function<bool()> shutdown = CancelCheck();
+    if (!shouldCancel) {
+        return shutdown;
+    }
+    return [shutdown, &shouldCancel]() { return shouldCancel() || (shutdown && shutdown()); };
+}
+
 bool PlaneClient::ListsAreOf(const std::string& projectKey) const {
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
     if (projectKey.empty() || listsProject_.Id.empty()) {
         return false;
     }
-    const auto asked = projectRefs_.find(projectKey); // a display name
-    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier ||
-           (asked != projectRefs_.end() && asked->second.Id == listsProject_.Id);
+    return projectKey == listsProject_.Id || projectKey == listsProject_.Identifier || projectKey == listsAskedFor_;
 }
 
 std::unordered_map<std::string, std::string> PlaneClient::BuildPlaneHeaders(const TrackerConfig& cfg) {

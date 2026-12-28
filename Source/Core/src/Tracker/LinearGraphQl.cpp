@@ -9,6 +9,7 @@
 #include "TrackerHttpPure.h" // RedactHttpBodyForLog
 #include "TrackerHttpUtils.h"
 
+#include <algorithm>
 #include <map>
 #include <utility>
 
@@ -30,6 +31,32 @@ void LogRateLimitHeaders(const cpr::Header& headers) {
     LOG_DEBUG("LinearGraphQl: rate-limit requests=%ld/%ld reset=%lld complexity=%ld/%ld cost=%ld", rl.RequestsRemaining,
               rl.RequestsLimit, static_cast<long long>(rl.RequestsResetUnixSec), rl.ComplexityRemaining,
               rl.ComplexityLimit, rl.Complexity);
+}
+
+// True when a 200 with `errors` says the mutation did not run: Linear blames the input, or the reply has no `data`,
+// which GraphQL sends only when nothing was executed. Any other error may come from after the write.
+bool MutationWasRefused(const nlohmann::json& parsed) {
+    if (!parsed.is_object()) {
+        return false;
+    }
+    const nlohmann::json::const_iterator errors = parsed.find("errors");
+    if (errors == parsed.end() || !errors->is_array() || errors->empty()) {
+        return false;
+    }
+    if (parsed.find("data") == parsed.end()) {
+        return true;
+    }
+    return std::all_of(errors->begin(), errors->end(), [](const nlohmann::json& error) {
+        if (!error.is_object()) {
+            return false;
+        }
+        const nlohmann::json::const_iterator extensions = error.find("extensions");
+        if (extensions == error.end() || !extensions->is_object()) {
+            return false;
+        }
+        const nlohmann::json::const_iterator userError = extensions->find("userError");
+        return userError != extensions->end() && userError->is_boolean() && userError->get<bool>();
+    });
 }
 
 } // namespace
@@ -98,6 +125,41 @@ Result<nlohmann::json, TrackerError> PostLinearObjectQuery(const LinearRequestAu
         return ObjectResult::Err(TrackerErrorParse(std::string("Linear GraphQL response missing data.") + key));
     }
     return ObjectResult::Ok(std::move(*object));
+}
+
+Result<nlohmann::json, TrackerError> PostLinearMutation(const LinearRequestAuth& auth, const std::string& document,
+                                                        const nlohmann::json& variables, const char* mutationName) {
+    using MutationResult = Result<nlohmann::json, TrackerError>;
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 15000ms
+    const cpr::Response resp = TrackerPostLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey),
+                                                 BuildGraphQLBody(document, variables));
+    LogRateLimitHeaders(resp.header);
+    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
+    nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
+    nlohmann::json unusedIssue;
+    if (resp.status_code == 200 && ParseMutationSucceeded(parsed, mutationName, unusedIssue)) {
+        return MutationResult::Ok(std::move(parsed["data"][mutationName])); // its `errors` are about a reply field
+    }
+    std::string errors;
+    if (resp.status_code != 200 || parsed.is_discarded() || LinearResponseHasErrors(parsed, errors)) {
+        TrackerError error = ClassifyLinearFailure(resp, parsed);
+        const bool started = parsed.is_object() && parsed.contains("data") && parsed["data"].is_object();
+        const bool open = error.Kind == TrackerErrorKind::InvalidRequest || (started && error.ProvablyNotApplied());
+        const bool unclear = resp.status_code == 200 && open && !MutationWasRefused(parsed);
+        const bool answered = HasMutationPayload(parsed, mutationName) && !MutationSaysFailed(parsed, mutationName);
+        const bool ran = error.ProvablyNotApplied() && (answered || LinearErrorFollowsMutation(parsed, mutationName));
+        if (unclear || ran) {
+            // A rate limit passes, so it stays retryable, but not as proof that nothing was written.
+            error.Kind =
+                error.Kind == TrackerErrorKind::RateLimited ? TrackerErrorKind::ServerError : TrackerErrorKind::Unknown;
+        }
+        return MutationResult::Err(std::move(error));
+    }
+    if (MutationSaysFailed(parsed, mutationName)) {
+        return MutationResult::Err(
+            TrackerErrorInvalidRequest(std::string("Linear ") + mutationName + " returned success=false"));
+    }
+    return MutationResult::Err(TrackerErrorParse(std::string("Linear did not say whether ") + mutationName + " ran"));
 }
 
 } // namespace linear

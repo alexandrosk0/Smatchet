@@ -117,3 +117,53 @@ TEST_CASE("BuildChatMessages leads with a system entry only when a system prompt
         CHECK(messages.dump() == "[]");
     }
 }
+
+TEST_CASE("IsOpenAiReasoningModel knows the o-series and gpt-5 and later") {
+    using smatchet::ai::pure::IsOpenAiReasoningModel;
+    for (const char* id : {"o1", "o3", "o4-mini", "gpt-5", "gpt-5.4-mini", "gpt-6", "gpt-10"}) {
+        CAPTURE(id);
+        CHECK(IsOpenAiReasoningModel(id));
+    }
+    for (const char* id : {"", "o", "ollama", "gpt-", "gpt-4o", "gpt-4.1", "gpt-3.5-turbo", "gpt-35-turbo",
+                           "gpt-oss-20b", "gpt-5-chat-latest", "qwen3", "llama3"}) {
+        CAPTURE(id);
+        CHECK_FALSE(IsOpenAiReasoningModel(id));
+    }
+}
+
+TEST_CASE("DumpRequestBody replaces invalid UTF-8 instead of throwing (#3226)") {
+    nlohmann::json body;
+    body["content"] = std::string("a\xC3");
+    CHECK(smatchet::ai::pure::DumpRequestBody(body) == "{\"content\":\"a\xEF\xBF\xBD\"}");
+}
+
+TEST_CASE("ResponseBodyPrefix keeps a bounded start and never half a secret" * doctest::test_suite("[high-risk]")) {
+    const std::string key = "opaque-key-99";
+    smatchet::ai::pure::ResponseBodyPrefix prefix(key);
+    CHECK(prefix.Redacted().empty());
+    prefix.Add("{\"error\":\"bad ");
+    prefix.Add("request\"}");
+    CHECK(prefix.Redacted() == "{\"error\":\"bad request\"}");
+
+    // The cap falls inside the key: the part before it is dropped with it.
+    smatchet::ai::pure::ResponseBodyPrefix cut(key);
+    cut.Add(std::string(4090, ' ') + "sk-secret1234567890");
+    cut.Add("more");
+    CHECK(cut.Redacted().find("sk-") == std::string::npos);
+    // No separator at all: none of it is shown.
+    smatchet::ai::pure::ResponseBodyPrefix solid(key);
+    solid.Add(std::string(5000, 'x'));
+    CHECK(solid.Redacted().find("xx") == std::string::npos);
+    // The key that was sent is removed wherever the server quotes it.
+    smatchet::ai::pure::ResponseBodyPrefix echo(key);
+    echo.Add("<td>opaque-key-99</td>");
+    CHECK(echo.Redacted() == "<td>[REDACTED]</td>");
+}
+
+TEST_CASE("StreamErrorText reads the message, then the type, of an error member") {
+    using smatchet::ai::pure::StreamErrorText;
+    CHECK(StreamErrorText(nlohmann::json("boom"), "") == "boom");
+    CHECK(StreamErrorText(nlohmann::json({{"message", "m"}, {"type", "t"}}), "") == "m");
+    CHECK(StreamErrorText(nlohmann::json({{"message", nullptr}, {"type", "t"}}), "") == "t");
+    CHECK(StreamErrorText(nlohmann::json::object(), "") == "provider stream error");
+}

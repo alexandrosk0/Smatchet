@@ -16,6 +16,8 @@ Collaboration.FetchIssueWatchers #01 => GET /rest/api/3/issue/BLU-7/watchers | h
 Collaboration.FetchUsersByAccountIds #01 => GET /rest/api/3/user/bulk ?accountId=account-1&maxResults=128&startAt=0 | headers: accept: application/json; authorization: Basic <redacted> | body: none
 Collaboration.SearchUsersByQuery #01 => GET /rest/api/3/user/search ?maxResults=100&query=ada | headers: accept: application/json; authorization: Basic <redacted> | body: none
 Collaboration.SupportsMentions #00 => sends-no-request
+Collaboration.SupportsWatch #00 => sends-no-request
+Collaboration.SupportsWorklog #00 => sends-no-request
 Connectivity.ExtractProjectFromQuery #00 => sends-no-request
 Connectivity.GetTrackerType #00 => sends-no-request
 Connectivity.ListProjectsTyped #01 => GET /rest/api/3/project | headers: accept: application/json; authorization: Basic <redacted> | body: none
@@ -38,6 +40,8 @@ Mutations.AttachFilesToIssue #02 => POST /rest/api/3/issue/BLU-7/attachments | h
 Mutations.BuildCreatePayload #00 => sends-no-request
 Mutations.BuildFieldPayload #00 => sends-no-request
 Mutations.BuildUpdatePayload #00 => sends-no-request
+Mutations.BulkFieldEditLimits #00 => sends-no-request
+Mutations.BulkUpdateField #00 => sends-no-request
 Mutations.CreateIssue #01 => POST /rest/api/3/issue | headers: accept: application/json; authorization: Basic <redacted>; content-type: application/json | body: {"fields":{"issuetype":{"name":"Task"},"project":{"key":"BLU"},"summary":"A new issue"}}
 Mutations.ListIssueAttachments #01 => GET /rest/api/3/issue/BLU-7 ?fields=attachment | headers: accept: application/json; authorization: Basic <redacted> | body: none
 Mutations.ReplacesAllAssignees #00 => sends-no-request

@@ -361,7 +361,7 @@ void CaseScalarEnterSaves(ImGuiTestContext* ctx, const KeyboardCase& c) {
     ctx->KeyCharsReplace("6");
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "6");
@@ -413,7 +413,7 @@ std::string TurnedDownScalarSave(ImGuiTestContext* ctx, const char* contextJson,
     }
     ctx->KeyCharsReplace(typed);
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     return g_ui.conflictResolveError;
 }
@@ -465,6 +465,7 @@ void CaseTextCtrlEnterBlockedByMarkers(ImGuiTestContext* ctx, const KeyboardCase
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
     ctx->Yield(5);
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictResolvingForTest()); // no save is on its way, and none was answered
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), before.c_str());
     // Turned down: the caret is back in the text, where the markers are fixed.
@@ -481,7 +482,7 @@ void CaseTextCtrlEnterSavesWhenClean(ImGuiTestContext* ctx, const KeyboardCase& 
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
     ctx->KeyChars("merged");
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "merged");
     const ImGuiID fieldId = ctx->GetID(kTextField);
@@ -519,7 +520,7 @@ void CaseScalarCtrlEnterDoesNotPressFocusedButton(ImGuiTestContext* ctx, const K
     const bool ctrlEnterPressedTheirs = HeldKeyPressedButton(ctx, theirsId);
     ctx->KeyUp(ImGuiMod_Ctrl | ImGuiKey_Enter);
     IM_CHECK_NO_RET(!ctrlEnterPressedTheirs);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "6");
 
@@ -894,7 +895,7 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Mine").c_str(), "Alt+M");
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Theirs").c_str(), "Alt+T");
         ctx->KeyPress(pick.Chord);
-        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
         if (!resolved) {
             ctx->LogError("the pick key did not resolve the conflict");
         }
@@ -918,7 +919,7 @@ void CaseTextUseMineKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase
     }
     const std::string before = QueuedPayload(c);
     ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
-    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
     IM_CHECK_NO_RET(resolved);
     IM_CHECK_NO_RET(!before.empty());
     IM_CHECK_STR_EQ_NO_RET(QueuedPayload(c).c_str(), before.c_str());
@@ -945,7 +946,7 @@ void CaseScalarUnknownMineKeepsQueuedPayload(ImGuiTestContext* ctx, const Keyboa
         IM_CHECK_NO_RET(QueuedPayload(c) == before);
 
         ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
-        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
         IM_CHECK_NO_RET(resolved);
         if (!resolved) {
             return;
@@ -1004,7 +1005,7 @@ void CaseScalarUntouchedEnterKeepsQueuedPayload(ImGuiTestContext* ctx, const Key
         return;
     }
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
     IM_CHECK_NO_RET(resolved);
     IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
 }
@@ -1096,6 +1097,7 @@ void CaseTextKeepBothClearsMarkers(ImGuiTestContext* ctx, const KeyboardCase& c)
     ctx->KeyCharsReplace("hand merged\n=======\nb");
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
     ctx->Yield(5);
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictResolvingForTest());
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty()); // no save was tried
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
 
@@ -1103,7 +1105,7 @@ void CaseTextKeepBothClearsMarkers(ImGuiTestContext* ctx, const KeyboardCase& c)
     ctx->Yield(3);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "hand merged\nb");
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30)); // the save ran
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); })); // the save ran
 }
 
 const char* const kThreeWayJson = "{\"kind\":\"text\",\"base\":\"one\\ntwo\\nthree\","

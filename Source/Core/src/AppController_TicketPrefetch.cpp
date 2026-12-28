@@ -18,8 +18,10 @@
 #include "OfflineFirstPure.h" // kLookupRetryAfterSeconds — the failed-prefetch backoff
 #include "TicketSyncMeta.h"   // BuildSyncMeta: the version stored beside each prefetched row
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -44,20 +46,13 @@ void ErasePrefetchInFlight(std::mutex& mutex, std::unordered_set<std::string>& i
     }
 }
 
-// Whether a read with `cfg` answers for the site `cacheBackendKey` names. A Jira client reads the site it was built for
-// whatever `cfg` says; the other clients read the site `cfg` names, which may have changed since the key was latched.
-bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& cacheBackendKey) {
-    return smatchet::cache_keys::CacheBackendKeyKind(cacheBackendKey) == "Jira" ||
-           smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, cacheBackendKey);
-}
-
 } // namespace
 
 void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& issueKeys, bool includeAlreadyActive) {
     // Latch the focused pane once, here: the worker fetches from this pane's backend and saves into its
     // cache namespace even if focus moves before it runs, so one tracker's tickets never land under
     // another's key. Nothing is held across the fetch; the old pane may be retired meanwhile (ADR-0012).
-    const LatchedBackend latched = focusedContext().LatchBackend();
+    const PendingActionTarget target = LatchPendingActionTarget();
     std::vector<std::string> keys;
     if (includeAlreadyActive) {
         keys = issueKeys;
@@ -75,13 +70,13 @@ void AppController::PrefetchIssueTicketsForKeys(const std::vector<std::string>& 
             }
         }
     }
-    PrefetchIssueTicketsFrom(latched.Backend, latched.CacheKey, keys);
+    PrefetchIssueTicketsFrom(target, keys,
+                             includeAlreadyActive ? PrefetchPurpose::Reread : PrefetchPurpose::FillMissing);
 }
 
-void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend,
-                                             const std::string& cacheBackendKey,
-                                             const std::vector<std::string>& issueKeys) {
-    if (!std::atomic_load(&Cache) || !backend) {
+void AppController::PrefetchIssueTicketsFrom(const PendingActionTarget& target,
+                                             const std::vector<std::string>& issueKeys, PrefetchPurpose purpose) {
+    if (!std::atomic_load(&Cache) || !target.Backend) {
         return;
     }
     if (IsTrackerOffline()) {
@@ -99,13 +94,19 @@ void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBacke
             if (k.empty()) {
                 continue;
             }
-            std::string inFlightKey = PrefetchInFlightKey(cacheBackendKey, k);
+            std::string inFlightKey = PrefetchInFlightKey(target.BackendKey, k);
             const auto backoff = bulkImportPrefetchRetryAfter_.find(inFlightKey);
             if (backoff != bulkImportPrefetchRetryAfter_.end()) {
                 if (now < backoff->second) {
                     continue; // failed recently: wait out the backoff instead of resending every frame
                 }
                 bulkImportPrefetchRetryAfter_.erase(backoff);
+            }
+            if (purpose == PrefetchPurpose::FillMissing) {
+                const auto answered = bulkImportPrefetchAnsweredUntil_.find(inFlightKey);
+                if (answered != bulkImportPrefetchAnsweredUntil_.end() && now < answered->second) {
+                    continue; // the tracker answered for it already: asking again would change nothing
+                }
             }
             if (bulkImportPrefetchKeysInFlight_.insert(inFlightKey).second) {
                 toFetch.push_back(k);
@@ -117,8 +118,8 @@ void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBacke
         return;
     }
     try {
-        LaunchBackgroundTask([this, toFetch, inFlightKeys, backend, cacheBackendKey]() {
-            FetchAndCachePrefetchedTickets(toFetch, inFlightKeys, backend, cacheBackendKey);
+        LaunchBackgroundTask([this, toFetch, inFlightKeys, target, purpose]() {
+            FetchAndCachePrefetchedTickets(toFetch, inFlightKeys, target, purpose);
         });
     } catch (...) {
         // Nothing else would clear these, and a key left in flight blocks every later prefetch of it.
@@ -129,8 +130,8 @@ void AppController::PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBacke
 
 void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
                                                    const std::vector<std::string>& inFlightKeys,
-                                                   const std::shared_ptr<ITrackerBackend>& backend,
-                                                   const std::string& cacheBackendKey) {
+                                                   const PendingActionTarget& target, PrefetchPurpose purpose) {
+    const std::string& cacheBackendKey = target.BackendKey;
     // Safety net for the in-flight keys that PrefetchIssueTicketsFrom inserted: a key left in
     // the set blocks every future prefetch for it until restart, so it must be cleared on every
     // exit. The success path clears the keys inline below and disarms this guard; the guard exists
@@ -159,7 +160,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
     };
 
     TrackerConfig cfg = ConfigManager::Load();
-    if (!ReadAnswersForCacheKey(cfg, cacheBackendKey)) {
+    if (!smatchet::cache_keys::ReadAnswersForCacheKey(cfg, cacheBackendKey)) {
         // Another site can answer the same issue key with its own issue, which must not be saved under this one.
         // Best effort: the cached rows stay, and the next sync of the site reads these keys. The backoff keeps a
         // caller that asks every frame from relaunching this worker until the pane has moved too.
@@ -176,7 +177,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
 
     std::vector<CachedTicket> tickets;
 
-    auto fetchResult = backend->Reader().FetchIssuesForKeys(cfg, toFetch, views);
+    auto fetchResult = target.Backend->Reader().FetchIssuesForKeys(cfg, toFetch, views);
     const bool ok = static_cast<bool>(fetchResult);
     if (ok) {
         tickets = std::move(fetchResult.value());
@@ -185,19 +186,23 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
     }
 
     if (ok) {
-        // A key without a row (deleted, mistyped) waits like a failed one: the import window asks every frame.
-        std::unordered_set<std::string> answered;
-        for (const CachedTicket& ticket : tickets) {
-            answered.insert(ticket.id);
-        }
-        const std::chrono::steady_clock::time_point retryAt =
-            std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
-        std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
-        for (std::size_t i = 0; i < inFlightKeys.size(); ++i) {
-            if (answered.count(toFetch[i]) == 0) {
-                bulkImportPrefetchRetryAfter_[inFlightKeys[i]] = retryAt;
+        if (purpose == PrefetchPurpose::FillMissing) {
+            NotePrefetchAnswered_(inFlightKeys);
+        } else { // its rows may stay out of the view, so a later FillMissing must still ask
+            // A key without a row (deleted, mistyped) waits like a failed one, because some callers ask every frame.
+            std::unordered_set<std::string> answered;
+            for (const CachedTicket& ticket : tickets) {
+                answered.insert(ticket.id);
             }
-            bulkImportPrefetchKeysInFlight_.erase(inFlightKeys[i]);
+            const std::chrono::steady_clock::time_point retryAt =
+                std::chrono::steady_clock::now() + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
+            std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
+            for (std::size_t i = 0; i < inFlightKeys.size(); ++i) {
+                if (answered.count(toFetch[i]) == 0) {
+                    bulkImportPrefetchRetryAfter_[inFlightKeys[i]] = retryAt;
+                }
+                bulkImportPrefetchKeysInFlight_.erase(inFlightKeys[i]);
+            }
         }
     } else {
         releaseWithBackoff();
@@ -233,7 +238,28 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
     // drop the sync meta and make the next delta sync refetch the ticket).
     smatchet::sync::SaveFetchedRows(*cache, cacheBackendKey, tickets);
 
-    RefreshLocalData();
+    std::vector<std::string> ids;
+    if (purpose == PrefetchPurpose::FillMissing) { // a re-read after a write must not add an issue to the view
+        ids.reserve(tickets.size());
+        std::transform(tickets.begin(), tickets.end(), std::back_inserter(ids),
+                       [](const CachedTicket& ticket) { return ticket.id; });
+    }
+    ShowSavedTicketsInPane_(target, ids);
+}
+
+void AppController::NotePrefetchAnswered_(const std::vector<std::string>& inFlightKeys) {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    const std::chrono::steady_clock::time_point until =
+        now + std::chrono::seconds(smatchet::offline::kLookupRetryAfterSeconds);
+    // One lock for both, so an ask in between cannot resend at once.
+    std::lock_guard<std::mutex> lock(bulkImportPrefetchKeysMutex_);
+    for (auto it = bulkImportPrefetchAnsweredUntil_.begin(); it != bulkImportPrefetchAnsweredUntil_.end();) {
+        it = it->second <= now ? bulkImportPrefetchAnsweredUntil_.erase(it) : std::next(it);
+    }
+    for (const auto& k : inFlightKeys) {
+        bulkImportPrefetchAnsweredUntil_[k] = until;
+        bulkImportPrefetchKeysInFlight_.erase(k);
+    }
 }
 
 bool AppController::IsBulkImportPrefetchInFlight(const std::string& issueKey) const {

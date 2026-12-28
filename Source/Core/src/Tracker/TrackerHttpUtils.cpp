@@ -146,6 +146,16 @@ static void DropCutOffReply(cpr::Response& response) {
     }
 }
 
+// Lets `cancelled` end the transfer while it runs; the reply is then cut off, or has no status at all. `cancelled` must
+// outlive the request. Only for a request that reads: whether an aborted write landed is unknown.
+static void AbortWhenCancelled(cpr::Session& session, const std::function<bool()>& cancelled) {
+    if (cancelled) {
+        session.SetProgressCallback(
+            cpr::ProgressCallback([&cancelled](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
+                                               std::intptr_t) { return !cancelled(); }));
+    }
+}
+
 // One GET attempt: cpr::Get + NetworkUsageTracker::Record + LogTrackerHttpResult. Shared by all
 // three TrackerGetLogged overloads so the retry-wrapping (or, for the probe overload, deliberate
 // single-shot) lives in one place. Redirects are disabled via MakeTrackerRedirectPolicy (security
@@ -165,12 +175,7 @@ static cpr::Response ExecuteTrackerGet(const char* clientName, const std::string
     session.SetConnectTimeout(cpr::ConnectTimeout{connectMs});
     session.SetTimeout(cpr::Timeout{overallMs});
     session.SetSslOptions(MakeTrackerSslOptions());
-    if (cancelled) {
-        // Returning false aborts the transfer (ABORTED_BY_CALLBACK, reported below as status 0).
-        session.SetProgressCallback(
-            cpr::ProgressCallback([&cancelled](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t,
-                                               std::intptr_t) { return !cancelled(); }));
-    }
+    AbortWhenCancelled(session, cancelled);
     cpr::Response response = SendWithAnswerLimit([&session](const cpr::WriteCallback& writeCb) {
         session.SetWriteCallback(writeCb);
         return session.Get();
@@ -253,15 +258,24 @@ Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* client
     return fetched;
 }
 
-// One POST attempt, with the timeouts and the policies every tracker verb shares.
+// One POST attempt, with the timeouts and the policies every tracker verb shares. `cancelled` ends a query while it
+// runs; a write passes none.
 static cpr::Response ExecuteTrackerPost(const char* clientName, const std::string& url, const cpr::Header& headers,
-                                        const std::string& body) {
+                                        const std::string& body, const std::function<bool()>& cancelled) {
     const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
     const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
-    cpr::Redirect redirect = MakeTrackerRedirectPolicy();
-    cpr::Response response = SendWithAnswerLimit([&](const cpr::WriteCallback& writeCb) {
-        return cpr::Post(cpr::Url{url}, headers, cpr::Body{body}, redirect, cpr::ConnectTimeout{connectMs},
-                         cpr::Timeout{overallMs}, MakeTrackerSslOptions(), writeCb);
+    cpr::Session session;
+    session.SetUrl(cpr::Url{url});
+    session.SetHeader(headers);
+    session.SetBody(cpr::Body{body});
+    session.SetRedirect(MakeTrackerRedirectPolicy());
+    session.SetConnectTimeout(cpr::ConnectTimeout{connectMs});
+    session.SetTimeout(cpr::Timeout{overallMs});
+    session.SetSslOptions(MakeTrackerSslOptions());
+    AbortWhenCancelled(session, cancelled);
+    cpr::Response response = SendWithAnswerLimit([&session](const cpr::WriteCallback& writeCb) {
+        session.SetWriteCallback(writeCb);
+        return session.Post();
     });
     NetworkUsageTracker::Instance().Record(HttpTrafficKind::Tracker, static_cast<std::uint64_t>(body.size()), response);
     LogTrackerHttpResult(clientName, "POST", url, response);
@@ -272,7 +286,7 @@ cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& 
                                      const std::string& body, const std::function<bool()>& cancelled) {
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
-            cpr::Response response = ExecuteTrackerPost(clientName, url, headers, body);
+            cpr::Response response = ExecuteTrackerPost(clientName, url, headers, body, cancelled);
             DropCutOffReply(response);
             return ClassifyTrackerResponse(response);
         },
@@ -290,7 +304,7 @@ cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, 
     // retried only when the request provably never left this machine (DNS / proxy / connect failure,
     // TrackerError::RequestNotSent) — never after a timeout or a lost response (finding DR16).
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
-        [&]() { return ClassifyTrackerResponse(ExecuteTrackerPost(clientName, url, headers, body)); },
+        [&]() { return ClassifyTrackerResponse(ExecuteTrackerPost(clientName, url, headers, body, nullptr)); },
         TrackerHttpDefaultMaxAttempts(), cancelled,
         [](const TrackerError& e) { return TrackerShouldRetryPost(e.Kind, e.RequestNotSent); });
     return std::move(result.Response);

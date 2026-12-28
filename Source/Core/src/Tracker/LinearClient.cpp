@@ -10,16 +10,21 @@
 #include "LinearQueryFromJql.h"
 #include "Logger.h"
 #include "StringUtil.h"
+#include "Sync/JqlChangedSincePure.h"
+#include "TimeNowPure.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
+#include "UuidPure.h"
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <cstddef>
+#include <cstdint>
 #include <utility>
 
 // LinearClient — fourth tracker backend (docs/plans/linear-tracker-backend.md).
@@ -339,6 +344,44 @@ Result<std::vector<CachedTicket>, TrackerError> LinearClient::FetchChildrenOfKey
     return smatchet::linear::FetchChildrenOfKeysViaGraphQl(auth.value(), parentKeys, shouldCancel, truncated);
 }
 
+Result<std::vector<CachedTicket>, TrackerError>
+LinearClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& views, std::chrono::seconds window,
+                                      const std::vector<std::string>& /*salientFields*/) {
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    if (!auth) {
+        return Result<std::vector<CachedTicket>, TrackerError>::Err(auth.error());
+    }
+    const std::string since =
+        smatchet::IsoSinceFromWindow(TimeNowPure::NowUnixSeconds(), static_cast<std::int64_t>(window.count()));
+    return smatchet::linear::FetchWholeViewViaGraphQl(auth.value(), cfg.LinearTeamId, cfg.LinearTeamKey,
+                                                      ActiveViewQueryFromStore(&views, cfg), since, /*keysOnly=*/false);
+}
+
+Result<std::vector<std::string>, TrackerError> LinearClient::FetchIssueKeysForView(const TrackerConfig& cfg,
+                                                                                   const ViewsStore& views) {
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    if (!auth) {
+        return Result<std::vector<std::string>, TrackerError>::Err(auth.error());
+    }
+    return smatchet::tracker::KeysOfRows(smatchet::linear::FetchWholeViewViaGraphQl(
+        auth.value(), cfg.LinearTeamId, cfg.LinearTeamKey, ActiveViewQueryFromStore(&views, cfg),
+        /*updatedSince=*/std::string(), /*keysOnly=*/true));
+}
+
+Result<bool, TrackerError> LinearClient::ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) {
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    return auth ? smatchet::linear::IssueExistsViaGraphQl(auth.value(), issueKey)
+                : Result<bool, TrackerError>::Err(auth.error());
+}
+
+Result<std::vector<TrackerFieldChange>, TrackerError>
+LinearClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                     const CancelCallback& shouldCancel) {
+    const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
+    return auth ? smatchet::linear::FetchFieldChangesViaGraphQl(auth.value(), issueKeys, shouldCancel)
+                : Result<std::vector<TrackerFieldChange>, TrackerError>::Err(auth.error());
+}
+
 std::string LinearClient::ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
                                               const std::string& value) const {
     if (fieldId == "description") {
@@ -506,8 +549,8 @@ Result<std::string, TrackerError> LinearClient::ResolveTeamId(const smatchet::li
         return TeamResult::Err(TrackerErrorInvalidRequest(
             "no Linear team configured (set Preferences > Tracker > Backend & credentials > Team Key, or Team)"));
     }
-    if (wanted.find('-') != std::string::npos) {
-        return TeamResult::Ok(wanted); // a team key has no '-', so this is the team's own id
+    if (IsUuid(wanted)) {
+        return TeamResult::Ok(wanted);
     }
     nlohmann::json variables = nlohmann::json::object();
     variables["key"] = wanted;

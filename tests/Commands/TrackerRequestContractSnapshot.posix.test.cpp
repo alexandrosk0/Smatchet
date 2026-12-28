@@ -235,6 +235,14 @@ void AppendMutationOperations(std::vector<Operation>& ops) {
         "UpdateField", [](M& m, const Inputs& in) { (void)m.UpdateField(in.IssueKey, in.Field, in.FieldValues); }));
     ops.push_back(MutationOp("BuildFieldPayload",
                              [](M& m, const Inputs& in) { (void)m.BuildFieldPayload(in.Field, in.FieldValues); }));
+    ops.push_back(MutationOp("BulkFieldEditLimits",
+                             [](M& m, const Inputs& in) { (void)m.BulkFieldEditLimits(in.Field, in.FieldValues); }));
+    // The payload is the backend's own, as for UpdateField. A backend with no bulk request sends nothing.
+    ops.push_back(MutationOp("BulkUpdateField", [](M& m, const Inputs& in) {
+        const Result<nlohmann::json, TrackerError> payload = m.BuildFieldPayload(in.Field, in.FieldValues);
+        (void)m.BulkUpdateField(in.Field, in.FieldValues, payload ? payload.value() : nlohmann::json::object(),
+                                {in.IssueKey}, [] { return false; });
+    }));
     ops.push_back(MutationOp("RequiresIssueType", [](M& m, const Inputs&) { (void)m.RequiresIssueType(); }));
     ops.push_back(MutationOp("ReplacesAllAssignees", [](M& m, const Inputs&) { (void)m.ReplacesAllAssignees(); }));
     ops.push_back(MutationOp("BuildCreatePayload",
@@ -280,6 +288,8 @@ void AppendCollaborationAndActivityOperations(std::vector<Operation>& ops) {
         (void)c.FetchUsersByAccountIds(in.Config, {in.AccountId});
     }));
     ops.push_back(CollaborationOp("SupportsMentions", [](C& c, const Inputs&) { (void)c.SupportsMentions(); }));
+    ops.push_back(CollaborationOp("SupportsWorklog", [](C& c, const Inputs&) { (void)c.SupportsWorklog(); }));
+    ops.push_back(CollaborationOp("SupportsWatch", [](C& c, const Inputs&) { (void)c.SupportsWatch(); }));
     ops.push_back(CollaborationOp("AddWorklog", [](C& c, const Inputs& in) {
         (void)c.AddWorklog(in.Config, in.IssueKey, "1h", "2h", "new", "Worked on it.", "2026-01-15T09:00:00.000+0000");
     }));

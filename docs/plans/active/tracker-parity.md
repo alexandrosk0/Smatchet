@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13a part 3 (#3439) and S13c (#3437) in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -236,6 +236,10 @@ S1 and S4 share `LinearClient.cpp` and `LinearIssueMutation.cpp`, so S4 follows 
   1. *Parents*: `parent { identifier title }` with every issue; sub-issues by the filter `parent: { or: [{ team, number }] }`; a new issue gets `parentId`, which takes the key. Lookups by key go out 50 at a time, because Linear limits what one query may cost.
   2. *Refresh and reasons*: `FetchIssuesChangedSince` adds `updatedAt: { gte }` to the view's filter, `FetchIssueKeysForView` asks for keys only, `ProbeIssueExists` asks for one issue, and `FetchIssueFieldChanges` reads `issue.history`.
   3. *Activity*: Linear has no list of one person's changes, so it is read from the histories of the issues updated in the chosen days, up to a cap.
+- **S13b** (revision, checked against GitHub's published schemas): two parts, each with its own Issue.
+  1. *Parents*: `Issue.parent` with every issue of a view; `subIssues` for the issues that have some; a new issue is created and then put under its parent (`POST .../issues/{n}/sub_issues`).
+  2. *Refresh and reasons*: the sorted views (#2941) and why an issue left a view.
+- **S13c** (revision, checked against the source of Plane's open-source edition), one part: the change check asks for the issues changed last first and stops at its window; the key list asks for keys only; a list that changes while it is read is not complete; `parent` is the key alone, because Plane does not send the title; the reason an issue left comes from its activities, one request per issue and at most 20 issues.
 
 **Open PRs in the same files**: #2816 (`include/AppController.h`, `SmatchetLocalization.cpp`, `tests/support/FakeTrackerClient.h`) before S1, S5, S6, S10 and S11; #2820 owns the new-issue and quick-create pickers, so S1 is re-tested on top of it; #2835 and every slice touch `tests/CMakeLists.txt`; #2861 adds second-tracker panes to the UI tests, which S6 uses.
 
@@ -311,6 +315,10 @@ Commits:
 - **S8b** (#3389): tests on unchanged code, then the Linear people search and mentions sent as profile addresses.
 - **S8c** (#3391): tests on unchanged code, then the Plane people search. Shares a PR with S8b, to use fewer CI runs.
 - **S13a, part 1** (#3398): tests on unchanged code, then parents and sub-issues on Linear.
+- **S13a, part 2** (#3411): tests on unchanged code, then the ticket monitor on Linear: changed issues only, keys only, and why an issue left.
+- **S13b, part 1** (#3425): tests on unchanged code, then parents and sub-issues on GitHub, also for a new issue.
+- **S13b, part 2** (#3429): tests on unchanged code, then the ticket monitor on GitHub: keys only, sorted views, and why an issue left. Shares a PR with S13a, part 2, to use fewer CI runs.
+- **S13c** (#3437): tests on unchanged code, then cheaper checks, parents and leaving reasons on Plane.
 
 ## Deviations from plan
 
@@ -398,6 +406,39 @@ Commits:
 - **S13a, part 1**: a cap on all rows of one hierarchy walk is not part of this slice (#3399). Each hop is bounded (2,500 sub-issues for each 50 parents, 16 hops), the whole walk is not; that is so on Jira too and belongs in the shared walk.
 - **S13a, part 1**: an import compares parents by key, on every tracker. The stored parent carries its title, so an unchanged one looked changed: Jira was sent it again, and Linear would have refused the row.
 - **S13a, part 1**: the parent is not offered as a column on Linear and cannot be changed there; the tree shows it.
+- **S13a, part 2** (#3411): the checks of the ticket monitor ignore what the query translator leaves out (a sort order, a part Linear cannot search by). The grid's own fetch leaves out the same, so both see one list. Until now such a view was never checked (the Linear half of #2941).
+- **S13a, part 2**: only an issue in Linear's trash counts as deleted. Linear gives the same error for an issue deleted for good and for one the user may not see, so that row stays in the cache.
+- **S13a, part 2**: the reason an issue left a view comes from its latest 25 history entries. For an issue that moved to another team, Linear finds nothing under the old key, so its reason stays "not visible".
+- **S13a, part 2**: the check for issues that left is skipped when the view holds more issues than the grid loads (security review). The grid then has only a part of the view, and sub-issues loaded beside it would look gone.
+- **S13a, part 2**: a list of issues that entered the view is not part of this slice (#3374); the monitor adds rows only on a tracker with a versioned roster.
+- **S13b, part 1**: a GitHub Enterprise server without sub-issues refuses a query that names them. A view is then read without parents, and such a server has no sub-issues; neither is an error.
+- **S13b, part 1**: a parent or sub-issue the user may not see is left out. GitHub can report one as an error beside the data, and the view would have failed for it.
+- **S13b, part 1**: GitHub is first asked how many sub-issues each issue has, 100 issues per request, and only those with some are read. Asking for the lists of all issues at once would cost a view 100 times the rows.
+- **S13b, part 1**: creating under a parent belongs to this part, because GitHub's create dropped the parent of an imported row, of a script, and of a new row when `parent` is among the fields it copies from the last one (Preferences; not by default). The parent is read before the issue is created. When the issue exists but cannot be put under its parent, the create reports that with the new key, and the draft is not sent again by itself.
+- **S13b, part 1**: the parents a view does not hold are read together, 100 per request, and a cancel ends that. What GitHub does not answer that way (a pull request, a renamed repository) is looked up by its own address, as a single key still is; the parent's title then takes one more query, and without it the key alone is shown.
+- **S13b, part 1**: a null for an issue counts as "gone" only with GitHub's own not-found error. Any other gap is an error or marks the list as not all read, so that the sync keeps the cached rows (security review).
+- **S13b, part 1**: GitHub requests now say that their body is JSON. They were labelled as a form, which GitHub accepts.
+- **S13b, part 1**, not done: changing the parent of an existing issue, and a check against live GitHub. One thing to look at there: whether the count of sub-issues includes those the user may not see. A list shorter than the count is taken as complete for now.
+- **S13b, part 2**: the monitor refuses a list only when it was not read to the end, and no longer because of a warning about the query. The grid leaves out the same parts, so both see one list (the GitHub half of #2941).
+- **S13b, part 2**: a list whose number of matches changed between two pages, that has an issue twice, or whose answer is unclear is not a full sync (security review). A match that goes away moves the ones after it up, so an issue that is still in the view is never served: the monitor took it out of the grid, and the sync deleted its cached row. The rows are shown as before, with a note that one may be missing. Two changes that cancel each other out are not seen (#3412).
+- **S13b, part 2**: after such a load the view's own list is not known, or stays the one before, until the next complete load. On a first load, sub-issues can then be reported as having left (#3412).
+- **S13b, part 2**: a check that reads keys only can finish where the grid's own load is cut short by its size or time limit. Sub-issues in such a grid are then reported as having left until the next reload; their cached rows stay. The fix belongs in the shared monitor (#3412).
+- **S13b, part 2**: no test covers the time limit of a whole read, because the smallest one that can be set is 5 seconds. The size, result and page limits are covered.
+- **S13b, part 2**: the reason an issue left comes from the latest 25 entries of its timeline. A move on a project board is not read: GitHub's search does not filter by it, so it is not why an issue left.
+- **S13b, part 2**: `is:open` and `label:bug` now count as naming the state and the labels, so that the list says "State: open -> closed" and not "possibly".
+- **S13b, part 2**, not checked against a live server: how a GitHub Enterprise server refuses an event it does not know. The error codes are from memory of GitHub's GraphQL library; with any other code the list compares rows, as before.
+- **S13c**: before a change check stops early it asks once more, for the issue changed longest ago. A server that ignores the order can answer with rows that look sorted (issues that were never edited), and the check would then miss an edit of an older issue. Without a clear answer it reads the whole list, as before.
+- **S13c**: the parent is always the key alone, not `KEY - Summary`. The title is known only when the parent happens to be on a page already read, so it would come and go between two loads and be reported as a change.
+- **S13c**: the row of an issue whose parent is in a project that the key's user cannot list has no parent field; an empty one would say that there is no parent. When the projects could not be read at all, the list does not count as complete.
+- **S13c**: a read by key that ends before it met every issue asks for the missing ones by their own address, at most 20, and is an error when that does not settle it. "Not found" counts only when the server knows such addresses, which an issue of the list shows. A refusal (403 or 400) of such a request settles nothing. A 403 that asks to wait is no refusal of the project any more, but an error. With more than 20 the whole read fails, and that sync removes nothing. It used to answer with the issues it had met, and the sync then dropped the cached parents it did not name (code review).
+- **S13c**: reads by key can be cancelled, and all requests of one read share one time limit (security review). The parent walk of a sync starts on Plane with this slice, and it could name many projects.
+- **S13c**: no test covers that shared time limit, because the smallest one that can be set is 5 seconds.
+- **S13c**, not done: comparing the rows served with the total. A server whose total differs for another reason would never count as complete, and deleted issues would then stay.
+- **S13c**: a change that leaves an issue's own time alone (a renamed state, label or person) now waits for the next sync. The check saw it before, because it read every issue.
+- **S13c**: a server that sends no total is believed unless a row comes twice. The open-source edition always sends it.
+- **S13c**: a repeated row or a new total between two pages means that the list is not complete, as on GitHub. Two changes that cancel each other out are not seen (#3412).
+- **S13c**: an issue that is gone is left out of the history instead of failing it, because the caller then asks whether it still exists. Every other failure is an error.
+- **S13c**, not checked against a live Plane server, and Plane Cloud may differ from the open-source edition.
 - **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 

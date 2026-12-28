@@ -453,6 +453,32 @@ bool ResolvePaneFetchConfig(const std::string& paneKey, const TrackerConfig& cfg
 
 } // namespace
 
+namespace {
+
+// The rows the running (or last) sync put in the grid that `latest`, a read of the ids the sync BEFORE it recorded,
+// does not hold: moved over, so replacing the grid with `latest` does not drop them (#2987). `active` is about to be
+// replaced. Call under the roster's lock.
+void KeepSyncAppliedRows(std::vector<CachedTicket>& active, const std::unordered_set<std::string>& syncApplied,
+                         std::vector<CachedTicket>& latest) {
+    if (syncApplied.empty() || active.empty()) {
+        return;
+    }
+    std::unordered_set<std::string> held;
+    held.reserve(latest.size());
+    for (const CachedTicket& row : latest) {
+        held.insert(row.id);
+    }
+    for (CachedTicket& row : active) {
+        if (syncApplied.count(row.id) != 0 && held.count(row.id) == 0) {
+            const std::string id = row.id;
+            latest.push_back(std::move(row));
+            row.id = id; // the caller still reads the shown order from `active`
+        }
+    }
+}
+
+} // namespace
+
 void AppController::RefreshLocalData() { RefreshLocalDataCheckedImpl_(focusedContext(), nullptr); }
 
 void AppController::RefreshLocalDataAsync() {
@@ -515,6 +541,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
                 const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
                     latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
+                KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, latestTickets);
                 // A sync may have filled the pane while this read ran, in the tracker's order: keep the shown order.
                 smatchet::OrderTicketsLikeRoster(latestTickets, ctx.ActiveTickets);
                 LOG_TRACE("cache.rows: refresh of pane '%s' applied: ticket=%llu rows=%zu owned_set=%d overlay=%d",
@@ -766,6 +793,48 @@ void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, co
         return;
     }
     UpdateTicketInContext_(*ctx, target.BackendGeneration, ticket);
+}
+
+void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids) {
+    GridLiveContext* const ctx = liveContextForTarget_(target);
+    if (ctx == nullptr || ctx->CacheBackendKeyCopy() != target.BackendKey) {
+        LOG_INFO("AppController::ShowSavedTicketsInPane_ pane '%s' was closed or switched tracker; %zu saved row(s) "
+                 "stay in the cache",
+                 target.PaneId.c_str(), ids.size());
+        return;
+    }
+    if (!IsOnUiThread()) {
+        // Before the ids join it: a set restored afterwards would replace them (RP-4).
+        EnsurePaneOwnedIdsRestored_();
+    }
+    // A no-op on a pane with no recorded set yet, which reads the whole namespace anyway.
+    for (const std::string& id : ids) {
+        if (!id.empty()) {
+            AddPaneOwnedTicketId(target.BackendKey, ctx->PaneId, id);
+        }
+    }
+    RefreshLocalDataCheckedImpl_(*ctx, &target.BackendGeneration);
+}
+
+RequiredFieldSet AppController::GetCreateMetaFieldSet(const std::string& projectKey, const std::string& issueTypeId,
+                                                      const std::string& issueTypeName) const {
+    RequiredFieldSet result;
+    const GridContextFieldCatalog& cat = fieldCatalog();
+    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
+    const auto it =
+        std::find_if(cat.AvailableIssueTypeMeta.begin(), cat.AvailableIssueTypeMeta.end(),
+                     [&](const TrackerIssueTypeCreateMeta& meta) {
+                         if (!meta.ProjectKey.empty() && !projectKey.empty() && meta.ProjectKey != projectKey) {
+                             return false;
+                         }
+                         return (!issueTypeId.empty() && meta.IssueTypeId == issueTypeId) ||
+                                (!issueTypeName.empty() && meta.IssueTypeName == issueTypeName);
+                     });
+    if (it != cat.AvailableIssueTypeMeta.end()) {
+        result.FieldIds = it->RequiredFieldIds;
+        result.IsSubtask = it->IsSubtask;
+    }
+    return result; // empty -> hard minimum only
 }
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
@@ -1572,25 +1641,76 @@ PendingActionSubmitResult AppController::AssignPersonOrQueue(const PendingAction
 
 PendingActionSubmitResult AppController::CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly) {
     // queueOnly sends nothing: the quit path, where no frame runs any more and the row replays on the next start.
-    FieldEditCommitOutcome outcome = queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req);
+    return FinishFieldEditSubmit_(req.Target, req.IssueId, req.Field.Id,
+                                  queueOnly ? fieldEdit_->QueueWithoutSending(req) : fieldEdit_->CommitOrQueue(req));
+}
 
+void AppController::SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                                         const std::vector<std::string>& values,
+                                         const std::vector<std::string>& issueIds,
+                                         const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) {
+    FieldEditBatchRequest batch;
+    batch.Field = field;
+    batch.Values = values;
+    batch.Target = target.PaneId.empty() ? LatchPendingActionTarget() : target;
+    std::unordered_map<std::string, const CachedTicket*> byId;
+    const std::shared_ptr<const std::vector<CachedTicket>> tickets = TicketsSnapshotForTarget_(batch.Target);
+    if (tickets) {
+        byId.reserve(tickets->size());
+        for (const CachedTicket& ticket : *tickets) {
+            byId.emplace(ticket.id, &ticket);
+        }
+    }
+    FieldEditCommitRequest row;
+    row.Field.Id = field.Id;   // the conflict base needs the field and
+    row.Target = batch.Target; // the tracker: a blank means something else on Jira
+    for (const std::string& issueId : issueIds) {
+        static_cast<FieldEditRowRequest&>(row) = FieldEditRowRequest();
+        row.IssueId = issueId;
+        const std::unordered_map<std::string, const CachedTicket*>::const_iterator it = byId.find(issueId);
+        if (it != byId.end()) {
+            FieldEditPipelineService::CaptureTicketSnapshots(*it->second, true, row);
+        }
+        batch.Rows.push_back(static_cast<const FieldEditRowRequest&>(row));
+    }
+    batch.Refresh = [this, &batch](FieldEditRowRequest& stale) {
+        const std::shared_ptr<const std::vector<CachedTicket>> shown = TicketsSnapshotForTarget_(batch.Target);
+        if (!shown) {
+            return;
+        }
+        for (const CachedTicket& ticket : *shown) {
+            if (ticket.id == stale.IssueId) {
+                FieldEditPipelineService::RefreshSnapshots(ticket, batch.Field.Id, stale);
+                return;
+            }
+        }
+    };
+    CommitFieldEditBatchOrQueue(batch, [&](std::size_t i, FieldEditCommitOutcome&& outcome) {
+        onRow(i, FinishFieldEditSubmit_(batch.Target, issueIds[i], field.Id, std::move(outcome)));
+    });
+}
+
+PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingActionTarget& target,
+                                                                const std::string& issueId, const std::string& fieldId,
+                                                                FieldEditCommitOutcome&& outcome) {
     PendingActionSubmitResult result;
     result.QueueId = outcome.QueueId;
     result.QueuedAfterNetworkFailure = outcome.QueuedAfterTransportFailure;
     result.Error = outcome.Error;
+    result.Unconfirmed = outcome.Unconfirmed;
+    result.HeldForAccount = outcome.HeldForAccount;
     if (outcome.Kind == FieldEditCommitKind::Failed) {
         return result;
     }
     result.K = outcome.Kind == FieldEditCommitKind::QueuedOffline ? PendingActionSubmitResult::Kind::Queued
                                                                   : PendingActionSubmitResult::Kind::Sent;
-    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(req.Field.Id);
+    const auto shownIt = outcome.Apply.UpdatedDisplayValues.find(fieldId);
     if (shownIt != outcome.Apply.UpdatedDisplayValues.end()) {
         result.AppliedDisplay = shownIt->second;
         result.HasAppliedDisplay = true;
     }
     // The local update and the probe request touch UI-thread state: run them there.
-    const PendingActionTarget applyTarget = req.Target;
-    const std::string issueId = req.IssueId;
+    const PendingActionTarget applyTarget = target;
     const bool probeNow = outcome.QueuedAfterTransportFailure;
     std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow]() {
         const VoidResult applied = fieldEdit_->ApplyFieldEditResult(applyTarget, issueId, apply);
@@ -1612,6 +1732,16 @@ PendingActionSubmitResult AppController::CommitAndApplyFieldEdit_(const FieldEdi
 
 FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditCommitRequest& req) {
     return fieldEdit_->CommitOrQueue(req);
+}
+
+std::size_t AppController::FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
+                                                  const std::vector<std::string>& values) const {
+    return fieldEdit_->BulkChunkSize(target, field, values);
+}
+
+void AppController::CommitFieldEditBatchOrQueue(
+    const FieldEditBatchRequest& batch, const std::function<void(std::size_t, FieldEditCommitOutcome&&)>& onRow) {
+    fieldEdit_->CommitBatchOrQueue(batch, [this]() { return IsShuttingDown(); }, onRow);
 }
 
 VoidResult AppController::ApplyFieldEditResult(const PendingActionTarget& target, const std::string& issueId,
@@ -1802,12 +1932,22 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
 }
 
 Result<std::vector<std::string>> AppController::FetchUserGroupNames(const std::string& accountId) const {
+    return FetchPaneUserGroupNames(std::string(), accountId); // no pane has an empty id: the focused one answers
+}
+
+std::shared_ptr<ITrackerBackend> AppController::latchPaneBackendOffUi_(const std::string& paneId) const {
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    const auto it = gridContexts_.find(paneId);
+    const GridLiveContext* ctx = (it != gridContexts_.end()) ? it->second.get() : focusedContextPtr_.load();
+    return std::atomic_load(&ctx->Backend);
+}
+
+Result<std::vector<std::string>> AppController::FetchPaneUserGroupNames(const std::string& paneId,
+                                                                        const std::string& accountId) const {
     using GroupNamesResult = Result<std::vector<std::string>>;
-    std::shared_ptr<ITrackerBackend> backend = std::atomic_load(
-        &focusedContext()
-             .Backend); // latch: live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012)
+    const std::shared_ptr<ITrackerBackend> backend = latchPaneBackendOffUi_(paneId);
     if (!backend) {
-        return GroupNamesResult::Err("Jira backend is not initialized.");
+        return GroupNamesResult::Err("Tracker backend is not initialized.");
     }
     if (!backend->Activity()) {
         return GroupNamesResult::Err("Tracker backend does not support activity features.");
@@ -1816,8 +1956,8 @@ Result<std::vector<std::string>> AppController::FetchUserGroupNames(const std::s
     GroupNamesResult outcome = smatchet::collab::CollaborationResultToResult<std::vector<std::string>>(
         backend->Activity()->FetchUserGroupNames(cfg, accountId));
     if (!outcome.has_value()) {
-        LOG_ERROR("AppController::FetchUserGroupNames failed account=%s err=%s", TruncateForLog(accountId, 40).c_str(),
-                  outcome.error().c_str());
+        LOG_ERROR("AppController::FetchPaneUserGroupNames failed pane=%s account=%s err=%s", paneId.c_str(),
+                  TruncateForLog(accountId, 40).c_str(), outcome.error().c_str());
         return outcome;
     }
     requestDeferredLiveTrackerBackendSuccessNotify_();
@@ -1836,17 +1976,7 @@ AppController::FetchPaneUserActivity(const std::string& paneId, const std::strin
                                      const std::string& dayFrom, const std::string& dayTo,
                                      const std::string& projectScope, TrackerActivityProgress& progress) const {
     using ActivityResult = Result<std::vector<TrackerActivityEntry>>;
-    // Issue #1457: this runs on the User Info activity std::async worker, so resolve the context
-    // under the map mutex (exact-id, fallback to the permanent focused context) and latch the
-    // backend shared_ptr inside the critical section. The latch (ADR-0012) is the only thing
-    // carried across the blocking fetch; the map mutex is released the moment the pointer is read.
-    std::shared_ptr<ITrackerBackend> backend;
-    {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        std::map<std::string, std::unique_ptr<GridLiveContext>>::const_iterator it = gridContexts_.find(paneId);
-        const GridLiveContext* ctx = (it != gridContexts_.end()) ? it->second.get() : focusedContextPtr_.load();
-        backend = std::atomic_load(&ctx->Backend);
-    }
+    const std::shared_ptr<ITrackerBackend> backend = latchPaneBackendOffUi_(paneId);
     if (!backend) {
         return ActivityResult::Err("Tracker backend is not initialized.");
     }

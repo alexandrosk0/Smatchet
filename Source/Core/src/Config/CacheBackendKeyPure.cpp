@@ -162,8 +162,13 @@ bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
     return key == kind || ResolvePaneCacheKey(cfg, kind) == key;
 }
 
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
+    return CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key);
+}
+
 namespace {
 
+const char* const kNoAccount = "none"; // the mark of a write made while no API key was set
 const char* const kUnknownAccountHold =
     "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard it and write "
     "it again.";
@@ -184,7 +189,7 @@ std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) 
         return std::string();
     }
     const std::string apiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
-    return apiKey.empty() ? std::string("none") : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
+    return apiKey.empty() ? std::string(kNoAccount) : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
 }
 
 std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project) {
@@ -206,9 +211,12 @@ std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& k
     if (storedMark.empty()) {
         return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? std::string(kUnknownAccountHold) : std::string();
     }
+    if (storedMark == kNoAccount) {
+        return kUnknownAccountHold; // no key to switch back to
+    }
     return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
-           "to that key to send it, or discard it and write it again. A comment's full text is in its issue's "
-           "comments window.";
+           "to that key to send it, or discard it and write it again. The full text of a comment is in the "
+           "comments window of its issue.";
 }
 
 std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
@@ -243,6 +251,44 @@ std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
 std::string CacheBackendKeyKind(const std::string& key) {
     const std::string::size_type sep = key.find_first_of("@:");
     return sep == std::string::npos ? key : key.substr(0, sep);
+}
+
+namespace {
+
+// The host users see: a hosted tracker's API and its web app differ only in the first label
+// ("api.linear.app" / "linear.app", "api.plane.so" / "app.plane.so").
+std::string WebHost(const std::string& host) {
+    const std::string label = host.substr(0, 4);
+    return label == "api." || label == "app." || label == "www." ? host.substr(4) : host;
+}
+
+// The host[:port] of a pasted link, or "" when it is not a plain one: a user part, an escape or a space could make
+// it read as another host than the one a browser opens.
+std::string PlainAuthority(const std::string& link) {
+    std::string::size_type begin = link.find("://");
+    begin = begin == std::string::npos || begin > link.find_first_of("/?#") ? 0 : begin + 3;
+    const std::string authority = link.substr(begin, link.find_first_of("/\\?#", begin) - begin);
+    const bool plain = std::none_of(authority.begin(), authority.end(),
+                                    [](unsigned char c) { return c <= ' ' || c == '@' || c == '%' || c == 0x7f; });
+    return plain ? authority : std::string();
+}
+
+} // namespace
+
+bool LinkIsOnAnotherSite(const std::string& link, const std::string& key) {
+    const std::string::size_type at = key.find('@');
+    if (at == std::string::npos) {
+        return false;
+    }
+    const std::string site = key.substr(at + 1, key.find_first_of("/#", at + 1) - at - 1);
+    if (site.empty()) {
+        return false;
+    }
+    const std::string linkHost = jira_backends::NormalizeJiraHost(PlainAuthority(link));
+    if (linkHost == site) {
+        return false;
+    }
+    return linkHost.empty() || CacheBackendKeyKind(key) == "Jira" || WebHost(linkHost) != WebHost(site);
 }
 
 std::string DescribeCacheBackendKey(const std::string& key) {

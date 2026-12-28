@@ -7,6 +7,8 @@
 #include "FieldCatalogCache.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubCommentMappingPure.h"
+#include "GitHubIssueHierarchy.h"
+#include "ParentHierarchyPure.h"
 #include "GitHubIssueSearch.h"
 #include "GitHubIssueSearchMapping.h"
 #include "GitHubMutationPure.h"
@@ -31,6 +33,7 @@
 #include "TrackerHttpPure.h"
 #include "TrackerHttpUtils.h"
 #include "TrackerLabelListPure.h"
+#include "TrackerLabelsPure.h"
 
 #include <cpr/cpr.h>
 
@@ -133,7 +136,11 @@ std::string ListedLogin(const TrackerField* field, const std::string& login) {
 namespace smatchet {
 namespace github {
 
-cpr::Header BuildGitHubHeaders(const std::string& pat) { return GitHubRestHeaders(pat, "Smatchet-GitHubClient"); }
+cpr::Header BuildGitHubHeaders(const std::string& pat) {
+    cpr::Header headers = GitHubRestHeaders(pat, "Smatchet-GitHubClient");
+    headers["Content-Type"] = "application/json"; // a body would be labelled as a form otherwise
+    return headers;
+}
 
 } // namespace github
 } // namespace smatchet
@@ -180,7 +187,7 @@ smatchet::github::GitHubRequestAuth GitHubClient::ResolveAuth(const TrackerConfi
 
 Result<smatchet::github::ProjectV2Catalog, TrackerError>
 GitHubClient::EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& auth, const std::string& owner,
-                                     int projectNumber, bool refresh) const {
+                                     int projectNumber, bool refresh, const CancelCallback& shouldCancel) const {
     using CatalogResult = Result<smatchet::github::ProjectV2Catalog, TrackerError>;
     const auto cachedForAnchor = [&]() { // caller holds pv2Mutex_
         return pv2CatalogLoaded_ && pv2CatalogOwner_ == owner && pv2CatalogNumber_ == projectNumber;
@@ -191,7 +198,7 @@ GitHubClient::EnsureProjectV2Catalog(const smatchet::github::GitHubRequestAuth& 
             return CatalogResult::Ok(pv2Catalog_);
         }
     }
-    auto fetched = smatchet::github::FetchProjectV2Catalog(auth.BaseUrl, auth.Pat, owner, projectNumber);
+    auto fetched = smatchet::github::FetchProjectV2Catalog(auth.BaseUrl, auth.Pat, owner, projectNumber, shouldCancel);
     if (!fetched) {
         std::lock_guard<std::mutex> lock(pv2Mutex_);
         if (fetched.error().KeepsCachedData() && cachedForAnchor()) {
@@ -218,7 +225,8 @@ GitHubClient::FetchProjectV2BoardValues(const smatchet::github::GitHubRequestAut
         return BoardResult::Err(TrackerErrorCancelled());
     }
     smatchet::github::ProjectV2BoardValues board;
-    const auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, refreshCatalog);
+    const auto catalog =
+        EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, refreshCatalog, shouldCancel);
     if (!catalog) {
         return BoardResult::Err(catalog.error());
     }
@@ -242,7 +250,8 @@ GitHubClient::FetchProjectV2BoardValues(const smatchet::github::GitHubRequestAut
 }
 
 TrackerError GitHubClient::AddProjectV2Values(const smatchet::github::GitHubRequestAuth& auth, const TrackerConfig& cfg,
-                                              std::vector<CachedTicket>& tickets) const {
+                                              std::vector<CachedTicket>& tickets,
+                                              const CancelCallback& shouldCancel) const {
     if (tickets.empty() || !ProjectV2Configured(cfg, auth)) {
         return TrackerError::Ok();
     }
@@ -256,7 +265,7 @@ TrackerError GitHubClient::AddProjectV2Values(const smatchet::github::GitHubRequ
     if (keys.empty()) {
         return TrackerError::Ok();
     }
-    const auto board = FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/false, keys, nullptr, nullptr);
+    const auto board = FetchProjectV2BoardValues(auth, cfg, /*refreshCatalog=*/false, keys, nullptr, shouldCancel);
     if (!board) {
         LOG_WARN("GitHubClient: %s",
                  ProjectV2UnavailableText(cfg, " field values unavailable: ", board.error()).c_str());
@@ -451,22 +460,66 @@ TrackerIssueFetchSummary GitHubClient::FetchIssuesStreamed(const BatchCallback& 
 
 Result<std::vector<CachedTicket>, TrackerError>
 GitHubClient::FetchIssuesForKeys(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
-                                 const ViewsStore& /*views*/) {
-    // Single-issue GET loop per key. Credentials resolve from the live cfg
-    // (issue #979); owner/repo aren't consulted because the canonical owner/repo
+                                 const ViewsStore& views) {
+    return FetchIssuesForKeysCancellable(cfg, issueKeys, views, nullptr);
+}
+
+Result<std::vector<CachedTicket>, TrackerError>
+GitHubClient::FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                            const ViewsStore& /*views*/, const CancelCallback& shouldCancel) {
+    using KeysResult = Result<std::vector<CachedTicket>, TrackerError>;
+    // Credentials resolve from the live cfg (issue #979); owner/repo aren't consulted because the canonical owner/repo
     // is already embedded in each key (`owner/repo#N`).
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    if (auth.Pat.empty()) {
+        return KeysResult::Err(TrackerErrorAuth(kPatMissingError));
+    }
+    // Several issues (the parents a view does not hold) are read together, a single one by its own address.
+    smatchet::github::KeyedIssues issues;
+    issues.Unread = issueKeys;
+    if (issueKeys.size() > 1) {
+        auto together = smatchet::github::FetchIssuesTogether(auth, issueKeys, shouldCancel);
+        if (!together) {
+            return KeysResult::Err(together.error());
+        }
+        issues = std::move(together.value());
+    }
+    std::vector<CachedTicket>& rows = issues.Rows;
+    TrackerError skipped = TrackerError::Ok();
+    auto single =
+        smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issues.Unread, shouldCancel, &skipped);
+    if (!single) {
+        // The look-up stopped at one key. The ones after it would look gone, so the rows already read are no answer.
+        return KeysResult::Err(single.error());
+    }
+    smatchet::github::AddParentTitles(auth, single.value(), shouldCancel);
+    rows.insert(rows.end(), std::make_move_iterator(single.value().begin()),
+                std::make_move_iterator(single.value().end()));
+    if (rows.empty() && !skipped.IsOk()) {
+        return KeysResult::Err(std::move(skipped));
+    }
+    // An offline edit of a board field is compared with this answer when it is sent (#2935). A board that cannot be
+    // read must not hide the issue: a save of its assignees reads it first. The rows then have no board field,
+    // which keeps the cached values and makes the offline queue wait.
+    (void)AddProjectV2Values(auth, cfg, rows, shouldCancel);
+    return KeysResult::Ok(std::move(rows));
+}
+
+Result<std::vector<CachedTicket>, TrackerError> GitHubClient::FetchChildrenOfKeysReportingTruncation(
+    const TrackerConfig& cfg, const std::vector<std::string>& parentKeys, const ViewsStore& /*views*/,
+    const CancelCallback& shouldCancel, bool& truncated) {
+    truncated = false;
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return Result<std::vector<CachedTicket>, TrackerError>::Err(TrackerErrorAuth(kPatMissingError));
     }
-    auto fetched = smatchet::github::FetchIssuesForKeysViaRestApi(auth.BaseUrl, auth.Pat, issueKeys);
-    if (fetched) {
-        // An offline edit of a board field is compared with this answer when it is sent (#2935). A board that cannot be
-        // read must not hide the issue: a save of its assignees reads it first. The rows then have no board field,
-        // which keeps the cached values and makes the offline queue wait.
-        (void)AddProjectV2Values(auth, cfg, fetched.value());
+    auto children = smatchet::github::FetchSubIssues(auth, parentKeys, shouldCancel);
+    if (!children) {
+        return Result<std::vector<CachedTicket>, TrackerError>::Err(children.error());
     }
-    return fetched;
+    truncated = !children.value().Complete;
+    (void)AddProjectV2Values(auth, cfg, children.value().Rows, shouldCancel); // as in FetchIssuesForKeys
+    return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(children.value().Rows));
 }
 
 Result<std::vector<CachedTicket>, TrackerError>
@@ -479,33 +532,35 @@ GitHubClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     // Commit rows are left out: a commit does not change, and the window cannot narrow the commit list.
     // A view of commits only therefore has nothing to probe and is refused below as an incomplete fetch.
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
-    if (auth.Pat.empty()) {
-        return FetchResult::Err(TrackerErrorAuth(kPatMissingError));
-    }
     const std::string sinceIso =
         smatchet::IsoSinceFromWindow(TimeNowPure::NowUnixSeconds(), static_cast<std::int64_t>(window.count()));
     const std::string qualifier = std::string("updated:>=") + sinceIso;
 
-    bool fullSync = false;
-    std::string fetchError;
-    std::string fetchWarning;
-    TrackerError structured;
-    std::vector<CachedTicket> results = smatchet::github::FetchIssuesViaRestApi(
-        auth.BaseUrl, auth.Pat, cfg.GitHubOwner, cfg.GitHubRepo, cfg.JqlQuery, &fullSync, &fetchError, &fetchWarning,
-        /*onPage=*/nullptr, &structured, qualifier);
-    if (!fetchError.empty()) {
-        return FetchResult::Err(structured.IsOk() ? TrackerErrorUnknown(fetchError) : structured);
+    FetchResult results = smatchet::github::FetchWholeView(auth, cfg, qualifier, /*keysOnly=*/false);
+    if (!results) {
+        return results;
     }
-    // A capped (warning) or incomplete walk is not an authoritative changed-since snapshot — refuse
-    // it so the membership reconcile never acts on a truncated view (mirrors the default impl).
-    if (!fullSync || !fetchWarning.empty()) {
-        return FetchResult::Err(TrackerErrorUnknown("changed-since probe returned a partial/warned fetch"));
-    }
-    const TrackerError boardError = AddProjectV2Values(auth, cfg, results);
+    const TrackerError boardError = AddProjectV2Values(auth, cfg, results.value(), nullptr);
     if (!boardError.IsOk()) {
         return FetchResult::Err(boardError);
     }
-    return FetchResult::Ok(std::move(results));
+    return results;
+}
+
+Result<std::vector<std::string>, TrackerError> GitHubClient::FetchIssueKeysForView(const TrackerConfig& cfg,
+                                                                                   const ViewsStore& /*views*/) {
+    return smatchet::tracker::KeysOfRows(
+        smatchet::github::FetchWholeView(ResolveAuth(&cfg), cfg, std::string(), /*keysOnly=*/true));
+}
+
+Result<std::vector<TrackerFieldChange>, TrackerError>
+GitHubClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                     const CancelCallback& shouldCancel) {
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    if (auth.Pat.empty()) {
+        return Result<std::vector<TrackerFieldChange>, TrackerError>::Err(TrackerErrorAuth(kPatMissingError));
+    }
+    return smatchet::github::FetchFieldChanges(auth, issueKeys, shouldCancel);
 }
 
 Result<bool, TrackerError> GitHubClient::ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) {
@@ -869,15 +924,80 @@ TrackerError AddMilestoneToCreateBody(const std::string& baseUrl, const cpr::Hea
     return error;
 }
 
+// Every label of the repository, up to the list caps.
+smatchet::labels::LabelListResult FetchRepoLabels(const std::string& baseUrl, const cpr::Header& headers,
+                                                  const smatchet::github::ParsedIssueKey& repo,
+                                                  smatchet::labels::CommaNames commaNames) {
+    constexpr std::size_t kPerPage = 100;
+    const std::string listUrl = baseUrl + "/repos/" + UrlEncode(repo.Owner) + "/" + UrlEncode(repo.Repo) +
+                                "/labels?per_page=" + std::to_string(kPerPage) + "&page=";
+    return smatchet::labels::CollectLabelPages(
+        smatchet::limits::Get().GitHubReposMaxPages,
+        [&](int page) {
+            return TrackerGetJson("GitHubClient", listUrl + std::to_string(page + 1), headers,
+                                  "Fetching the GitHub label list");
+        },
+        [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
+            return smatchet::labels::ReadGitHubLabelPage(body, kPerPage, names, last, commaNames);
+        });
+}
+
+// An undo or a paste adds a label with a comma in its name as its parts, and the issue does not hold that label now, so
+// only the repository's list can tell (#2951). GitHub creates a label it does not know, so the parts would be added as
+// new labels. Asks for the list only when the edit adds a label beside another one. False: refused, or no list.
+bool RejoinAddedRepoLabels(const std::string& baseUrl, const cpr::Header& headers,
+                           const smatchet::github::ParsedIssueKey& key, const std::vector<std::string>& current,
+                           const std::vector<std::string>& toAdd, std::vector<std::string>& wanted,
+                           TrackerError& outError) {
+    if (toAdd.empty() || wanted.size() < 2) {
+        return true;
+    }
+    auto listed = FetchRepoLabels(baseUrl, headers, key, smatchet::labels::CommaNames::Keep);
+    if (!listed) {
+        outError = listed.error();
+        outError.RequestNotSent = true; // no label was written: an unreadable list lets a queued edit wait
+        return false;
+    }
+    std::vector<std::string> known = std::move(listed.value());
+    // Only a comma label that this edit may mean stays in the list. Not meant is one that shares no part with the
+    // additions, and one whose parts are all labels of the repository while the issue holds one already (or while there
+    // is one part only): then the edit adds the other part as the label it is.
+    const std::vector<std::string> repoLabels = known;
+    const auto notMeant = [&](const std::string& label) {
+        using TrackerLabelsPure::ContainsLabelCaseInsensitive;
+        if (label.find(',') == std::string::npos || ContainsLabelCaseInsensitive(wanted, label)) {
+            return false;
+        }
+        const std::vector<std::string> parts = TrackerLabelsPure::ParseCsv(label);
+        const auto isIn = [](const std::vector<std::string>& set) {
+            return [&set](const std::string& part) { return ContainsLabelCaseInsensitive(set, part); };
+        };
+        if (std::none_of(parts.begin(), parts.end(), isIn(toAdd))) {
+            return true;
+        }
+        return (parts.size() == 1 || std::any_of(parts.begin(), parts.end(), isIn(current))) &&
+               std::all_of(parts.begin(), parts.end(), isIn(repoLabels));
+    };
+    known.erase(std::remove_if(known.begin(), known.end(), notMeant), known.end());
+    known.insert(known.end(), current.begin(), current.end()); // a comma label the issue holds stays whole
+    std::string unclearLabel;
+    if (!TrackerLabelsPure::RejoinKnownLabels(known, wanted, unclearLabel)) {
+        outError = TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel));
+        return false;
+    }
+    return true;
+}
+
 // Reconcile the intended full label set against GitHub's additive label API (plan
 // decision 4): GET current → ComputeLabelEditDiff → one batch POST for the additions +
 // one DELETE per removal. Emits label_add / label_remove audit rows under the caller's
 // auditOp so the outer issue_update_fields pair brackets the per-primitive evidence
 // (plan § audit-row nesting). A DELETE 404 counts as converged — the label is already
-// gone and set-replace only cares about the end state. False → outError classified.
+// gone and set-replace only cares about the end state. False → outError classified, and RequestNotSent when the current
+// labels could not be read. `written` becomes true once GitHub has accepted a change.
 bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& headers, const std::string& issueId,
                                 const smatchet::github::ParsedIssueKey& key, const std::vector<std::string>& intended,
-                                const std::string& auditOp, TrackerError& outError) {
+                                const std::string& auditOp, bool& written, TrackerError& outError) {
     const std::string issueSuffix = smatchet::github::BuildIssuePatchUrlSuffix(key.Owner, key.Repo, key.Number);
     const cpr::Response current = TrackerGetLogged("GitHubClient", baseUrl + issueSuffix, headers);
     if (current.status_code != 200) {
@@ -886,6 +1006,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
         LOG_ERROR("GitHubClient::UpdateIssueFields: label pre-fetch HTTP %ld for %s — %s", current.status_code,
                   issueId.c_str(), msg.c_str());
         outError = ClassifyRejectedTrackerResponse(current, "Label pre-fetch failed: " + msg);
+        outError.RequestNotSent = true;
         return false;
     }
     // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
@@ -895,9 +1016,20 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
     if (!issueJson.is_object() || !issueJson.contains("labels") || !issueJson["labels"].is_array() ||
         names.size() != issueJson["labels"].size()) {
         outError = TrackerErrorParse("GitHub issue response (label pre-fetch) has no readable list of labels.");
+        outError.RequestNotSent = true;
         return false;
     }
-    const smatchet::github::LabelEditDiff diff = smatchet::github::ComputeLabelEditDiff(names, intended);
+    std::vector<std::string> wanted = intended;
+    std::string unclearLabel;
+    if (!TrackerLabelsPure::RejoinCurrentLabels(names, wanted, unclearLabel)) {
+        outError = TrackerErrorInvalidRequest(TrackerLabelsPure::UnclearLabelError(unclearLabel));
+        return false;
+    }
+    smatchet::github::LabelEditDiff diff = smatchet::github::ComputeLabelEditDiff(names, wanted);
+    if (!RejoinAddedRepoLabels(baseUrl, headers, key, names, diff.ToAdd, wanted, outError)) {
+        return false;
+    }
+    diff = smatchet::github::ComputeLabelEditDiff(names, wanted);
     if (!diff.ToAdd.empty()) {
         nlohmann::json body = nlohmann::json::object();
         body["labels"] = nlohmann::json(diff.ToAdd);
@@ -915,6 +1047,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
             outError = ClassifyRejectedTrackerResponse(resp, "Label add failed: " + msg);
             return false;
         }
+        written = true;
     }
     for (const std::string& name : diff.ToRemove) {
         const cpr::Response resp =
@@ -931,6 +1064,7 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
             outError = ClassifyRejectedTrackerResponse(resp, "Label remove failed: " + msg);
             return false;
         }
+        written = true;
     }
     return true;
 }
@@ -940,15 +1074,16 @@ bool ApplyGitHubLabelSetReplace(const std::string& baseUrl, const cpr::Header& h
 // first — Smatchet never auto-adds board items), then one update/clear mutation per
 // edit. Emits pv2_field_update audit rows under the caller's auditOp so the outer
 // issue_update_fields pair brackets the per-primitive evidence, mirroring
-// label_add / label_remove above. False → outError classified.
+// label_add / label_remove above, with `written` as there. False → outError classified.
 bool ApplyGitHubProjectV2Edits(const smatchet::github::GitHubRequestAuth& auth, const std::string& issueId,
                                const smatchet::github::ParsedIssueKey& key, const std::string& projectNodeId,
                                int projectNumber, const std::vector<smatchet::github::GitHubProjectV2Edit>& edits,
-                               const std::string& auditOp, TrackerError& outError) {
+                               const std::string& auditOp, bool& written, TrackerError& outError) {
     auto itemResult = smatchet::github::ResolveProjectV2ItemId(auth.BaseUrl, auth.Pat, key.Owner, key.Repo, key.Number,
                                                                projectNodeId);
     if (!itemResult) {
         outError = itemResult.error();
+        outError.RequestNotSent = true;
         return false;
     }
     const std::string itemId = itemResult.value();
@@ -969,6 +1104,7 @@ bool ApplyGitHubProjectV2Edits(const smatchet::github::GitHubRequestAuth& auth, 
             outError = err;
             return false;
         }
+        written = true;
     }
     return true;
 }
@@ -988,8 +1124,11 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     const std::string auditOp = BackendAuditTrail::MakeOperationId("issue-update");
     BackendAuditTrail::AppendBegin("issue_update_fields", "github_client", issueId, auditOp,
                                    nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fields)}});
-    // Single failure funnel — every reject below records the audit result exactly once.
-    auto fail = [&issueId, &auditOp](const TrackerError& error) {
+    // Single failure funnel — every reject below records the audit result exactly once. A step only knows about its own
+    // requests: once an earlier step has written, the edit as a whole was sent.
+    bool written = false;
+    auto fail = [&issueId, &auditOp, &written](TrackerError error) {
+        error.RequestNotSent = error.RequestNotSent && !written;
         BackendAuditTrail::AppendResult("issue_update_fields", "github_client", issueId, auditOp, false, error.Detail);
         return error;
     };
@@ -1009,6 +1148,7 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
     TrackerError milestoneError;
     if (!ResolvePlanMilestone(plan, auth.BaseUrl, headers, parsed, milestoneError)) {
+        milestoneError.RequestNotSent = true;
         return fail(milestoneError);
     }
     if (!plan.PatchBody.empty()) {
@@ -1022,10 +1162,11 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
                       msg.c_str());
             return fail(ClassifyRejectedTrackerResponse(resp, msg));
         }
+        written = true;
     }
     if (plan.HasLabelsEdit) {
         TrackerError labelError;
-        if (!ApplyGitHubLabelSetReplace(auth.BaseUrl, headers, issueId, parsed, plan.LabelsIntended, auditOp,
+        if (!ApplyGitHubLabelSetReplace(auth.BaseUrl, headers, issueId, parsed, plan.LabelsIntended, auditOp, written,
                                         labelError)) {
             return fail(labelError);
         }
@@ -1044,11 +1185,13 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
         }
         auto catalog = EnsureProjectV2Catalog(auth, cfg.GitHubOwner, cfg.GitHubProjectNumber, /*refresh=*/false);
         if (!catalog) {
-            return fail(catalog.error());
+            TrackerError catalogError = catalog.error();
+            catalogError.RequestNotSent = true;
+            return fail(catalogError);
         }
         TrackerError pv2Error;
         if (!ApplyGitHubProjectV2Edits(auth, issueId, parsed, catalog.value().ProjectNodeId, cfg.GitHubProjectNumber,
-                                       plan.ProjectV2Edits, auditOp, pv2Error)) {
+                                       plan.ProjectV2Edits, auditOp, written, pv2Error)) {
             return fail(pv2Error);
         }
     }
@@ -1164,6 +1307,19 @@ Result<nlohmann::json, TrackerError> GitHubClient::BuildCreatePayload(const Issu
     if (!milestone.empty()) {
         payload["__target"]["milestone"] = milestone;
     }
+    const std::string parentKey = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
+    if (!parentKey.empty()) {
+        smatchet::github::ParsedIssueKey parent;
+        if (!smatchet::github::ParseGitHubIssueKey(parentKey, parent)) {
+            return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
+                "The parent '" + parentKey + "' is no GitHub issue key (owner/repo#number)."));
+        }
+        if (ToLowerAsciiCopy(parent.Owner) != ToLowerAsciiCopy(owner)) {
+            return Result<nlohmann::json, TrackerError>::Err(TrackerErrorInvalidRequest(
+                "GitHub takes a parent only from the same owner: " + parentKey + " is not in " + owner + "."));
+        }
+        payload["__target"]["parent"] = parentKey;
+    }
     return Result<nlohmann::json, TrackerError>::Ok(std::move(payload));
 }
 
@@ -1231,6 +1387,16 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
         }
     }
 
+    const std::string parentKey = target.value("parent", std::string());
+    if (!parentKey.empty()) {
+        TrackerError error = smatchet::github::CheckNewParent(auth, parentKey);
+        if (!error.IsOk()) {
+            BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false,
+                                            error.Detail);
+            return Result<std::string, TrackerError>::Err(std::move(error));
+        }
+    }
+
     const std::string url = auth.BaseUrl + "/repos/" + owner + "/" + repo + "/issues";
     const cpr::Response resp = TrackerPostLogged("GitHubClient", url, headers, body.dump());
 
@@ -1254,6 +1420,15 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
         }
         const std::string key = smatchet::github::FormatGitHubIssueKey(owner, repo, number);
         LOG_INFO("GitHubClient: created GitHub issue %s.", key.c_str());
+        if (!parentKey.empty()) {
+            TrackerError error = smatchet::github::AddSubIssue(auth, parentKey, j);
+            if (!error.IsOk()) {
+                error = smatchet::github::NotLinkedError(std::move(error), key, parentKey);
+                LOG_ERROR("GitHubClient::CreateIssue: %s", error.Detail.c_str());
+                BackendAuditTrail::AppendResult("issue_create", "github_client", key, auditOp, false, error.Detail);
+                return Result<std::string, TrackerError>::Err(std::move(error));
+            }
+        }
         BackendAuditTrail::AppendResult("issue_create", "github_client", key, auditOp, true, std::string());
         return Result<std::string, TrackerError>::Ok(key);
     } catch (const std::exception& ex) {
@@ -1327,17 +1502,5 @@ smatchet::labels::LabelListResult GitHubClient::FetchLabels(const TrackerConfig&
     if (auth.Pat.empty()) {
         return LabelListResult::Err(TrackerErrorAuth(kPatMissingError));
     }
-    constexpr std::size_t kPerPage = 100;
-    const std::string listUrl = auth.BaseUrl + "/repos/" + UrlEncode(repo.Owner) + "/" + UrlEncode(repo.Repo) +
-                                "/labels?per_page=" + std::to_string(kPerPage) + "&page=";
-    const cpr::Header headers = BuildGitHubHeaders(auth.Pat);
-    return smatchet::labels::CollectLabelPages(
-        smatchet::limits::Get().GitHubReposMaxPages,
-        [&](int page) {
-            return TrackerGetJson("GitHubClient", listUrl + std::to_string(page + 1), headers,
-                                  "Fetching the GitHub label list");
-        },
-        [&](const nlohmann::json& body, std::vector<std::string>& names, bool& last) {
-            return smatchet::labels::ReadGitHubLabelPage(body, kPerPage, names, last);
-        });
+    return FetchRepoLabels(auth.BaseUrl, BuildGitHubHeaders(auth.Pat), repo, smatchet::labels::CommaNames::Skip);
 }

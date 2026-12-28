@@ -403,7 +403,8 @@ TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was 
     const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
     CHECK(QueuedWriteHoldReason(cfg, key, mark).empty());
     CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "").empty()); // queued before marks existed: its account is unknown
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "none").empty());
+    // Written without a key: there is none to switch back to.
+    CHECK(QueuedWriteHoldReason(cfg, key, "none") == QueuedWriteHoldReason(cfg, key, ""));
     CHECK(QueuedSiteHoldReason(cfg, key).empty());
     CHECK(QueuedWriteHoldReason(cfg, "Linear", mark).empty());
     cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
@@ -456,4 +457,25 @@ TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only whil
 
     CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no site in the key
     CHECK(ConfigNamesCacheKeySite(cfg, ""));
+}
+
+// #2971: an issue key read from a pasted link means that issue only on the link's own site.
+TEST_CASE("LinkIsOnAnotherSite compares the host of a pasted link with the site of the cache key") {
+    using smatchet::cache_keys::LinkIsOnAnotherSite;
+    const std::string jira = "Jira@acme.atlassian.net#0123abcd";
+    CHECK_FALSE(LinkIsOnAnotherSite("https://acme.atlassian.net/browse/PROJ-7", jira));
+    CHECK_FALSE(LinkIsOnAnotherSite("HTTPS://ACME.atlassian.net/browse/PROJ-7?focus=1", jira));
+    CHECK(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https://acme.atlassian.net.example.com/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https://acme.atlassian.net@example.com/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https://acme.atlassian.net:x@evil.example/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https:///other.atlassian.net/browse/PROJ-7", jira));
+    CHECK_FALSE(LinkIsOnAnotherSite("https://acme.atlassian.net:443/browse/PROJ-7", jira));
+    CHECK_FALSE(LinkIsOnAnotherSite("acme.atlassian.net/login?dest=https://other.atlassian.net/browse/PROJ-7", jira));
+
+    CHECK_FALSE(LinkIsOnAnotherSite("https://app.plane.so/acme/browse/A-1", "Plane@api.plane.so/acme"));
+    CHECK(LinkIsOnAnotherSite("https://plane.example.com/acme/browse/A-1", "Plane@api.plane.so/acme"));
+
+    CHECK_FALSE(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", "Jira")); // the key names no site
+    CHECK_FALSE(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", ""));
 }

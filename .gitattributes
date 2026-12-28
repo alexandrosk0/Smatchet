@@ -79,3 +79,7 @@ tests/CMakeLists.txt merge=union
 # is cosmetic and acceptable. Scoped to active plans (the churning set); shipped/
 # archived plans are stable and keep the default 3-way merge.
 docs/plans/active/**/*.md merge=union
+
+# Release fixture sets are the bytes a published build wrote (CRLF layout files included); their
+# manifests pin each file's SHA-256, so git must not normalize them (tests/fixtures/releases/README.md).
+tests/fixtures/releases/v*/** -text
