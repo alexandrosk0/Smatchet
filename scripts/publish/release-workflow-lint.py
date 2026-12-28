@@ -417,6 +417,18 @@ SOAK_OPTIONS = ["nightly", "release"]
 ISSUE_TITLE = re.compile(r'\btitle="([^"$`]+)"')
 
 
+def _names_installer_directory(work):
+    """True when a path has a component that is an installer directory: `installer` itself, or a
+    name ending in `-installer` (`x64-installer`). Whole components, compared without case:
+    Windows paths are case-insensitive, so `out/Installer` is the same directory as
+    `out/installer`, while `installer-logs` or `reinstaller` is a different one."""
+    for part in re.split(r"[\\/]+", work.strip("\"'")):
+        folded = part.casefold()
+        if folded == "installer" or folded.endswith("-installer"):
+            return True
+    return False
+
+
 def lint_soak_lane(file_name, workflow, entry, problems):
     """R7: a soak lane is recognisable, takes its size from the manifest, and proves the size it ran.
 
@@ -539,7 +551,7 @@ def lint_lanes(workflows, manifest, problems):
                 if "upgrade-matrix.py" not in script:
                     continue
                 for work in MATRIX_WORK.findall(script):
-                    if "installer" in work:
+                    if _names_installer_directory(work):
                         problems.append("%s: job `%s` gives upgrade-matrix.py the work directory `%s`; it downloads "
                                         "published installers there, and a step that looks for the built "
                                         "installer under an installer directory could pick one of them"

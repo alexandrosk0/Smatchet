@@ -705,3 +705,24 @@ PY
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `prove-commit` needs `issues: read`'* ]]
 }
+
+# ---- Issue #3461: the work-directory check compares whole path parts, without case ----
+
+@test "an upgrade matrix work directory under Installer in another letter case is refused (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/X64-Installer/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gives upgrade-matrix.py the work directory `out/X64-Installer/upgrade-matrix`'* ]]
+    cp "$REPO_ROOT/.github/workflows/build-and-test.yml" "$T/.github/workflows/build-and-test.yml"
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/INSTALLER --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'the work directory `out/INSTALLER`'* ]]
+}
+
+@test "an upgrade matrix work directory that only contains the word installer in a longer name is accepted (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/installer-logs/reinstaller/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"release-workflow-lint: OK"* ]]
+}
