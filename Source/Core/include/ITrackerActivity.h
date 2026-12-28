@@ -82,7 +82,7 @@ class ITrackerActivity {
             TrackerErrorInvalidRequest("FetchUserGroupNames is not supported by this backend."));
     }
 
-    /// Cancel any in-flight `FetchUserActivity` and drop cached per-run state. Safe to
-    /// call from any thread; default no-op for backends without run state.
+    /// Cancel any in-flight `FetchUserActivity` and drop cached per-run state; a backend may also end its group and
+    /// member reads. Safe to call from any thread; default no-op for backends without run state.
     virtual void ClearUserActivity() {}
 };

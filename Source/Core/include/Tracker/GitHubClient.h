@@ -226,9 +226,11 @@ class GitHubClient : public ITrackerBackend,
     std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)
     mutable std::atomic<std::size_t> lastLoggedPatBytes_; // rotation-visibility log dedup (issue #979)
 
-    // Cancel flag for the in-flight FetchUserActivity run — checked inside the
-    // page loop, raised by ClearUserActivity from any thread.
-    std::atomic<bool> activityCancel_{false};
+    /// True once ClearUserActivity was called after this call. Hand it to the requests of one User Info read.
+    CancelCallback ActivityCancelProbe() const;
+    // Counts the calls of ClearUserActivity, from any thread. A flag would need a reset, and one read starting would
+    // then undo the cancel of another that is running (activity and groups load side by side).
+    std::atomic<unsigned> activityCancels_{0};
 
     // Projects v2 catalog cache (see EnsureProjectV2Catalog). Guarded by pv2Mutex_.
     mutable std::mutex pv2Mutex_;

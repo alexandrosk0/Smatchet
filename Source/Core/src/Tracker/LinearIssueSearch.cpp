@@ -1,5 +1,6 @@
 #include "LinearIssueSearch.h"
 
+#include "ActivityFeedFinish.h"
 #include "LinearClientHelpers.h"
 #include "LinearGraphQl.h"
 #include "LinearHistoryPure.h"
@@ -95,14 +96,18 @@ query IssueState($id: String!) {
 
 // Archived issues are included: being archived is one way to leave a view.
 const char* const kIssueHistoriesQuery = R"GQL(
-query IssueHistories($filter: IssueFilter, $first: Int, $entries: Int) {
-  issues(filter: $filter, first: $first, includeArchived: true) {
+query IssueHistories($filter: IssueFilter, $first: Int, $after: String, $entries: Int) {
+  issues(filter: $filter, first: $first, after: $after, includeArchived: true,
+         sort: [{ updatedAt: { order: Descending } }]) {
     nodes {
       identifier
+      title
+      url
       history(first: $entries) {
         nodes {
           createdAt
           updatedAt
+          actorId
           actor { name displayName }
           botActor { name }
           fromStateId toStateId fromState { name } toState { name }
@@ -122,6 +127,7 @@ query IssueHistories($filter: IssueFilter, $first: Int, $entries: Int) {
         }
       }
     }
+    pageInfo { hasNextPage endCursor }
   }
 }
 )GQL";
@@ -196,32 +202,52 @@ struct IssuesPage {
     bool RowsSkipped = false; // a row had no usable key, so Tickets is not the whole page
 };
 
+// The rows of an `issues` answer; none, an unreadable list or more rows than asked for is a Parse error.
+Result<const nlohmann::json*, TrackerError> RowsOf(const nlohmann::json& issues, std::size_t perPage) {
+    using RowsResult = Result<const nlohmann::json*, TrackerError>;
+    const auto nodes = issues.find("nodes");
+    if (nodes == issues.end() || !nodes->is_array()) {
+        return RowsResult::Err(TrackerErrorParse("Linear GraphQL response missing data.issues.nodes"));
+    }
+    if (nodes->size() > perPage) {
+        return RowsResult::Err(TrackerErrorParse("Linear returned more issues than one page holds"));
+    }
+    return RowsResult::Ok(&*nodes);
+}
+
+Result<bool, TrackerError> HasNextPage(const nlohmann::json& issues) {
+    const nlohmann::json::json_pointer path("/pageInfo/hasNextPage");
+    if (!issues.contains(path) || !issues.at(path).is_boolean()) {
+        return Result<bool, TrackerError>::Err(
+            TrackerErrorParse("Linear GraphQL response missing data.issues.pageInfo.hasNextPage"));
+    }
+    return Result<bool, TrackerError>::Ok(issues.at(path).get<bool>());
+}
+
 // Reads one page of the `issues` list. The sync deletes cached rows that a complete list does not name, so an answer
 // that does not show its rows, or whether more follow, is an error and never "that was all".
 Result<IssuesPage, TrackerError> ReadIssuesPage(const nlohmann::json& issues, int perPage) {
     using PageResult = Result<IssuesPage, TrackerError>;
-    const auto nodes = issues.find("nodes");
-    if (nodes == issues.end() || !nodes->is_array()) {
-        return PageResult::Err(TrackerErrorParse("Linear GraphQL response missing data.issues.nodes"));
+    const Result<const nlohmann::json*, TrackerError> rows = RowsOf(issues, static_cast<std::size_t>(perPage));
+    if (!rows) {
+        return PageResult::Err(rows.error());
     }
-    if (nodes->size() > static_cast<std::size_t>(perPage)) {
-        return PageResult::Err(TrackerErrorParse("Linear returned more issues than one page holds"));
+    const Result<bool, TrackerError> hasNext = HasNextPage(issues);
+    if (!hasNext) {
+        return PageResult::Err(hasNext.error());
     }
-    const nlohmann::json::json_pointer hasNextPath("/pageInfo/hasNextPage");
-    if (!issues.contains(hasNextPath) || !issues.at(hasNextPath).is_boolean()) {
-        return PageResult::Err(TrackerErrorParse("Linear GraphQL response missing data.issues.pageInfo.hasNextPage"));
-    }
+    const nlohmann::json& nodes = *rows.value();
     IssuesPage out;
-    out.HasNext = issues.at(hasNextPath).get<bool>();
+    out.HasNext = hasNext.value();
     out.EndCursor = StringOrEmpty(issues.at("pageInfo"), "endCursor");
-    out.Tickets = MapLinearIssueNodesToTickets(*nodes);
+    out.Tickets = MapLinearIssueNodesToTickets(nodes);
     out.Tickets.erase(std::remove_if(out.Tickets.begin(), out.Tickets.end(),
                                      [](const CachedTicket& ticket) {
                                          ParsedLinearIssueKey key;
                                          return !ParseLinearIssueKey(ticket.id, key);
                                      }),
                       out.Tickets.end());
-    out.RowsSkipped = out.Tickets.size() != nodes->size();
+    out.RowsSkipped = out.Tickets.size() != nodes.size();
     return PageResult::Ok(std::move(out));
 }
 
@@ -573,14 +599,11 @@ FetchFieldChangesViaGraphQl(const LinearRequestAuth& auth, const std::vector<std
         if (!issues) {
             return ChangesResult::Err(NotAboutTheKeys(issues.error()));
         }
-        const auto nodes = issues.value().find("nodes");
-        if (nodes == issues.value().end() || !nodes->is_array()) {
-            return ChangesResult::Err(TrackerErrorParse("Linear GraphQL response missing data.issues.nodes"));
+        const Result<const nlohmann::json*, TrackerError> nodes = RowsOf(issues.value(), kLinearHistoriesPerRequest);
+        if (!nodes) {
+            return ChangesResult::Err(nodes.error());
         }
-        if (nodes->size() > kLinearHistoriesPerRequest) {
-            return ChangesResult::Err(TrackerErrorParse("Linear returned more issues than were asked for"));
-        }
-        for (const nlohmann::json& issue : *nodes) {
+        for (const nlohmann::json& issue : *nodes.value()) {
             if (wanted.erase(IssueOfKey(StringOrEmpty(issue, "identifier"))) == 0) {
                 continue; // not asked for, or already read
             }
@@ -589,6 +612,57 @@ FetchFieldChangesViaGraphQl(const LinearRequestAuth& auth, const std::vector<std
         }
     }
     return ChangesResult::Ok(std::move(changes));
+}
+
+Result<std::vector<TrackerActivityEntry>, TrackerError>
+FetchActivityViaGraphQl(const LinearRequestAuth& auth, const ActivityQuery& wanted, TrackerActivityProgress& progress,
+                        const std::function<bool()>& cancelled) {
+    using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
+    nlohmann::json filter = BuildTeamScopeFilter(wanted.TeamId, wanted.TeamKey);
+    if (!wanted.DayFrom.empty()) {
+        filter["updatedAt"]["gte"] = wanted.DayFrom + "T00:00:00.000Z";
+    }
+    std::vector<TrackerActivityEntry> entries;
+    std::string cursor;
+    const int maxPages = smatchet::limits::Get().LinearActivityMaxPages;
+    for (int page = 1; !cancelled(); ++page) {
+        nlohmann::json variables = BuildIssuesVariables(filter, cursor, static_cast<int>(kLinearHistoriesPerRequest));
+        variables["entries"] = kMaxLinearHistoryEntries;
+        const Result<nlohmann::json, TrackerError> issues =
+            PostLinearObjectQuery(auth, kIssueHistoriesQuery, variables, "issues", cancelled);
+        if (!issues) {
+            return FeedResult::Err(issues.error());
+        }
+        const Result<const nlohmann::json*, TrackerError> nodes = RowsOf(issues.value(), kLinearHistoriesPerRequest);
+        if (!nodes) {
+            return FeedResult::Err(nodes.error());
+        }
+        const Result<bool, TrackerError> hasNext = HasNextPage(issues.value());
+        if (!hasNext) {
+            return FeedResult::Err(hasNext.error());
+        }
+        progress.Total.fetch_add(static_cast<int>(nodes.value()->size()));
+        for (const nlohmann::json& issue : *nodes.value()) {
+            std::vector<TrackerActivityEntry> found =
+                ActivityFromLinearIssue(issue, wanted.AccountId, wanted.DayFrom, wanted.DayTo);
+            entries.insert(entries.end(), std::make_move_iterator(found.begin()), std::make_move_iterator(found.end()));
+            progress.Current.fetch_add(1);
+        }
+        if (!hasNext.value()) {
+            break;
+        }
+        const std::string next = StringOrEmpty(issues.value().at("pageInfo"), "endCursor");
+        if (next.empty() || next == cursor) {
+            return FeedResult::Err(TrackerErrorParse("Linear named no next page of issues"));
+        }
+        if (page == maxPages) {
+            LOG_WARN("LinearIssueSearch: activity read from the %d most recently updated issues only",
+                     progress.Current.load());
+            break;
+        }
+        cursor = next;
+    }
+    return activityfeed::Finish(std::move(entries), cancelled());
 }
 
 } // namespace linear
