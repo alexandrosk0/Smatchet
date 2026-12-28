@@ -726,6 +726,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsBefore + 1);
         ClosePopupsAbove(popupsBefore);
         ctx->Yield(2);
+        DeactivateFieldForTest(ctx); // the question gave the caret back to its field
 
         // Ctrl+Enter without a project: nothing is sent, the draft stays, the row says why.
         IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, ""));
@@ -752,6 +753,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsOther + 1);
         ClosePopupsAbove(popupsOther);
         ctx->Yield(2);
+        DeactivateFieldForTest(ctx); // the question gave the caret back to its field
 
         // Nothing typed + Esc: the draft closes without a question.
         IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
@@ -1079,6 +1081,69 @@ void EraseQuickCreateDraftForTest() {
 
 std::string QuickCreateDescriptionText() {
     return g_ui.quickCreateDescBuf.empty() ? std::string() : std::string(g_ui.quickCreateDescBuf.data());
+}
+
+// #3300: both discard questions answer the keyboard as every other one does. Opens the question with Esc, answers it
+// with `key`, and checks that it is gone.
+void AskAndAnswerDiscard(ImGuiTestContext* ctx, ImGuiKey key) {
+    const int before = GImGui->OpenPopupStack.Size;
+    ctx->KeyPress(ImGuiKey_Escape); // asks
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before + 1);
+    ctx->KeyPress(key);
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before);
+}
+
+void RegisterRowDiscardQuestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_DiscardQuestionEnterAndEsc");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet() || SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        s_drawDraftRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
+            ctx->KeyChars("Row text");
+            ctx->Yield(2);
+            AskAndAnswerDiscard(ctx, key);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Row text");
+            IM_CHECK_NO_RET(KeptDraftText("newissue.row", RowDraftScope().c_str()).find("Row text") !=
+                            std::string::npos);
+            DeactivateFieldForTest(ctx); // or ImGui hands its copy of the text to the next row's field
+        }
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = false;
+        ctx->Yield(2);
+    };
+}
+
+void RegisterQuickCreateDiscardQuestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_DiscardQuestionEnterAndEsc");
+    t->GuiFunc = ClearActiveIdGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            EraseQuickCreateDraftForTest();
+            IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+            ctx->KeyChars("Popup text");
+            ctx->Yield(2);
+            AskAndAnswerDiscard(ctx, key);
+            IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+            IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Popup text");
+            IM_CHECK_STR_EQ_NO_RET(KeptDraftText("quickcreate.summary", "popup").c_str(), "Popup text");
+            DeactivateFieldForTest(ctx);
+            g_ui.showQuickCreateIssue = false;
+            ctx->Yield(2);
+        }
+        EraseQuickCreateDraftForTest();
+    };
 }
 
 // Audit #51: what is typed in Quick Create survives closing the window. It comes back at the next open
@@ -1503,7 +1568,7 @@ void OtherWindowGuiFunc(ImGuiTestContext* /*ctx*/) {
 }
 
 // A popup that belongs to another window is open: Esc in quick-create still closes quick-create. Only the popups
-// quick-create opened itself (a dropdown, the discard question) hold the Esc back for the frame that closes them.
+// quick-create opened itself (a dropdown) hold the Esc back for the frame that closes them.
 void RegisterQuickCreateEscIgnoresOtherWindowsPopups(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_EscIgnoresOtherWindowsPopups");
     t->GuiFunc = OtherWindowGuiFunc;
@@ -1709,6 +1774,8 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterQuickCreateEscKeys(engine);
     RegisterQuickCreateCreateNamesItsKey(engine);
     RegisterQuickCreateSaysWhatIsMissing(engine);
+    RegisterRowDiscardQuestionKeys(engine);
+    RegisterQuickCreateDiscardQuestionKeys(engine);
     RegisterQuickCreateDraftKept(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterQuickCreateKeepsDictatedText(engine);
