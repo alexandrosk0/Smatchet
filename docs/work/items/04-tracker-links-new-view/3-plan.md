@@ -72,6 +72,7 @@ Each slice builds and passes tests alone, so each one that adds a source or a te
 - Restart case: a named view is open offline, restart offline: exactly its cached issues, none of the earlier view, and on Linear none of another workspace.
 - Switch case: an ordinary sync is running, the user opens a named view, its read fails: no row of the ordinary view. The same with a malformed query.
 - An issue answered as missing stays away after a local refresh.
+- The start read is delayed until after the first sync request: the named rows stay.
 
 **S2 — Linear.** Owner Tracker. *Security review.*
 - Files: `LinearIssueSearch.cpp` (guard in `FetchIssuesViaGraphQl` and `FetchWholeViewViaGraphQl`), `LinearClient.{h,cpp}`.
