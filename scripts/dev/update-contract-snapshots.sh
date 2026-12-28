@@ -152,7 +152,8 @@ echo "== changed snapshots (review every line; tests/contracts/README.md)"
 git status --short -- tests/contracts
 # Against HEAD, not the index: a snapshot that is already staged must still show its lines.
 git --no-pager diff HEAD -- tests/contracts
-# A snapshot git does not track (new, or its removal is staged) is absent from the diff above: print it as added.
+# A snapshot git does not track is not shown in full above: a new one is absent, and one whose removal is
+# staged shows only as a deletion. Print each as added, so the regenerated lines are there to read.
 untracked="$(git ls-files --others --exclude-standard -- tests/contracts)"
 while IFS= read -r f; do
     [ -n "$f" ] || continue

@@ -405,15 +405,29 @@ void ClearTrackerEnvOverrides(ScopedEnv& scope) {
     }
 }
 
+// libcurl sends a loopback request to a proxy named in the environment unless NO_PROXY exempts the host. The
+// fixture would then see nothing, so the recording runs with no proxy variable set.
+void ClearProxyEnv(ScopedEnv& scope) {
+    static const char* const kNames[] = {"http_proxy",  "HTTP_PROXY", "https_proxy",
+                                         "HTTPS_PROXY", "all_proxy",  "ALL_PROXY"};
+    for (const char* name : kNames) {
+        scope.Clear(name);
+    }
+}
+
 // Runs every operation against `profile`'s backend and returns what the fixture saw.
 Entries RecordBackend(const BackendProfile& profile) {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;
     ScopedEnv noEnvOverrides;
     ClearTrackerEnvOverrides(noEnvOverrides);
+    ClearProxyEnv(noEnvOverrides);
     TrackerRequestRecorder recorder(fx.Port());
     fx.SetFallbackHandler(profile.Respond);
-    fx.SetRequestObserver([&recorder](const httplib::Request& request) { recorder.Observe(request); });
+    // Declared after the recorder: on every way out, a failed REQUIRE included, the fixture stops calling
+    // the observer before the recorder it writes to is destroyed.
+    const JiraCatalogHttpFixture::ScopedRequestObserver observing(
+        fx, [&recorder](const httplib::Request& request) { recorder.Observe(request); });
 
     // The clients' config-less paths read ConfigManager::Load() per request, so the loopback config is saved
     // into the isolated profile, as the backends' own HTTP suites do.
@@ -438,9 +452,6 @@ Entries RecordBackend(const BackendProfile& profile) {
             notImplemented[id + " #00"] = "role-not-implemented";
         }
     }
-    // The server is still listening here: stop observing before the recorder goes out of scope.
-    fx.SetRequestObserver(nullptr);
-
     Entries entries = recorder.TakeEntries();
     for (const auto& entry : notImplemented) {
         entries[entry.first] = entry.second;
@@ -783,6 +794,40 @@ TEST_CASE("contract snapshot: tracker overrides in the environment do not redire
     const Entries plain = RecordBackend(Profiles()[1]);
     CHECK(plain.size() >= 20);
     CHECK(entries == plain);
+}
+
+TEST_CASE("contract snapshot: a proxy in the environment does not hide the recording") {
+    // Nothing listens on port 9: were a proxy honoured, no request would reach the fixture. The exemption
+    // lists are cleared so that the proxy variables alone decide.
+    Entries entries;
+    {
+        ScopedEnv proxy;
+        proxy.Clear("NO_PROXY");
+        proxy.Clear("no_proxy");
+        REQUIRE(proxy.Set("http_proxy", "http://127.0.0.1:9"));
+        REQUIRE(proxy.Set("all_proxy", "http://127.0.0.1:9"));
+        REQUIRE(proxy.Set("ALL_PROXY", "http://127.0.0.1:9"));
+        entries = RecordBackend(Profiles()[1]);
+        // The recording put its own scope back: the proxy is in place again here.
+        const char* restored = std::getenv("http_proxy");
+        CHECK(std::string(restored != nullptr ? restored : "") == "http://127.0.0.1:9");
+    }
+    const Entries plain = RecordBackend(Profiles()[1]);
+    CHECK(plain.size() >= 20);
+    CHECK(entries == plain);
+}
+
+TEST_CASE("contract snapshot: the fixture stops calling an observer once its scope has ended") {
+    JiraCatalogHttpFixture fx;
+    fx.SetFallbackHandler([](const httplib::Request&) { return nlohmann::json::object(); });
+    std::atomic<int> seen(0);
+    httplib::Client client("127.0.0.1", fx.Port());
+    {
+        const JiraCatalogHttpFixture::ScopedRequestObserver observing(fx, [&seen](const httplib::Request&) { ++seen; });
+        REQUIRE(client.Get("/observed"));
+    }
+    REQUIRE(client.Get("/not-observed"));
+    CHECK(seen.load() == 1);
 }
 
 TEST_CASE("contract snapshot: Jira request shapes") { CheckBackend(Profiles()[0], 45); }

@@ -17,16 +17,19 @@
 #include "Commands/BuiltinCommands.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/ViewCommands.h"
 #include "ConfigManager.h"        // dump_self path test pins the user-data join
 #include "Diagnostics/SelfDump.h" // dump_self path test installs a stub provider
 #include "Logger.h"               // debug.log_tail round-trip drives the Logger ring directly
 #include "ToolbarConfig.h"        // toolbar-defaults-resolve test
+#include "Views.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <set>
 #include <string>
 #include <thread>
@@ -270,6 +273,46 @@ TEST_CASE("builtins — destructive-confirm gate fires for automation sources") 
         }
     }
     CHECK(gateChecked + validationFirst >= 3); // the registry carries real destructive commands
+}
+
+TEST_CASE("builtins — an integer beyond the handler's int is refused, not wrapped") {
+    BuiltinsFixture fx;
+    Views views;
+    smatchet::cmd::RegisterViewCommands(fx.App, views); // view.list and its siblings, into the app's own registry
+    std::vector<Command> all = fx.Reg.All();
+    const std::vector<Command> viewCommands = fx.App.Commands().ByCategory("view");
+    REQUIRE(
+        std::any_of(viewCommands.begin(), viewCommands.end(), [](const Command& c) { return c.Name == "view.list"; }));
+    all.insert(all.end(), viewCommands.begin(), viewCommands.end());
+
+    constexpr long long kIntMin = (std::numeric_limits<int>::min)();
+    constexpr long long kIntMax = (std::numeric_limits<int>::max)();
+    int checked = 0;
+    for (const Command& c : all) {
+        for (const ParamSpec& p : c.Params) {
+            if (p.Type != ParamType::Int || (c.Name == "ticket.revert_bulk" && p.Name == "jobId")) {
+                continue; // jobId is read as a 64-bit number
+            }
+            CAPTURE(c.Name);
+            CAPTURE(p.Name);
+            REQUIRE(p.MinInt);
+            REQUIRE(p.MaxInt);
+            CHECK(*p.MinInt >= kIntMin);
+            CHECK(*p.MaxInt <= kIntMax);
+            ++checked;
+        }
+    }
+    CHECK(checked >= 20);
+
+    // 2^32 + 1 used to arrive as 1, and an offset of 2^32 as 0.
+    const CommandResult limit = fx.Reg.Dispatch("commands.list", {{"limit", 4294967297LL}}, fx.Ctx);
+    CHECK(limit.Error.Code == ErrorCode::ValidationError);
+    const CommandResult offset = fx.Reg.Dispatch("commands.list", {{"offset", 4294967296LL}}, fx.Ctx);
+    CHECK(offset.Error.Code == ErrorCode::ValidationError);
+    const CommandResult view = fx.App.Commands().Dispatch("view.list", {{"limit", 4294967297LL}}, fx.Ctx);
+    CHECK(view.Error.Code == ErrorCode::ValidationError);
+    // The ends of the range still reach the handler, which clamps them.
+    CHECK(fx.Reg.Dispatch("commands.list", {{"limit", kIntMax}, {"offset", kIntMin}}, fx.Ctx).Ok);
 }
 
 TEST_CASE("builtins — unknown command gets fuzzy suggestions, never a handler") {

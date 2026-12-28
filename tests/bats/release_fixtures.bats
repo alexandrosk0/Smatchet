@@ -12,7 +12,9 @@
 #   3. `verify` refuses a changed file, an unlisted file, a set missing from
 #      the index, an index entry with no set, and an empty index;
 #   4. the privacy scan refuses machine or credential data instead of
-#      rewriting a captured file.
+#      rewriting a captured file;
+#   5. `published` refuses when a published release has no stored set, and
+#      `add` stores a verified capture and indexes it, or changes nothing.
 #
 # The capture cases run a STUB executable (a small local HTTP server that answers
 # the command endpoint and writes a profile); a real capture needs a released Windows
@@ -107,6 +109,10 @@ class Handler(BaseHTTPRequestHandler):
             envelope = {"ok": False, "error": {"code": "handler-error", "message": "Failed to queue offline create."}}
         elif name == "ticket.create" and os.environ.get("STUB_NO_QUEUE") != "1":
             queue_create()
+        elif name == "config.set" and os.environ.get("STUB_CONFIRM") and body["arguments"].get("__confirm") is not True:
+            envelope = {"ok": False, "error": {"code": "confirm-required"}}
+        elif name == "config.set" and body["arguments"].get("__confirm") is True and not os.environ.get("STUB_CONFIRM"):
+            envelope = {"ok": False, "error": {"code": "unknown-argument"}}
         elif name == "pane.list":
             envelope = {"ok": False, "error": {"code": "unsupported", "message": os.environ.get("STUB_ERROR_TEXT", "")}}
         elif name == "app.quit":
@@ -186,6 +192,21 @@ PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     write_index '"v9.9.9"'
     run "$PY" "$SCRIPT" verify --root "$WORK/out" --require v9.9.9
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "capture: a build that wants a setting confirmed gets the confirmation, an older one is not sent it" {
+    needs_posix_stub
+    STUB_CONFIRM=1 capture_stub v9.9.9
+    capture_stub v9.9.8
+    run "$PY" - "$WORK/out" <<'PY'
+import json, sys
+for version, wanted in (("v9.9.9", True), ("v9.9.8", None)):
+    steps = json.load(open("%s/%s/manifest.json" % (sys.argv[1], version)))["steps"]
+    sent = [s for s in steps if s["command"] == "config.set"]
+    assert len(sent) == 1 and sent[0]["ok"] and sent[0]["arguments"].get("__confirm") is wanted, (version, sent)
+print("ok")
+PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
@@ -555,4 +576,174 @@ print("rc=%d" % code)
     run "$PY" "$SCRIPT" verify --root "$WORK/out"
     [ "$status" -eq 1 ]
     [[ "$output" == *"no index.json"* ]]
+}
+
+# A releases list as the GitHub API answers it. Each argument: <tag>[:draft].
+write_releases() {
+    "$PY" - "$WORK/releases.json" "$@" <<'PY'
+import json, sys
+json.dump([{"tag_name": a.split(":")[0], "draft": a.endswith(":draft")} for a in sys.argv[2:]], open(sys.argv[1], "w"))
+PY
+}
+
+published() { run "$PY" "$SCRIPT" published --root "$WORK/out" --releases "$WORK/releases.json" "$@"; }
+
+@test "published: every published release has a committed set today" {
+    write_releases v0.7.0 v0.6.9
+    run "$PY" "$SCRIPT" published --root "$REPO_ROOT/tests/fixtures/releases" --releases "$WORK/releases.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "published: a published release without a set is refused, and the message says how to add it" {
+    write_index '"v9.9.8"'
+    write_releases v9.9.9 v9.9.8
+    published
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"v9.9.9 is published but has no fixture set"* ]]
+    [[ "$output" == *"release-fixtures/v9.9.9"* ]]
+    [[ "$output" != *"v9.9.8 is published"* ]]
+}
+
+@test "published: a draft and the release being made need no set yet" {
+    write_index '"v9.9.7"'
+    write_releases v9.9.9:draft v9.9.8 v9.9.7
+    published --except v9.9.8
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+@test "published: a list that names no published release, or is not a list, is an error and not a pass" {
+    write_index '"v9.9.8"'
+    write_releases v9.9.9:draft
+    published
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"names no published release"* ]]
+    printf '{"message": "Bad credentials"}\n' > "$WORK/releases.json"
+    published
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a list of releases"* ]]
+    printf '[{"tag_name": "v9.9.9"}]\n' > "$WORK/releases.json"
+    published
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a list of releases"* ]]
+    # A full page: the release without a set may be on the next one.
+    # shellcheck disable=SC2046 # one word per tag
+    write_releases $(seq -f 'v9.9.%g' 100)
+    published
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"there may be more"* ]]
+}
+
+@test "published: a published tag that is not a version is named, not silently passed over" {
+    write_index '"v9.9.8"'
+    write_releases v9.9.8 nightly-1
+    published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"not a version"*"nightly-1"* ]]
+}
+
+@test "add: a capture is stored unchanged and indexed in version order" {
+    needs_posix_stub
+    capture_stub v9.10.0
+    mkdir -p "$WORK/store"
+    cp -R "$REPO_ROOT/tests/fixtures/releases/." "$WORK/store/"
+    run "$PY" "$SCRIPT" add --root "$WORK/store" --from "$WORK/out" --version v9.10.0
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    diff -r "$WORK/out/v9.10.0" "$WORK/store/v9.10.0"
+    [ "$(cat "$WORK/store/index.json")" = '{"schema": 1, "sets": ["v0.6.9", "v0.7.0", "v9.10.0"]}' ]
+    "$PY" "$SCRIPT" verify --root "$WORK/store" --require v9.10.0
+
+    capture_stub v9.9.0
+    "$PY" "$SCRIPT" add --root "$WORK/store" --from "$WORK/out" --version v9.9.0
+    grep -q '"v9.9.0", "v9.10.0"' "$WORK/store/index.json"
+}
+
+@test "add: a changed capture, a missing one and a set that is already stored leave the store as it was" {
+    needs_posix_stub
+    capture_stub v9.9.9
+    mkdir -p "$WORK/store"
+    cp -R "$REPO_ROOT/tests/fixtures/releases/." "$WORK/store/"
+    cp -R "$WORK/store" "$WORK/before"
+    echo " " >> "$WORK/out/v9.9.9/smatchet_config.json"
+    run "$PY" "$SCRIPT" add --root "$WORK/store" --from "$WORK/out" --version v9.9.9
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"was changed after capture"* ]]
+    run "$PY" "$SCRIPT" add --root "$WORK/store" --from "$WORK/out" --version v9.9.8
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no manifest.json"* ]]
+    run "$PY" "$SCRIPT" add --root "$WORK/store" --from "$WORK/store" --version v0.7.0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"already stored"* ]]
+    diff -r "$WORK/before" "$WORK/store"
+}
+
+# capture-built-release.sh in a tree of its own, with a recorder in place of the capture script (which needs Windows).
+built_release_tree() {
+    TREE="$WORK/tree"
+    mkdir -p "$TREE/scripts/publish" "$TREE/scripts/common" "$TREE/assets"
+    cp "$REPO_ROOT/scripts/publish/capture-built-release.sh" "$TREE/scripts/publish/"
+    cp "$REPO_ROOT/scripts/common/smatchet-cmake-common.sh" "$TREE/scripts/common/"
+    cp "$REPO_ROOT/CMakeLists.txt" "$TREE/"
+    cat > "$TREE/scripts/publish/capture-release-fixtures.py" <<'PY'
+import os, sys
+print("CALLED " + " ".join(sys.argv[1:]))
+if sys.argv[1] == "capture":
+    os.makedirs(sys.argv[sys.argv.index("--out") + 1])
+    sys.exit(int(os.environ.get("CAPTURE_EXIT", "0")))
+PY
+    for name in Smatchet-x-windows-portable.zip Smatchet-x-windows-light-portable.zip Smatchet-x-windows-arm64-portable.zip; do
+        echo "$name" > "$TREE/assets/$name"
+    done
+    (cd "$TREE/assets" && sha256sum -- *.zip > SHA256SUMS.txt)
+}
+
+built_release() { run bash "$TREE/scripts/publish/capture-built-release.sh" --assets "$TREE/assets" --scratch "$WORK/scratch" "$@"; }
+
+@test "capture-built-release: captures the x64 zip under the sources' version, then verifies that set" {
+    built_release_tree
+    built_release
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" =~ CALLED\ capture\ --version\ (v[0-9.]+)\ --zip\ [^\ ]*/Smatchet-x-windows-portable\.zip\  ]]
+    version="${BASH_REMATCH[1]}"
+    [[ "$output" == *"CALLED verify --root $WORK/scratch/out --require $version"* ]]
+    [ "$(cat "$WORK/scratch/out/index.json")" = "{\"schema\": 1, \"sets\": [\"$version\"]}" ]
+}
+
+@test "capture-built-release: assets without checksums, as a develop build leaves them, pass only when the caller says so" {
+    built_release_tree
+    rm "$TREE/assets/SHA256SUMS.txt"
+    built_release
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"CALLED"* ]]
+    built_release --no-checksums
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"CALLED verify"* ]]
+    # Which caller says so: the develop lane, and never the release.
+    grep -q 'capture-built-release.sh --assets out/x64-installer/assets .*--no-checksums$' "$REPO_ROOT/.github/workflows/build-and-test.yml"
+    run grep -c -- '--no-checksums' "$REPO_ROOT/.github/workflows/release.yml"
+    [ "$output" = "0" ]
+}
+
+@test "capture-built-release: a changed zip, no zip, two zips and a failed capture each fail" {
+    built_release_tree
+    CAPTURE_EXIT=1 built_release
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"CALLED verify"* ]]
+    rm -r "$WORK/scratch"
+
+    echo two > "$TREE/assets/Smatchet-y-windows-portable.zip"
+    built_release
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"expected one"* && "$output" != *"CALLED"* ]]
+
+    rm "$TREE/assets/Smatchet-y-windows-portable.zip"
+    echo changed > "$TREE/assets/Smatchet-x-windows-portable.zip"
+    built_release
+    [ "$status" -eq 1 ]
+    [[ "$output" != *"CALLED"* ]]
+
+    rm "$TREE/assets/Smatchet-x-windows-portable.zip"
+    (cd "$TREE/assets" && sha256sum -- *.zip > SHA256SUMS.txt)
+    built_release
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"expected one"* && "$output" != *"CALLED"* ]]
 }

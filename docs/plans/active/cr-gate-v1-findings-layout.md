@@ -222,6 +222,63 @@ None.
 
 ## Implementation log
 
+### 2026-12-28: the layout's second form
+
+From 2026-12-25 a v1 review has the heading `## Review comments`, inline findings
+that link to `app.coderabbit.ai/…#finding-<id>` with no file and line, and
+architecture findings, which have no thread. The gate matched no inline finding, so
+it stayed red with every thread resolved. It did not count architecture findings at
+all: a review with nothing else passed as clean, and #3371 merged that way
+(`postmortems.md`, 2026-12-28).
+
+- An inline finding is matched by its id, which is in the first comment of its
+  thread (`cr-comment:v1:<id>`). Two findings can share one thread. All 72 inline
+  findings of the 39 such reviews on record match by id. A finding without an id
+  keeps the match by file and line.
+- An architecture finding is settled by a written answer: a line
+  `cr-arch-disposition: <review id>#<n> <reason>` in a PR comment by an owner,
+  member or collaborator, newer than the last edit of the review. An edited comment
+  answers nothing; a changed answer needs a new comment. The gate's log
+  prints the lines to fill in, and such a comment re-runs the gate.
+- Only reviews of the head are read, so a push drops an unanswered architecture
+  finding. An inline finding of an older head still blocks through its open thread;
+  an architecture finding has none. #3251 merged after such pushes. Whether answers
+  should be owed for older heads too is the owner's decision.
+- An architecture row inside an inline finding ("Architecture context") belongs to
+  that finding and needs no answer of its own.
+- Badges `additional comments` and `nitpick` are body-only and are not counted, as
+  before. Any other badge counts, so a finding outside the diff stays red.
+- An unknown `actionable-…` marker retries, and so does a body that declares nothing
+  but holds an unknown heading or section title, a severity marker or a link to a
+  finding.
+
+- A pass that rests on an answer is read again after it is posted, so a run that
+  began before an answer was edited away or deleted corrects its own pass. Any
+  verdict that cannot be written in three tries while a pass stands fails the step,
+  and the workflow's fallback tries to post pending. If that write fails too, the
+  old pass stands until the next run.
+- The workflow reads the PR before the checkout and in three tries. If it cannot, the
+  job fails; it used to skip the evaluation and end green, with an older pass left
+  in place. If the checkout fails, the fallback posts pending.
+- A review with a section the gate does not know stays pending, also when every
+  finding it can count is settled.
+- Only a marker at the start of a line and outside code stands for a finding with a
+  thread or an answer. A quoted one, in any kind of fence, never hides a finding.
+
+Limits, all known and accepted:
+
+- An answer can be withdrawn. Editing or deleting it starts a run at once, but that
+  run belongs to develop's head, so it does not hold the PR: the old pass stands
+  until the run posts.
+- A status does not say which version of the gate wrote it. A clean pass from before
+  this change can still be carried to a head that only merges develop in. The open
+  PRs are checked again by hand after the merge.
+- Only the newest 100 PR comments are read, to keep the read bounded. An answer that
+  has moved out of them no longer counts, and the gate turns red, never green. The
+  log says to write it again.
+- A marker of another kind quoted in the review's fix prompt keeps the head
+  pending until a push or the waiver.
+
 ## Deviations from plan
 
 ## Verification (actual)
