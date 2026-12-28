@@ -21,10 +21,32 @@
 
 #include "Ui/ExternalUrlOpen.h"
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <utility>
 #include <vector>
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+namespace {
+// UI-test builds only. While the hold is on, a request to quit is counted and dropped. The
+// random-input UI monkey needs it: its input can reach an action that quits the app ("Restart
+// Smatchet now" in Preferences, the updater's install path), the instance then exits 0 in the
+// middle of the walk, and the run has no verdict. Atomics: a command
+// handler may ask from the command thread while the test coroutine flips the hold.
+std::atomic<bool> s_holdAppQuit{false};
+std::atomic<int> s_heldAppQuits{0};
+} // namespace
+
+extern "C" void SmatchetUiTestHoldAppQuit(bool on) {
+    if (on) {
+        s_heldAppQuits.store(0);
+    }
+    s_holdAppQuit.store(on);
+}
+extern "C" int SmatchetUiTestHeldAppQuits() { return s_heldAppQuits.load(); }
+extern "C" bool SmatchetUiTestAppQuitHeld() { return s_holdAppQuit.load(); }
+#endif
 
 void AppController::SetOpenUrlHandler(std::function<void(const std::string&)> handler) {
 
@@ -49,6 +71,12 @@ void AppController::SetRequestAppQuitHandler(std::function<void()> handler) {
 }
 
 void AppController::RequestAppQuit() const {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    if (s_holdAppQuit.load()) {
+        s_heldAppQuits.fetch_add(1);
+        return;
+    }
+#endif
 
     if (hostCallbacks_.RequestAppQuit) {
 

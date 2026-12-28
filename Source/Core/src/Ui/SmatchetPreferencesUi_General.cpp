@@ -52,6 +52,10 @@
 #include <future>
 #include <string>
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" bool SmatchetUiTestAppQuitHeld(); // AppController_HostIntegration.cpp, UI-test builds only
+#endif
+
 #if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
 namespace {
 std::string GetCurrentExePath() {
@@ -69,6 +73,17 @@ std::string GetCurrentExePath() {
     return (_NSGetExecutablePath(buf, &sz) == 0) ? std::string(buf) : std::string();
 #else
     return std::string();
+#endif
+}
+
+// UI-test builds: true while a test holds the app's quit requests (the random-input UI monkey).
+// The restart button must then not start the second instance either, or the walk would go on
+// beside a detached copy that shares its profile. Always false in a shipped build.
+bool UiTestHoldsAppQuit() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    return SmatchetUiTestAppQuitHeld();
+#else
+    return false;
 #endif
 }
 
@@ -297,7 +312,9 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
         ImGui::TextWrapped("Restart Unreal Editor for the storage-mode change to take effect.");
 #else
         if (ImGui::Button("Restart Smatchet now")) {
-            if (LaunchDetachedSelf()) {
+            if (UiTestHoldsAppQuit()) {
+                meta.RequestAppQuit(); // counted and dropped by the hold; nothing is relaunched
+            } else if (LaunchDetachedSelf()) {
                 s_storageModeChanged = false;
                 meta.RequestAppQuit();
             } else {

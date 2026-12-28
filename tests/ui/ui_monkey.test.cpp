@@ -39,6 +39,8 @@
 #include <string>
 
 extern "C" void SmatchetUiTestCountBugReportSubmits(bool on); // Ui/SmatchetBugReportUi.cpp, UI-test builds only
+extern "C" void SmatchetUiTestHoldAppQuit(bool on);           // AppController_HostIntegration.cpp, UI-test builds only
+extern "C" int SmatchetUiTestHeldAppQuits();
 
 namespace {
 
@@ -82,6 +84,18 @@ std::string EnvOr(const char* name, const std::string& def) {
 #endif
     return (v != nullptr && *v != '\0') ? std::string(v) : def;
 }
+
+// Holds the app's quit requests for the length of the walk and lets them through again on every
+// way out of it. The CLI that started this instance ends it with `app.quit` after the result is
+// written, so a hold that outlived the test would leave the instance running. A quit the parent
+// sends during the walk (its --timeout ran out) is dropped too: --timeout must outlast the walk.
+class AppQuitHold {
+  public:
+    AppQuitHold() { SmatchetUiTestHoldAppQuit(true); }
+    ~AppQuitHold() { SmatchetUiTestHoldAppQuit(false); }
+    AppQuitHold(const AppQuitHold&) = delete;
+    AppQuitHold& operator=(const AppQuitHold&) = delete;
+};
 
 bool MonkeyEnabled() { return EnvOr("SMATCHET_UI_MONKEY", "") == "1"; }
 
@@ -147,10 +161,23 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
         // Left on after the walk: nothing later in this process may send one either.
         SmatchetUiTestCountBugReportSubmits(true);
 
+        // Random input can reach an action that quits the app; that is the likely cause of seed
+        // 1098884878 under MSVC ASan, where the instance exited 0 mid-walk and the run had no
+        // result. A quit is not a crash and tells nothing about the rest of the walk, so it is
+        // held and counted, and the walk goes on.
+        const AppQuitHold quitHold;
+
         std::mt19937 rng(seed);
         const auto walkStart = std::chrono::steady_clock::now();
         int step = 0;
         for (; step < steps; ++step) {
+            // Once the engine has aborted the test (the app is shutting down, or the watchdog
+            // fired) every context call returns at once: without this the loop would run to its
+            // end in one frame and report steps it never sent.
+            if (ctx->IsError()) {
+                ctx->LogWarning("ui-monkey: the engine stopped the test at step %d of %d; no completion", step, steps);
+                return;
+            }
             const double elapsed = std::chrono::duration<double>(std::chrono::steady_clock::now() - walkStart).count();
             if (elapsed >= kWalkBudgetSeconds) {
                 ctx->LogInfo("ui-monkey: stopping after %d of %d steps (%.0f s) — walk time budget reached", step,
@@ -188,6 +215,14 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
         // Leave the UI in a clean-ish state for any subsequent test.
         ctx->KeyPress(ImGuiKey_Escape);
         ctx->Yield();
+        if (ctx->IsError()) {
+            ctx->LogWarning("ui-monkey: the engine stopped the test at step %d of %d; no completion", step, steps);
+            return;
+        }
+        const int heldQuits = SmatchetUiTestHeldAppQuits();
+        if (heldQuits > 0) {
+            ctx->LogInfo("ui-monkey: %d app-quit request(s) were held during the walk", heldQuits);
+        }
         ctx->LogInfo("ui-monkey: completed %d steps without a crash", step);
     };
 }
