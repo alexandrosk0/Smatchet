@@ -10,10 +10,13 @@
 # USAGE
 #   bash scripts/dev/update-contract-snapshots.sh              # every surface
 #   bash scripts/dev/update-contract-snapshots.sh --only lua   # or: --only commands, --only=lua
+#   bash scripts/dev/update-contract-snapshots.sh --only app   # the *-app.snap files, from the full application
 #
 #   The two test binaries must be built first, from this tree (tests/contracts/README.md § Regenerating).
 #   Their paths come from SMATCHET_COMMANDS_TESTS_BIN / SMATCHET_LUA_TESTS_BIN, else the first build
-#   directory below that holds one.
+#   directory below that holds one. The *-app.snap files need the UI-test build of the application
+#   (SMATCHET_EXE, as for every scripts/dev/test-ui-*.sh), so "every surface" leaves them out; they hold only
+#   what the application adds to the other files.
 #
 # EXIT
 #   0 — the selected surfaces were regenerated and their tests pass.
@@ -25,14 +28,14 @@
 set -euo pipefail
 
 usage() {
-    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,26p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 only="all"
 while [ "$#" -gt 0 ]; do
     case "$1" in
         --only)
-            [ "$#" -ge 2 ] || { echo "update-contract-snapshots: --only needs commands or lua" >&2; exit 2; }
+            [ "$#" -ge 2 ] || { echo "update-contract-snapshots: --only needs commands, lua or app" >&2; exit 2; }
             only="$2"
             shift 2
             ;;
@@ -51,9 +54,9 @@ while [ "$#" -gt 0 ]; do
     esac
 done
 case "$only" in
-    all | commands | lua) ;;
+    all | commands | lua | app) ;;
     *)
-        echo "update-contract-snapshots: --only takes commands or lua, not '$only'" >&2
+        echo "update-contract-snapshots: --only takes commands, lua or app, not '$only'" >&2
         exit 2
         ;;
 esac
@@ -72,6 +75,7 @@ absolute_path() {
 }
 commands_bin="$(absolute_path "${SMATCHET_COMMANDS_TESTS_BIN:-}")"
 lua_bin="$(absolute_path "${SMATCHET_LUA_TESTS_BIN:-}")"
+app_bin="$(absolute_path "${SMATCHET_EXE:-}")"
 
 repo_root="$(git -C "$(dirname "${BASH_SOURCE[0]}")" rev-parse --show-toplevel)" || {
     echo "update-contract-snapshots: cannot resolve the repository root" >&2
@@ -120,6 +124,10 @@ require_built() {
 }
 if [ "$want_commands" = 1 ]; then require_built "commands" "$commands_bin"; fi
 if [ "$want_lua" = 1 ]; then require_built "Lua" "$lua_bin"; fi
+if [ "$only" = "app" ]; then
+    app_bin="${app_bin:-build/ninja-ui-test-msvc/Smatchet.exe}"
+    require_built "application (SMATCHET_EXE)" "$app_bin"
+fi
 
 # Runs one test binary's contract snapshot cases with the update switch on, and requires it to have written
 # `expected` files: a binary built before a snapshot test existed would otherwise pass having written nothing.
@@ -145,6 +153,20 @@ if [ "$want_commands" = 1 ]; then
 fi
 if [ "$want_lua" = 1 ]; then
     regenerate "Lua API" "$lua_bin" 2
+fi
+if [ "$only" = "app" ]; then
+    echo "== full application: scripts/dev/test-ui-contract-app-profile.sh"
+    if ! output="$(SMATCHET_EXE="$app_bin" SMATCHET_UPDATE_CONTRACT_SNAPSHOTS=1 bash scripts/dev/test-ui-contract-app-profile.sh 2>&1)"; then
+        printf '%s\n' "$output"
+        echo "update-contract-snapshots: the application's snapshot tests failed; nothing above is safe to commit." >&2
+        exit 1
+    fi
+    wrote="$(printf '%s\n' "$output" | grep -cE "contract surface '[^']+': wrote " || true)"
+    if [ "$wrote" != 3 ]; then
+        printf '%s\n' "$output"
+        echo "update-contract-snapshots: the application wrote $wrote snapshot(s), expected 3. Rebuild it from this tree." >&2
+        exit 1
+    fi
 fi
 
 echo

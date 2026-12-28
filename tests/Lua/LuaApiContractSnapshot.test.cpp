@@ -31,6 +31,7 @@
 #include <string>
 
 using smatchet_tests::contract::CheckAgainstCheckedInSnapshot;
+using smatchet_tests::contract::DifferenceFrom;
 using smatchet_tests::contract::Entries;
 using smatchet_tests::contract::Surface;
 
@@ -170,23 +171,6 @@ Entries LuaApiEntries(StateKind kind) {
     return entries;
 }
 
-// What `withUi` adds to `core` or changes in it, plus a line for each entry it lost.
-Entries UiSideEntries(const Entries& core, const Entries& withUi) {
-    Entries difference;
-    for (const auto& entry : withUi) {
-        const Entries::const_iterator found = core.find(entry.first);
-        if (found == core.end() || found->second != entry.second) {
-            difference.insert(entry);
-        }
-    }
-    for (const auto& entry : core) {
-        if (withUi.count(entry.first) == 0) {
-            difference[entry.first] = "missing";
-        }
-    }
-    return difference;
-}
-
 bool StartsWith(const std::string& text, const std::string& prefix) {
     return text.compare(0, prefix.size(), prefix) == 0;
 }
@@ -227,7 +211,7 @@ TEST_CASE("contract snapshot: the Lua API is the checked-in one") {
 }
 
 TEST_CASE("contract snapshot: the UI-side Lua API is the checked-in one") {
-    const Entries entries = UiSideEntries(LuaApiEntries(StateKind::CoreOnly), LuaApiEntries(StateKind::WithUi));
+    const Entries entries = DifferenceFrom(LuaApiEntries(StateKind::CoreOnly), LuaApiEntries(StateKind::WithUi));
 
     CHECK(entries.count("member imgui.text") == 1);
     CHECK(entries.count("member ai.prompt") == 1);
@@ -238,7 +222,7 @@ TEST_CASE("contract snapshot: the UI-side Lua API is the checked-in one") {
         CHECK_MESSAGE(!StartsWith(entry.first, "member ui."), entry.first << " => " << entry.second);
         CHECK_MESSAGE(!(StartsWith(entry.first, "global ") && StartsWith(entry.second, "function")),
                       entry.first << " has no placeholder in InitLuaCore");
-        CHECK_MESSAGE(entry.second != "missing", entry.first);
+        CHECK_MESSAGE(entry.second != smatchet_tests::contract::kMissingInProfile, entry.first);
     }
 
     Surface surface;
@@ -282,23 +266,6 @@ TEST_CASE("contract snapshot: the UI registration replaces the placeholders of t
         "unregister_field_icon_map",
     };
     CHECK(replaced == expected);
-}
-
-TEST_CASE("contract snapshot: the UI-side difference holds added, changed and lost entries only") {
-    Entries core;
-    core["same"] = "function";
-    core["changed"] = "function";
-    core["lost"] = "function";
-    Entries withUi;
-    withUi["same"] = "function";
-    withUi["changed"] = "table";
-    withUi["added"] = "function";
-
-    Entries expected;
-    expected["changed"] = "table";
-    expected["lost"] = "missing";
-    expected["added"] = "function";
-    CHECK(UiSideEntries(core, withUi) == expected);
 }
 
 TEST_CASE("contract snapshot: the Lua name filter keeps identifiers and drops bookkeeping keys") {

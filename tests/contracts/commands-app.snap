@@ -1,0 +1,58 @@
+# Smatchet contract snapshot: commands-app
+# Profile: the full application (MCP, AI, Whisper and Lua on); only what it adds to or changes in commands.snap
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh --only app
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+alias view.toggle.assistant => view.assistant
+argument ai.dump-request model => type=string required=no
+argument ai.dump-request prompt => type=string required=yes
+argument ai.dump-request provider => type=string required=yes enum=restricted
+argument ai.dump-request system => type=string required=no
+argument ai.list-models provider => type=string required=no default="openai" enum=restricted
+argument ai.probe provider => type=string required=yes enum=restricted
+argument ai.send-once model => type=string required=no
+argument ai.send-once prompt => type=string required=yes
+argument ai.send-once provider => type=string required=yes enum=restricted
+argument ai.send-once system => type=string required=no
+argument ai.send-once timeout-ms => type=int required=no default=30000
+argument whisper.download-model name => type=string required=yes
+argument whisper.transcribe-once file => type=string required=no
+argument whisper.transcribe-once mode => type=string required=no default="cloud" enum=restricted
+argument whisper.transcribe-once seconds => type=int required=no default=5
+command ai.dump-request => category=ai flags=[idempotent,asyncSafe,developerOnly]
+command ai.list-models => category=ai flags=[idempotent,asyncSafe,developerOnly]
+command ai.probe => category=ai flags=[idempotent,localUserOnly,developerOnly]
+command ai.send-once => category=ai flags=[localUserOnly,developerOnly]
+command ai.validate-prefs => category=ai flags=[idempotent,asyncSafe,developerOnly]
+command view.assistant => category=view flags=[idempotent,asyncSafe]
+command view.toggle.mcp_server => category=view flags=[asyncSafe]
+command view.toggle.scripts => category=view flags=[asyncSafe]
+command whisper.cancel-download => category=whisper flags=[idempotent,asyncSafe]
+command whisper.download-model => category=whisper flags=[asyncSafe]
+command whisper.model-progress => category=whisper flags=[idempotent,asyncSafe]
+command whisper.simulate-press => category=whisper flags=[asyncSafe,developerOnly]
+command whisper.simulate-release => category=whisper flags=[idempotent,asyncSafe,developerOnly]
+command whisper.status => category=whisper flags=[idempotent,asyncSafe]
+command whisper.transcribe-once => category=whisper flags=[asyncSafe]
+enum ai.dump-request provider anthropic => allowed
+enum ai.dump-request provider deepseek => allowed
+enum ai.dump-request provider ollama-native => allowed
+enum ai.dump-request provider ollama-openai => allowed
+enum ai.dump-request provider openai => allowed
+enum ai.list-models provider anthropic => allowed
+enum ai.list-models provider deepseek => allowed
+enum ai.list-models provider ollama-native => allowed
+enum ai.list-models provider ollama-openai => allowed
+enum ai.list-models provider openai => allowed
+enum ai.probe provider anthropic => allowed
+enum ai.probe provider deepseek => allowed
+enum ai.probe provider ollama-native => allowed
+enum ai.probe provider ollama-openai => allowed
+enum ai.probe provider openai => allowed
+enum ai.send-once provider anthropic => allowed
+enum ai.send-once provider deepseek => allowed
+enum ai.send-once provider ollama-native => allowed
+enum ai.send-once provider ollama-openai => allowed
+enum ai.send-once provider openai => allowed
+enum whisper.transcribe-once mode auto => allowed
+enum whisper.transcribe-once mode cloud => allowed
+enum whisper.transcribe-once mode local => allowed

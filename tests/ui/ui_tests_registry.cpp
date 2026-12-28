@@ -50,6 +50,7 @@ extern "C" void SmatchetRegisterPlanDocViewerExternalOpenTests(ImGuiTestEngine* 
 extern "C" void SmatchetRegisterNotificationCenterTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLocalCacheNoticeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterStartupConfigToastTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterContractAppProfileTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterLeftViewHistoryTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizeWindowRenderSmokeTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFuncSizePreferencesTabsTests(ImGuiTestEngine* engine);
@@ -163,6 +164,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterNotificationCenterTests(engine);
     SmatchetRegisterLocalCacheNoticeTests(engine);
     SmatchetRegisterStartupConfigToastTests(engine);
+    SmatchetRegisterContractAppProfileTests(engine);
     SmatchetRegisterLeftViewHistoryTests(engine);
     SmatchetRegisterFuncSizeWindowRenderSmokeTests(engine);
     SmatchetRegisterFuncSizePreferencesTabsTests(engine);
