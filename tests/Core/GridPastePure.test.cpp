@@ -487,7 +487,7 @@ TEST_CASE("A name two people share says neither what to restore nor what a cell 
 
 TEST_CASE("ResolveCellText: an endless list is refused for a choice field (#3205)") {
     Values out;
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     in.Text = std::string(17 * 1024, ',') + "High";
     CHECK_FALSE(ResolveCellText(PriorityField(), in, Today(), out));
 }
@@ -499,7 +499,7 @@ TEST_CASE("ResolveCellText: a name that two options share is refused, their ids 
     sprint.AllowedValueOptions[0].Value = "Sprint 1";
     sprint.AllowedValueOptions[1].Id = "12";
     sprint.AllowedValueOptions[1].Value = "Sprint 1";
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     Values out;
     in.Text = "Sprint 1";
     CHECK_FALSE(ResolveCellText(sprint, in, Today(), out));
@@ -517,7 +517,7 @@ TEST_CASE("ResolveCellText: a person whose name the roster lists twice is refuse
     assignee.AllowedValueOptions[0].Value = "John Smith";
     assignee.AllowedValueOptions[1].Id = "712020:0e99e87c";
     assignee.AllowedValueOptions[1].Value = "John Smith_7120"; // the roster's name for the second account
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     Values out;
     in.Text = "John Smith";
     CHECK_FALSE(ResolveCellText(assignee, in, Today(), out));

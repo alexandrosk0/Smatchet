@@ -36,6 +36,7 @@ key assistant_panel_on_secondary_side => bool = false
 key assistant_panel_open => bool = false
 key assistant_panel_width => number = 380.0
 key backend_has_been_reachable => bool = false
+key bare_duration_is_hours => bool = false
 key bugreport_assets_repo => string = ""
 key bugreport_github_base_url => string = ""
 key bugreport_github_owner => string = ""
