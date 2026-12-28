@@ -174,9 +174,9 @@ TEST_CASE("ScenarioWaitMs: explicit --timeout wins over the frames-derived budge
 TEST_CASE("ScenarioWaitMs: characterization of the frames-derived fallback") {
     using smatchet::cli::ScenarioWaitMs;
     // Anchor to the known-good in-process behaviour: (frames / 60 + 30) * 1000.
-    CHECK(ScenarioWaitMs(0, 600) == 40000);   // default frames -> 40 s
-    CHECK(ScenarioWaitMs(0, 3600) == 90000);  // the CI bucket-E derivation
-    CHECK(ScenarioWaitMs(0, 0) == 30000);     // startup/teardown floor
+    CHECK(ScenarioWaitMs(0, 600) == 40000);  // default frames -> 40 s
+    CHECK(ScenarioWaitMs(0, 3600) == 90000); // the CI bucket-E derivation
+    CHECK(ScenarioWaitMs(0, 0) == 30000);    // startup/teardown floor
     // Unset and nonsensical timeouts both fall back.
     CHECK(ScenarioWaitMs(-1, 600) == 40000);
 }
