@@ -346,6 +346,34 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
         REQUIRE_FALSE(result.has_value());
         CHECK(result.error().Kind == TrackerErrorKind::Unknown);
     }
+    SUBCASE("a walk stopped by a limit after it met one of two issues") {
+        fx.ScriptJson(
+            kItemsPath,
+            nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1", "SMT-2"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value()); // SMT-1 may exist, and this server has no address for it
+        CHECK(rows.error().Kind == TrackerErrorKind::Unknown);
+        CHECK(fx.RequestCount("/api/v1/workspaces/ws/work-items/SMT-1/") == 1);
+    }
+    SUBCASE("a cancel sends nothing") {
+        fx.ScriptJson(byKey, item);
+        const auto rows =
+            client.FetchIssuesForKeysCancellable(PlaneConfig(fx), {"OPS-7"}, ViewsStore(), []() { return true; });
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount(byKey) == 0);
+    }
+    SUBCASE("the parent is asked for") {
+        std::string expand;
+        fx.ScriptHandler(byKey, [&expand, item](const httplib::Request& req) {
+            expand = req.get_param_value("expand");
+            return item;
+        });
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        CHECK(expand == "assignees,labels,state,parent");
+        CHECK(rows.value().front().GetFieldValue("parent").empty());
+    }
     SUBCASE("any other failure keeps its kind") {
         fx.ScriptStatus(byKey, 401);
         const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());

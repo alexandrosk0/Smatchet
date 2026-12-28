@@ -1,6 +1,7 @@
 #ifndef SMATCHET_LINEAR_CLIENT_H
 #define SMATCHET_LINEAR_CLIENT_H
 
+#include "ITrackerActivity.h"
 #include "ITrackerBackend.h"
 #include "ITrackerCollaboration.h"
 #include "ITrackerConnectivity.h"
@@ -26,8 +27,7 @@
 // re-resolves credentials from the live TrackerConfig (issue #979) so a key
 // entered/rotated in Preferences takes effect without recreating the client.
 // Slice 3 wires the mutation surface: issueUpdate/issueCreate/commentCreate are
-// live (LinearIssueMutation.cpp). Collaboration() now self-returns (comment
-// posting); Activity() stays nullptr (the activity-feed role is out of MVP scope).
+// live (LinearIssueMutation.cpp).
 
 // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
 class LinearClient : public ITrackerBackend,
@@ -35,14 +35,15 @@ class LinearClient : public ITrackerBackend,
                      public ITrackerConnectivity,
                      public ITrackerFieldCatalog,
                      public ITrackerIssueMutations,
-                     public ITrackerCollaboration {
+                     public ITrackerCollaboration,
+                     public ITrackerActivity {
   public:
     ITrackerIssueReader& Reader() override;
     ITrackerConnectivity& Connectivity() override;
     ITrackerFieldCatalog* FieldCatalog() override;
     ITrackerIssueMutations* Mutations() override;
     ITrackerCollaboration* Collaboration() override; // comments: post and read
-    ITrackerActivity* Activity() override;           // nullptr — activity feed out of MVP scope
+    ITrackerActivity* Activity() override;
     /// A client tied to no team: it uses whatever configuration each request is given.
     LinearClient(const std::string& baseUrl, const std::string& apiKey);
     /// A client of the team `cfg` names. While the configuration names another one, its reads by key and its writes
@@ -119,6 +120,21 @@ class LinearClient : public ITrackerBackend,
                                                       const std::vector<std::string>& issueIds,
                                                       const std::function<bool()>& shouldStop) override;
 
+    // === ITrackerActivity overrides (LinearActivityFeed.cpp) ===
+    // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
+    /// Read from the issues of the configured team; `projectScope` is ignored. `accountId` has to be the person's id: a
+    /// name alone is refused, since it could match nobody or somebody else.
+    Result<std::vector<TrackerActivityEntry>, TrackerError>
+    FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
+                      const std::string& dayTo, const std::string& projectScope,
+                      TrackerActivityProgress& progress) override;
+    /// The person's teams, as "Name (KEY)".
+    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
+                                                                       const std::string& accountId) override;
+    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
+                                                                     const std::string& groupName) override;
+    void ClearUserActivity() override;
+
     // === ITrackerCollaboration overrides (slice 3: commentCreate) ===
     TrackerError AddIssueCommentPlain(const TrackerConfig& cfg, const std::string& issueKey,
                                       const std::string& plainText) override;
@@ -169,6 +185,7 @@ class LinearClient : public ITrackerBackend,
     // Only for showing a text just sent. Workers write it, the UI thread reads it.
     mutable std::mutex profileAddressesMutex_;
     ProfileAddresses profileAddresses_;
+    std::atomic<bool> activityCancel_{false}; // ends the running FetchUserActivity; set from any thread
 };
 
 #endif // SMATCHET_LINEAR_CLIENT_H
