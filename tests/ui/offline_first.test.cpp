@@ -1597,11 +1597,20 @@ void RegisterOfflineFirstNewIssueUnderErrorBanner(ImGuiTestEngine* engine, const
             app->SetFieldCatalog(std::vector<TrackerField>(), std::vector<TrackerComponent>(),
                                  "the tracker refused the field catalog", /*errorTransient=*/false);
         };
-        struct BannerOff { // the first-run dictation banner covers the header button
-            bool Saved = g_ui.cfg.WhisperSetupCompleted;
-            BannerOff() { g_ui.cfg.WhisperSetupCompleted = true; }
-            ~BannerOff() { g_ui.cfg.WhisperSetupCompleted = Saved; }
-        } bannerOff;
+        // A fresh profile draws the dictation banner over the header button and docks Preferences under the grid. In a
+        // window as low as the CI desktop allows, that leaves the table less height than the draft row's buttons need.
+        struct GridUncovered {
+            bool BannerDone = g_ui.cfg.WhisperSetupCompleted;
+            bool Preferences = g_ui.showPreferences;
+            GridUncovered() {
+                g_ui.cfg.WhisperSetupCompleted = true;
+                g_ui.showPreferences = false;
+            }
+            ~GridUncovered() {
+                g_ui.cfg.WhisperSetupCompleted = BannerDone;
+                g_ui.showPreferences = Preferences;
+            }
+        } gridUncovered;
         CloseNewIssueRow(*app);
         SmatchetToastManager::Instance().DismissAllLive();
         IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
