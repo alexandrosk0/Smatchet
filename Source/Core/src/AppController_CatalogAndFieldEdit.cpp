@@ -1699,6 +1699,7 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
     result.Error = outcome.Error;
     result.Unconfirmed = outcome.Unconfirmed;
     result.HeldForAccount = outcome.HeldForAccount;
+    result.HeldForSite = outcome.HeldForSite;
     if (outcome.Kind == FieldEditCommitKind::Failed) {
         return result;
     }

@@ -350,7 +350,16 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
     useGitHub(kMade, "one");
     Rig rig;
     rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
-    const FieldEditCommitRequest edit = MakeCommit(MakeTextField("summary"), {"x"}, kOnline);
+    FieldEditCommitRequest edit = MakeCommit(MakeTextField("summary"), {"x"}, kOnline);
+    const auto checkHeld = [&rig](const FieldEditCommitOutcome& held, int sends) {
+        CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK(held.HeldForSite);
+        CHECK_FALSE(held.HeldForAccount);
+        CHECK_FALSE(held.QueuedAfterTransportFailure); // the tracker is not down: no probe
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == sends);
+        REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+        CHECK(rig.fieldDeps.Enqueued[0].BackendKey == rig.fieldDeps.BackendKeyImpl);
+    };
 
     SUBCASE("another repository of the same server: sent, because the key names the repository") {
         useGitHub(kMade, "two");
@@ -358,13 +367,42 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
         CHECK(rig.fieldDeps.Enqueued.empty());
     }
-    SUBCASE("another server: sent there") {
+    SUBCASE("another server: kept for the one it was made for") {
         useGitHub(kOther, "one");
-        CHECK(rig.svc.CommitOrQueue(edit).Kind == FieldEditCommitKind::SavedOnline);
-        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+        checkHeld(rig.svc.CommitOrQueue(edit), 0);
+    }
+    SUBCASE("another server while offline: it waits for the server, not only for the connection") {
+        useGitHub(kOther, "one");
+        edit.Target.Connectivity = kOffline;
+        checkHeld(rig.svc.CommitOrQueue(edit), 0);
+    }
+    SUBCASE("another server, and a field the queue cannot hold: refused with the reason") {
+        useGitHub(kOther, "one");
+        edit.Field.Family = TrackerFieldFamily::Unknown;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(edit);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK_FALSE(refused.HeldForSite);
+        CHECK(refused.Error.find("another server") != std::string::npos);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
         CHECK(rig.fieldDeps.Enqueued.empty());
     }
-    SUBCASE("another server between a refused send and its retry: the retry is sent") {
+    SUBCASE("the client finds another server and refuses: the reason is the server, not the connection") {
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) { useGitHub(kOther, "one"); });
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorTransportNotSent("nothing was sent"));
+        checkHeld(rig.svc.CommitOrQueue(edit), 1);
+    }
+    SUBCASE("a send that may have arrived, then another server: queued, but never called unsent") {
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) { useGitHub(kOther, "one"); });
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("timed out"));
+        const FieldEditCommitOutcome queued = rig.svc.CommitOrQueue(edit);
+        CHECK(queued.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK_FALSE(queued.HeldForSite);
+        CHECK(queued.QueuedAfterTransportFailure);
+        CHECK(rig.fieldDeps.Enqueued.size() == 1);
+    }
+    SUBCASE("another server between a refused send and its retry: the retry is not sent") {
         rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsFailure("HTTP 400 Bad Request");
         rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
         rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) {
@@ -372,9 +410,8 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
                 useGitHub(kOther, "one");
             }
         });
-        CHECK(rig.svc.CommitOrQueue(edit).Kind == FieldEditCommitKind::SavedOnline);
-        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 2);
-        CHECK(rig.fieldDeps.Enqueued.empty());
+        checkHeld(rig.svc.CommitOrQueue(edit), 1);
+        CHECK(ConfigManager::Load().GitHubBaseUrl == kOther);
     }
 }
 

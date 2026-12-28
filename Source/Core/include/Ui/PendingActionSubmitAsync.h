@@ -20,12 +20,17 @@
 namespace smatchet {
 namespace ui {
 
+/// Why a write waits until the settings name its server again.
+inline const char* WaitsForSiteText() {
+    return SmatchetLocalization::T("offline.waits_for_site",
+                                   "Not sent: the settings name another server than this issue's. It waits in the "
+                                   "offline queue until those settings are back.");
+}
+
 /// What to tell the user about a queued write: `untilReachable`, or that it waits for its API key or its server.
 inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
     if (result.HeldForSite) {
-        return SmatchetLocalization::T("offline.waits_for_site",
-                                       "Not sent: the settings name another server than this issue's. It waits in the "
-                                       "offline queue until those settings are back.");
+        return WaitsForSiteText();
     }
     return result.HeldForAccount
                ? SmatchetLocalization::T("offline.waits_for_key",

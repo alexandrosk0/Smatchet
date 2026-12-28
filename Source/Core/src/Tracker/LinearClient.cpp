@@ -112,9 +112,8 @@ Result<smatchet::linear::LinearRequestAuth, TrackerError> LinearClient::SiteAuth
     if (!smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
         LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team.",
                  smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-        TrackerError other = TrackerErrorTransport("The configured Linear team has changed; nothing was sent.");
-        other.RequestNotSent = true;
-        return AuthResult::Err(std::move(other));
+        return AuthResult::Err(
+            TrackerErrorTransportNotSent("The configured Linear team has changed; nothing was sent."));
     }
     smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
     return auth.ApiKey.empty() ? AuthResult::Err(TrackerErrorAuth(kApiKeyMissingError))

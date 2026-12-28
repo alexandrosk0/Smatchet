@@ -47,6 +47,8 @@ class GitHubClient : public ITrackerBackend,
     ITrackerCollaboration* Collaboration() override;
     ITrackerActivity* Activity() override;
     GitHubClient(const std::string& baseUrl, const std::string& pat);
+    /// Bound to the server `cfg` names: a write is refused, unsent, once the settings name another one (#3444).
+    explicit GitHubClient(const TrackerConfig& cfg);
     ~GitHubClient() override = default;
 
     // === interface overrides ===
@@ -190,6 +192,10 @@ class GitHubClient : public ITrackerBackend,
     /// probe async, and the UI thread).
     smatchet::github::GitHubRequestAuth ResolveAuth(const TrackerConfig* configOverride) const;
 
+    /// What a write needs, from the one configuration it uses throughout. Err, with nothing sent, when `cfg` names
+    /// another server than the one this client was made for, where the same issue key is another issue, or no token.
+    Result<smatchet::github::GitHubRequestAuth, TrackerError> WriteAuth(const TrackerConfig& cfg) const;
+
     /// Gives `assignee`, `labels` and `milestone` in `fields` the choices of the configured repository, whose issues
     /// the rows are (`projectKey` names it when none is configured). A list that cannot be read is taken from the saved
     /// catalog. Without any choices, or with too many for a picker, assignee and milestone stay text boxes.
@@ -230,6 +236,7 @@ class GitHubClient : public ITrackerBackend,
 
     std::string baseUrl_; // ctor snapshot fallback for the base URL only (issue #979)
     std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)
+    std::string siteKey_; // cache key of the configuration the client was made with; empty = bound to no server
     mutable std::atomic<std::size_t> lastLoggedPatBytes_; // rotation-visibility log dedup (issue #979)
 
     /// True once ClearUserActivity was called after this call. Hand it to the requests of one User Info read.

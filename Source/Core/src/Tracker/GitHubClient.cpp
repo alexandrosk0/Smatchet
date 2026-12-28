@@ -3,6 +3,7 @@
 #include "GitHubRestHeaders.h"
 
 #include "BackendAuditTrail.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "FieldCatalogCache.h"
 #include "GitHubClientHelpers.h"
@@ -154,10 +155,28 @@ ITrackerIssueMutations* GitHubClient::Mutations() { return this; }
 ITrackerCollaboration* GitHubClient::Collaboration() { return this; }
 ITrackerActivity* GitHubClient::Activity() { return this; }
 
+GitHubClient::GitHubClient(const TrackerConfig& cfg) : GitHubClient(cfg.GitHubBaseUrl, cfg.GitHubPat) {
+    siteKey_ = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "GitHub");
+}
+
 GitHubClient::GitHubClient(const std::string& baseUrl, const std::string& pat)
     : baseUrl_(baseUrl.empty() ? std::string("https://api.github.com") : baseUrl), pat_(pat),
       lastLoggedPatBytes_(pat.size()) {
     LOG_INFO("GitHubClient: ctor baseUrl='%s' pat_bytes=%zu", baseUrl_.c_str(), pat_.size());
+}
+
+Result<smatchet::github::GitHubRequestAuth, TrackerError> GitHubClient::WriteAuth(const TrackerConfig& cfg) const {
+    using AuthResult = Result<smatchet::github::GitHubRequestAuth, TrackerError>;
+    // By cache key, not by URL: a change of that key is what replaces the client, so a refusal ends with the next sync.
+    // Only an address that is not plain is refused until it is corrected.
+    if (smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, siteKey_)) {
+        LOG_WARN("GitHubClient: write for '%s' not sent: the configuration names another server.",
+                 smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
+        return AuthResult::Err(
+            TrackerErrorTransportNotSent("The configured GitHub server has changed; nothing was sent."));
+    }
+    smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    return auth.Pat.empty() ? AuthResult::Err(TrackerErrorAuth(kPatMissingError)) : AuthResult::Ok(std::move(auth));
 }
 
 smatchet::github::GitHubRequestAuth GitHubClient::ResolveAuth(const TrackerConfig* configOverride) const {
@@ -810,10 +829,11 @@ TrackerError GitHubClient::AddIssueCommentPlain(const TrackerConfig& cfg, const 
     // cfg-carrying mutation — resolve credentials from the live cfg (matches
     // CreateIssue / UpdateField). Direct-post: comments are exempt from the
     // offline-queue + audit-trail wiring (mirrors the existing Jira comment post).
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
-    if (auth.Pat.empty()) {
-        return TrackerErrorAuth(kPatMissingError);
+    const auto resolved = WriteAuth(cfg);
+    if (!resolved) {
+        return resolved.error();
     }
+    const smatchet::github::GitHubRequestAuth& auth = resolved.value();
     smatchet::github::ParsedIssueKey parsed;
     if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
         return TrackerErrorInvalidRequest(
@@ -1135,10 +1155,12 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
 
     // No cfg parameter on this interface — resolve from the settled on-disk config
     // (issue #979; same per-request pattern JiraIssueMutation uses).
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(nullptr);
-    if (auth.Pat.empty()) {
-        return fail(TrackerErrorAuth(kPatMissingError));
+    const TrackerConfig cfg = ConfigManager::Load();
+    const auto resolved = WriteAuth(cfg);
+    if (!resolved) {
+        return fail(resolved.error());
     }
+    const smatchet::github::GitHubRequestAuth& auth = resolved.value();
     auto planResult = smatchet::github::BuildGitHubIssueUpdatePlan(fields);
     if (!planResult) {
         return fail(TrackerErrorInvalidRequest(planResult.error()));
@@ -1173,11 +1195,9 @@ TrackerError GitHubClient::UpdateIssueFields(const std::string& issueId, const n
     }
     if (!plan.ProjectV2Edits.empty()) {
         // Projects v2 write path (docs/plans/shipped/github-projects-v2-fields.md).
-        // The board anchor comes from the settled on-disk config, same source as the
-        // auth above — a pv2 payload can only exist if FetchFieldCatalog surfaced the
-        // field from a configured board, so an unconfigured anchor here means the
-        // config changed under an in-flight edit.
-        const TrackerConfig cfg = ConfigManager::Load();
+        // The board anchor comes from the same configuration as the auth above — a pv2 payload can only exist if
+        // FetchFieldCatalog surfaced the field from a configured board, so an unconfigured anchor here means the config
+        // changed under an in-flight edit.
         if (!ProjectV2Configured(cfg, auth)) {
             return fail(TrackerErrorInvalidRequest(
                 "GitHub project fields need Owner and Project number set under Preferences > Tracker > Backend & "
@@ -1351,12 +1371,13 @@ Result<std::string, TrackerError> GitHubClient::CreateIssue(const nlohmann::json
 
     // No cfg parameter on this interface — resolve from the settled on-disk config
     // (issue #979; same per-request pattern JiraIssueMutation uses).
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(nullptr);
-    if (auth.Pat.empty()) {
-        outError = kPatMissingError;
-        BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false, outError);
-        return Result<std::string, TrackerError>::Err(TrackerErrorAuth(outError));
+    const auto resolved = WriteAuth(ConfigManager::Load());
+    if (!resolved) {
+        BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false,
+                                        resolved.error().Detail);
+        return Result<std::string, TrackerError>::Err(resolved.error());
     }
+    const smatchet::github::GitHubRequestAuth& auth = resolved.value();
     if (!fields.is_object() || !fields.contains("__target")) {
         outError = "GitHubClient::CreateIssue: payload missing __target (call BuildCreatePayload first)";
         BackendAuditTrail::AppendResult("issue_create", "github_client", std::string(), auditOp, false, outError);

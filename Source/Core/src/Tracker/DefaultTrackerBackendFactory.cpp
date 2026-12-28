@@ -43,7 +43,8 @@ std::unique_ptr<ITrackerBackend> DefaultTrackerBackendFactory::Create(const std:
         // the prefs "Save & Sync" path reaches here while the debounced config save is
         // still pending, so a disk read would latch a stale/empty PAT (issue #979).
         WarnIfCleartextBase("GitHub", cfg.GitHubBaseUrl);
-        return std::make_unique<GitHubClient>(cfg.GitHubBaseUrl, cfg.GitHubPat);
+        // Bound to the caller's server: a write never follows a change of it (#3444).
+        return std::make_unique<GitHubClient>(cfg);
     }
     if (lower == "linear") {
         // Slice 1 of docs/plans/linear-tracker-backend.md — Linear as fourth tracker.

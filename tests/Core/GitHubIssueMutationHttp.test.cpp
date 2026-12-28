@@ -778,10 +778,13 @@ TEST_CASE("GitHub writes — where a client sends once the settings name another
     SaveLoopbackGitHubConfig(fx);
     const TrackerConfig now = ConfigManager::Load();
     TrackerConfig before = now; // what the client was made with
-    const std::size_t sent = 1; // requests per write
+    std::size_t sent = 1;       // requests per write
     SUBCASE("the same server, another repository") { before.GitHubRepo = "elsewhere"; }
     SUBCASE("the same server, before a repository was set") { before.GitHubRepo.clear(); }
-    SUBCASE("another server") { before.GitHubBaseUrl = "https://git.example.com/api/v3"; }
+    SUBCASE("another server: nothing is sent") {
+        before.GitHubBaseUrl = "https://git.example.com/api/v3";
+        sent = 0;
+    }
     const std::unique_ptr<ITrackerBackend> client = DefaultTrackerBackendFactory().Create("github", before);
     REQUIRE(client);
 
@@ -790,6 +793,8 @@ TEST_CASE("GitHub writes — where a client sends once the settings name another
     const auto check = [&](const char* what) {
         CAPTURE(what);
         CHECK(result.IsOk() == (sent == 1));
+        CHECK(result.RequestNotSent == (sent == 0));
+        CHECK(result.IsRetryable() == (sent == 0)); // the offline queue keeps it
         total += sent;
         CHECK(writes.Snapshot().size() == total);
     };
