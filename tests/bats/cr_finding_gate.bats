@@ -3711,6 +3711,18 @@ recheck_run() {
     [[ "$(tail -n 1 <<<"$out")" == "pending: "*"re-run this gate" ]]
 }
 
+@test "v1 change-stack: an answer from before the review was posted does not count" {
+    setup_decide
+    local all=$'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c' t
+    # The payload's review is from 2026-12-05T16:09:14Z and was never edited.
+    for t in 2026-12-05T16:09:13Z 2026-12-05T16:09:14Z; do
+        [ "$(cs_verdict "$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7 \
+            "$(pr_comment "$all" OWNER alexandrosk0 "$t")")")" = "$(cs_unanswered 3)" ]
+    done
+    [ "$(cs_verdict "$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7 \
+        "$(pr_comment "$all" OWNER alexandrosk0 2026-12-05T16:09:15Z)")")" = "$(cs_settled 3 3)" ]
+}
+
 @test "v1 change-stack: an answer shown as an example is no answer" {
     setup_decide
     local two l t n=0
