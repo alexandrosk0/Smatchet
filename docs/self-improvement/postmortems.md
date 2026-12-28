@@ -34,6 +34,23 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
+
+### What escaped
+`CR findings (0 actionable)`. CodeRabbit's review of the merged head `ca72d67af` (2026-12-26T11:14Z) holds three architecture findings, one of them Major. The gate posted "0 actionable findings on current head", and the PR merged at 15:30Z. The findings of the three reviews before it had been answered in PR comments; these three were not. The Major one still holds on `develop`: see the entry below. The same false verdict was posted on three older heads of #3251, which merged later on a newer head without a comment that answers them, and on three older heads of #3417, which is open.
+
+### Root cause
+CodeRabbit added architecture findings to its review body. They have no review thread and their own marker, `actionable-architecture-row`. It also changed the badge text from `1` to `· 1`. The gate counted inline markers and badges in the old form only, so a review with architecture findings alone declared nothing, and "nothing declared" was the clean verdict. The guard against an unreadable layout looked for the old heading, `## Actionable comments`, and the new one is `## Review comments`.
+
+### Preventing gate
+`.github/actions/cr-finding-gate/action.yml` counts architecture rows and both badge forms, wants a written answer for each row, and does not settle on an unknown marker or heading. It reads the reviews of the head only, so a push still drops an unanswered architecture finding. `tests/bats/cr_finding_gate.bats` runs it on the real body from #3371.
+
+### Eval case
+none — not agent-reviewable (an outside service changed its output format; no diff shows it).
+
+### Filed as
+Fixed in the PR that adds this entry. The findings themselves: [`categories/security/2026-12-28-release-rehearsal-runs-selected-code-with-actions-write.md`](categories/security/2026-12-28-release-rehearsal-runs-selected-code-with-actions-write.md)
+
 ## 2026-12-24 · PR #2923 · post-merge break: two unit tests red on `develop`
 
 ### What escaped

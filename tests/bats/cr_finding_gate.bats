@@ -2560,7 +2560,7 @@ real_mcf_decide() {
 # real Resolve PR script, with the expressions filled in and gh stubbed to
 # report <api-head> as the PR's live head.
 resolve_pr() {
-    local f="$BATS_TEST_TMPDIR/resolve.sh"
+    local f="$BATS_TEST_TMPDIR/resolve.sh" rc=0
     awk '/^      - name: Resolve PR$/{f=1} f && /^        run: \|$/{r=1; next}
          r && /^      [-#]/{exit} r{sub(/^          /, ""); print}' "$WF" \
       | sed -e 's/\${{ github.event_name }}/'"$1"'/g' \
@@ -2571,13 +2571,21 @@ resolve_pr() {
     grep -q 'REVIEW_COMMIT' "$f" || return 1
     ! grep -q '\${{' "$f" || return 1
     (
-        gh() { [ -n "$API_HEAD" ] && printf '%s develop\n' "$API_HEAD"; }
-        export -f gh
+        # The first $API_FAILS reads fail.
+        gh() {
+            echo >> "$READS"
+            [ "$(wc -l < "$READS")" -gt "${API_FAILS:-0}" ] || return 1
+            printf '%s develop\n' "$API_HEAD"
+        }
+        sleep() { :; }
+        export -f gh sleep
+        export READS="$BATS_TEST_TMPDIR/pr-reads" API_FAILS; : > "$READS"
         GITHUB_OUTPUT="$BATS_TEST_TMPDIR/out" EVENT_NAME="$1" REVIEW_COMMIT="$2" API_HEAD="$3" \
             bash "$f" || exit 1
         grep '^sha=' "$BATS_TEST_TMPDIR/out"
-    )
+    ) || rc=$?
     rm -f "$BATS_TEST_TMPDIR/out"
+    return "$rc"
 }
 
 @test "Resolve PR: a submitted review evaluates the commit it reviewed; every other event, the live head" {
@@ -2592,8 +2600,46 @@ resolve_pr() {
     # A missing or malformed commit id falls back to the live head ...
     [ "$(resolve_pr pull_request_review '' "$m")" = "sha=$m" ]
     [ "$(resolve_pr pull_request_review 'abc; echo pwned' "$m")" = "sha=$m" ]
-    # ... and a failed PR read still resolves nothing, so nothing is evaluated.
-    [ "$(resolve_pr pull_request_review "$c" '')" = "sha=" ]
+    # ... a failed PR read is tried again ...
+    [ "$(API_FAILS=2 resolve_pr pull_request_review "$c" "$m")" = "sha=$c" ]
+    # ... and a read that keeps failing, or that names no commit, fails the job. It
+    # used to skip the evaluation and end green, leaving an older pass in place.
+    run resolve_pr pull_request_review "$c" ''
+    [ "$status" -ne 0 ]
+    [[ "$output" != *sha=* ]]
+    API_FAILS=9 run resolve_pr pull_request "$c" "$m"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *sha=* ]]
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/pr-reads")" -eq 3 ]
+}
+
+@test "a run whose checkout fails still posts PENDING, and tries it three times" {
+    # The commit is known before anything that can fail, and a skipped evaluation is
+    # no reason to stay silent: the skips that are right name no develop commit.
+    r="$(grep -n '^      - name: Resolve PR$' "$WF" | cut -d: -f1)"
+    k="$(grep -n '^      - name: Checkout$' "$WF" | cut -d: -f1)"
+    [ "$r" -lt "$k" ]
+    step="$(awk '/^      - name: Post PENDING if/{f=1} f' "$WF")"
+    cond="$(awk '/^        if: >-$/{f=1; next} /^        env:$/{exit} f' <<<"$step")"
+    grep -qF "steps.pr.outputs.base == 'develop' && steps.pr.outputs.sha != ''" <<<"$cond"
+    run grep -q 'skipped' <<<"$cond"
+    [ "$status" -eq 1 ]
+    awk '/^        run: \|$/{r=1; next} r{sub(/^          /, ""); print}' <<<"$step" \
+      | sed -e 's|\${{ github.repository }}|o/r|g' -e 's|\${{ steps.pr.outputs.sha }}|HEAD|g' > "$BATS_TEST_TMPDIR/fallback.sh"
+    grep -q 'state=pending' "$BATS_TEST_TMPDIR/fallback.sh"
+    run grep -q '\${{' "$BATS_TEST_TMPDIR/fallback.sh"
+    [ "$status" -eq 1 ]
+    gh() { echo >> "$TRIES"; [ "$(wc -l < "$TRIES")" -gt "$FAILS" ]; }
+    sleep() { :; }
+    export -f gh sleep
+    export TRIES="$BATS_TEST_TMPDIR/tries" FAILS
+    for c in '0 0 1' '2 0 3' '9 1 3'; do
+        read -r FAILS want n <<<"$c"
+        : > "$TRIES"
+        run bash "$BATS_TEST_TMPDIR/fallback.sh"
+        [ "$status" -eq "$want" ]
+        [ "$(wc -l < "$TRIES")" -eq "$n" ]
+    done
 }
 
 @test "decide() still records a verdict on this run's commit when CodeRabbit reviewed it and the head has moved on" {
@@ -2780,14 +2826,16 @@ resolve_pr() {
       "$(grep -nF 'case "$(oss_ask_state)" in' "$BATS_TEST_TMPDIR/oss-arm.txt" | cut -d: -f1)" ]
 }
 
-@test "shape 5: the carry-forward's window-exhausted PENDING is the only other one, ASCII, names the next step, within 140 chars" {
-    [ "$(grep -cE '^ *post pending "' "$ACTION")" -eq 2 ]
-    d="$(sed -n 's/^ *post pending "\(merge-only head: .*\)"$/\1/p' "$ACTION")"
-    [ -n "$d" ]
-    [ "${#d}" -le 140 ]
-    run env LC_ALL=C grep -q '[^ -~]' <<< "$d"
-    [ "$status" -eq 1 ]
-    printf '%s' "$d" | grep -qF 're-run'
+@test "shape 5: the carry-forward's window-exhausted PENDING and the unread answers' one are the only others, ASCII, name the next step, within 140 chars" {
+    [ "$(grep -cE '^ *post pending "' "$ACTION")" -eq 3 ]
+    for d in "$(sed -n 's/^ *post pending "\(merge-only head: .*\)"$/\1/p' "$ACTION")" \
+             "$(sed -n 's/^ *post pending "\(the answers to the [^"]*\)"; exit 0$/\1/p' "$ACTION")"; do
+        [ -n "$d" ]
+        [ "${#d}" -le 140 ]
+        run env LC_ALL=C grep -q '[^ -~]' <<< "$d"
+        [ "$status" -eq 1 ]
+        grep -qF 're-run' <<< "$d"
+    done
 }
 
 @test "shape 5: the carry-forward description fits GitHub's 140-char limit" {
@@ -3191,17 +3239,579 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     while IFS= read -r d; do
         n=$((n + 1))
         d="${d//\$\{v1_open\}/999}"; d="${d//\$\{v1_declared\}/999}"
+        d="${d//\$\{v1_arch\}/999}"; d="${d//\$\{v1_unanswered\}/999}"
         [ "${#d}" -le 140 ] || { echo "too long (${#d}): $d" >&2; return 1; }
     done < <(sed -n 's/^ *post [a-z]* "\(CodeRabbit[^"]*v1 layout[^"]*\)".*$/\1/p' "$ACTION")
-    [ "$n" -eq 4 ]
+    [ "$n" -eq 6 ]
+}
+
+# ----------------------------------------------------------------------------
+# Shape 6, second form (seen from 2026-12-25). The heading is "## Review
+# comments"; an inline finding links to app.coderabbit.ai/…#finding-<id>, where
+# <id> is the `cr-comment:v1:<id>` marker in the first comment of its thread, so
+# two findings can share one thread; and architecture findings
+# (`actionable-architecture-row`) have no thread at all. The three fixtures are
+# real bodies. Only the scope= value of the links is replaced, and the path of a
+# plan that is not on develop (test-plan-ref-integrity reads this directory):
+#   CS    review 6529692055 on #3417: 2 inline findings in one thread, 2 architecture
+#   ARCH  review 6514049696 on #3371: 3 architecture findings and nothing else. The
+#         gate called it clean and the PR merged.
+#   CTX   review 6521695279 on #3417: 3 inline findings, one with an "Architecture
+#         context" row of its own, and unverified "additional comments".
+# ----------------------------------------------------------------------------
+
+CS_FIXTURE="tests/fixtures/github/cr_review_v1_change_stack_pr3417.txt"
+ARCH_FIXTURE="tests/fixtures/github/cr_review_v1_architecture_only_pr3371.txt"
+CTX_FIXTURE="tests/fixtures/github/cr_review_v1_architecture_context_pr3417.txt"
+CS_ID1=77ca7bbbb9406b51085a97ba
+CS_ID2=4d9b32371789d71ce9794a81
+
+# cs_thread <isResolved> <review-commit> <id ...> -> a CodeRabbit thread whose
+#   first comment carries the given finding ids.
+cs_thread() {
+    local resolved="$1" oid="$2" text=""
+    shift 2
+    [ "$#" -eq 0 ] || text="$(printf '<!-- cr-comment:v1:%s -->\n\n' "$@")"
+    jq -nc --argjson r "$resolved" --arg oid "$oid" --arg b "$text" '
+      {isResolved:$r,path:"scripts/publish/release-workflow-lint.py",line:448,originalLine:448,
+       comments:{nodes:[{author:{login:"coderabbitai"},body:$b,pullRequestReview:{commit:{oid:$oid}}}]}}'
+}
+# pr_comment <body> [association] [login] [createdAt] [lastEditedAt] -> one PR conversation comment.
+pr_comment() {
+    jq -nc --arg b "$1" --arg a "${2:-OWNER}" --arg l "${3:-alexandrosk0}" \
+        --arg c "${4:-2026-12-28T12:00:00Z}" --arg e "${5:-}" \
+        '{author:{login:$l},authorAssociation:$a,body:$b,createdAt:$c,lastEditedAt:(if $e == "" then null else $e end)}'
+}
+# cs_payload <body-file> <reviewThreads-json> <review-id> [comment-json ...] -> fixture path.
+#   REVIEW_EDITED (optional) is when the review body was last edited.
+cs_payload() {
+    local base f="$BATS_TEST_TMPDIR/cs.$RANDOM.json" id="$3" IFS=,
+    base="$(v1_payload "$1" "$2")"
+    shift 3
+    jq --arg id "$id" --arg e "${REVIEW_EDITED:-}" --argjson c "[$*]" '
+      .data.repository.pullRequest |= (
+        .reviews.nodes[0] += {url:"https://github.com/o/r/pull/1#pullrequestreview-\($id)",
+                              lastEditedAt:(if $e == "" then null else $e end)}
+        | .comments = {nodes:$c})' "$base" > "$f"
+    printf '%s' "$f"
+}
+# cs_verdict <fixture> -> the posted status alone; decide() logs before it.
+cs_verdict() { real_decide "$1" | tail -n 1; }
+cs_unanswered() { printf 'failure: CodeRabbit (v1 layout): %s architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log' "$1"; }
+cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s) settled: every thread resolved, %s architecture finding(s) answered' "$1" "$2"; }
+
+@test "v1 change-stack: the fixtures have the shapes these tests are about (non-vacuity)" {
+    local f
+    for f in "$CS_FIXTURE" "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        grep -qxF '<!-- actionable-findings-layout:v1 -->' "$REPO_ROOT/$f"
+        grep -qx '## Review comments' "$REPO_ROOT/$f"
+        run ! grep -q '/blob/[0-9a-f]*/[^"]*#L' "$REPO_ROOT/$f"
+        run ! grep -q 'scope=ghh_' "$REPO_ROOT/$f"
+    done
+    count() { grep -c -- "$1" "$REPO_ROOT/$2" || true; }
+    [ "$(count '#finding-[0-9a-f]*">.*<!-- actionable-inline:' "$CS_FIXTURE")" -eq 2 ]
+    [ "$(count 'actionable-architecture-row:start' "$CS_FIXTURE")" -eq 2 ]
+    [ "$(count 'actionable-inline:' "$ARCH_FIXTURE")" -eq 0 ]
+    [ "$(count 'actionable-architecture-row:start' "$ARCH_FIXTURE")" -eq 3 ]
+    [ "$(count 'actionable-inline:' "$CTX_FIXTURE")" -eq 3 ]
+    [ "$(count 'actionable-architecture-row:start' "$CTX_FIXTURE")" -eq 1 ]
+    [ "$(count 'Architecture context</summary>' "$CTX_FIXTURE")" -eq 1 ]
+    [ "$(count 'additional-comments' "$CTX_FIXTURE")" -ge 1 ]
+}
+
+@test "v1 change-stack: two findings in one resolved thread and both architecture findings answered passes" {
+    setup_decide
+    local thr
+    thr="$(v1_threads "$(cs_thread true HEAD "$CS_ID1" "$CS_ID2")")"
+    [ "$(cs_verdict "$(cs_payload "$REPO_ROOT/$CS_FIXTURE" "$thr" 6529692055 \
+        "$(pr_comment $'Answers:\n\n- cr-arch-disposition: 6529692055#1 fixed in 1234567\n- cr-arch-disposition: 6529692055#2 tracked in #3461')")")" = "$(cs_settled 4 2)" ]
+    # The answers may be in two comments.
+    [ "$(cs_verdict "$(cs_payload "$REPO_ROOT/$CS_FIXTURE" "$thr" 6529692055 \
+        "$(pr_comment 'cr-arch-disposition: 6529692055#1 fixed in 1234567')" \
+        "$(pr_comment 'cr-arch-disposition: 6529692055#2 tracked in #3461' COLLABORATOR someone)")")" = "$(cs_settled 4 2)" ]
+    # That pass is no clean credential for the merge-only carry-forward.
+    run ! grep -qE '^(CodeRabbit: 0 actionable findings|CodeRabbit clean (incremental )?review|Merge-only head: )' <<<"$(cs_settled 4 2 | sed 's/^success: //')"
+}
+
+@test "v1 change-stack: an inline finding is matched by its id, and only by its id" {
+    setup_decide
+    local ok
+    ok="$(pr_comment $'cr-arch-disposition: 6529692055#1 fixed\ncr-arch-disposition: 6529692055#2 fixed')"
+    cs() { cs_verdict "$(cs_payload "$REPO_ROOT/$CS_FIXTURE" "$(v1_threads "$@")" 6529692055 "$ok")"; }
+    # One of the two ids missing: a thread at the same file and line does not stand in.
+    [ "$(cs "$(cs_thread true HEAD "$CS_ID1")")" = "$(v1_unthreaded_fail 4)" ]
+    [ "$(cs "$(cs_thread true HEAD "$CS_ID1")" "$(cs_thread true HEAD)")" = "$(v1_unthreaded_fail 4)" ]
+    # Each in its own thread is fine too.
+    [ "$(cs "$(cs_thread true HEAD "$CS_ID1")" "$(cs_thread true HEAD "$CS_ID2")")" = "$(cs_settled 4 2)" ]
+    # A thread of an older commit is not this review's.
+    [ "$(cs "$(cs_thread true HEAD "$CS_ID1")" "$(cs_thread true OLD "$CS_ID2")")" = "$(v1_unthreaded_fail 4)" ]
+    # Open is open.
+    [ "$(cs "$(cs_thread false HEAD "$CS_ID1" "$CS_ID2")")" = "$(v1_open_fail 1 4)" ]
+    # A thread with no readable body matches nothing.
+    [ "$(cs "$(cs_thread true HEAD "$CS_ID1" "$CS_ID2" | jq -c 'del(.comments.nodes[0].body)')")" = "$(v1_unthreaded_fail 4)" ]
+}
+
+@test "v1 change-stack: a review with only architecture findings is not clean (#3371)" {
+    setup_decide
+    local f all
+    f="$REPO_ROOT/$ARCH_FIXTURE"
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696)")" = "$(cs_unanswered 3)" ]
+    # The log names what is still to answer.
+    all="$(real_decide "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment 'cr-arch-disposition: 6514049696#2 fixed in 1234567')")")"
+    [ "$(tail -n 1 <<<"$all")" = "$(cs_unanswered 2)" ]
+    grep -qF 'cr-arch-disposition: 6514049696#1 <' <<<"$all"
+    grep -qF 'cr-arch-disposition: 6514049696#3 <' <<<"$all"
+    run ! grep -qF '6514049696#2 <' <<<"$all"
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 \
+        "$(pr_comment $'cr-arch-disposition: 6514049696#1 a\r\ncr-arch-disposition: 6514049696#2 b\r\ncr-arch-disposition: 6514049696#3 c\r')")")" = "$(cs_settled 3 3)" ]
+    # The failure keeps the wording the carry-forward's findings flag keys on.
+    grep -qF 'actionable finding' <<<"$(cs_unanswered 3)"
+}
+
+@test "v1 change-stack: what does not answer an architecture finding" {
+    setup_decide
+    local f="$REPO_ROOT/$ARCH_FIXTURE" two n=0 c
+    two=$'cr-arch-disposition: 6514049696#1 a\ncr-arch-disposition: 6514049696#2 b\n'
+    while IFS= read -r c; do
+        [ -n "$c" ] || continue
+        echo "case: $c"
+        [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$c")")" = "$(cs_unanswered 1)" ]
+        n=$((n + 1))
+    done < <(
+        pr_comment "$two"
+        pr_comment "${two}cr-arch-disposition: 6514049696#3"
+        pr_comment "${two}cr-arch-disposition: 6514049696#3 <reason>"
+        pr_comment "${two}cr-arch-disposition: 6514049696#4 no such finding"
+        pr_comment "${two}cr-arch-disposition: 6514049697#3 another review"
+        pr_comment "${two}cr-arch-disposition: 6514049696 all fixed"
+        pr_comment "${two}cr-disposition: 6514049696#3 another marker"
+        pr_comment "${two}please write cr-arch-disposition: 6514049696#3 fixed"
+        pr_comment "${two}> cr-arch-disposition: 6514049696#3 quoted"
+        pr_comment "${two}cr-arch-disposition: 6514049696#3" | jq -c '.body += "\n\nsome text"'
+    )
+    [ "$n" -eq 10 ]
+    two+='cr-arch-disposition: 6514049696#3 c'
+    # Only a person who can write to the repository answers; CodeRabbit never does.
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$two" CONTRIBUTOR x)")")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$two" NONE x)")")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$two" COLLABORATOR coderabbitai)")")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$two" | jq -c '.author = null')")")" = "$(cs_unanswered 3)" ]
+    # No comments in the answer, or a review whose id cannot be read: still open.
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 | xargs -I{} sh -c 'jq "del(.data.repository.pullRequest.comments)" {} > {}.n; printf %s {}.n')")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" x "$(pr_comment "$two")")")" = "$(cs_unanswered 3)" ]
+}
+
+@test "v1 change-stack: an answer written before the last edit of the review, or in an edited comment, does not count" {
+    setup_decide
+    local f="$REPO_ROOT/$ARCH_FIXTURE" all
+    all=$'cr-arch-disposition: 6514049696#1 a\ncr-arch-disposition: 6514049696#2 b\ncr-arch-disposition: 6514049696#3 c'
+    export REVIEW_EDITED=2026-12-28T13:00:00Z
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all")")")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T13:00:01Z)")")" = "$(cs_settled 3 3)" ]
+    # An edit gives one time to every line of the comment, so it vouches for none.
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T12:00:00Z 2026-12-28T13:00:01Z)")")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T13:00:01Z 2026-12-28T13:00:02Z)")")" = "$(cs_unanswered 3)" ]
+}
+
+@test "v1 change-stack: an architecture row inside an inline finding is settled by that finding's thread" {
+    setup_decide
+    local b ids
+    mapfile -t ids < <(grep -o '#finding-[0-9a-f]*">.*<!-- actionable-inline:' "$REPO_ROOT/$CTX_FIXTURE" | sed 's/^#finding-\([0-9a-f]*\).*/\1/')
+    [ "${#ids[@]}" -eq 3 ]
+    [ "$(cs_verdict "$(cs_payload "$REPO_ROOT/$CTX_FIXTURE" "$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")" 6521695279)")" \
+        = "success: CodeRabbit (v1 layout): 3 actionable finding(s), every CodeRabbit thread on this commit resolved" ]
+    # The same row outside an inline finding is one more finding.
+    b=$(sed 's/<!-- actionable-inline:[0-9a-f]* -->//' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    case "$(cs_verdict "$(cs_payload "$b" "$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")" 6521695279)")" in failure:*) ;; *) return 1 ;; esac
+}
+
+@test "v1 change-stack: badge counts and unknown sections keep a finding counted" {
+    setup_decide
+    local b
+    # Row markers gone: the badges still say 3 (one title badge, one badge of 2).
+    b=$(sed 's/<!-- actionable-architecture-row:[a-z]* -->//' "$REPO_ROOT/$ARCH_FIXTURE" | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 6514049696)")" = "$(v1_unthreaded_fail 3)" ]
+    # Badges gone as well: the heading alone keeps it unsettled.
+    b=$(sed -e 's/<!-- actionable-architecture-row:[a-z]* -->//' -e 's/review-finding-badges/review-badges/g' "$REPO_ROOT/$ARCH_FIXTURE" | v1_file)
+    v1_retry "$(cs_payload "$b" "$(v1_threads)" 6514049696)"
+    # A marker of a kind this gate does not know.
+    b=$(sed 's/actionable-architecture-row:/actionable-security-row:/' "$REPO_ROOT/$ARCH_FIXTURE" | v1_file)
+    v1_retry "$(cs_payload "$b" "$(v1_threads)" 6514049696)"
+    # Row markers with no layout marker never reach the header parse.
+    b=$( { printf 'Actionable comments posted: 0\n'; grep -v 'actionable-findings-layout' "$REPO_ROOT/$ARCH_FIXTURE"; } | v1_file)
+    v1_retry "$(cs_payload "$b" "$(v1_threads)" 6514049696)"
+}
+
+@test "v1 change-stack: only unverified additional comments is a clean review, an empty heading is not" {
+    setup_decide
+    local b
+    b=$(awk '/^<summary>.*review-finding-badges/ && !/additional-comments/ {next} 1' "$REPO_ROOT/$CTX_FIXTURE" \
+        | sed -e 's/<!-- actionable-inline:[0-9a-f]* -->//' -e 's/<!-- actionable-architecture-row:[a-z]* -->//' \
+              -e 's/<!-- severity:[a-z]* -->//' -e 's/#finding-//' | v1_file)
+    grep -q 'review-finding-badges.*additional-comments' "$b"
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    # A nitpick is body-only as well; a finding outside the diff is not optional.
+    [ "$(cs_verdict "$(cs_payload "$(sed 's#/additional-comments#/nitpick#g' "$b" | v1_file)" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    [ "$(cs_verdict "$(cs_payload "$(sed 's#/additional-comments#/outside-diff#g' "$b" | v1_file)" "$(v1_threads)" 1)")" = "$(v1_unthreaded_fail 2)" ]
+    b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\nNothing here.\n' | v1_file)
+    v1_retry "$(cs_payload "$b" "$(v1_threads)" 1)"
+}
+
+@test "v1 change-stack: a layout nothing can be counted in is never clean" {
+    setup_decide
+    local b extra n=0
+    # The block a clean review may have, taken from the real body.
+    extra="$(awk '/^<details>$/ {buf=$0; next} /additional-comments/ {on=1; print buf} on {print} on && /^<\/details>$/ {exit}' "$REPO_ROOT/$CTX_FIXTURE" | sed 's/<!-- severity:[a-z]* -->//')"
+    grep -q 'review-finding-badges.*additional-comments' <<<"$extra"
+    body() { printf '<!-- actionable-findings-layout:v1 -->\n\n%s\n\n%s\n' "$1" "$extra" | v1_file; }
+    [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    # A comment in a suggested diff or in the fix prompt is no heading.
+    extra+=$'\n<details>\n<summary>Proposed fix (a.sh, outside this diff)</summary>\n\n<pre><code class="language-diff">-x\n # Stage a fixture.\n</code></pre>\n</details>\n\n```\n# Another comment\n```'
+    [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    while IFS= read -r b; do
+        [ -n "$b" ] || continue
+        echo "case: $b"
+        v1_retry "$(cs_payload "$(body "$(printf '%b' "$b")")" "$(v1_threads)" 1)"
+        n=$((n + 1))
+    done <<'CASES'
+## Review comments\n\n#### Security Findings\n\nText.
+## Review comments\n\n#### Architecture Findings\n\nText.
+## Review findings\n\nText.
+## Actionable comments\n\nText.
+### Review comments of another kind\n\nText.
+## Review comments\n\n<!-- severity:major -->\n\nText.
+## Review comments\n\n<a href="https://app.coderabbit.ai/x#finding-0123456789abcdef">Text.</a>
+## Review comments\n\n<details>\n<summary>Outside diff · 1</summary>\n\nText.\n</details>
+## Review comments\n\n<details>\n<summary>Major comments (2)</summary>\n\nText.\n</details>
+## Review comments\n\n<details>\n<summary>&nbsp;&nbsp;<strong>Security</strong> · 2</summary>\n\nText.\n</details>
+## Review comments\n\n# Security Findings\n\nText.
+## Review comments\n\n<pre>never closed\n\n#### Security Findings\n\nText.
+## Review comments\n\n<details>\n<summary>Files with findings: 3</summary>\n\nText.\n</details>
+## Review comments\n\n<details>\n<summary>Security-2: 2</summary>\n\nText.\n</details>
+CASES
+    [ "$n" -eq 14 ]
+    # An unclosed fence after everything known hides no heading.
+    b=$( { cat "$(body $'## Review comments\n\n#### Inline Comments')"; printf '```\nnever closed\n'; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    printf '\n#### Security Findings\n\nText.\n' >> "$b"
+    v1_retry "$(cs_payload "$b" "$(v1_threads)" 1)"
+    # The real bodies with markers and badges renamed.
+    for b in "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        b=$(sed -e 's/<!-- actionable-\(inline\|architecture-row\):[0-9a-z]* -->//' -e 's#badges-v1/compact-v1/\(major\|minor\)#labels/\1#g' \
+                -e 's/## Review comments/## Review findings/' "$REPO_ROOT/$b" | v1_file)
+        v1_retry "$(cs_payload "$b" "$(v1_threads)" 1)"
+    done
+}
+
+@test "v1 change-stack: a quoted or repeated marker does not hide a finding outside the diff" {
+    setup_decide
+    local b ans thr out q n=0
+    out='<details>\n<summary><sub><picture><img src="https://x/review-finding-badges-v1/compact-v1/outside-diff.svg" /></picture></sub> · 1</summary>\n\nText.\n</details>'
+    ans="$(pr_comment 'cr-arch-disposition: 7#1 answered')"
+    b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n\n```\nQuoted <!-- actionable-architecture-row:start --> text\n```\n' "$out" | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(v1_unthreaded_fail 2)" ]
+    # However it is quoted: a longer, nested, tilde, indented or open fence, a quote, inline code.
+    while IFS= read -r q; do
+        [ -n "$q" ] || continue
+        echo "case: $q"
+        b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n\n%b\n' "$out" "$q" | v1_file)
+        [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(v1_unthreaded_fail 2)" ]
+        n=$((n + 1))
+    done <<'QUOTES'
+````\n```\nx\n```\n<!-- actionable-architecture-row:start -->\n````
+```\nx\n```text\n<!-- actionable-architecture-row:start -->\n```\n```
+~~~\n<!-- actionable-architecture-row:start -->\n~~~
+  ```\n  <!-- actionable-architecture-row:start -->\n  ```
+> ```\n> <!-- actionable-architecture-row:start -->\n> ```
+`<!-- actionable-architecture-row:start -->`
+```\nopen\n```\n```\n```\n<!-- actionable-architecture-row:start -->
+QUOTES
+    [ "$n" -eq 7 ]
+    # The same inline marker twice is one finding.
+    thr="$(v1_threads "$(cs_thread true HEAD "$CS_ID1" "$CS_ID2")")"
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b')"
+    b=$( { cat "$REPO_ROOT/$CS_FIXTURE"; printf '\n%b\n' "$out"; grep 'actionable-inline:' "$REPO_ROOT/$CS_FIXTURE" | head -n 1; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" = "$(v1_unthreaded_fail 5)" ]
+}
+
+@test "v1 change-stack: a quoted or repeated marker does not stand in for one that is missing" {
+    setup_decide
+    local b sum='<details>\n<summary><sub><picture><img src="https://x/review-finding-badges-v1/compact-v1/minor-dark.svg" /></picture></sub> · %s</summary>\n\nText.\n%s\n</details>\n'
+    # A finding with no marker, and one quoted in the prompt.
+    b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
+           # shellcheck disable=SC2059
+           printf "$sum" 1 ''
+           printf '\n```\nQuoted <!-- actionable-architecture-row:start --> text\n```\n'; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
+    # However it is quoted, also as a whole row.
+    local q row='<li><!-- actionable-architecture-row:start -->' n=0
+    while IFS= read -r q; do
+        [ -n "$q" ] || continue
+        echo "case: $q"
+        b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
+               # shellcheck disable=SC2059
+               printf "$sum" 1 ''
+               printf '\n%b\n' "${q//ROW/$row}"; } | v1_file)
+        [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
+        n=$((n + 1))
+    done <<'QUOTES'
+~~~\nROW\n~~~
+~~~text\n```\n~~~~\n```\nROW\n```
+  ```\nROW\n  ```
+  ```\n  ROW\n  ```
+> ```\n> ROW\n> ```
+- ```\nROW\n  ```
+1. ~~~\nROW\n~~~
+````\n```\nx\n```\nROW\n````
+```\nx\n```text\nROW\n```\n```
+```\nx\n  ```\nROW\n```
+```\nx\n```text\ny\n```\nROW\n```
+````\n```\nROW\n````
+```\nopen\n```\n```\nROW
+<pre>\nROW\n</pre>
+<pre>\nROW
+    ROW
+`ROW`
+Quoted ROW text
+QUOTES
+    [ "$n" -eq 18 ]
+    b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n~~~\n<!-- actionable-architecture-row:start -->\n~~~\n' "${sum/\%s<\/summary>*/1</summary>\n</details>}" | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
+    # Two findings, one marker written twice.
+    b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
+           # shellcheck disable=SC2059
+           printf "$sum" 2 '<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>'$'\n''<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>'; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads "$(cs_thread true HEAD aa11)")" 7)")" = "$(v1_unthreaded_fail 2)" ]
+}
+
+@test "v1 change-stack: a real review that lost any one marker never passes" {
+    setup_decide
+    local f ids thr ans i total n=0 b got
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')"
+    for f in "$CS_FIXTURE" "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        mapfile -t ids < <(sed -n 's/.*#finding-\([0-9a-f]*\)">.*<!-- actionable-inline:.*/\1/p' "$REPO_ROOT/$f")
+        thr="$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")"
+        # Whole, it is settled ...
+        case "$(cs_verdict "$(cs_payload "$REPO_ROOT/$f" "$thr" 7 "$ans")")" in success:*) ;; *) return 1 ;; esac
+        # ... and with one marker gone it is not. The row that belongs to an inline
+        # finding stands for no finding of its own, so it is left out.
+        total=$(grep -c '<!-- actionable-\(inline:\|architecture-row:start\)' "$REPO_ROOT/$f")
+        [ "$f" != "$CTX_FIXTURE" ] || total=3
+        for ((i = 1; i <= total; i++)); do
+            echo "case: $f, marker $i"
+            b=$(awk -v i="$i" '/<!-- actionable-(inline:|architecture-row:start)/ && ++c == i {
+                    gsub(/<!-- actionable-(inline:[0-9a-f]+|architecture-row:start) -->/, "") } 1' "$REPO_ROOT/$f" | v1_file)
+            got="$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")"
+            case "$got" in failure:*) ;; *) echo "$got"; return 1 ;; esac
+            n=$((n + 1))
+        done
+    done
+    [ "$n" -eq 10 ]
+}
+
+@test "v1 change-stack: a context row under a finding with no thread needs an answer" {
+    setup_decide
+    local b ids thr ans
+    # The real context block, moved from its inline finding to an additional comment.
+    b=$(awk '/^<!-- cr-comment:v1:/ && ctx != "" { printf "%s", ctx; ctx = "" }
+             /^<details>$/ { held = $0; next }
+             held != "" && /Architecture context<\/summary>/ { on = 1 }
+             on { ctx = ctx (held != "" ? held "\n" : "") $0 "\n"; held = ""
+                  if ($0 == "</details>") on = 0
+                  next }
+             held != "" { print held; held = "" }
+             { print }' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    [ "$(wc -l < "$b")" -eq "$(wc -l < "$REPO_ROOT/$CTX_FIXTURE")" ]
+    [ "$(grep -n 'Architecture context' "$b" | cut -d: -f1)" -gt "$(grep -n 'additional-comments' "$b" | head -n 1 | cut -d: -f1)" ]
+    mapfile -t ids < <(sed -n 's/.*#finding-\([0-9a-f]*\)">.*<!-- actionable-inline:.*/\1/p' "$b")
+    thr="$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")"
+    ans="$(pr_comment 'cr-arch-disposition: 7#1 a')"
+    [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7)")" = "$(cs_unanswered 1)" ]
+    [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" = "$(cs_settled 4 1)" ]
+}
+
+@test "v1 change-stack: a settled finding of every severity passes" {
+    setup_decide
+    local b sev ans
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')"
+    for sev in critical major minor trivial; do
+        echo "case: $sev"
+        b=$(sed -E "s#/(major|minor)(-dark)?[.]svg#/${sev}\\2.svg#g" "$REPO_ROOT/$ARCH_FIXTURE" | v1_file)
+        grep -q "review-finding-badges.*/$sev-dark.svg" "$b"
+        [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(cs_settled 3 3)" ]
+    done
+}
+
+@test "v1 change-stack: every review of the commit needs its own answers" {
+    setup_decide
+    local f g ans1 ans2
+    f="$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7)"
+    ans1=$'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c'
+    ans2="${ans1//7#/8#}"
+    two() {
+        g="$BATS_TEST_TMPDIR/two.json"
+        jq --argjson c "[$(pr_comment "$1")]" '.data.repository.pullRequest |= (
+            .reviews.nodes += [ .reviews.nodes[0] | .submittedAt = "2026-12-28T00:00:00Z"
+                                | .url = "https://github.com/o/r/pull/1#pullrequestreview-8"
+                                | .body |= gsub("publication=[^ ]+"; "publication=other") ]
+            | .comments.nodes = $c)' "$f" > "$g"
+        cs_verdict "$g"
+    }
+    [ "$(two "$ans2")" = "$(cs_unanswered 3)" ]
+    [ "$(two "$ans1")" = "$(cs_unanswered 3)" ]
+    [ "$(two "$ans1"$'\n'"$ans2")" = "$(cs_settled 6 6)" ]
+}
+
+@test "v1 change-stack: a long line of badge text does not stall the gate" {
+    setup_decide
+    local b
+    b=$( { cat "$REPO_ROOT/$ARCH_FIXTURE"; for _ in $(seq 1 1500); do printf '<summary>review-finding-badges'; done; printf '\n'; } | v1_file)
+    SECONDS=0
+    case "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7)")" in failure:*) ;; *) return 1 ;; esac
+    [ "$SECONDS" -lt 10 ]
+}
+
+# recheck_run <payload>... - run the gate's decide() on successive reads (the last one
+# repeats; "-" is a failed read) and print every verdict it posts.
+recheck_run() {
+    ( set -uo pipefail
+      # shellcheck disable=SC2034
+      SHA=HEAD OWNER=o REPO=r PR=1 q=x any_fetch_ok=false head_moved=false mcf_retry=false
+      reads="$BATS_TEST_TMPDIR/reads"; : > "$reads"
+      payloads=("$@")
+      gh() {
+          [ "$1 $2" = "api graphql" ] || return 1
+          local i; i=$(wc -l < "$reads"); echo >> "$reads"
+          [ "$i" -lt "${#payloads[@]}" ] || i=$(( ${#payloads[@]} - 1 ))
+          [ "${payloads[$i]}" != - ] || return 1
+          cat "${payloads[$i]}"
+      }
+      sleep() { :; }
+      post() { echo "$1: $2"; }
+      # shellcheck disable=SC1091
+      source "$BATS_TEST_TMPDIR/decide.fn"
+      decide; echo retry )
+}
+
+@test "v1 change-stack: a pass that rests on an answer is read again after it is posted" {
+    setup_decide
+    local all gone out
+    all="$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7 "$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')")"
+    gone="$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7 "$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b')")"
+    # Still there: posted once.
+    [ "$(recheck_run "$all" | grep -E '^[a-z]+:')" = "$(cs_settled 3 3)" ]
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/reads")" -eq 2 ]
+    # Edited away after the first read: this run may have overwritten the red of the
+    # run that edit started, so it posts the red itself.
+    [ "$(recheck_run "$all" "$gone" | grep -E '^[a-z]+:')" = "$(cs_settled 3 3)"$'\n'"$(cs_unanswered 1)" ]
+    # A failed second read is tried again, and never leaves the pass standing.
+    [ "$(recheck_run "$all" - "$gone" | grep -E '^[a-z]+:')" = "$(cs_settled 3 3)"$'\n'"$(cs_unanswered 1)" ]
+    out="$(recheck_run "$all" - | grep -E '^[a-z]+:')"
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/reads")" -eq 4 ]
+    [[ "$(tail -n 1 <<<"$out")" == "pending: "*"re-run this gate" ]]
+}
+
+@test "v1 change-stack: settled findings do not cover a section the gate does not know" {
+    setup_decide
+    local f b thr ans add ids n=0
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')"
+    for f in "$CS_FIXTURE" "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        mapfile -t ids < <(sed -n 's/.*#finding-\([0-9a-f]*\)">.*<!-- actionable-inline:.*/\1/p' "$REPO_ROOT/$f")
+        thr="$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")"
+        for add in '#### Security Findings\n\nText.' '<details>\n<summary>Security · 1</summary>\n\nText.\n</details>'; do
+            echo "case: $f, $add"
+            b=$(awk -v add="$add" '{print} /^## Review comments$/ {print "\n" add "\n"}' "$REPO_ROOT/$f" | v1_file)
+            grep -q '^## Review comments' "$b"
+            v1_retry "$(cs_payload "$b" "$thr" 7 "$ans")"
+            n=$((n + 1))
+        done
+    done
+    [ "$n" -eq 6 ]
+    # The titles CodeRabbit gives a fix are known, and settle.
+    b=$(awk '{print} /^## Review comments$/ {
+            print "\n<details>\n<summary>Suggested fix</summary>\n</details>\n<details>\n<summary>Step by step</summary>\n</details>\n"}' \
+        "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    grep -q 'Step by step' "$b"
+    [[ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" == success:* ]]
+    # Also when only one of two reviews on the commit has it, whichever it is.
+    b=$(awk '{print} /^## Review comments$/ {print "\n#### Security Findings\n"}' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    f="$(cs_payload "$b" "$thr" 7 "$ans")"
+    for n in '[1,0]' '[0,1]'; do
+        jq --rawfile ok "$REPO_ROOT/$CTX_FIXTURE" --argjson o "$n" '
+          .data.repository.pullRequest.reviews.nodes |= ([ .[0], (.[0] | .body = $ok) ] as $two | [ $o[] | $two[.] ])' \
+          "$f" > "$BATS_TEST_TMPDIR/two.json"
+        [ "$(jq '.data.repository.pullRequest.reviews.nodes | length' "$BATS_TEST_TMPDIR/two.json")" -eq 2 ]
+        v1_retry "$BATS_TEST_TMPDIR/two.json"
+    done
+    # An architecture section in which no finding can be counted is one of these.
+    b=$(sed 's/^#### Inline Comments$/#### Architecture Findings\n\nText.\n\n&/' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    [ "$(grep -c '^#### Architecture Findings' "$b")" -eq 1 ]
+    v1_retry "$(cs_payload "$b" "$thr" 7 "$ans")"
+}
+
+@test "post(): a write is tried three times, and a pass that should be gone ends the step" {
+    awk '/^        post\(\) \{/{f=1} f{print} f && /^        \}$/{exit}' "$ACTION" > "$BATS_TEST_TMPDIR/post.fn"
+    grep -q 'statuses/' "$BATS_TEST_TMPDIR/post.fn"
+    # write <failures> <state> <standing state; "-" is a failed read> -> how the step went on, tries made
+    write() {
+        local rc=0
+        ( set +e -uo pipefail
+          # shellcheck disable=SC2034
+          SHA=HEAD OWNER=o REPO=r CONTEXT='CR findings (0 actionable)' waiver_check_ready=false
+          fail="$1" now="$3" tries="$BATS_TEST_TMPDIR/tries"; : > "$tries"
+          gh() {
+              case "$2" in
+                  */commits/HEAD/status\?*)
+                      [ "$now" != - ] || return 1
+                      jq -nc --arg s "$now" '{statuses:[{context:"other",state:"success"},
+                          (if $s == "" then empty else {context:"CR findings (0 actionable)",state:$s} end)]}' | jq -r "$4" ;;
+                  */statuses/HEAD) echo >> "$tries"; [ "$(wc -l < "$tries")" -gt "$fail" ] ;;
+                  *) echo "unexpected: $*"; return 1 ;;
+              esac
+          }
+          sleep() { :; }
+          # shellcheck disable=SC1091
+          source "$BATS_TEST_TMPDIR/post.fn"
+          post "$2" text >/dev/null 2>&1
+          echo "went on" ) || rc=$?
+        echo "rc=$rc tries=$(wc -l < "$BATS_TEST_TMPDIR/tries")"
+    }
+    [ "$(write 0 failure success)" = $'went on\nrc=0 tries=1' ]
+    [ "$(write 2 failure success)" = $'went on\nrc=0 tries=3' ]
+    # A pass still stands, or nobody can tell: the workflow's fallback has to post.
+    for s in failure pending error; do
+        [ "$(write 9 "$s" success)" = 'rc=1 tries=3' ]
+        [ "$(write 9 "$s" -)" = 'rc=1 tries=3' ]
+    done
+    # No pass stands (a fork's token can never write one): only a warning.
+    [ "$(write 9 failure '')" = $'went on\nrc=0 tries=3' ]
+    [ "$(write 9 failure pending)" = $'went on\nrc=0 tries=3' ]
+    [ "$(write 9 success failure)" = $'went on\nrc=0 tries=3' ]
+    # An unwritten pass replaces nothing that has to go.
+    [ "$(write 9 success success)" = $'went on\nrc=0 tries=3' ]
+}
+
+@test "v1 change-stack: the query asks for what the matching reads, and an answer re-runs the gate" {
+    local q
+    q="$(sed -n "/^        q='query(/,/^        }'/p" "$ACTION")"
+    grep -qF 'reviews(first:100){' <<<"$q"
+    grep -qF 'nodes{ author{login} state submittedAt lastEditedAt url commit{oid} body' <<<"$q"
+    grep -qF 'comments(first:1){ nodes{ author{login} body pullRequestReview{ commit{oid} } } } }' <<<"$q"
+    grep -qF 'comments(last:100){' <<<"$q"
+    grep -qF 'nodes{ author{login} authorAssociation body createdAt lastEditedAt }' <<<"$q"
+    grep -qF "contains(github.event.comment.body, 'cr-arch-disposition:')" "$WF"
+    grep -qF "contains(github.event.changes.body.from, 'cr-arch-disposition:')" "$WF"
+    # Deleting the answer re-runs it as well.
+    [ "$(sed -n '/^  issue_comment:/{n;p;}' "$WF")" = '    types: [created, edited, deleted]' ]
 }
 
 @test "the v1 guards are present in the action, not just here" {
     # Any v1 review on SHA routes to the v1 arm, and the header count is
     # parsed only when none does (the one place it is parsed at all).
     grep -qF '| if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("<!--\\s*actionable-findings-layout:"; "i")) then "other"' "$ACTION"
+    grep -qF 'elif any($b[]; test("<!--\\s*actionable-(?!inline:|findings-layout:|architecture-row:(start|end) )"; "i")) then "other"' "$ACTION"
     grep -qF 'elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"' "$ACTION"
-    grep -qF 'elif any($b[]; test("<!--\\s*actionable-inline:"; "i")) then "other"' "$ACTION"
+    grep -qF 'elif any($b[]; test("<!--\\s*actionable-(inline|architecture-row):"; "i")) then "other"' "$ACTION"
     # An unresolved thread with no readable first-comment author retries, with
     # a message that names the cause.
     grep -qF 'and ((.comments.nodes[0].author.login // "") == "")) then "unauthored"' "$ACTION"
@@ -3211,14 +3821,14 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
     [ "$(grep -c "Actionable comments posted:\[\[:space:\]\]" "$ACTION")" -eq 1 ]
     grep -qF "false) n=\$(grep -oiE 'Actionable comments posted:[[:space:]]*[0-9]+'" "$ACTION"
     grep -qF 'if [ "$v1_on_sha" = true ]; then' "$ACTION"
-    grep -qF 'scan("<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=' "$ACTION"
+    grep -qF '<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=' "$ACTION"
     grep -qF 'elif $pr.reviews.pageInfo.hasNextPage != false then "unknown"' "$ACTION"
     # The query must keep asking for thread resolution and who opened each one
     # from which review, or the arm can only ever retry.
     grep -qF 'reviewThreads(first:100){' "$ACTION"
     grep -qF 'nodes{ isResolved path line originalLine' "$ACTION"
     grep -qF 'coderabbit-review-publication v1 publication=' "$ACTION"
-    grep -qF 'comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } }' "$ACTION"
+    grep -qF 'comments(first:1){ nodes{ author{login} body pullRequestReview{ commit{oid} } } } }' "$ACTION"
     # The v1 arm runs before shape 3 (inside the header-less branch).
     [ "$(grep -nF 'if [ "$v1_on_sha" = true ]; then' "$ACTION" | head -1 | cut -d: -f1)" -lt \
       "$(grep -n "if grep -qiE 'nitpick comments' <<<\"\$body\"" "$ACTION" | cut -d: -f1)" ]
