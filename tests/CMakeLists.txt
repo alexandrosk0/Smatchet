@@ -2909,6 +2909,10 @@ set_tests_properties(android_openssl_failfast_no_base PROPERTIES
 if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     add_executable(SmatchetCommandsTests
         Commands/BuiltinCommandsDispatch.test.cpp
+        # Mutated requests through the MCP server's real routes, in memory. It includes McpPlugin.cpp itself under
+        # another class name, so only the plugin's pure half is a source here.
+        Plugins/Mcp/McpRequestFuzz.posix.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"
         # ticket.create from the palette runs the create / offline queue on a worker and toasts the outcome (#2580).
         Commands/TicketCreateOffUiThread.posix.test.cpp
         # config.set through the real AppController poster into the UI session (#2770), and the completion post.
