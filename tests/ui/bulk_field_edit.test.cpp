@@ -1615,10 +1615,11 @@ static void RegisterEditNamesItsAccount(ImGuiTestEngine* engine) {
     };
 }
 
-// BulkFieldEdit/Account_ToastSaysTheEditWaitsForItsKey (#2922): an edit that names another key than the settings is not
-// sent although the tracker is reachable. The toast says why, for one cell and in the summary of a bulk job.
+// BulkFieldEdit/Held_ToastSaysTheEditWaitsForItsKeyOrServer (#2922, #3444): an edit that names another key or GitHub
+// server than the settings is not sent although the tracker is reachable. The toast says why, for one cell and in the
+// summary of a bulk job.
 static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Account_ToastSaysTheEditWaitsForItsKey");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Held_ToastSaysTheEditWaitsForItsKeyOrServer");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Env env;
         if (!Setup(ctx, &env)) {
@@ -1638,7 +1639,6 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         edit.Field = *priority;
         edit.Values = {"1"};
         edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
-        edit.Target.QueuedAccount = "uitest-earlier-key";
         // Never leak the row into a replay or a later test.
         const auto takeBack = [&] {
             std::vector<std::int64_t> rows;
@@ -1655,33 +1655,46 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(StepUntil(ctx, 600, idle));
             takeBack();
         };
-        const std::string reason = SmatchetLocalization::T(
-            "toast.field_edit_waits_for_key",
-            "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+        for (const bool site : {false, true}) {
+            // An edit made with an earlier API key, then one made for a GitHub server the settings do not name.
+            edit.Target.QueuedAccount = site ? "" : "uitest-earlier-key";
+            if (site) {
+                edit.Target.BackendKey = "GitHub@git.example.invalid/octo/one";
+            }
+            edit.BulkJobId = 0;
+            const std::string reason =
+                site ? SmatchetLocalization::T("offline.waits_for_site",
+                                               "Not sent: the settings name another server than this issue's. It waits "
+                                               "in the offline queue until those settings are back.")
+                     : SmatchetLocalization::T("toast.field_edit_waits_for_key",
+                                               "Not sent: the API key was changed after this edit was made. It waits "
+                                               "in the offline queue.");
+            SmatchetToastManager::Instance().ClearHistory();
+            sendAndTakeBack();
+            const ToastHistoryEntry* one =
+                LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
+            IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
 
-        sendAndTakeBack();
-        const ToastHistoryEntry* one =
-            LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
-        IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
+            // Annotate and the commands go through the app instead of the grid; it passes the reason on to them.
+            const PendingActionSubmitResult direct =
+                env.App->SubmitFieldEditOrQueue(edit.Target, edit.IssueId, *edit.Field, edit.Values);
+            IM_CHECK_NO_RET(direct.K == PendingActionSubmitResult::Kind::Queued &&
+                            (site ? direct.HeldForSite : direct.HeldForAccount));
+            takeBack();
 
-        // Annotate and the commands go through the app instead of the grid; it passes the reason on to them.
-        const PendingActionSubmitResult direct =
-            env.App->SubmitFieldEditOrQueue(edit.Target, edit.IssueId, *edit.Field, edit.Values);
-        IM_CHECK_NO_RET(direct.K == PendingActionSubmitResult::Kind::Queued && direct.HeldForAccount);
-        takeBack();
-
-        smatchet::grid::bulk::BulkFieldEditJob job;
-        job.Id = g_ui.nextBulkJobId++;
-        job.PaneId = Pane().id;
-        job.Field = *priority;
-        smatchet::grid::bulk::BulkRow row;
-        row.IssueId = edit.IssueId;
-        job.Rows.push_back(row);
-        g_ui.bulkFieldEditJobs[job.Id] = job;
-        edit.BulkJobId = job.Id;
-        sendAndTakeBack();
-        const ToastHistoryEntry* bulk = LastToastTitled(BulkToastTitle("Priority"));
-        IM_CHECK_NO_RET(bulk != nullptr && bulk->Message.find(reason) != std::string::npos);
+            smatchet::grid::bulk::BulkFieldEditJob job;
+            job.Id = g_ui.nextBulkJobId++;
+            job.PaneId = Pane().id;
+            job.Field = *priority;
+            smatchet::grid::bulk::BulkRow row;
+            row.IssueId = edit.IssueId;
+            job.Rows.push_back(row);
+            g_ui.bulkFieldEditJobs[job.Id] = job;
+            edit.BulkJobId = job.Id;
+            sendAndTakeBack();
+            const ToastHistoryEntry* bulk = LastToastTitled(BulkToastTitle("Priority"));
+            IM_CHECK_NO_RET(bulk != nullptr && bulk->Message.find(reason) != std::string::npos);
+        }
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
     };
 }

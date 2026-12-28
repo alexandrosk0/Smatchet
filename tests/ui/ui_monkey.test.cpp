@@ -38,6 +38,8 @@
 #include <random>
 #include <string>
 
+extern "C" void SmatchetUiTestCountBugReportSubmits(bool on); // Ui/SmatchetBugReportUi.cpp, UI-test builds only
+
 namespace {
 
 // Time budgets the walk stays inside (#2216). The engine aborts any test that runs past
@@ -140,6 +142,10 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
             ctx->LogWarning("ui-monkey: main UI never settled; skipping walk");
             return;
         }
+
+        // The walk can open "Report a Bug" and submit it, and by default that goes to the project's real relay.
+        // Left on after the walk: nothing later in this process may send one either.
+        SmatchetUiTestCountBugReportSubmits(true);
 
         std::mt19937 rng(seed);
         const auto walkStart = std::chrono::steady_clock::now();

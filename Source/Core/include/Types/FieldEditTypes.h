@@ -26,8 +26,10 @@ struct FieldEditResult {
     /// retry, before it is sent). Queued like a transient failure: a field edit replaces the value and replay checks
     /// the conflict base, so sending it again is safe even when an earlier, failed attempt may have landed.
     bool ErrorCancelled = false;
-    /// The account changed between a refused send and its retry, so the retry was not sent.
-    bool ErrorOtherAccount = false;
+    /// Nothing of this edit was sent (TrackerError::RequestNotSent), so a message may say so.
+    bool ErrorNotSent = false;
+    /// The settings named another account or GitHub server between a refused send and its retry, which was not sent.
+    bool ErrorOtherTarget = false;
     /// The tracker refused the sign-in or the permission (TrackerErrorKind::Auth).
     bool ErrorAuth = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;

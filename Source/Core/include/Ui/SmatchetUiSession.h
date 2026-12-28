@@ -263,6 +263,7 @@ struct FieldEditCommitResult {
     /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
     bool Unconfirmed = false;
     bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
+    bool HeldForSite = false;    ///< QueuedOffline only: see FieldEditCommitOutcome
 };
 
 struct FieldCatalogFetchResult {

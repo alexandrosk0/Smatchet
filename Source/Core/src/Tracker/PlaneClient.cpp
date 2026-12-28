@@ -212,9 +212,7 @@ TrackerError PlaneClient::CheckSite(const TrackerConfig& cfg) const {
     }
     LOG_WARN("PlaneClient: request for '%s' not sent: the configuration names another workspace.",
              smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-    TrackerError other = TrackerErrorTransport("The configured Plane workspace has changed; nothing was sent.");
-    other.RequestNotSent = true;
-    return other;
+    return TrackerErrorTransportNotSent("The configured Plane workspace has changed; nothing was sent.");
 }
 
 TrackerError PlaneClient::ProjectNotKnownYet(const std::string& issueKey) {
