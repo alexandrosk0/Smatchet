@@ -460,7 +460,14 @@ nlohmann::json JiraAnswer(const httplib::Request& request) {
 
 nlohmann::json GitHubAnswer(const httplib::Request& request) {
     if (request.path == "/graphql") {
-        return nlohmann::json{{"data", nlohmann::json::object()}};
+        nlohmann::json data = nlohmann::json::object();
+        // Only the watch lookup finds the issue (not yet watched), so that the write that follows it is sent
+        // and recorded. Every other query gets an empty answer and stops after its first request.
+        if (request.body.find("viewerSubscription") != std::string::npos) {
+            data["repository"]["issueOrPullRequest"] = {{"id", "I_fixture7"}, {"viewerSubscription", "UNSUBSCRIBED"}};
+            data["updateSubscription"]["subscribable"] = {{"viewerSubscription", "SUBSCRIBED"}};
+        }
+        return nlohmann::json{{"data", data}};
     }
     if (request.path.find("/search/") != std::string::npos) {
         return nlohmann::json{{"total_count", 0}, {"incomplete_results", false}, {"items", nlohmann::json::array()}};
