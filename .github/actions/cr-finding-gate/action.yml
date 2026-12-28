@@ -1398,7 +1398,7 @@ runs:
                   # right under a quote may be an example, so with one of those it holds none.
                   # Code spans on one line do not matter, nor
                   # the placeholder of a line that was copied from the log and not filled in.
-                  def plain: (gsub("(?<t>``+)[^\n]+?\\k<t>"; "") | gsub("`[^`\n]+`"; "")
+                  def plain: (gsub("(?<!`)(?<t>``+)(?!`)[^\n]+?(?<!`)\\k<t>(?!`)"; "") | gsub("`[^`\n]+`"; "")
                               | test("`|~~~|(?i)<(?!https?:|what |reason>)[a-z!?/]|(?:^|\n) {0,3}>[^\n]*\n {0,3}cr-arch-disposition:")) | not;
                   [ $v1[] | . as $rev | .body
                     | unfence as $u | ($u.out + "\n" + $u.buf) as $prose
@@ -1478,7 +1478,7 @@ runs:
                         | select((.author.login // "") != "")
                         | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
                         | select(.lastEditedAt == null) | (.createdAt // "") as $at
-                        | (.body // "") | select(plain) | split("\n")[]
+                        | (.body // "") | select(contains("cr-arch-disposition:")) | select(plain) | split("\n")[]
                         | capture("^ {0,3}([-*] {1,3})?cr-arch-disposition:[ \t]*(?<ref>[0-9]+#[0-9]+)[ \t]+[^\\s<]")
                         | { ref, at: $at } ] as $answers
                     | [ $per[] | . as $rev | range(1; .a + 1) | "\($rev.id)#\(.)" as $ref
@@ -1517,7 +1517,7 @@ runs:
               fi
               if [ "$v1_declared" -gt 0 ]; then
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
-                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited or in one that holds a code block or HTML, or right under a quote, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited or in one that holds a code block, HTML or an unpaired backtick, or right under a quote, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
                 fi
