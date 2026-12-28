@@ -10,7 +10,11 @@
 
 The layer's shell lint refuses `| grep -q` and an unguarded `| head` in `.sh` files that set pipefail. A `run:` block with `shell: bash` has pipefail on too, but no rule reads it. The blocks were fixed by hand, and `perf-pr-fast.yml` was missed at first: with two marker comments on a PR it could lose the id and post a third.
 
-Four `cmake --version | head -1` or `clang-cl --version | head -1` lines and one `grep … | head -1` stay in `build-and-test.yml`, `mobile-emulator-smoke.yml`, `issue-janitor.yml` and `setup-pinned-llvm/action.yml`. Their output is short and no failure was seen.
+Five such lines remain, and no failure was seen in any of them:
+
+- `cmake --version | head -1` in `build-and-test.yml` and `mobile-emulator-smoke.yml`, and `clang-cl --version | head -1` in `setup-pinned-llvm/action.yml`: a few lines of output.
+- `grep … | head -1` in `issue-janitor.yml`: a small file.
+- `cmake --build --preset ninja-iter-unreal-msvc -- -n 2>&1 | head -200` in `build-and-test.yml`: its output can be long, so this one is the most likely to fail.
 
 ## Concrete next action
 
