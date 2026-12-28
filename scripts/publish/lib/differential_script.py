@@ -298,6 +298,7 @@ SEQUENCES = {
             "local ok, err = t:transition('Done') "
             "return tostring(ok) .. '|' .. tostring(err)" % SECOND),
         step("debug.grid.edit-burst", {"count": 1, "issue": "UPG-3", "field": "summary", "value": "Differential grid edit"},
+             shape=True,  # the answer is the timings of the edit; the edit itself is in the database stream
              settle=True),
         step("sync.incremental", settle=True),
         step("tickets.get", {"id": FIRST}),

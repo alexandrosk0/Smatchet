@@ -387,6 +387,61 @@ d["startedAt"] = d["startedAt"].replace(".000Z", "Z")'
     _fails "answers / reads / app.version#1 / data / version: <version> -> 0.7.0"
 }
 
+@test "rule build-identity: the commit, build time and branch a build reports about itself are not differences" {
+    _records
+    _edit old 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397", "shaShort": "84799bf62cea", "branch": "develop"}
+d["build"] = {"dateTime": "Aug  5 2026 18:24:23"}
+d["origin"] = "built from 84799bf62cea on develop"'
+    _edit new 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "dd8c2a3e20f973cdace8c637efd80bc60d7b0f0e", "shaShort": "dd8c2a3e20f9", "branch": "v1.0.0"}
+d["build"] = {"dateTime": "Aug 18 2026 16:22:48"}
+d["origin"] = "built from dd8c2a3e20f9 on develop"'
+    _compare
+    _passes
+}
+
+@test "rule build-identity: a commit that is not the build's own, and the branch as a word in a sentence, stay" {
+    _records
+    _edit old 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397", "shaShort": "84799bf62cea", "branch": "develop"}
+d["origin"] = "synced from develop at 1111111111111111"'
+    _edit new 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "dd8c2a3e20f973cdace8c637efd80bc60d7b0f0e", "shaShort": "dd8c2a3e20f9", "branch": "main"}
+d["origin"] = "synced from main at 2222222222222222"'
+    _compare
+    _fails "answers / reads / app.version#1 / data / origin: synced from develop at 1111111111111111 -> synced from main at 2222222222222222"
+}
+
+@test "rule run-identity-name: a process id, a clock time and an address in a name are not differences" {
+    _records
+    _edit old 'n = r["files"]["writes"]["names"]
+n["Smatchet-1532.log"] = True; n["Smatchet-808.log"] = True; n["perf/perf-snapshot-20261228-202514.json"] = True
+r["surface"]["lua_main"]["sol.gc@140703053967989"] = "userdata"'
+    _edit new 'n = r["files"]["writes"]["names"]
+n["Smatchet-1284.log"] = True; n["perf/perf-snapshot-20261228-202902.json"] = True
+r["surface"]["lua_main"]["sol.gc@140700056772322"] = "userdata"'
+    _compare
+    _passes
+}
+
+@test "rule run-identity-name: no log at all, another file name, and one address key more are differences" {
+    _records
+    _edit old 'n = r["files"]["writes"]["names"]
+n["Smatchet-1532.log"] = True; n["Smatchet-notes.log"] = True
+r["surface"]["lua_main"]["sol.gc@140703053967989"] = "userdata"'
+    _edit new 'n = r["files"]["writes"]["names"]
+n["Smatchet-other.log"] = True
+r["surface"]["lua_main"]["sol.gc@140700056772322"] = "userdata"
+r["surface"]["lua_main"]["sol.gc@140700056772328"] = "userdata"'
+    _compare
+    _fails "files / writes / names / Smatchet-<pid>.log: true -> <absent>" \
+        "files / writes / names / Smatchet-notes.log: true -> <absent>" \
+        "files / writes / names / Smatchet-other.log: <absent> -> true" \
+        "surface / lua_main / sol.gc@<address>: userdata -> <absent>" \
+        "surface / lua_main / sol.gc@<address> x2: <absent> -> userdata"
+}
+
 @test "rule secret-setting: a secret stored in clear, a key gone, a value emptied; and no value is ever printed" {
     _records
     _edit new 'c = r["files"]["writes"]["json"]["smatchet_config.json"]

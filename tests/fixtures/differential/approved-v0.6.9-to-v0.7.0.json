@@ -1,4 +1,1261 @@
 {
   "baseline": "v0.6.9",
-  "entries": []
+  "entries": [
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "asyncCompletes": false,
+        "category": "debug",
+        "destructive": false,
+        "dryRunSupported": true,
+        "idempotent": false,
+        "params": []
+      },
+      "where": [
+        "surface",
+        "commands",
+        "debug.dump_self"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "asyncCompletes": false,
+        "category": "debug",
+        "destructive": false,
+        "dryRunSupported": false,
+        "idempotent": true,
+        "params": [
+          {
+            "default": 100,
+            "name": "lines",
+            "required": false,
+            "type": "int"
+          },
+          {
+            "default": "trace",
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "name": "minLevel",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "contains",
+            "required": false,
+            "type": "string"
+          }
+        ]
+      },
+      "where": [
+        "surface",
+        "commands",
+        "debug.log_tail"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "properties": {},
+        "type": "object"
+      },
+      "where": [
+        "surface",
+        "tools",
+        "debug.dump_self"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "properties": {
+          "contains": {
+            "type": "string"
+          },
+          "lines": {
+            "default": 100,
+            "type": "integer"
+          },
+          "minLevel": {
+            "default": "trace",
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "where": [
+        "surface",
+        "tools",
+        "debug.log_tail"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": false,
+      "where": [
+        "answers",
+        "reads",
+        "app.version#1",
+        "data",
+        "build",
+        "agentDebug"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": "<bool>",
+      "where": [
+        "answers",
+        "reads",
+        "debug.thread_dump#1",
+        "data",
+        "selfDumpAvailable"
+      ],
+      "why": "debug.thread_dump says whether the new debug.dump_self is available."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": false,
+      "where": [
+        "answers",
+        "reads",
+        "rpc call app.version#1",
+        "result",
+        "content",
+        "0",
+        "text",
+        "data",
+        "build",
+        "agentDebug"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": false,
+      "where": [
+        "answers",
+        "cli",
+        "cli version",
+        "stdout",
+        "data",
+        "build",
+        "agentDebug"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "from": "{\n  \"command\": \"app.version\",\n  \"data\": {\n    \"build\": {\n      \"buildTag\": \"standalone\",\n      \"cmakeVersion\": \"3.31.6\",\n      \"compilerId\": \"MSVC\",\n      \"compilerVersion\": \"19.44.35228.0\",\n      \"config\": \"Release\",\n      \"dateTime\": \"<build time>\",\n      \"imguiVersion\": \"1.92.8 WIP\",\n      \"targetArch\": \"x86_64\"\n    },\n    \"deps\": [\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Dear ImGui\",\n        \"url\": \"https://github.com/ocornut/imgui\",\n        \"version\": \"v1.92.7-docking\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"nlohmann/json\",\n        \"url\": \"https://github.com/nlohmann/json\",\n        \"version\": \"v3.11.3\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"SQLiteCpp\",\n        \"url\": \"https://github.com/SRombauts/SQLiteCpp\",\n        \"version\": \"3.3.1\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpp-httplib\",\n        \"url\": \"https://github.com/yhirose/cpp-httplib\",\n        \"version\": \"v0.49.0\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"md4c\",\n        \"url\": \"https://github.com/mity/md4c\",\n        \"version\": \"0.5.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ghc::filesystem\",\n        \"url\": \"https://github.com/gulrak/filesystem\",\n        \"version\": \"v1.5.14\"\n      },\n      {\n        \"license\": \"zlib\",\n        \"name\": \"IconFontCppHeaders\",\n        \"url\": \"https://github.com/juliettef/IconFontCppHeaders\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ImGuiColorTextEdit\",\n        \"url\": \"https://github.com/BalazsJako/ImGuiColorTextEdit\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT / Public Domain\",\n        \"name\": \"stb\",\n        \"url\": \"https://github.com/nothings/stb\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"SIL OFL 1.1\",\n        \"name\": \"Font Awesome 6 Free Solid\",\n        \"url\": \"https://fontawesome.com\",\n        \"version\": \"6.x\"\n      },\n      {\n        \"license\": \"Zlib\",\n        \"name\": \"GLFW\",\n        \"url\": \"https://github.com/glfw/glfw\",\n        \"version\": \"3.3.8\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpr\",\n        \"url\": \"https://github.com/libcpr/cpr\",\n        \"version\": \"1.9.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Lua\",\n        \"url\": \"https://www.lua.org\",\n        \"version\": \"5.3.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"sol2\",\n        \"url\": \"https://github.com/ThePhD/sol2\",\n        \"version\": \"v2.20.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"whisper.cpp\",\n        \"url\": \"https://github.com/ggerganov/whisper.cpp\",\n        \"version\": \"v1.7.4\"\n      }\n    ],\n    \"git\": {\n      \"branch\": \"<build branch>\",\n      \"dirty\": false,\n      \"sha\": \"<build commit>\",\n      \"shaShort\": \"<build commit, short>\",\n      \"shallow\": false\n    },\n    \"releaseRepo\": \"alexandrosk0/Smatchet\",\n    \"repoUrl\": \"https://github.com/alexandrosk0/Smatchet\",\n    \"runtime\": {\n      \"arch\": \"x86_64\",\n      \"configPath\": \"C:/Users/runneradmin/AppData/Local/Smatchet/smatchet_config.json\",\n      \"emulated\": false,\n      \"nativeArch\": \"x86_64\",\n      \"os\": \"Windows\",\n      \"tracker\": \"Jira\",\n      \"userDataDir\": \"C:/Users/runneradmin/AppData/Local/Smatchet/\"\n    },\n    \"version\": \"<version>\"\n  },\n  \"ok\": true\n}\n",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": "{\n  \"command\": \"app.version\",\n  \"data\": {\n    \"build\": {\n      \"agentDebug\": false,\n      \"buildTag\": \"standalone\",\n      \"cmakeVersion\": \"3.31.6\",\n      \"compilerId\": \"MSVC\",\n      \"compilerVersion\": \"19.44.35228.0\",\n      \"config\": \"Release\",\n      \"dateTime\": \"<build time>\",\n      \"imguiVersion\": \"1.92.8 WIP\",\n      \"targetArch\": \"x86_64\"\n    },\n    \"deps\": [\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Dear ImGui\",\n        \"url\": \"https://github.com/ocornut/imgui\",\n        \"version\": \"v1.92.7-docking\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"nlohmann/json\",\n        \"url\": \"https://github.com/nlohmann/json\",\n        \"version\": \"v3.11.3\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"SQLiteCpp\",\n        \"url\": \"https://github.com/SRombauts/SQLiteCpp\",\n        \"version\": \"3.3.1\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpp-httplib\",\n        \"url\": \"https://github.com/yhirose/cpp-httplib\",\n        \"version\": \"v0.49.0\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"md4c\",\n        \"url\": \"https://github.com/mity/md4c\",\n        \"version\": \"0.5.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ghc::filesystem\",\n        \"url\": \"https://github.com/gulrak/filesystem\",\n        \"version\": \"v1.5.14\"\n      },\n      {\n        \"license\": \"zlib\",\n        \"name\": \"IconFontCppHeaders\",\n        \"url\": \"https://github.com/juliettef/IconFontCppHeaders\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ImGuiColorTextEdit\",\n        \"url\": \"https://github.com/BalazsJako/ImGuiColorTextEdit\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT / Public Domain\",\n        \"name\": \"stb\",\n        \"url\": \"https://github.com/nothings/stb\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"SIL OFL 1.1\",\n        \"name\": \"Font Awesome 6 Free Solid\",\n        \"url\": \"https://fontawesome.com\",\n        \"version\": \"6.x\"\n      },\n      {\n        \"license\": \"Zlib\",\n        \"name\": \"GLFW\",\n        \"url\": \"https://github.com/glfw/glfw\",\n        \"version\": \"3.3.8\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpr\",\n        \"url\": \"https://github.com/libcpr/cpr\",\n        \"version\": \"1.9.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Lua\",\n        \"url\": \"https://www.lua.org\",\n        \"version\": \"5.3.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"sol2\",\n        \"url\": \"https://github.com/ThePhD/sol2\",\n        \"version\": \"v2.20.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"whisper.cpp\",\n        \"url\": \"https://github.com/ggerganov/whisper.cpp\",\n        \"version\": \"v1.7.4\"\n      }\n    ],\n    \"git\": {\n      \"branch\": \"<build branch>\",\n      \"dirty\": false,\n      \"sha\": \"<build commit>\",\n      \"shaShort\": \"<build commit, short>\",\n      \"shallow\": false\n    },\n    \"releaseRepo\": \"alexandrosk0/Smatchet\",\n    \"repoUrl\": \"https://github.com/alexandrosk0/Smatchet\",\n    \"runtime\": {\n      \"arch\": \"x86_64\",\n      \"configPath\": \"C:/Users/runneradmin/AppData/Local/Smatchet/smatchet_config.json\",\n      \"emulated\": false,\n      \"nativeArch\": \"x86_64\",\n      \"os\": \"Windows\",\n      \"tracker\": \"Jira\",\n      \"userDataDir\": \"C:/Users/runneradmin/AppData/Local/Smatchet/\"\n    },\n    \"version\": \"<version>\"\n  },\n  \"ok\": true\n}\n",
+      "where": [
+        "answers",
+        "cli",
+        "cli pretty",
+        "stdout"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "also_in": [
+        "writes",
+        "queue",
+        "replay",
+        "cli"
+      ],
+      "from": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0xBC881222",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Docking][Data]",
+        "DockNode      ID #2"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+B"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "0",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Alt+B"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "1",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+J"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "2",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+A"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "3",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+F"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "4",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+D"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "5",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+I"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "6",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+X"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "7",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+K"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "8",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+L"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "9",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+,"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "10",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Alt+D"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "11",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "F11"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "12",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+P"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "13",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+B"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "14",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+=",
+        "Ctrl+Shift+=",
+        "Ctrl+NumAdd"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "15",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+-",
+        "Ctrl+NumSubtract"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "16",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+0",
+        "Ctrl+Num0"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "17",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+V"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "18",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+G"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "19",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+O"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "20",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+E"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "21",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+U"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "22",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+M"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "23",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+N"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "24",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+Y"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "25",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+T"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "26",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": true,
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "migrated_multi_hotkey_zoom_v1"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#1941",
+      "to": "",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "preferences_collapsed_sections"
+      ],
+      "why": "The re-segmented Preferences window remembers which sections are collapsed."
+    },
+    {
+      "from": "0x0000000A,7",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A,8",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][AnnotateAnalysisModal]",
+        "DockId"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A,4",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][MCP Server]",
+        "DockId"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "584,144",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0,248",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][MCP Server]",
+        "Pos"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "420,440",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "1028,477",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][MCP Server]",
+        "Size"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,4",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A,5",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][Performance]",
+        "DockId"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,5",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A,6",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][Plan Docs]",
+        "DockId"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,6",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A,7",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "DockId"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,3",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0x0000000A,1",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "DockId"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "0,559",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "0,219",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "Pos"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "from": "1920,450",
+      "kind": "intended",
+      "ref": "#1966",
+      "to": "1028,477",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "Size"
+      ],
+      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+    },
+    {
+      "kind": "intended",
+      "pixels": 75057,
+      "ref": "#1966",
+      "region": [
+        16,
+        126,
+        1007,
+        704
+      ],
+      "where": [
+        "images",
+        "code-syntax-coloring",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    },
+    {
+      "kind": "intended",
+      "pixels": 205397,
+      "ref": "#1966",
+      "region": [
+        4,
+        1,
+        1026,
+        723
+      ],
+      "where": [
+        "images",
+        "command-palette-fuzzy",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    },
+    {
+      "kind": "intended",
+      "pixels": 270919,
+      "ref": "#1966",
+      "region": [
+        0,
+        248,
+        1027,
+        723
+      ],
+      "where": [
+        "images",
+        "dock-gap-sentinel",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    },
+    {
+      "kind": "intended",
+      "pixels": 3697,
+      "ref": "#1966",
+      "region": [
+        125,
+        248,
+        997,
+        270
+      ],
+      "where": [
+        "images",
+        "user-info-desktop-separate",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    },
+    {
+      "kind": "intended",
+      "pixels": 155112,
+      "ref": "#1966",
+      "region": [
+        0,
+        95,
+        1027,
+        584
+      ],
+      "where": [
+        "images",
+        "user-info-desktop-unified",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    },
+    {
+      "kind": "intended",
+      "pixels": 3697,
+      "ref": "#1966",
+      "region": [
+        125,
+        248,
+        449,
+        270
+      ],
+      "where": [
+        "images",
+        "user-info-narrow-separate",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    },
+    {
+      "kind": "intended",
+      "pixels": 3697,
+      "ref": "#1966",
+      "region": [
+        125,
+        248,
+        449,
+        270
+      ],
+      "where": [
+        "images",
+        "user-info-narrow-unified",
+        "pixels"
+      ],
+      "why": "The dock tab bar gained the per-window Expand / Minimize control and the MCP Server and Scripting windows are docked through it, which moves the layout the scenario draws. Matched to the change by region and by the layout file, not by looking at the picture."
+    }
+  ]
 }

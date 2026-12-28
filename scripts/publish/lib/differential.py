@@ -11,7 +11,7 @@ an image difference carries "region" and "count" in place of the two values. `wh
 the stream. A segment that is a row key or a list position is "keyed": those, and only
 those, may be written as "*" in an approved-changes entry.
 
-Nothing here hides a difference unless a NORMALISATION RULE below says so. There are six,
+Nothing here hides a difference unless a NORMALISATION RULE below says so. There are eight,
 each a function with its own tests, including a case it must not hide:
 
   run-clock          a date-time or epoch number inside the record's own run window -> <now ...>
@@ -25,6 +25,13 @@ each a function with its own tests, including a case it must not hide:
                      value), unless that would make two rows of one build the same row
   spawn-chatter      the port and the log path in two `[spawn]` lines of a `cmd --spawn` run's
                      stderr; every line stays
+  build-identity     the commit, the commit's short form, the build time and the branch that
+                     the build's own `app.version` reports -> <build ...>, wherever those exact
+                     values stand; a build that reports none has nothing replaced
+  run-identity-name  a process id, a clock time or a memory address inside a NAME (a file the
+                     build wrote, a key of the Lua surface): Smatchet-<pid>.log,
+                     perf-snapshot-<time>.json, sol.gc@<address>; how many there are of a Lua
+                     key stays in the name, how many log and snapshot files does not
 
 Three limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
@@ -153,6 +160,7 @@ class Context:
         self.version = meta["version"].lstrip("v")
         self._version = (re.compile(r"(?<![0-9.])" + re.escape(self.version) + r"(?![0-9.])")
                          if re.match(r"^\d+(\.\d+)+$", self.version) else None)
+        self.identity = build_identity(record)
 
     def in_window(self, epoch_seconds):
         return self.start <= epoch_seconds <= self.end
@@ -209,19 +217,89 @@ def run_clock_number(number, context):
     return number
 
 
+BUILD_IDENTITY_KEYS = (("git", "sha", "<build commit>"), ("git", "shaShort", "<build commit, short>"),
+                       ("build", "dateTime", "<build time>"), ("git", "branch", "<build branch>"))
+MIN_IDENTITY_LENGTH = 7  # a shorter value (a branch called "v1") is too common a text to replace everywhere
+
+
+def build_identity(record):
+    """build-identity, what to replace: the values this build's own `app.version` answer gives for its
+    commit, build time and branch. Longest first, so the short commit never eats the start of the long one.
+    The branch is replaced only where it is the whole string: a branch is an ordinary word ("develop")."""
+    for step in record.get("steps") or []:
+        answer = step.get("answer") if isinstance(step, dict) else None
+        data = answer.get("data") if isinstance(answer, dict) and step.get("command") == "app.version" else None
+        if not isinstance(data, dict):
+            continue
+        found = []
+        for group, key, name in BUILD_IDENTITY_KEYS:
+            value = data.get(group, {}).get(key) if isinstance(data.get(group), dict) else None
+            if isinstance(value, str) and value.strip():
+                found.append((value, name, key == "branch"))
+        return sorted(found, key=lambda item: -len(item[0]))
+    return []
+
+
+_BRANCH_LINE = re.compile(r'("branch"\s*:\s*")([^"\\]*)(")')
+
+
+def build_identity_text(text, context):
+    """build-identity, for text. A value shorter than MIN_IDENTITY_LENGTH is replaced only as a whole string;
+    the branch only as a whole string or as the value of a "branch" member in printed JSON."""
+    for value, name, is_branch in context.identity:
+        if text == value:
+            return name
+        if is_branch:
+            text = _BRANCH_LINE.sub(lambda match: match.group(1) + (name if match.group(2) == value else match.group(2))
+                                    + match.group(3), text)
+        elif len(value) >= MIN_IDENTITY_LENGTH:
+            text = text.replace(value, name)
+    return text
+
+
+_PID_LOG = re.compile(r"^((?:.*/)?Smatchet-)\d+(\.log)$")
+_SNAPSHOT = re.compile(r"^((?:.*/)?perf-snapshot-)\d{8}-\d{6}(\.json)$")
+_ADDRESS_KEY = re.compile(r"^(.*@)(?:0x[0-9a-fA-F]+|\d{6,})$")
+
+
+def run_identity_names(mapping):
+    """run-identity-name: the same mapping with the process id, the clock time or the memory address in a
+    name replaced. Names that become one keep the first value; of an address key the count joins the name
+    (two finalisers where there was one is a difference), of a log or a snapshot file it does not (how many
+    processes a session started, and in which second, is the run's own timing)."""
+    if not isinstance(mapping, dict):
+        return mapping
+    out, addresses = {}, {}
+    for key in sorted(mapping):
+        match = _ADDRESS_KEY.match(key)
+        if match:
+            name = match.group(1) + "<address>"
+            addresses[name] = addresses.get(name, 0) + 1
+            out.setdefault(name, mapping[key])
+            continue
+        name = _PID_LOG.sub(r"\1<pid>\2", key)
+        name = _SNAPSHOT.sub(r"\1<time>\2", name)
+        out.setdefault(name, mapping[key])
+    for name, count in addresses.items():
+        if count > 1:
+            out["%s x%d" % (name, count)] = out.pop(name)
+    return out
+
+
 def build_version_text(text, context):
     """build-version: the exact version this build was installed as, where it stands alone."""
     return context._version.sub("<version>", text) if context._version is not None else text
 
 
 def normalise(value, context):
-    """Applies run-clock and build-version to every string and number of a JSON value. Keys are left alone."""
+    """Applies build-identity, run-clock and build-version to every string and number of a JSON value. Keys
+    are left alone."""
     if isinstance(value, dict):
         return {key: normalise(item, context) for key, item in value.items()}
     if isinstance(value, list):
         return [normalise(item, context) for item in value]
     if isinstance(value, str):
-        return build_version_text(run_clock_text(value, context), context)
+        return build_version_text(run_clock_text(build_identity_text(value, context), context), context)
     return run_clock_number(value, context)
 
 
@@ -377,8 +455,15 @@ def diff_values(old, new, where, keyed, out):
 # --------------------------------------------------------------------------- the streams
 
 
+def _surface(record):
+    surface = dict(record["surface"])
+    for part in ("lua_main", "lua_core"):
+        surface[part] = run_identity_names(surface.get(part))
+    return surface
+
+
 def _compare_surface(old, new, out):
-    diff_values(old["surface"], new["surface"], ["surface"], [False], out)
+    diff_values(_surface(old), _surface(new), ["surface"], [False], out)
 
 
 def _answer(step, context):
@@ -634,9 +719,16 @@ def _compare_database(old, new, contexts, out):
                 diff_values(left, right, path, flags, out)
 
 
+def _files(record, context):
+    files = normalise(secret_settings(record["files"]), context)
+    for session, parts in files.items():
+        if isinstance(parts, dict) and "names" in parts:
+            files[session] = dict(parts, names=run_identity_names(parts["names"]))
+    return files
+
+
 def _compare_files(old, new, contexts, out):
-    diff_values(normalise(secret_settings(old["files"]), contexts[0]),
-                normalise(secret_settings(new["files"]), contexts[1]), ["files"], [False], out)
+    diff_values(_files(old, contexts[0]), _files(new, contexts[1]), ["files"], [False], out)
 
 
 # --------------------------------------------------------------------------- images

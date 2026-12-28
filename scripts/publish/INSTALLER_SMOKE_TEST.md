@@ -65,11 +65,14 @@ Six streams are compared, each difference at the smallest unit that can be named
 | `files` | the settings and layout files after each session, and the names of every file in the user data |
 | `images` | seven screenshot scenarios, each drawn twice by each build |
 
-Six rules make two runs comparable, and nothing else is left out: times that fall inside the run
+Eight rules make two runs comparable, and nothing else is left out: times that fall inside the run
 itself, the build's own version, the value of a credential setting (whether it is encrypted is
 kept), three columns of the queue tables that move with each replay tick, the tracker key a row
-is filed under as the row's identity (it is still compared as a value), and the port and the log
-path in two `[spawn]` lines of the command-line client (every line stays, a warning included). Each rule is a function in `scripts/publish/lib/differential.py` with
+is filed under as the row's identity (it is still compared as a value), the port and the log
+path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
+the commit, build time and branch that the build's own `app.version` reports, and a process id, a
+clock time or a memory address inside a name (`Smatchet-<pid>.log`, `perf-snapshot-<time>.json`,
+`sol.gc@<address>`; that there is a log, and how many such Lua keys there are, stays). Each rule is a function in `scripts/publish/lib/differential.py` with
 a test for what it replaces and a test for what it must not hide
 (`tests/bats/release_differential.bats`).
 
