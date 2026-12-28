@@ -11,6 +11,7 @@ Release gate R6 of [`docs/audits/TESTING_INFRA_AUDIT.md`](../../docs/audits/TEST
 | `config-keys.snap` | a key of `smatchet_config.json` with its JSON type and default | `ConfigManager::Save(TrackerConfig())` into an empty profile | `SmatchetCommandsTests` |
 | `requests-jira.snap`, `requests-github.snap`, `requests-linear.snap`, `requests-plane.snap` | one HTTP request an operation sends: method, path, query, headers, body | every virtual of the six tracker role interfaces, called on the real client against the loopback fixture | `SmatchetCommandsTests` |
 | `lua-api.snap` | a global with its Lua type and whether the sandbox blocks it, or a member of the table the sandbox hands a script | `smatchet::lua::InitLuaCore` on a bare state, then `CreateSandboxEnvironment` | `SmatchetLuaTests` |
+| `lua-api-ui.snap` | what the app's own Lua state adds to `lua-api.snap` or changes in it (`imgui`, `ai`, `SmatchetDrawList`); the automation worker and the MCP server run scripts without these | the same, plus `smatchet_lua_init_detail::RegisterLuaUiApi` with empty function bodies | `SmatchetLuaTests` |
 
 The database schema snapshot belongs to release gate R4 and is not here.
 
@@ -69,7 +70,7 @@ A snapshot committed by an agent in autonomous mode is listed in the pull reques
 ## What is not covered
 
 - **Feature-gated entries.** The `posix-core-check` build has MCP, AI, Whisper and Lua automation off, so commands, tools and config keys that exist only with those features (`ai.*`, the Whisper commands and `whisper_*` keys, `view.toggle.scripts`, `view.toggle.mcp_server`, `view.assistant`, `show_lua_automation_window`) are absent, and secret keys appear under their Linux names, not the Windows `*_enc` ones.
-- **Lua bindings that need the UI.** `imgui`, `ai`, `SmatchetDrawList` and the working `ui.*` functions are registered by `AppController::Impl::InitLuaUi`, which no test binary links. `lua-api.snap` holds the `ui.*` names through the placeholders `InitLuaCore` registers. Data members of a bound type (`Ticket.id`) are not listed either: sol2 resolves them without a table entry.
+- **Data members of a bound Lua type** (`Ticket.id`): sol2 resolves them without a table entry. Of the UI-side functions only the names are recorded, as for the rest of the Lua API; no test here runs them.
 - **Config keys that are read but never written**: legacy aliases that `Load` accepts, and the separate views, panes and recents files.
 - **Requests the fixture's answers do not lead to.** Each operation runs once against a backend that answers with a small success body; a request sent only after an error, on a second page, after a non-empty answer (GitHub's sub-issue request follows an issue that reports sub-issues), or for an input shape the driver does not use is not recorded. An operation that sends nothing is recorded as `sends-no-request`, so one that starts to send is caught. Of a multipart body only the parts are recorded (name, filename, content type), not their bytes. The headers the HTTP library adds to every request (`User-Agent`, `Host`, `Accept-Encoding`, `Content-Length`, `Connection`) are left out, and path and query are recorded decoded, so a change in percent-encoding alone is not seen.
 - **The MCP protocol envelope** (`initialize`, resources, the order of `tools/list`) and **the standalone command-line flags**.

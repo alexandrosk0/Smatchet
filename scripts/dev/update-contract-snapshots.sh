@@ -144,7 +144,7 @@ if [ "$want_commands" = 1 ]; then
     regenerate "commands / MCP / config / tracker requests" "$commands_bin" 7
 fi
 if [ "$want_lua" = 1 ]; then
-    regenerate "Lua API" "$lua_bin" 1
+    regenerate "Lua API" "$lua_bin" 2
 fi
 
 echo
