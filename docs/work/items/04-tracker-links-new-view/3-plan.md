@@ -61,12 +61,17 @@ Each slice builds and passes tests alone, so each one that adds a source or a te
 **S0a — characterization.** Owner Tracker and Sync tests. The rows above.
 
 **S1 — named views, the sync and the pane's rows.** Owner Sync, with the shared Tracker units. *Security review.*
-- Files: `include/ITrackerIssueReader.h`, new `include/Tracker/NamedIssueView.h` and `src/Tracker/NamedIssueView.cpp` (`ReadNamedView`, `PublishNamedIssues`), new `TrackerWebAddressPure.{h,cpp}` with `PlaceId`, `GitHubWebHost`, `NormalizePlaneWebBase` and `LinearWorkspaceSlug` (the two existing functions move here), `src/Sync/TicketSyncService.cpp`, `ReadPaneRosterFromCache_` (`src/AppController_CatalogAndFieldEdit.cpp`), the view switch (`SmatchetGridUiSupport.cpp`), `src/Sync/AGENTS.md`, `src/Tracker/AGENTS.md`.
+- Files: `include/ITrackerIssueReader.h`, new `include/Tracker/NamedIssueView.h` and `src/Tracker/NamedIssueView.cpp` (`ReadNamedView`, `PublishNamedIssues`), new `TrackerWebAddressPure.{h,cpp}` with `PlaceId`, `GitHubWebHost`, `NormalizePlaneWebBase` and `LinearWorkspaceSlug` (the two existing functions move here), `src/Sync/TicketSyncService.cpp`, `ReadPaneRosterFromCache_` (`src/AppController_CatalogAndFieldEdit.cpp`), the asked view (`include/GridLiveContext.h`, `include/AppController.h`, `src/AppController_PaneContexts.cpp`, `src/AppController_Init.cpp`, `KeepSyncAppliedRows`, `PublishKickSeedIfRosterEmpty`), `GitHubBrowseUrls.cpp` and `PlaneFieldCatalog.cpp` (moved functions), the comment on `Completed` in `include/Sync/SyncSessionStats.h`, `include/Sync/ChangeMonitorRosterProbe.h` (log level), the view switch (`SmatchetGridUiSupport.cpp`), `src/Sync/AGENTS.md`, `src/Tracker/AGENTS.md`.
+- Two commits: first the clients' shared units and the sync, then the asked view and the pane's rows. Each builds alone.
+- Threading: the asked view is written on the UI thread and copied under its mutex, which is never held together with `activeTicketsMutex_`. A TSan case covers a refresh on a worker during a view switch.
 - `AppController_CatalogAndFieldEdit.cpp` is also changed by #3443: start S1 after it has merged.
 - S1 to S4 call the existing `jira_links::ParseHttpsAuthority`; S5 moves it later. S1 adds no text to `SmatchetLocalization.cpp`; notes and chips are in S7.
-- Tests: new `NamedIssueView.test.cpp` (every malformed form of design C1, three trackers, `place` in quotes, an unclosed quote), `TrackerWebAddressPure.test.cpp`, `TicketSyncService.test.cpp`, the pane-roster cases.
+- Tests: new `NamedIssueView.test.cpp` (every malformed form of design C1, three trackers, `place` in quotes, an unclosed quote), `TrackerWebAddressPure.test.cpp`, `TicketSyncService.test.cpp`, `AppControllerPaneRoster.posix.test.cpp`.
 - Sync cases, each after a switch from an ordinary view, with an unrelated cached row and a following monitor cycle that reports nothing: complete; one unanswered; no row, twice, over 60 s apart; failed; worker exception; refused; malformed. The unrelated row survives all of them.
 - Offline case: ordinary, named, ordinary view in one pane with every read failing, then a restart, then a complete sync of a second pane. All rows of the ordinary view are still there; the named view showed exactly its cached issues.
+- Restart case: a named view is open offline, restart offline: exactly its cached issues, none of the earlier view, and on Linear none of another workspace.
+- Switch case: an ordinary sync is running, the user opens a named view, its read fails: no row of the ordinary view. The same with a malformed query.
+- An issue answered as missing stays away after a local refresh.
 
 **S2 — Linear.** Owner Tracker. *Security review.*
 - Files: `LinearIssueSearch.cpp` (guard in `FetchIssuesViaGraphQl` and `FetchWholeViewViaGraphQl`), `LinearClient.{h,cpp}`.

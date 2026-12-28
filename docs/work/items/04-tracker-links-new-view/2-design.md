@@ -64,17 +64,23 @@ Implements `1-specification.md`. Builds on the Jira link gesture ([closed/02](..
 | Project pill, `ExtractProjectFromQuery` | reads `project_id`, a leading `owner/repo`, or the team | Plane keeps working. GitHub and Linear answer empty, and callers fall back to the settings |
 | Commands and MCP | pass the query through | None |
 
-**The monitor** then does what a links view needs with no change of its own: `RunChangeProbeCycle` still merges changed rows, and `ComputeMembershipRemovals` gives no removal verdict when the key list fails (`ChangeMonitorRosterProbe.h`). So it never reports a named issue as having left and never deletes a cached row for this pane. An issue that is deleted goes at the next refresh.
+**The monitor** then does what a links view needs with no change of its own: `RunChangeProbeCycle` still merges changed rows, and `ComputeMembershipRemovals` gives no removal verdict when the key list fails (`ChangeMonitorRosterProbe.h`). So it never reports a named issue as having left and never deletes a cached row for this pane. An issue that is deleted goes at the next refresh. The "keys-fetch skipped" line would repeat at every poll, so it is logged at debug level for this error.
 
 **GitHub's spelling of the repository** can differ from the one in Preferences. The joint read compares exactly (`GitHubIssueHierarchy.cpp:322-363`) and would read every issue twice, so it compares without case.
 
 ### Which rows a pane with a named view shows
 
-**One rule for cached rows, in one place.** `ReadPaneRosterFromCache_` already serves every start and every local refresh. For a pane whose view is `Named` it returns only cached rows that pass all of these, and never the whole namespace:
+**One rule for cached rows, in one place.** `ReadPaneRosterFromCache_` serves the starts and local refreshes. For a pane whose view is `Named` it reads the recorded ids and the named keys, returns only cached rows that pass all of these, and never reads the whole namespace. For a `Malformed` one it returns nothing:
 
 1. the place in the query is the current `PlaceId`;
 2. the row's id is a named key, without regard to case;
 3. on Linear, the row's stored `url` is in that workspace.
+
+**Where the function gets the view from.** Today it is given neither the query nor the settings, and the fields that hold the query belong to the UI thread, while refreshes also run on workers. So the pane context (`GridLiveContext`) gets one small value under its own mutex, the **asked view**: tracker, query, current place, and the named keys that the last complete answer did not return. Every path that asks for a sync writes it on the UI thread before the sync starts or is queued. Readers copy it once. The function takes that copy as a parameter.
+
+- **App start.** `AppController::Init` reads the pane's rows before any view is applied, from the recorded ids, which can still be the earlier view's. When the first sync request of a named or malformed view arrives, its cached rows **replace** the grid, also when there are none; `PublishKickSeedIfRosterEmpty` drops them today when the grid has rows. Between the two, up to the first applied view, the pane shows no rows if the saved active view is not an ordinary one.
+- **A switch while a sync runs.** The running session still has the old query, and `KeepSyncAppliedRows` puts its rows back. For a named view it keeps only rows that pass the rule, so a named read that fails afterwards leaves no row of the old view.
+- **An issue answered as "no such issue"** is in the asked view's list of absent keys, so a local refresh does not bring its cached row back. After a restart it shows until the next answer; accepted.
 
 A view switch reads the cache again when the view it leaves or the one it opens is named. Today it only starts a sync (`SmatchetGridUiSupport.cpp:968-987`).
 
@@ -93,7 +99,7 @@ A view switch reads the cache again when the view it leaves or the one it opens 
 - **Recorded ids change only after an answer.** They protect cached rows from another pane's complete sync (`AppController_PaneContexts.cpp:1182-1225`) and seed a restart. Going offline from an ordinary view to a links view and back therefore loses nothing: the ordinary view is read from the cache by the untouched set.
 - **A named view never marks a cached row stale.** A list of keys says nothing about other rows, and "no such issue" is also what a token without access gets. `FullSyncCompleted` stays false. A deleted issue leaves the cache when an ordinary view of the tracker syncs, as today.
 - **No row at all is never a complete answer**: a wrong token looks the same.
-- **Always a full fetch.** These trackers have no other mode for it, and in the others a cached copy that looks newer replaces the fetched row (`TicketSyncService.cpp`, `QueueBatch`). A test pins the mode, so another workspace's cached `ENG-7` can never win.
+- **Always a full fetch.** The service sets the mode before it latches `activeMode_`. These trackers have no other mode for it, and in the others a cached copy that looks newer replaces the fetched row (`TicketSyncService.cpp`, `QueueBatch`). A test pins the mode, so another workspace's cached `ENG-7` can never win.
 - Rows appear in the order of the query.
 - `SyncSessionStats::Completed` is true for a named view when every key was answered. It feeds the message (C7) and keeps `sync.stats` truthful. No stale step reads it.
 - "No such issue" is GitHub 404 or 410, Linear returning no row, and Plane 404 for the key. Unanswered is a GitHub 301, 307 or 308 and a Plane project that answers 403. Plane's present call gives Ok without the key for both (`PlaneIssueSearch.cpp:759-770`) and an error when all projects are refused, so it gets an out-parameter for refused keys.
