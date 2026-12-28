@@ -36,6 +36,7 @@
 #include "Sync/OfflineQueueTypes.h"
 
 #include "CachedTicketTypes.h" // OfflineQueueSnapshot
+#include "Sync/PendingCreateHold.h"
 #include "Sync/SourcedSnapshot.h"
 
 namespace OfflineFieldEditMergeDetail {
@@ -136,6 +137,11 @@ class OfflineQueueService {
     /// Permanently remove active offline-queue rows by `pending_creates.id`. A row that is gone, or whose create is
     /// being sent, counts as failed: `Deleted` is the number of rows removed.
     ::PendingQueueDeleteSummary DeletePendingCreates(const std::vector<std::int64_t>& pendingIds);
+
+    /// Keeps queued create `row` from being replayed while the result lives: put it in the draft the row was
+    /// opened as (IssueDraft::ReplacesPending). Null when the row is being sent or was sent, also by another
+    /// Smatchet or by one that was cut off. Any thread.
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> HoldPendingCreate(const PendingCreate& row);
 
     /// Persist a tracker field payload for later replay when connectivity returns.
     /// `originalRichValue` is the rich (ADF/HTML) base for the 3-way merge; `originalValue` is
@@ -243,6 +249,35 @@ class OfflineQueueService {
     }
 
   private:
+    using CreateHoldPtr = std::shared_ptr<const smatchet::sync::PendingCreateHold>;
+    /// Worker: why a draft that replaces the row of `hold` must not be sent now, or empty. Holds are in memory only, so
+    /// another Smatchet can have claimed the row; a queue that cannot be read may hide that.
+    std::string WhyReplacedRowBlocksCreate(const CreateHoldPtr& hold, ISyncCache* cache) const;
+    /// The draft reached the tracker or the queue under `backendKey` and `account` (IssueDraft::QueuedAccount): deletes
+    /// the queued create it was opened from, when that row belongs to the same site and account. A create sent to
+    /// another one leaves the row queued for its own.
+    /// Worker: reads and writes the cache.
+    void DropReplacedCreate(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                            const std::string& account);
+    /// DropReplacedCreate on a worker, for a caller that may be the UI thread. The hold keeps the row from being sent
+    /// until it is gone; a task the shutdown skips still deletes it.
+    void DropReplacedCreateAsync(const CreateHoldPtr& hold, const std::shared_ptr<ISyncCache>& cache,
+                                 const std::string& backendKey, const std::string& account);
+    /// DropReplacedCreate without the new queue view. True when it deleted the row.
+    bool DeleteReplacedRow(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                           const std::string& account);
+    /// The draft's create may have reached the tracker (its response was lost): moves the row it was opened from to
+    /// the failed list, so that closing the draft does not send the issue a second time.
+    void ArchiveReplacedCreate(const IssueDraft& draft, ISyncCache* cache, const std::string& backendKey,
+                               const std::string& error);
+    /// Whether `hold` is on a row of `cache` queued for `backendKey` and `account` (either one empty: any), or was
+    /// until it was discarded with its Undo still on offer.
+    static bool HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cache, const std::string& backendKey,
+                           const std::string& account);
+    /// The queued creates open as drafts. Shared with the holds, which may outlive this service.
+    const std::shared_ptr<smatchet::sync::PendingCreateHolds> createHolds_ =
+        std::make_shared<smatchet::sync::PendingCreateHolds>();
+
     // --- TickOfflineFieldEdits replay helpers ---------------------------------------------
     // TickOfflineFieldEdits dispatches a background task whose body is a thin loop over these
     // per-row helpers. The helpers run off the UI thread (inside the launched task) and operate
@@ -397,6 +432,9 @@ class OfflineQueueService {
     bool DropDiscardedCreate(const PendingCreate& pc, ISyncCache& cache, IOfflineQueueDeps& depsRef,
                              CreateReplayTally& tally);
 
+    /// How long to wait after a pass that found rows (`hadRows`) or left one to its open draft (`leftToDraft`).
+    static std::chrono::seconds NextCreatePassDelay(const CreateReplayTally& tally, bool hadRows, bool leftToDraft);
+
     /// End a create replay pass: publish the queue it left, then allow the next pass after `delay`. `onlyHeld` says
     /// that the pass held a row and failed no send: the next one is then also due once the settings differ from
     /// `settingsAtStart`.
@@ -409,6 +447,10 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// ReplayOneCreate, unless a draft holds the row: then false, and the row stays queued.
+    bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
+                                const std::vector<TrackerField>& catalog, const std::string& backendKey,
+                                CreateReplayTally& tally);
     /// The issue exists: queue the files it did not get, delete its row, then drop the uploaded copies.
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
                               const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);

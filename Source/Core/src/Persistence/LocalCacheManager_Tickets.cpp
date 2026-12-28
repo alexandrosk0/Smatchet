@@ -112,6 +112,7 @@ void LocalCacheManager::writeTicketRows_(const ConnGuard& guard, const std::stri
         richUpsert.reset();
         richUpsert.clearBindings();
     }
+    markTicketSeen_(guard, backendKey, ticket.id, TimeNowPure::NowUnixSeconds());
 }
 
 void LocalCacheManager::SaveTicket(const std::string& backendKey, const CachedTicket& ticket) {
@@ -206,12 +207,13 @@ bool LocalCacheManager::TryGetTicket(const std::string& backendKey, const std::s
 
 void LocalCacheManager::deleteTicketRows_(const ConnGuard& guard, const std::string& backendKey,
                                           const std::string& ticketId) {
-    // The four deletes of one ticket, on the cached statements (writeTicketRows_ and deleteSyncMeta_ prepare the
+    // The deletes of one ticket, on the cached statements (writeTicketRows_ and deleteSyncMeta_ prepare the
     // same SQL into the same slots); the caller owns the enclosing transaction and holds the connection guard.
     const std::pair<std::unique_ptr<SQLite::Statement>*, const char*> kDeletes[] = {
         {&stmt_save_delete_fields_, "DELETE FROM ticket_field_values_v2 WHERE backend_key = ? AND ticket_id = ?"},
         {&stmt_save_delete_rich_, "DELETE FROM ticket_field_rich_values_v2 WHERE backend_key = ? AND ticket_id = ?"},
         {&stmt_meta_delete_, "DELETE FROM ticket_sync_meta WHERE backend_key = ? AND ticket_id = ?"},
+        {&stmt_seen_delete_, "DELETE FROM ticket_last_seen WHERE backend_key = ? AND ticket_id = ?"},
         {&stmt_delete_ticket_, "DELETE FROM tickets_v2 WHERE backend_key = ? AND id = ?"}};
     for (const auto& d : kDeletes) {
         SQLite::Statement& del = stmt(guard, *d.first, d.second);
@@ -431,6 +433,11 @@ void LocalCacheManager::deleteSyncMeta_(const ConnGuard& guard, const std::strin
     del.exec();
     del.reset();
     del.clearBindings();
+}
+
+void LocalCacheManager::ForgetTicketVersion(const std::string& backendKey, const std::string& ticketId) {
+    RunTxn_("ForgetTicketVersion",
+            [&](const ConnGuard& guard, SQLite::Database&) { deleteSyncMeta_(guard, backendKey, ticketId); });
 }
 
 std::unordered_map<std::string, TicketSyncMeta> LocalCacheManager::GetTicketSyncMeta(const std::string& backendKey) {

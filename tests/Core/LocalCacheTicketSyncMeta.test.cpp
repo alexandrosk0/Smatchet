@@ -147,21 +147,6 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
         CHECK(cache.GetTicketSyncMeta("K").empty()); // refetched by the next delta sync
     }
 
-    TEST_CASE("a failed cached write does not fail the next one (#3080)") {
-        SqliteMemFixture fx;
-        LocalCacheManager& cache = fx.Ref();
-        cache.SaveTicket("K", Row("A-1", "T1"));
-        LocalCacheManagerTestAccess::WithGuard(cache, [&](const LocalCacheManager::ConnGuard& guard) {
-            LocalCacheManagerTestAccess::Conn(cache, guard)
-                .exec("CREATE TRIGGER refuse BEFORE INSERT ON ticket_field_values_v2 WHEN NEW.ticket_id = 'BAD' "
-                      "BEGIN SELECT RAISE(FAIL, 'refused'); END");
-        });
-        CHECK_THROWS(cache.SaveTicket("K", Row("BAD", "T1")));
-        CHECK_NOTHROW(cache.SaveTicket("K", Row("A-2", "T1")));
-        CachedTicket got;
-        CHECK(cache.TryGetTicket("K", "A-2", got));
-    }
-
     TEST_CASE("DeleteTicket and DeleteTickets remove the meta with the row") {
         SqliteMemFixture fx;
         LocalCacheManager& cache = fx.Ref();

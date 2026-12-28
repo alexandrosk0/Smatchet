@@ -288,6 +288,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # header-only.
         Core/PaneOwnedTicketIdStore.test.cpp
         Core/PaneOwnedIdsPayloadPure.test.cpp
+        Core/PaneQueryPure.test.cpp
+        Core/LuaFieldCacheKeyPure.test.cpp
         Core/LocalCacheIdentityRekey.test.cpp
         # ISyncCache dual-impl contract (real LocalCacheManager + FakeSyncCache), incl. the pending-action
         # queue — runs here too so the Linux lane covers the real SQLite half.
@@ -792,6 +794,8 @@ add_executable(SmatchetTests
     # cache-hardening RP-4 — the saved owned id set's payload codec (strict shape, 4 MiB cap). Header-only
     # (Source/Core/include/Sync/PaneOwnedIdsPayloadPure.h).
     Core/PaneOwnedIdsPayloadPure.test.cpp
+    Core/PaneQueryPure.test.cpp
+    Core/LuaFieldCacheKeyPure.test.cpp
     # issue #1457 — gridContexts_ map-structure race (worker snapshot-find vs UI
     # retire-erase / emplace). Seam-level fixture; header-only, also in SmatchetTsanTests.
     Core/GridContextsMapRace1457.test.cpp
@@ -2978,10 +2982,14 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2),
         # and the group members a pane keeps.
         Core/AppControllerPaneRoster.posix.test.cpp
+        # What a call reads or changes with several panes open: catalog project, user roster, cancel, value names.
+        Core/AppControllerPaneScope.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
+        # What becomes of a cached issue the pane's query no longer returns (#3169).
+        Core/AppControllerCacheRowRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
         Core/AppControllerPaneOwnedPersist.posix.test.cpp
         # Bare issue keys: which configured Jira site has which project, over the real local cache (work item 02).
