@@ -94,8 +94,8 @@ TEST_CASE("CommandRegistry: an Int argument keeps the largest and smallest signe
     }
 }
 
-// Pins today's behaviour, which is wrong: read as signed, 2^64 - 1 is -1 and passes the declared maximum.
-TEST_CASE("CommandRegistry: an Int argument above the signed 64-bit range reaches the handler") {
+// Read as signed, 2^64 - 1 is -1: it used to pass a declared maximum and reach the handler.
+TEST_CASE("CommandRegistry: an Int argument above the signed 64-bit range is a validation error") {
     CommandRegistry reg;
     RegisterIntEcho(reg);
     Command bounded;
@@ -116,8 +116,8 @@ TEST_CASE("CommandRegistry: an Int argument above the signed 64-bit range reache
         CAPTURE(v.dump());
         for (const char* name : {"test.int_echo", "test.bounded"}) {
             const CommandResult r = reg.Dispatch(name, {{"n", v}}, CliCtx());
-            CHECK(r.Ok ==
-                  (std::string(name) == "test.int_echo" || v.get<unsigned long long>() > 9223372036854775808ULL));
+            CHECK_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
         }
     }
 }
