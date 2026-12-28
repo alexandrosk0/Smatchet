@@ -92,6 +92,18 @@ bool FileMtime(const std::string& path, std::int64_t& out) {
 
 enum class CandidateGate { Eligible, Missing, Rejected, Unreadable };
 
+/// False for a database whose header names a file format no SQLite writes. SQLite reads such a file and refuses every
+/// write to it, and to a copy of it.
+bool HasKnownFormat(const std::string& path) {
+    fs::ifstream in(fs::u8path(path), std::ios::binary);
+    char header[20] = {};
+    in.read(header, sizeof(header));
+    if (in.gcount() != static_cast<std::streamsize>(sizeof(header)) || std::string(header, 15) != "SQLite format 3") {
+        return true; // no database: the open says so
+    }
+    return header[18] == header[19] && (header[18] == 1 || header[18] == 2);
+}
+
 /// Whether a candidate may be probed at all. A legacy file must be a regular file (never a FIFO or device, which would
 /// block the open, and never a symlink), small enough, and on POSIX owned by the current user: a file planted by anyone
 /// else is not the user's own cache and must neither be imported nor borrowed. Missing means exactly "there is no such
@@ -130,6 +142,15 @@ CandidateGate GateCandidate(const std::string& path, std::uintmax_t maxBytes, st
         return CandidateGate::Rejected;
     }
 #endif
+    if (JournalNamesAnotherFile(path)) {
+        // SQLite would delete the file it names; and opening a pipe in that place never returns.
+        why = "its journal is not one it can have written itself";
+        return CandidateGate::Unreadable;
+    }
+    if (!HasKnownFormat(path)) {
+        why = "its file format is not known";
+        return CandidateGate::Unreadable;
+    }
     return CandidateGate::Eligible;
 }
 
@@ -362,7 +383,7 @@ void HardenLegacyConnection(SQLite::Database& db, const std::atomic<bool>* abort
     }
 }
 
-constexpr const char* kForeignSchemaDetail = "it holds triggers, views or virtual tables that Smatchet never creates";
+constexpr const char* kForeignSchemaDetail = "its tables or indexes are not ones that Smatchet creates";
 
 /// Opens a legacy file for reading. `readOnlyFolder` opens it as a file that cannot change: SQLite cannot read a
 /// WAL-mode database whose folder takes no -shm file otherwise.
@@ -411,7 +432,8 @@ std::int64_t CountRows(SQLite::Database& db, const char* table) {
     if (!IsPlainTable(db, table)) {
         return 0;
     }
-    SQLite::Statement q(db, std::string("SELECT COUNT(*) FROM ") + table);
+    // "WHERE 1": without it the whole count is one step, which no limit can interrupt.
+    SQLite::Statement q(db, std::string("SELECT COUNT(*) FROM ") + table + " WHERE 1");
     return q.executeStep() ? q.getColumn(0).getInt64() : 0;
 }
 
@@ -430,6 +452,25 @@ enum class CopyOutcome { Done, Busy, Corrupt, Foreign, Failed, Aborted };
 /// Pages copied per backup step: small enough that an abort is noticed within milliseconds on a slow disk.
 constexpr int kBackupPagesPerStep = 256;
 
+/// A locking protocol error is no lock: side files that nobody can use cause it, at every open.
+bool IsLocked(int code) { return IsTransientBusyCode(code) && code != SQLITE_PROTOCOL; }
+
+/// The most pages a copy of `src` may have. A few bytes of a planted WAL can claim any number, and the copy would write
+/// them all. Pages that were freed before they reached the disk count too, so the files are not the exact limit.
+std::int64_t MostPages(SQLite::Database& source, const std::string& src, std::uintmax_t maxBytes) {
+    std::error_code ec;
+    std::uintmax_t bytes = fs::file_size(fs::u8path(src), ec);
+    bytes = ec ? 0 : bytes;
+    const std::uintmax_t wal = fs::file_size(fs::u8path(Sidecar(src, "-wal")), ec);
+    bytes += ec ? 0 : wal;
+    const std::uintmax_t most = std::min(maxBytes, bytes * 4 + 16u * 1024u * 1024u);
+    // Before the first read SQLite answers from the header of the main file, and the WAL may hold another page size.
+    (void)SQLite::Statement(source, "SELECT COUNT(*) FROM sqlite_master WHERE 1").executeStep();
+    SQLite::Statement size(source, "PRAGMA page_size");
+    const std::int64_t page = size.executeStep() ? size.getColumn(0).getInt64() : 0;
+    return static_cast<std::int64_t>(most / static_cast<std::uintmax_t>(std::max<std::int64_t>(page, 512)));
+}
+
 /// Copies `src` into the new file `tmp` with SQLite's online backup and checks the copy. The source is opened read-only
 /// and never written. On any outcome but Done the caller removes `tmp`.
 CopyOutcome CopyCandidate(const std::string& src, bool readOnlyFolder, const std::string& tmp,
@@ -441,6 +482,7 @@ CopyOutcome CopyCandidate(const std::string& src, bool readOnlyFolder, const std
             SQLite::Database destination(tmp, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
             HardenLegacyConnection(destination, options.Abort);
             {
+                std::int64_t maxPages = MostPages(*source, src, options.MaxFileBytes);
                 SQLite::Backup backup(destination, *source);
                 int rc = SQLITE_OK;
                 do {
@@ -449,6 +491,16 @@ CopyOutcome CopyCandidate(const std::string& src, bool readOnlyFolder, const std
                         return CopyOutcome::Aborted;
                     }
                     rc = backup.executeStep(kBackupPagesPerStep);
+                    if (backup.getTotalPageCount() > maxPages) {
+                        maxPages = MostPages(*source, src, options.MaxFileBytes); // a session may be filling it
+                    }
+                    if (backup.getTotalPageCount() > maxPages) {
+                        detail = "it claims to be larger than its files";
+                        return CopyOutcome::Corrupt;
+                    }
+                    if (options.AtStepForTest) {
+                        options.AtStepForTest("copy");
+                    }
                 } while (rc == SQLITE_OK);
                 if (rc == SQLITE_BUSY || rc == SQLITE_LOCKED) {
                     detail = "the legacy file is locked by another process";
@@ -459,14 +511,19 @@ CopyOutcome CopyCandidate(const std::string& src, bool readOnlyFolder, const std
                     return CopyOutcome::Failed;
                 }
             }
+            {
+                // Before the integrity check, which evaluates the CHECK constraints and computed columns of the file.
+                const StatementLimit limit(destination, options.ReadBudgetMs, options.Abort);
+                if (HoldsForeignSchema(destination)) {
+                    detail = kForeignSchemaDetail;
+                    return CopyOutcome::Foreign;
+                }
+            }
+            HardenLegacyConnection(destination, options.Abort); // the limit took the place of its handler
             SQLite::Statement check(destination, "PRAGMA quick_check");
             if (!check.executeStep() || std::string(check.getColumn(0).getText()) != "ok") {
                 detail = "the copy failed its integrity check";
                 return CopyOutcome::Corrupt;
-            }
-            if (HoldsForeignSchema(destination)) {
-                detail = kForeignSchemaDetail;
-                return CopyOutcome::Foreign;
             }
             if (HoldsImpossibleQueueIds(destination)) {
                 detail = "its queue holds ids this app never gives";
@@ -477,13 +534,13 @@ CopyOutcome CopyCandidate(const std::string& src, bool readOnlyFolder, const std
         return CopyOutcome::Done;
     } catch (const SQLite::Exception& ex) {
         detail = ex.what();
-        if (IsAborted(options) || ex.getErrorCode() == SQLITE_INTERRUPT) {
+        if (IsAborted(options)) {
             return CopyOutcome::Aborted;
         }
-        if (IsRebuildableCorruptCode(ex.getErrorCode())) {
-            return CopyOutcome::Corrupt;
+        if (ex.getErrorCode() == SQLITE_INTERRUPT || IsRebuildableCorruptCode(ex.getErrorCode())) {
+            return CopyOutcome::Corrupt; // interrupted: a read that has no end
         }
-        return IsTransientBusyCode(ex.getErrorCode()) ? CopyOutcome::Busy : CopyOutcome::Failed;
+        return IsLocked(ex.getErrorCode()) ? CopyOutcome::Busy : CopyOutcome::Failed;
     }
 }
 
@@ -537,7 +594,7 @@ ProbeSet ProbeAll(const std::vector<std::string>& candidates, const LegacyCacheI
             info.Path = candidates[i];
             info.Error = why;
         } else {
-            info = ProbeLegacyCandidate(candidates[i], options.BusyBudgetMs, options.Abort);
+            info = ProbeLegacyCandidate(candidates[i], options.BusyBudgetMs, options.Abort, options.ReadBudgetMs);
         }
         const char* const verdict = info.Error.empty() ? "readable"
                                     : info.Busy        ? "locked"
@@ -688,30 +745,49 @@ LegacyCacheImportResult StartEmpty(const std::string& target, const std::vector<
     return result;
 }
 
+enum class Stamp {
+    Done,
+    NoRoom, ///< the copy cannot be written here; the older file itself may be sound
+    Unfit   ///< something in the older file stops the step: opened as it is, it would act on this app's rows
+};
+
 /// Notes in the verified copy of `source` which copy it is, and says in `record` which queue rows it carries.
-bool StampCopy(const std::string& tmp, const std::string& source, QueueCopyRecord& record, std::string& detail) {
+Stamp StampCopy(const std::string& tmp, const std::string& source, const std::vector<std::string>& candidates,
+                const LegacyCacheImportOptions& options, QueueCopyRecord& record, std::string& detail) {
     try {
         {
             SQLite::Database db(tmp, SQLite::OPEN_READWRITE);
+            const StatementLimit limit(db, options.ReadBudgetMs, options.Abort);
             db.exec("PRAGMA trusted_schema = OFF");
-            ResolveLentQueues(db, source);
+            ResolveLentQueues(db, source, options.Abort);
+            DropLentMarkers(db); // any that are left would speak about the rows this app queues later
+            std::vector<std::string> others = candidates;
+            others.erase(std::remove(others.begin(), others.end(), source), others.end());
+            KeepQueueSources(db, others); // what it took from another older place is this app's to settle now
+            ForgetRowFixes(db); // set when this file was borrowed for a session; an older version may have queued since
             record.Tables = DescribeQueueRows(db, QueueIdShifts());
             if (!record.Tables.empty()) {
                 SQLite::Transaction txn(db);
                 WriteQueueReceipt(db, record.Token, QueueIdShifts());
-                WriteQueueSource(db, record.Token, source);
+                WriteQueueSource(db, record, source);
                 txn.commit();
             }
         } // closing it folds the WAL into the file
         SyncFileBestEffort(tmp);
         if (PathExists(Sidecar(tmp, "-wal"))) {
             detail = "the copy could not be completed";
-            return false;
+            return Stamp::NoRoom;
         }
-        return true;
+        return Stamp::Done;
     } catch (const SQLite::Exception& ex) {
         detail = ex.what();
-        return false;
+        const int code = ex.getErrorCode();
+        const bool here = code == SQLITE_FULL || code == SQLITE_IOERR || code == SQLITE_CANTOPEN ||
+                          code == SQLITE_PERM || code == SQLITE_BUSY;
+        return here ? Stamp::NoRoom : Stamp::Unfit;
+    } catch (const std::exception& ex) {
+        detail = ex.what();
+        return Stamp::Unfit;
     }
 }
 
@@ -735,10 +811,12 @@ void LimitToRowsOf(const std::map<std::string, CopiedQueueRows>& present, std::v
 }
 
 /// Publishes the verified copy `tmp` of `best` with every record that makes a stop at any point recoverable: what the
-/// target still owes and what is copied is written first, the rename follows, and "done" comes last.
+/// target still owes and what is copied is written first, the rename follows, and "done" comes last. `unfit` says why
+/// this file cannot be imported at all; the result means nothing then.
 LegacyCacheImportResult PublishCopy(const std::string& target, const LegacyCandidateInfo& best, const std::string& tmp,
                                     const std::vector<LegacyCandidateInfo>& owed, const DatabaseFingerprint& before,
-                                    const LegacyCacheImportOptions& options) {
+                                    const std::vector<std::string>& candidates, const LegacyCacheImportOptions& options,
+                                    std::string& unfit) {
     std::string detail;
     std::unique_ptr<SoleUse> alone; // nobody opens the older file until its record says that its rows were copied
     if (SoleUse::TryAcquire(best.Path, options.BusyBudgetMs, alone) == SoleUse::Result::InUse ||
@@ -750,11 +828,28 @@ LegacyCacheImportResult PublishCopy(const std::string& target, const LegacyCandi
     if (!ReadQueueCopies(best.Path, earlier)) {
         return Deferred("the record of an earlier copy of the older cache could not be read");
     }
-    DropCopiesNeverMade(earlier);
+    if (options.AtStepForTest) {
+        options.AtStepForTest("ask");
+    }
+    DropCopiesNeverMade(earlier, options.Abort);
+    if (IsAborted(options)) {
+        return Deferred("the open was aborted"); // cut short, that step may have left a copy nobody made
+    }
     QueueCopyRecord record;
     record.Token = NewQueueToken();
     record.Target = target;
-    if (!StampCopy(tmp, best.Path, record, detail)) {
+    if (options.AtStepForTest) {
+        options.AtStepForTest("stamp");
+    }
+    const Stamp stamp = StampCopy(tmp, best.Path, candidates, options, record, detail);
+    if (IsAborted(options)) {
+        return Deferred("the open was aborted");
+    }
+    if (stamp == Stamp::Unfit) {
+        unfit = detail.empty() ? "its queue could not be read" : detail;
+        return LegacyCacheImportResult();
+    }
+    if (stamp == Stamp::NoRoom) {
         return UseLegacy(best, detail);
     }
     LimitToRowsOf(record.Tables, earlier);
@@ -815,6 +910,7 @@ LegacyCacheImportResult PublishCopy(const std::string& target, const LegacyCandi
 /// Pick, copy, verify and publish, under the init-lock. Files whose copy turns out damaged or not a cache move to the
 /// matching list of `probes`.
 LegacyCacheImportResult ImportWithProbes(const std::string& target, ProbeSet& probes,
+                                         const std::vector<std::string>& candidates,
                                          const LegacyCacheImportOptions& options) {
     LegacyCacheImportResult aborted; // NotNeeded, and nothing was created
     aborted.OpenPath = target;
@@ -862,13 +958,22 @@ LegacyCacheImportResult ImportWithProbes(const std::string& target, ProbeSet& pr
         }
         std::vector<LegacyCandidateInfo> owed = probes.Busy; // their queues are unknown: never forget them
         owed.insert(owed.end(), probes.Unreadable.begin(), probes.Unreadable.end());
-        return PublishCopy(target, best, tmp, owed, before, options);
+        std::string unfit;
+        const LegacyCacheImportResult published =
+            PublishCopy(target, best, tmp, owed, before, candidates, options, unfit);
+        if (unfit.empty()) {
+            return published;
+        }
+        LOG_WARN("LocalCacheLocationMigration: legacy cache '%s' cannot be imported (%s); trying the next one",
+                 best.Path.c_str(), unfit.c_str());
+        RemoveWithSidecars(tmp);
+        best.Error = unfit;
+        probes.Unreadable.push_back(best);
     }
     if (!probes.Busy.empty()) {
         // A file that is only locked is borrowed for this session: that keeps its tickets as well as its queue, and the
-        // next start imports it. Its probe stopped at the lock before the schema check could run; the open of a
-        // borrowed file never rebuilds it, and a file that turns out to hold triggers or views is a risk only a
-        // user-owned file can pose here.
+        // next start imports it. Its probe stopped at the lock before the schema check could run: the open of a
+        // borrowed file does that check, and never rebuilds the file.
         return UseLegacy(probes.Busy.front(), "every usable legacy cache is locked by another process");
     }
     return StartEmpty(target, probes.Unreadable, LegacyCacheImportKind::LegacyUnreadable,
@@ -883,7 +988,7 @@ LegacyCacheImportResult ImportUnderLock(const std::string& target, const std::ve
     LOG_TRACE("cache.open: legacy probes: readable=%zu busy=%zu unreadable=%zu rejected=%zu any_exists=%d",
               probes.Readable.size(), probes.Busy.size(), probes.Unreadable.size(), probes.Rejected.size(),
               probes.AnyExists ? 1 : 0);
-    LegacyCacheImportResult result = ImportWithProbes(target, probes, options);
+    LegacyCacheImportResult result = ImportWithProbes(target, probes, candidates, options);
     std::vector<std::string> all = PathsOf(probes.Readable);
     const std::vector<std::string> busy = PathsOf(probes.Busy);
     const std::vector<std::string> unreadable = PathsOf(probes.Unreadable);
@@ -930,7 +1035,8 @@ LegacyCacheImportResult ImportWithoutLock(const std::vector<std::string>& candid
 
 } // namespace
 
-LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudgetMs, const std::atomic<bool>* abort) {
+LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudgetMs, const std::atomic<bool>* abort,
+                                         int readBudgetMs) {
     LegacyCandidateInfo info;
     for (int attempt = 0; attempt < 2; ++attempt) {
         const bool readOnlyFolder = info.ReadOnlyFolder;
@@ -940,9 +1046,10 @@ LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudget
         info.ReadOnlyFolder = readOnlyFolder;
         try {
             const std::unique_ptr<SQLite::Database> db = OpenLegacy(path, busyBudgetMs, abort, readOnlyFolder);
+            const StatementLimit limit(*db, readBudgetMs, abort); // past it the file counts as unreadable
             {
                 // A file that is not a database fails here (NOTADB / CORRUPT), before any table is counted.
-                SQLite::Statement schema(*db, "SELECT COUNT(*) FROM sqlite_master");
+                SQLite::Statement schema(*db, "SELECT COUNT(*) FROM sqlite_master WHERE 1");
                 (void)schema.executeStep();
             }
             if (HoldsForeignSchema(*db)) {
@@ -959,7 +1066,7 @@ LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudget
             return info;
         } catch (const SQLite::Exception& ex) {
             info.Error = ex.what();
-            info.Busy = IsTransientBusyCode(ex.getErrorCode());
+            info.Busy = IsLocked(ex.getErrorCode());
             info.Damaged = IsRebuildableCorruptCode(ex.getErrorCode());
             if (readOnlyFolder || !MayBeReadOnlyFolder(path, ex.getErrorCode())) {
                 info.ReadOnlyFolder = false;
@@ -1051,7 +1158,7 @@ LegacyWorkingCopy CopyLegacyCacheForQueues(const std::string& source, const std:
         return LegacyWorkingCopy::NotNow;
     }
     if (JournalNamesAnotherFile(working)) {
-        why = "its journal names another file";
+        why = "a side file of it is not one that SQLite wrote";
         return LegacyWorkingCopy::NotNow;
     }
     return outcome == CopyOutcome::Corrupt ? LegacyWorkingCopy::Damaged : LegacyWorkingCopy::Clean;

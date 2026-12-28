@@ -23,6 +23,7 @@
 #include "Logger.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
 #include "Persistence/LocalCacheDbPathPure.h"
+#include "Persistence/LocalCacheQueueCopy.h"
 #include "SmatchetLocalization.h"
 #include "StartupTimeline.h"
 // GridLiveContext::ticketSync_ and offlineQueue_ are member unique_ptrs that AppController.h only
@@ -60,6 +61,14 @@ constexpr std::chrono::seconds kShutdownTailBudget{3};
 long long MsSince(std::chrono::steady_clock::time_point start) {
     return static_cast<long long>(
         std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start).count());
+}
+
+/// A session-only start, a rebuild of this launch and what an older version left behind are told to the user once; a
+/// recovery from an earlier launch is only shown in Preferences.
+bool NeedsStartupNotice(const smatchet::persistence::LocalCacheStatus& status) {
+    return status.State == smatchet::persistence::LocalCacheState::SessionOnly ||
+           smatchet::persistence::HasOlderChanges(status) || !status.OlderCachesNotTold.empty() ||
+           (status.LastRecovery.Rebuilt && status.LastRecovery.FromThisLaunch);
 }
 
 /// The import decision's name for a `cache.open:` line, in `LegacyCacheImportKind` declaration order.
@@ -199,6 +208,14 @@ std::string AppController::TakeLocalCacheStartupNotice() {
         "cache.notice.rebuilt_salvage_incomplete",
         "The local database was damaged and has been rebuilt. {rows} queued item(s) were recovered, but some queued "
         "changes could not be. The damaged copy is kept at {quarantined}.");
+    strings.OlderQueue = SmatchetLocalization::T(
+        "cache.notice.older_queue",
+        "An older version of Smatchet left {rows} unsent change(s) in {path}. Open Preferences > General and choose "
+        "\"Take over unsent changes\" to send them from this version.");
+    strings.OlderCacheNotTold = SmatchetLocalization::T(
+        "cache.notice.older_not_told",
+        "The older cache file {path} could not be changed. Do not go back to an older version of Smatchet for now: it "
+        "would send changes again that this version has taken over.");
     return smatchet::persistence::DescribeLocalCacheStartupNotice(status, strings);
 }
 
@@ -340,9 +357,15 @@ AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request)
         // An older location's file borrowed for this session is not ours to repair: a corrupt one is never moved aside.
         options.RebuildCorruptFile = !outcome.UsingLegacyPath;
         options.KeepAlive = std::move(outcome.BorrowLease);
+        options.HandedOverNote = request.HandedOverNote;
+        options.OlderCaches = request.LegacyCandidates;
         std::shared_ptr<LocalCacheManager> cache = std::make_shared<LocalCacheManager>(openPath, options);
         const std::vector<std::string>& owed = cache->OwedLegacyCaches();
         outcome.OtherLegacyCaches.insert(outcome.OtherLegacyCaches.end(), owed.begin(), owed.end());
+        outcome.OlderCachesNotTold = cache->OlderCachesNotTold();
+        if (!outcome.UsingLegacyPath) {
+            outcome.OlderQueues = cache->FindOlderQueues(request.LegacyCandidates, &cacheRecreateAbort_);
+        }
         if (cacheRecreateAbort_.load()) {
             outcome.Aborted = true;
             return outcome;
@@ -409,6 +432,7 @@ AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request)
     outcome.SessionOnly = true;
     outcome.ImportedFrom.clear();
     outcome.UsingLegacyPath = false;
+    outcome.OlderQueues.clear();
     outcome.LegacyPath.clear();
     outcome.OpenedPath = request.TargetPath;
     try {
@@ -451,6 +475,7 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
         smatchet::StartupTimeline::Mark(
             smatchet::StartupMark::CacheOpenBegin); // the launch open only: no I/O, set once
     }
+    request.HandedOverNote = SmatchetLocalization::T("cache.handed_over_note", smatchet::persistence::kHandedOverNote);
     LOG_TRACE("cache.open: launching the %s open on a worker: target='%s' candidates=%zu",
               request.IsReopen ? "reopen" : "startup", request.TargetPath.c_str(), request.LegacyCandidates.size());
     cacheRecreating_.store(true);
@@ -526,10 +551,10 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     status.LegacyPath = outcome.LegacyPath;
     status.ImportedFrom = outcome.ImportedFrom;
     status.OtherLegacyCaches = outcome.OtherLegacyCaches;
+    status.OlderQueues = outcome.OlderQueues;
+    status.OlderCachesNotTold = outcome.OlderCachesNotTold;
     status.LastRecovery = outcome.Recovery;
-    // A session-only start and a rebuild of this launch are told to the user once; a recovery from an earlier launch is
-    // only shown in Preferences.
-    SetLocalCacheStatus_(status, outcome.SessionOnly || (outcome.Recovery.Rebuilt && outcome.Recovery.FromThisLaunch));
+    SetLocalCacheStatus_(status, NeedsStartupNotice(status));
     const unsigned openGeneration =
         localCacheOpenGeneration_.fetch_add(1, std::memory_order_acq_rel) + 1; // after the status, for its readers
     TraceStartupCachePublished(outcome, isReopen, openGeneration);

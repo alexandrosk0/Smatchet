@@ -43,6 +43,8 @@ struct OwedQueueSource {
 
 /// The copied rows of one queue table and of its failed list, as they were in the SOURCE file.
 struct CopiedQueueRows {
+    /// Rows up to this id are not meant: an older record speaks about them (QueueCopyRecord::Continues).
+    std::int64_t AfterId = 0;
     std::int64_t MaxId = 0;
     /// Newest `created_at` among them (0 when the table has none): a file recreated later starts its ids again, and its
     /// new rows must not be mistaken for the copied ones.
@@ -57,6 +59,9 @@ struct QueueCopyRecord {
     std::string Target;
     /// False from before the copy is published until it is: if the target has no receipt then, the copy never happened.
     bool Done = false;
+    /// The same database had taken rows of this file before: this record is only about the later ones, and the next
+    /// record in the list still counts.
+    bool Continues = false;
     std::map<std::string, CopiedQueueRows> Tables; ///< by live queue table name
 };
 
@@ -92,6 +97,9 @@ bool CopyFilePrivately(const std::string& from, const std::string& to, std::stri
 /// The copies recorded for `sourcePath`, newest first. Same contract as ReadOwedQueues.
 bool ReadQueueCopies(const std::string& sourcePath, std::vector<QueueCopyRecord>& out);
 bool WriteQueueCopies(const std::string& sourcePath, const std::vector<QueueCopyRecord>& copies, std::string& error);
+/// One record as text, and back. `beside` is the database it is read for, as for ReadQueueCopies.
+std::string EncodeQueueCopy(const QueueCopyRecord& copy);
+bool DecodeQueueCopy(const std::string& text, const std::string& beside, QueueCopyRecord& out);
 /// Notes that the announced copy `token` was made. False when that is still not stored: until then only the copy's own
 /// receipt says so, and the copy repeats this when it is opened.
 bool MarkQueueCopyDone(const std::string& sourcePath, const std::string& token);

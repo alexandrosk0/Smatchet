@@ -93,6 +93,12 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         bool CorruptionKnown = false;
         /// Held as long as the connection is open (a borrowed older file's FileLease).
         std::shared_ptr<void> KeepAlive;
+        /// What the failed list of an older cache file says about a change this database took over (`{path}` is this
+        /// database), in the user's language. Empty: English.
+        std::string HandedOverNote;
+        /// The older places of the cache (LocalCacheDbPathPure.h). Files in them that gave rows to this database are
+        /// told so even on another network share.
+        std::vector<std::string> OlderCaches;
         /// TEST SEAM: the constructor throws right after the file was moved aside (QuarantineExistingFile only).
         bool FailAfterQuarantineForTest = false;
     };
@@ -191,11 +197,37 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
      * next start retries). @return rows moved. */
     size_t RunOneTimeCacheIdentityRekey(const std::vector<std::pair<std::string, std::string>>& fromTo);
 
+    /// True when a table of `other` that the cache also has is not made as this app makes it, so that a write there
+    /// could fail, be lost or get no id. Works on `other` alone; the caller owns that connection.
+    static bool HasOtherTableShapes(SQLite::Database& other);
+
     /// What the corrupt-file rebuild of THIS open did (`Rebuilt` is false when the file opened normally).
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
     /// Older cache files whose queues this database still has to take over because they could not be read by this open
     /// (another process holds them, no access). Every later open tries again. Fixed once the constructor returned.
     const std::vector<std::string>& OwedLegacyCaches() const noexcept { return owedLegacyCaches_; }
+    /// Older cache files whose queued changes are in this database now and that still list them, because the file
+    /// cannot be changed: an older version of the app started on one would send them again. Every open tries again.
+    /// Changes after the constructor only in TakeOverOlderQueues, on the thread that calls it.
+    const std::vector<std::string>& OlderCachesNotTold() const noexcept { return olderCachesNotTold_; }
+    /// Which of `olderCaches` hold queued changes nobody took over, or cannot be read (`CountUntakenRows`). Worker
+    /// thread: file I/O, without holding this connection.
+    std::vector<smatchet::persistence::OlderQueue> FindOlderQueues(const std::vector<std::string>& olderCaches,
+                                                                   const std::atomic<bool>* abort = nullptr);
+    struct TakeOverResult {
+        std::int64_t Rows = 0;               ///< changes that wait in this database now
+        std::int64_t Parked = 0;             ///< rows in the failed list, because they may have been sent already
+        std::vector<std::string> InUse;      ///< left as they are: another process works on them
+        std::vector<std::string> Unreadable; ///< left as they are, or not every row could be read
+        std::vector<std::string> NotTold;    ///< see OlderCachesNotTold
+        std::string Failed;                  ///< why this database could not store them; empty when it could
+    };
+    /// Takes over the queues of `olderCaches` and moves the rows to those files' failed lists. Each file is copied
+    /// before this connection is held, and nobody else can open it until both databases are done. The caller runs the
+    /// one-time row migrations afterwards: the rows carry an older version's keys. Throws when nothing can be taken
+    /// over now. Worker thread; `abort` ends it before the next file.
+    TakeOverResult TakeOverOlderQueues(const std::vector<std::string>& olderCaches, const std::string& handedOverNote,
+                                       const std::atomic<bool>* abort = nullptr);
     /// True once a write transaction or a queue read or write on this connection failed with a corruption code
     /// (`SQLITE_CORRUPT` / `SQLITE_NOTADB`). A latch: it never clears on this object, because the file may be damaged
     /// even when the next statement works; a repair opens a new manager. Any thread, no SQLite.
@@ -412,15 +444,24 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// The same for one file, in one durable transaction that also stores the receipt, so a repeat copies nothing
     /// twice.
     CarryOver SettleOneOwedQueue_(const ConnGuard& guard, const smatchet::persistence::OwedQueueSource& source);
-    /// Opens the working copy at `workingPath` and copies its queue tables (LocalCacheManager_Salvage.cpp).
+    /// Copies the queue tables of a working copy (LocalCacheManager_Salvage.cpp).
     struct CarryRun {
         bool HadWal = false;
         bool Damaged = false;                ///< the user hears about it even when every row came across
         bool Recorded = false;               ///< RecordRecovery_ ran, in the transaction that stored the receipt
         std::vector<std::string> Incomplete; ///< tables that did not come across whole
         std::int64_t QueuedRows = 0;
+        std::int64_t ParkedRows = 0; ///< in the failed list: an earlier copy may have been sent from elsewhere
+        bool OnRequest = false;      ///< the caller tells the user; this is no repair to report at later starts
     };
-    CarryOver CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std::string& workingPath,
+    struct WorkingQueues; // a working copy ready to be read (LocalCacheManagerInternal.h)
+    /// Opens the working copy and asks the other databases its records and markers name, which can take seconds and
+    /// needs no lock. Null when the rows have to stay where they are for now.
+    std::unique_ptr<WorkingQueues> OpenWorkingQueues_(const std::string& workingPath,
+                                                      const smatchet::persistence::OwedQueueSource& source,
+                                                      const std::vector<smatchet::persistence::QueueCopyRecord>& noted,
+                                                      CarryRun& run, const std::atomic<bool>* abort) const;
+    CarryOver CopyQueuesFromWorkingFile_(const ConnGuard& guard, WorkingQueues& queues,
                                          const smatchet::persistence::OwedQueueSource& source, CarryRun& run);
     /// Makes the working copy. StillOwed when it cannot be made now; `skip` when there is nothing to copy from it.
     CarryOver MakeWorkingCopy_(const smatchet::persistence::OwedQueueSource& source, const std::string& working,
@@ -432,7 +473,12 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Adds one damaged file's outcome to `recovery_` and stores the report.
     void RecordRecovery_(const ConnGuard& guard, const smatchet::persistence::OwedQueueSource& source,
                          const std::vector<std::string>& incomplete, std::int64_t queuedRows);
+    void TakeOverOlderQueue_(const std::string& olderCache, const std::string& handedOverNote,
+                             const std::atomic<bool>* abort, TakeOverResult& result);
+    /// TellQueueSources for an open: throws when an older file is in use while rows of it wait here.
+    void TellOlderCaches_(const ConnGuard& guard, const OpenOptions& options);
     std::vector<std::string> owedLegacyCaches_;
+    std::vector<std::string> olderCachesNotTold_;
     smatchet::persistence::LocalCacheRecoveryReport recovery_;
     /// True while the constructor runs and its caller asked it to stop (OpenOptions::Abort).
     bool OpenAbortRequested_() const;
@@ -446,6 +492,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Create/upgrade every cache table (additive-only schema). Re-runnable on a fresh
     /// file — the ctor calls it after quarantining + reopening an unreadable cache.
     void InitSchema(const ConnGuard& guard);
+    /// Throws when a file this app did not import is not one of its caches.
+    void RefuseForeignFile_(const ConnGuard& guard, const OpenOptions& options);
     /// Create the lookup_cache table (Pillar 6 offline reads); called from InitSchema.
     void InitLookupCacheSchema_(const ConnGuard& guard);
     /// Create the left_view_history table; called from InitSchema.

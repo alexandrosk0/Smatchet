@@ -876,11 +876,70 @@ const TranslationEntry kEntries[] = {
      "now. Restart Smatchet to move it.",
      u8"Cette session utilise le fichier de cache laissé à l'emplacement %s, car il n'a pas pu être copié vers "
      u8"l'emplacement actuel pour l'instant. Redémarrez Smatchet pour le déplacer."},
-    {"prefs.local_db.imported_from", "Copied from the cache file left at %s. That file was not changed.",
-     u8"Copié depuis le fichier de cache laissé à l'emplacement %s. Ce fichier n'a pas été modifié."},
-    {"prefs.local_db.other_caches", "Another older cache file was found at %s and was not used. It was not changed.",
-     u8"Un autre ancien fichier de cache a été trouvé à l'emplacement %s et n'a pas été utilisé. Il n'a pas été "
-     u8"modifié."},
+    {"cache.notice.older_queue",
+     "An older version of Smatchet left {rows} unsent change(s) in {path}. Open Preferences > General and choose "
+     "\"Take "
+     "over unsent changes\" to send them from this version.",
+     u8"Une version antérieure de Smatchet a laissé {rows} modification(s) non envoyée(s) dans {path}. Ouvrez "
+     u8"Préférences > Général et choisissez « Reprendre les modifications non envoyées » pour les envoyer depuis cette "
+     u8"version."},
+    {"cache.notice.older_not_told",
+     "The older cache file {path} could not be changed. Do not go back to an older version of Smatchet for now: it "
+     "would send changes again that this version has taken over.",
+     u8"L'ancien fichier de cache {path} n'a pas pu être modifié. Ne revenez pas à une version antérieure de Smatchet "
+     u8"pour l'instant : elle enverrait une seconde fois des modifications reprises par cette version."},
+    {"cache.handed_over_note",
+     "A newer version of Smatchet took this change over into the database '{path}' and sends it from there. Restore it "
+     "here only if you do not use that version any more, and check the tracker first.",
+     u8"Une version plus récente de Smatchet a repris cette modification dans la base de données « {path} » et "
+     u8"l'envoie "
+     u8"depuis celle-ci. Ne la restaurez ici que si vous n'utilisez plus cette version, et vérifiez d'abord dans le "
+     u8"tracker."},
+    {"cache.take_over.busy", "The local cache is busy; try again in a moment.",
+     u8"Le cache local est occupé ; réessayez dans un instant."},
+    {"cache.take_over.none", "There are no changes to take over.", u8"Il n'y a aucune modification à reprendre."},
+    {"cache.take_over.failed", "The unsent changes could not be taken over: %s",
+     u8"Les modifications non envoyées n'ont pas pu être reprises : %s"},
+    {"cache.take_over.in_use",
+     "The older cache file %s is in use or cannot be read right now. Close the older version of Smatchet and try "
+     "again.",
+     u8"L'ancien fichier de cache %s est utilisé ou illisible pour le moment. Fermez la version antérieure de Smatchet "
+     u8"et réessayez."},
+    {"cache.take_over.unreadable",
+     "Not every unsent change in the older cache file %s could be taken over. The rest stays in that file.",
+     u8"Certaines modifications non envoyées de l'ancien fichier de cache %s n'ont pas pu être reprises. Elles restent "
+     u8"dans ce fichier."},
+    {"cache.take_over.parked",
+     "%lld change(s) may have been sent already. They are in the failed list; check the tracker before you restore "
+     "them.",
+     u8"%lld modification(s) ont peut-être déjà été envoyées. Elles sont dans la liste des échecs ; vérifiez dans "
+     u8"l'outil de suivi avant de les restaurer."},
+    {"prefs.local_db.older_unreadable", "The older cache file %s could not be checked for unsent changes.",
+     u8"Impossible de vérifier si l'ancien fichier de cache %s contient des modifications non envoyées."},
+    {"cache.take_over.done", "%lld unsent change(s) are in the offline queue now.",
+     u8"%lld modification(s) non envoyée(s) sont maintenant dans la file hors ligne."},
+    {"prefs.local_db.older_not_told",
+     "The older cache file %s could not be changed. Do not go back to an older version of Smatchet for now: it would "
+     "send changes again that this version has taken over.",
+     u8"L'ancien fichier de cache %s n'a pas pu être modifié. Ne revenez pas à une version antérieure de Smatchet pour "
+     u8"l'instant : elle enverrait une seconde fois des modifications reprises par cette version."},
+    {"prefs.local_db.older_queue",
+     "An older version of Smatchet left %lld unsent change(s) in %s. Only that version sends them, unless you take "
+     "them "
+     "over.",
+     u8"Une version antérieure de Smatchet a laissé %lld modification(s) non envoyée(s) dans %s. Seule cette version "
+     u8"les "
+     u8"envoie, sauf si vous les reprenez."},
+    {"prefs.local_db.take_over", "Take over unsent changes", u8"Reprendre les modifications non envoyées"},
+    {"prefs.local_db.take_over_tooltip",
+     "Move them to this version's offline queue, which sends them. The older version lists them as failed and does not "
+     "send them.",
+     u8"Les déplacer dans la file hors ligne de cette version, qui les envoie. La version antérieure les affiche comme "
+     u8"échouées et ne les envoie pas."},
+    {"prefs.local_db.imported_from", "Copied from the cache file left at %s.",
+     u8"Copié depuis le fichier de cache laissé à l'emplacement %s."},
+    {"prefs.local_db.other_caches", "Another older cache file was found at %s and was not used.",
+     u8"Un autre ancien fichier de cache a été trouvé à l'emplacement %s et n'a pas été utilisé."},
     {"prefs.local_db.recreate_unavailable",
      "Unavailable while the database cannot be opened: there is no file to recreate.",
      u8"Indisponible tant que la base de données ne peut pas être ouverte : il n'y a aucun fichier à recréer."},

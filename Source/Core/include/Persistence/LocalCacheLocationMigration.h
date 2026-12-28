@@ -6,7 +6,8 @@
 //
 // The import never writes, moves or deletes the legacy file: it is opened read-only (with `trusted_schema` off), copied
 // with SQLite's online backup into a temporary file next to the target, checked, and published with a rename that
-// cannot replace an existing file. An older build or a storage-mode switch back keeps working on its own copy. Every
+// cannot replace an existing file. The first open of the target then moves the copied queue rows in the legacy file to
+// its failed list, so that an older build started on it does not send them again (TellQueueSources). Every
 // first creator of the target (an import, an empty start) holds `<target>.init-lock`, so two Smatchet processes
 // starting together cannot both create it. When the copy cannot be made now the caller may open the legacy file itself
 // for the session. It must then switch off the RebuildCorruptFile open option, so a corrupt file is never moved aside,
@@ -76,13 +77,19 @@ struct LegacyCacheImportResult {
 struct LegacyCacheImportOptions {
     /// How long a read waits for a lock another process holds, and how long to wait for another importer's lock.
     int BusyBudgetMs = 2000;
+    /// How long the statements on one older file may run before it counts as unreadable. A cache at the size limit
+    /// takes a few seconds; a damaged one may have no end.
+    int ReadBudgetMs = 30000;
     /// Checked between steps and while waiting: set to end the import at once.
     const std::atomic<bool>* Abort = nullptr;
     /// A legacy file larger than this is not a cache of ours: it is ignored (and listed), never copied or borrowed.
     std::uintmax_t MaxFileBytes = std::uintmax_t(2) * 1024u * 1024u * 1024u;
     /// An `init-lock` older than this is a crashed importer's and is reclaimed once.
     std::chrono::seconds StaleLockAge{120};
-    /// Test seams. Called after the temporary copy is verified and before it is published.
+    /// Test seam, called with "copy" after each part of the copy, with "ask" before other databases are asked and with
+    /// "stamp" before the copy is stamped.
+    std::function<void(const char* step)> AtStepForTest;
+    /// Test seam, called after the temporary copy is verified and before it is published.
     std::function<void()> BeforePublishForTest;
     /// Test seam replacing the no-replace rename: returns 0 on success, else an errno-style code (EEXIST = lost the
     /// race).
@@ -91,7 +98,7 @@ struct LegacyCacheImportOptions {
 
 /// Probe one legacy candidate read-only. Never throws.
 LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudgetMs,
-                                         const std::atomic<bool>* abort = nullptr);
+                                         const std::atomic<bool>* abort = nullptr, int readBudgetMs = 30000);
 
 /// Import the best of `candidates` to `target` if `target` does not exist yet. Never throws.
 LegacyCacheImportResult ImportLegacyLocalCacheIfNeeded(const std::string& target,

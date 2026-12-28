@@ -4,6 +4,8 @@
 #include "Logger.h"
 #include "PendingActionTypes.h"
 #include "Persistence/LocalCacheDbPathPure.h"
+#include "Persistence/LocalCacheManager.h" // HasOtherTableShapes
+#include "LocalCacheQueueCopyInternal.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <ghc/filesystem.hpp>
@@ -30,19 +32,9 @@
 namespace smatchet {
 namespace persistence {
 
-namespace {
-
 namespace fs = ghc::filesystem;
 
-/// In the database rows came back to: they are its own again.
-constexpr const char* kTakenBackPrefix = "queue_taken_back:";
-/// In the database rows are being taken from: who takes which rows. It must not send them before that is settled.
-constexpr const char* kLentPrefix = "queue_lent:";
-constexpr const char* kSettledPrefix = "queue_copy_settled:";
-constexpr const char* kSourcePrefix = "queue_source:";
-constexpr const char* kParkedReason = "copied_to_another_database";
-/// How long an open waits for the other database: it is normally not in use, and the start is waiting.
-constexpr int kOtherDatabaseBusyMs = 1000;
+namespace queue_detail {
 
 std::vector<std::string> ColumnNames(SQLite::Database& db, const std::string& table) {
     std::vector<std::string> names;
@@ -85,13 +77,129 @@ bool IsPlainName(const std::string& name) {
 
 /// The condition for a table's copied rows. `idColumn` is `id`, or `original_id` in a dead table.
 std::string CopiedRowsWhere(const char* idColumn, const CopiedQueueRows& rows, std::int64_t shift, bool checkCreated) {
-    std::string where = std::string(idColumn) + " > " + std::to_string(shift) + " AND " + idColumn +
+    std::string where = std::string(idColumn) + " > " + std::to_string(shift + rows.AfterId) + " AND " + idColumn +
                         " <= " + std::to_string(shift + rows.MaxId);
     if (checkCreated && rows.MaxCreatedAt > 0) {
         where += " AND created_at <= " + std::to_string(rows.MaxCreatedAt);
     }
     return where;
 }
+
+bool HasMeta(SQLite::Database& db, const std::string& key) {
+    SQLite::Statement q(db, "SELECT 1 FROM cache_meta WHERE key = ?");
+    q.bind(1, key);
+    return q.executeStep();
+}
+
+void SetMeta(SQLite::Database& db, const std::string& key, const std::string& value) {
+    SQLite::Statement insert(db, "INSERT OR REPLACE INTO cache_meta (key, value) VALUES (?, ?)");
+    insert.bind(1, key);
+    insert.bind(2, value);
+    insert.exec();
+}
+
+void DeleteMeta(SQLite::Database& db, const std::string& key) {
+    SQLite::Statement erase(db, "DELETE FROM cache_meta WHERE key = ?");
+    erase.bind(1, key);
+    erase.exec();
+}
+
+constexpr std::size_t kMaxMarkers = 256;
+
+/// Every `cache_meta` entry whose key starts with `prefix`, by the rest of its key. Bounded: each one costs file
+/// checks, this app leaves one or two, and the file may come from elsewhere.
+std::map<std::string, std::string> MetaWithPrefix(SQLite::Database& db, const std::string& prefix) {
+    std::map<std::string, std::string> found;
+    std::string end = prefix;
+    ++end[end.size() - 1]; // the first key after all of them: ':' becomes ';'
+    SQLite::Statement q(db, std::string("SELECT key, value FROM cache_meta WHERE key >= ? AND key < ? ") +
+                                "AND length(CAST(value AS BLOB)) <= 65536 LIMIT " + std::to_string(kMaxMarkers));
+    q.bind(1, prefix);
+    q.bind(2, end);
+    while (q.executeStep()) {
+        found[q.getColumn(0).getString().substr(prefix.size())] = q.getColumn(1).getString();
+    }
+    return found;
+}
+
+bool IsMissing(const std::string& path) {
+    std::error_code ec;
+    return fs::symlink_status(fs::u8path(path), ec).type() == fs::file_type::not_found;
+}
+
+bool IsBusy(const SQLite::Exception& ex) {
+    return ex.getErrorCode() == SQLITE_BUSY || ex.getErrorCode() == SQLITE_LOCKED;
+}
+
+/// The other database is only touched when it is a regular file of the current user.
+bool IsOwnRegularFile(const std::string& path) {
+    std::error_code ec;
+    if (fs::symlink_status(fs::u8path(path), ec).type() != fs::file_type::regular) {
+        return false;
+    }
+#if !defined(_WIN32)
+    struct stat info;
+    if (::lstat(path.c_str(), &info) != 0 || info.st_uid != ::geteuid()) {
+        return false;
+    }
+#endif
+    return true;
+}
+
+const CopiedQueueRows* RowsOf(const QueueCopyRecord& record, const char* table) {
+    const std::map<std::string, CopiedQueueRows>::const_iterator rows = record.Tables.find(table);
+    return rows == record.Tables.end() ? nullptr : &rows->second;
+}
+
+/// The failed rows go with the live ones: left here too, the user could send both.
+void DropFailedRows(SQLite::Database& db, const QueueTablePair& pair, const CopiedQueueRows* rows, std::int64_t shift,
+                    bool checkCreated) {
+    if (rows != nullptr && IsPlainTable(db, pair.Dead)) {
+        db.exec(std::string("DELETE FROM ") + pair.Dead + " WHERE " +
+                CopiedRowsWhere("original_id", *rows, shift, checkCreated));
+    }
+}
+
+/// Moves the rows of `pair` that match `where` to the failed list, with `note` as their error.
+std::int64_t MoveToFailedList(SQLite::Database& db, const QueueTablePair& pair, const std::string& where,
+                              const std::string& note) {
+    const std::vector<std::string> live = ColumnNames(db, pair.Live);
+    const std::vector<std::string> dead = ColumnNames(db, pair.Dead);
+    std::vector<std::string> into;
+    std::vector<std::string> from;
+    for (std::size_t i = 0; i < dead.size(); ++i) {
+        if (dead[i] == "original_id") {
+            into.push_back(dead[i]);
+            from.push_back("id");
+        } else if (dead[i] == "archived_at") {
+            into.push_back(dead[i]);
+            from.push_back(std::to_string(static_cast<long long>(std::time(nullptr))));
+        } else if (dead[i] == "terminal_reason") {
+            into.push_back(dead[i]);
+            from.push_back(std::string("'") + kParkedReason + "'");
+        } else if (dead[i] == "last_error") {
+            into.push_back(dead[i]);
+            from.push_back("?");
+        } else if (dead[i] != "dead_id" && IsPlainName(dead[i]) && Contains(live, dead[i])) {
+            into.push_back(Quoted(dead[i])); // the file may come from elsewhere, and its column names with it
+            from.push_back(Quoted(dead[i]));
+        }
+    }
+    SQLite::Statement park(db, std::string("INSERT INTO ") + pair.Dead + " (" + Join(into) + ") SELECT " + Join(from) +
+                                   " FROM " + pair.Live + " WHERE " + where);
+    if (Contains(dead, "last_error")) {
+        park.bind(1, note);
+    }
+    const std::int64_t parked = park.exec();
+    db.exec(std::string("DELETE FROM ") + pair.Live + " WHERE " + where);
+    return parked;
+}
+
+} // namespace queue_detail
+
+using namespace queue_detail;
+
+namespace {
 
 /// Copies the rows of `table` in `from` that match `where` into the same table of `to`, moving `idColumn` back by
 /// `shift` and leaving out `skipColumn`. Throws when a row cannot be read or stored: the caller rolls back.
@@ -126,50 +234,6 @@ std::int64_t BringRowsBack(SQLite::Database& from, SQLite::Database& to, const s
     return rows;
 }
 
-bool HasMeta(SQLite::Database& db, const std::string& key) {
-    SQLite::Statement q(db, "SELECT 1 FROM cache_meta WHERE key = ?");
-    q.bind(1, key);
-    return q.executeStep();
-}
-
-void SetMeta(SQLite::Database& db, const std::string& key, const std::string& value) {
-    SQLite::Statement insert(db, "INSERT OR REPLACE INTO cache_meta (key, value) VALUES (?, ?)");
-    insert.bind(1, key);
-    insert.bind(2, value);
-    insert.exec();
-}
-
-void DeleteMeta(SQLite::Database& db, const std::string& key) {
-    SQLite::Statement erase(db, "DELETE FROM cache_meta WHERE key = ?");
-    erase.bind(1, key);
-    erase.exec();
-}
-
-/// Every `cache_meta` entry whose key starts with `prefix`, by the rest of its key. Bounded: each one costs file
-/// checks, this app leaves one or two, and the file may come from elsewhere.
-std::map<std::string, std::string> MetaWithPrefix(SQLite::Database& db, const std::string& prefix) {
-    std::map<std::string, std::string> found;
-    std::string end = prefix;
-    ++end[end.size() - 1]; // the first key after all of them: ':' becomes ';'
-    SQLite::Statement q(db, "SELECT key, value FROM cache_meta WHERE key >= ? AND key < ? "
-                            "AND length(CAST(value AS BLOB)) <= 65536 LIMIT 256");
-    q.bind(1, prefix);
-    q.bind(2, end);
-    while (q.executeStep()) {
-        found[q.getColumn(0).getString().substr(prefix.size())] = q.getColumn(1).getString();
-    }
-    return found;
-}
-
-bool IsMissing(const std::string& path) {
-    std::error_code ec;
-    return fs::symlink_status(fs::u8path(path), ec).type() == fs::file_type::not_found;
-}
-
-bool IsBusy(const SQLite::Exception& ex) {
-    return ex.getErrorCode() == SQLITE_BUSY || ex.getErrorCode() == SQLITE_LOCKED;
-}
-
 /// What the database a copy went to can say about it.
 enum class OtherSide {
     NeverPublished, ///< the copy was announced but never made
@@ -184,22 +248,23 @@ struct OtherDatabase {
     QueueIdShifts Shifts;
 };
 
-/// The other database is only touched when it is a regular file of the current user.
-bool IsOwnRegularFile(const std::string& path) {
-    std::error_code ec;
-    if (fs::symlink_status(fs::u8path(path), ec).type() != fs::file_type::regular) {
-        return false;
+/// The time one step may spend on asking other databases, all of them together: a file from elsewhere can name many.
+struct AskingTime {
+    AskingTime(const std::atomic<bool>* abort, int budgetMs)
+        : Abort(abort), Deadline(std::chrono::steady_clock::now() + std::chrono::milliseconds(budgetMs)) {}
+    bool Aborted() const { return Abort != nullptr && Abort->load(std::memory_order_acquire); }
+    /// 0 once it is used up or the caller gave up.
+    int LeftMs() const {
+        const long long left =
+            std::chrono::duration_cast<std::chrono::milliseconds>(Deadline - std::chrono::steady_clock::now()).count();
+        return Aborted() || left <= 0 ? 0 : static_cast<int>(left);
     }
-#if !defined(_WIN32)
-    struct stat info;
-    if (::lstat(path.c_str(), &info) != 0 || info.st_uid != ::geteuid()) {
-        return false;
-    }
-#endif
-    return true;
-}
+    const std::atomic<bool>* const Abort;
+    const std::chrono::steady_clock::time_point Deadline;
+};
+constexpr int kAskingBudgetMs = 5000;
 
-OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string& dbPath) {
+OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string& dbPath, const AskingTime& time) {
     OtherDatabase other;
     if (record.Target.empty()) {
         return other;
@@ -213,17 +278,19 @@ OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string
         return other;
     }
     std::vector<QueueCopyRecord> onward;
-    if (!IsOwnRegularFile(record.Target) || !ReadQueueCopies(record.Target, onward)) {
+    if (time.LeftMs() == 0 || !IsOwnRegularFile(record.Target) || !ReadQueueCopies(record.Target, onward)) {
         return other;
     }
     if (JournalNamesAnotherFile(record.Target)) {
-        LOG_WARN("LocalCacheQueueCopy: '%s' is not opened: its journal names another file", record.Target.c_str());
+        LOG_WARN("LocalCacheQueueCopy: '%s' is not opened: a side file of it is not one that SQLite wrote",
+                 record.Target.c_str());
         return other;
     }
     bool inUse = false;
     try {
         std::unique_ptr<SQLite::Database> db =
             std::make_unique<SQLite::Database>(record.Target, SQLite::OPEN_READWRITE, kOtherDatabaseBusyMs);
+        const StatementLimit limit(*db, time.LeftMs(), time.Abort);
         db->exec("PRAGMA trusted_schema = OFF");
         // Set before the first read, so that the lock needs the file to itself: a session that merely has it open may
         // have read its queue already and be about to send it.
@@ -252,6 +319,7 @@ OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string
     }
     try {
         SQLite::Database db(record.Target, SQLite::OPEN_READONLY, kOtherDatabaseBusyMs);
+        const StatementLimit limit(db, time.LeftMs(), time.Abort);
         db.exec("PRAGMA trusted_schema = OFF");
         const bool holds = IsPlainTable(db, "cache_meta") && ReadQueueReceipt(db, record.Token, other.Shifts);
         other.Side = holds ? OtherSide::InUse : noReceipt;
@@ -265,20 +333,6 @@ OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string
     return other;
 }
 
-const CopiedQueueRows* RowsOf(const QueueCopyRecord& record, const char* table) {
-    const std::map<std::string, CopiedQueueRows>::const_iterator rows = record.Tables.find(table);
-    return rows == record.Tables.end() ? nullptr : &rows->second;
-}
-
-/// The failed rows go with the live ones: left here too, the user could send both.
-void DropFailedRows(SQLite::Database& db, const QueueTablePair& pair, const CopiedQueueRows* rows, std::int64_t shift,
-                    bool checkCreated) {
-    if (rows != nullptr && IsPlainTable(db, pair.Dead)) {
-        db.exec(std::string("DELETE FROM ") + pair.Dead + " WHERE " +
-                CopiedRowsWhere("original_id", *rows, shift, checkCreated));
-    }
-}
-
 /// Says in the other database, durably, that `dbPath` is taking the rows of `record`: from here on it asks before it
 /// sends them, so a stop between the two commits below leaves them with exactly one of the two.
 void AnnounceTakeBack(const QueueCopyRecord& record, OtherDatabase& other, const std::string& dbPath) {
@@ -289,6 +343,7 @@ void AnnounceTakeBack(const QueueCopyRecord& record, OtherDatabase& other, const
         if (rows != nullptr) {
             nlohmann::json range = nlohmann::json::object();
             range["shift"] = other.Shifts[live];
+            range["after_id"] = rows->AfterId;
             range["max_id"] = rows->MaxId;
             tables[live] = range;
         }
@@ -331,11 +386,13 @@ void TakeQueueBack(SQLite::Database& db, const QueueCopyRecord& record, OtherDat
         }
         // A request that was on its way over there may have arrived: checked before it is ever sent again.
         SQLite::Statement ambiguous(
-            db, "UPDATE pending_actions SET state = ?, claimed_by = '', claimed_at = 0 WHERE state = ? AND id <= ?");
+            db, "UPDATE pending_actions SET state = ?, claimed_by = '', claimed_at = 0 WHERE state = ? AND id <= ? "
+                "AND id > ?");
         const std::map<std::string, CopiedQueueRows>::const_iterator actions = record.Tables.find("pending_actions");
         ambiguous.bind(1, PendingActionState::kAmbiguous);
         ambiguous.bind(2, PendingActionState::kSending);
         ambiguous.bind(3, actions == record.Tables.end() ? std::int64_t(0) : actions->second.MaxId);
+        ambiguous.bind(4, actions == record.Tables.end() ? std::int64_t(0) : actions->second.AfterId);
         ambiguous.exec();
         SetMeta(db, takenKey, "1");
         txn.commit();
@@ -350,6 +407,7 @@ void TakeQueueBack(SQLite::Database& db, const QueueCopyRecord& record, OtherDat
         DropFailedRows(*other.Db, kQueueTablePairs[i], RowsOf(record, live), other.Shifts[live], false);
     }
     DeleteMeta(*other.Db, kLentPrefix + record.Token);
+    DeleteMeta(*other.Db, kSourcePrefix + record.Token); // the rows are this file's again: there is nothing to tell it
     other.Db->exec("COMMIT");
     LOG_INFO("LocalCacheQueueCopy: %lld queued change(s) came back from '%s'", static_cast<long long>(back),
              record.Target.c_str());
@@ -370,6 +428,7 @@ void LeaveQueueThere(SQLite::Database& db, const QueueCopyRecord& record) {
             DropFailedRows(db, kQueueTablePairs[i], rows, 0, true);
         }
     }
+    SetMeta(db, kToldPrefix + record.Token, "1"); // the other database has nothing left to tell this one
     txn.commit();
     LOG_WARN("LocalCacheQueueCopy: %lld queued change(s) stay with '%s', which another process is using",
              static_cast<long long>(dropped), record.Target.c_str());
@@ -388,6 +447,7 @@ void ParkAll(SQLite::Database& db, const QueueCopyRecord& record) {
             parked += ParkCopiedRows(db, kQueueTablePairs[i], rows->second, 0, record.Target);
         }
     }
+    SetMeta(db, kToldPrefix + record.Token, "1");
     txn.commit();
     LOG_WARN("LocalCacheQueueCopy: %lld queued change(s) were copied to '%s', which cannot say whether they were sent; "
              "they are in the failed list",
@@ -395,6 +455,22 @@ void ParkAll(SQLite::Database& db, const QueueCopyRecord& record) {
 }
 
 } // namespace
+
+StatementLimit::StatementLimit(SQLite::Database& db, int budgetMs, const std::atomic<bool>* abort)
+    : db_(db), budget_(budgetMs), abort_(abort) {
+    Restart();
+    sqlite3_progress_handler(db_.getHandle(), 4096, Check, this);
+}
+
+StatementLimit::~StatementLimit() { sqlite3_progress_handler(db_.getHandle(), 0, nullptr, nullptr); }
+
+void StatementLimit::Restart() { deadline_ = std::chrono::steady_clock::now() + budget_; }
+
+int StatementLimit::Check(void* self) {
+    const StatementLimit& limit = *static_cast<const StatementLimit*>(self);
+    const bool aborted = limit.abort_ != nullptr && limit.abort_->load(std::memory_order_acquire);
+    return aborted || std::chrono::steady_clock::now() >= limit.deadline_ ? 1 : 0;
+}
 
 DurableCommits::DurableCommits(SQLite::Database& db) : db_(db) { db_.exec("PRAGMA synchronous = FULL"); }
 
@@ -427,10 +503,133 @@ bool IsPlainTable(SQLite::Database& db, const std::string& table) {
     return q.executeStep();
 }
 
+namespace {
+
+/// A number, a string or NULL: anything else a column default can be is an expression.
+bool IsLiteral(const std::string& value) {
+    if (value == "NULL") {
+        return true;
+    }
+    if (value.size() >= 2 && value.front() == '\'' && value.back() == '\'') {
+        for (std::size_t i = 1; i + 1 < value.size(); ++i) {
+            if (value[i] == '\'' && (++i + 1 >= value.size() || value[i] != '\'')) {
+                return false; // the string ends here, and something follows
+            }
+        }
+        return true;
+    }
+    return !value.empty() && value.find_first_not_of("0123456789", value[0] == '-' ? 1 : 0) == std::string::npos;
+}
+
+/// True when the statement has a word that no table of the cache uses. Whole words: comments and brackets between them
+/// change nothing, and a column may be called `has_merge_conflict`.
+bool HasForeignWord(const std::string& sql) {
+    static const char* const kWords[] = {"check",      "collate", "conflict", "generated",
+                                         "references", "strict",  "without"};
+    std::string word;
+    for (std::size_t i = 0; i <= sql.size(); ++i) {
+        const unsigned char c = i < sql.size() ? static_cast<unsigned char>(sql[i]) : ' ';
+        if (std::isalnum(c) || c == '_') {
+            word += static_cast<char>(std::tolower(c));
+            continue;
+        }
+        for (const char* const foreign : kWords) {
+            if (word == foreign) {
+                return true;
+            }
+        }
+        word.clear();
+    }
+    return false;
+}
+
+/// True for a lower-case name, as all of the cache's are: SQLite finds `Cache_Meta` for `cache_meta`, a comparison of
+/// names does not.
+bool IsCacheName(const std::string& name) {
+    return !name.empty() && name.find_first_not_of("abcdefghijklmnopqrstuvwxyz0123456789_") == std::string::npos;
+}
+
+/// True when the columns or indexes of `table` do more than hold values.
+bool HoldsForeignColumns(SQLite::Database& db, const std::string& table) {
+    std::vector<std::string> names;
+    std::vector<std::string> keys;
+    SQLite::Statement columns(db, "PRAGMA main.table_xinfo(" + table + ")");
+    while (columns.executeStep()) {
+        const SQLite::Column fallback = columns.getColumn(4);
+        if (columns.getColumn(6).getInt() != 0 || (!fallback.isNull() && !IsLiteral(fallback.getString()))) {
+            return true; // hidden or computed, or its default is an expression
+        }
+        names.push_back(columns.getColumn(1).getString());
+        if (columns.getColumn(5).getInt() != 0) {
+            keys.push_back(names.back());
+        }
+    }
+    if (table == "cache_meta" &&
+        (names != std::vector<std::string>{"key", "value"} || keys != std::vector<std::string>{"key"})) {
+        return true; // a receipt could not be stored in it
+    }
+    if (names.empty()) {
+        return true;
+    }
+    std::vector<std::string> indexes;
+    SQLite::Statement list(db, "PRAGMA main.index_list(" + table + ")");
+    while (list.executeStep()) {
+        const bool primary = list.getColumn(3).getString() == "pk";
+        if ((!primary && list.getColumn(2).getInt() != 0) || list.getColumn(4).getInt() != 0) {
+            return true; // it refuses rows, or has a condition
+        }
+        indexes.push_back(list.getColumn(1).getString());
+    }
+    for (const std::string& index : indexes) {
+        if (!IsCacheName(index)) {
+            return true;
+        }
+        SQLite::Statement parts(db, "PRAGMA main.index_xinfo(" + index + ")");
+        while (parts.executeStep()) {
+            if (parts.getColumn(1).getInt() < -1 || parts.getColumn(4).getString() != "BINARY") {
+                return true; // an expression, or an order of its own
+            }
+        }
+    }
+    return false;
+}
+
+} // namespace
+
 bool HoldsForeignSchema(SQLite::Database& db) {
-    SQLite::Statement foreign(db, "SELECT COUNT(*) FROM main.sqlite_master WHERE type NOT IN ('table', 'index') OR "
-                                  "(type = 'table' AND (rootpage = 0 OR sql NOT LIKE 'CREATE TABLE %'))");
-    return foreign.executeStep() && foreign.getColumn(0).getInt64() != 0;
+    // What the cache's own schema uses is accepted, and nothing else: SQLite evaluates defaults, conditions, index
+    // expressions and conflict rules on every later write, some of them in one step that no limit can end.
+    constexpr std::size_t kMaxTables = 200;
+    constexpr int kMaxSqlBytes = 64 * 1024;
+    std::vector<std::string> tables;
+    SQLite::Statement entries(db, "SELECT type, name, rootpage, length(CAST(sql AS BLOB)), substr(sql, 1, 65536) "
+                                  "FROM main.sqlite_master WHERE 1");
+    while (entries.executeStep()) {
+        const std::string type = entries.getColumn(0).getString();
+        const std::string name = entries.getColumn(1).getString();
+        const std::string sql = entries.getColumn(4).getString();
+        const bool table = type == "table" && sql.compare(0, 13, "CREATE TABLE ") == 0 && !HasForeignWord(sql);
+        const bool index = type == "index" && (sql.empty() || sql.compare(0, 13, "CREATE INDEX ") == 0);
+        if ((!table && !index) || entries.getColumn(2).getInt64() <= 0 ||
+            // SQLite stops reading a statement at a NUL. The text read here is then shorter, or holds it if it is a
+            // blob.
+            sql.find('\0') != std::string::npos || entries.getColumn(3).getInt64() > kMaxSqlBytes ||
+            entries.getColumn(3).getInt64() != static_cast<std::int64_t>(sql.size()) || !IsCacheName(name) ||
+            tables.size() >= kMaxTables) {
+            return true;
+        }
+        if (table) {
+            tables.push_back(name);
+        }
+    }
+    return std::any_of(tables.begin(), tables.end(),
+                       [&db](const std::string& table) { return HoldsForeignColumns(db, table); }) ||
+           LocalCacheManager::HasOtherTableShapes(db);
+}
+
+bool queue_detail::MayBeSideFile(fs::file_type type, bool onWindows) {
+    return type == fs::file_type::not_found || type == fs::file_type::regular ||
+           (onWindows && type == fs::file_type::none);
 }
 
 bool JournalNamesAnotherFile(const std::string& dbPath) {
@@ -440,6 +639,17 @@ bool JournalNamesAnotherFile(const std::string& dbPath) {
     if (fs::is_symlink(fs::symlink_status(main, ec))) {
         const fs::path real = fs::canonical(main, ec); // SQLite keeps the journal beside the real file
         main = ec ? main : real;
+    }
+#if defined(_WIN32)
+    constexpr bool kOnWindows = true;
+#else
+    constexpr bool kOnWindows = false;
+#endif
+    for (const char* const suffix : {"-wal", "-shm"}) {
+        if (!queue_detail::MayBeSideFile(fs::symlink_status(fs::u8path(main.u8string() + suffix), ec).type(),
+                                         kOnWindows)) {
+            return true;
+        }
     }
     const fs::path journal = fs::u8path(main.u8string() + "-journal");
     const fs::file_type type = fs::symlink_status(journal, ec).type();
@@ -565,43 +775,16 @@ bool ReadQueueReceipt(SQLite::Database& db, const std::string& token, QueueIdShi
 
 std::int64_t ParkCopiedRows(SQLite::Database& db, const QueueTablePair& pair, const CopiedQueueRows& rows,
                             std::int64_t shift, const std::string& otherDatabase) {
-    const std::vector<std::string> live = ColumnNames(db, pair.Live);
-    const std::vector<std::string> dead = ColumnNames(db, pair.Dead);
-    std::vector<std::string> into;
-    std::vector<std::string> from;
-    for (std::size_t i = 0; i < dead.size(); ++i) {
-        if (dead[i] == "original_id") {
-            into.push_back(dead[i]);
-            from.push_back("id");
-        } else if (dead[i] == "archived_at") {
-            into.push_back(dead[i]);
-            from.push_back(std::to_string(static_cast<long long>(std::time(nullptr))));
-        } else if (dead[i] == "terminal_reason") {
-            into.push_back(dead[i]);
-            from.push_back(std::string("'") + kParkedReason + "'");
-        } else if (dead[i] == "last_error") {
-            into.push_back(dead[i]);
-            from.push_back("?");
-        } else if (dead[i] != "dead_id" && IsPlainName(dead[i]) && Contains(live, dead[i])) {
-            into.push_back(Quoted(dead[i])); // the file may come from elsewhere, and its column names with it
-            from.push_back(Quoted(dead[i]));
-        }
-    }
-    const std::string where = CopiedRowsWhere("id", rows, shift, shift == 0 && Contains(live, "created_at"));
-    SQLite::Statement park(db, std::string("INSERT INTO ") + pair.Dead + " (" + Join(into) + ") SELECT " + Join(from) +
-                                   " FROM " + pair.Live + " WHERE " + where);
-    if (Contains(dead, "last_error")) {
-        park.bind(
-            1, "This change was copied to " +
-                   (otherDatabase.empty() ? std::string("another database") : "the database '" + otherDatabase + "'") +
-                   " earlier and may have been sent from there. Check the tracker before you restore it.");
-    }
-    const std::int64_t parked = park.exec();
-    db.exec(std::string("DELETE FROM ") + pair.Live + " WHERE " + where);
-    return parked;
+    const bool dated = Contains(ColumnNames(db, pair.Live), "created_at"); // a copied row keeps its time
+    return MoveToFailedList(
+        db, pair, CopiedRowsWhere("id", rows, shift, dated),
+        "This change was copied to " +
+            (otherDatabase.empty() ? std::string("another database") : "the database '" + otherDatabase + "'") +
+            " earlier and may have been sent from there. Check the tracker before you restore it.");
 }
 
-void DropCopiesNeverMade(std::vector<QueueCopyRecord>& copies) {
+void DropCopiesNeverMade(std::vector<QueueCopyRecord>& copies, const std::atomic<bool>* abort) {
+    const AskingTime time(abort, kAskingBudgetMs);
     for (std::size_t i = copies.size(); i > 0; --i) {
         QueueCopyRecord& record = copies[i - 1];
         if (record.Done) {
@@ -612,9 +795,10 @@ void DropCopiesNeverMade(std::vector<QueueCopyRecord>& copies) {
             LOG_WARN("LocalCacheQueueCopy: a queue copy names no database that can be asked");
         } else if (IsMissing(record.Target)) {
             made = false;
-        } else if (IsOwnRegularFile(record.Target)) {
+        } else if (time.LeftMs() > 0 && IsOwnRegularFile(record.Target) && !JournalNamesAnotherFile(record.Target)) {
             try {
                 SQLite::Database target(record.Target, SQLite::OPEN_READONLY, kOtherDatabaseBusyMs);
+                const StatementLimit limit(target, time.LeftMs(), abort);
                 target.exec("PRAGMA trusted_schema = OFF");
                 QueueIdShifts shifts;
                 made = IsPlainTable(target, "cache_meta") && ReadQueueReceipt(target, record.Token, shifts);
@@ -639,48 +823,73 @@ void MarkQueueCopiesSettled(SQLite::Database& db, const std::vector<QueueCopyRec
 
 namespace {
 
-/// Settles the rows one record speaks about. False when the record must stay, because rows brought back could not be
-/// removed over there yet.
-bool ResolveCopiesInOrder(SQLite::Database& db, const std::string& dbPath, const std::vector<QueueCopyRecord>& copies) {
-    for (std::size_t i = 0; i < copies.size(); ++i) {
-        const QueueCopyRecord& copy = copies[i];
-        if (HasMeta(db, kSettledPrefix + copy.Token)) {
-            return true;
-        }
-        // Set when an earlier open brought the rows back but could not remove them over there: they are this file's own
-        // again, whatever the other database says now.
-        const bool taken = HasMeta(db, kTakenBackPrefix + copy.Token);
-        OtherDatabase other = OpenOtherDatabase(copy, dbPath);
-        if (other.Side == OtherSide::NeverPublished && !taken) {
-            continue; // the rows never left; an older copy may still count
-        }
-        if (other.Side == OtherSide::Open) {
-            try {
-                TakeQueueBack(db, copy, other, dbPath);
-                return true; // the newest copy that was made decides
-            } catch (const SQLite::Exception& ex) {
-                LOG_WARN("LocalCacheQueueCopy: bringing the queue back from '%s' stopped: %s", copy.Target.c_str(),
-                         ex.what());
-            }
-        }
-        if (HasMeta(db, kTakenBackPrefix + copy.Token)) {
-            return IsMissing(copy.Target); // else the record stays, so the next open removes them there
-        }
-        const bool sentFromThere = other.Side == OtherSide::InUse;
-        other.Db.reset();
-        if (sentFromThere) {
-            LeaveQueueThere(db, copy);
-        } else {
-            ParkAll(db, copy);
-        }
-        return true;
+enum class CopyVerdict {
+    NeverMade, ///< the rows never left; an older copy may still count
+    Settled,
+    MustStay ///< rows brought back could not be removed over there yet
+};
+
+/// Settles the rows one record speaks about.
+CopyVerdict ResolveOneCopy(SQLite::Database& db, const std::string& dbPath, const QueueCopyRecord& copy,
+                           const AskingTime& time) {
+    if (HasMeta(db, kSettledPrefix + copy.Token)) {
+        return CopyVerdict::Settled;
     }
-    return true;
+    // Set when an earlier open brought the rows back but could not remove them over there: they are this file's own
+    // again, whatever the other database says now.
+    const bool taken = HasMeta(db, kTakenBackPrefix + copy.Token);
+    OtherDatabase other = OpenOtherDatabase(copy, dbPath, time);
+    if (time.Aborted()) {
+        throw std::runtime_error("the open was aborted"); // no answer: the record stays for the next open
+    }
+    if (other.Side == OtherSide::NeverPublished && !taken) {
+        return CopyVerdict::NeverMade;
+    }
+    if (other.Side == OtherSide::Open) {
+        try {
+            const StatementLimit limit(*other.Db, kOtherDatabaseBudgetMs, time.Abort);
+            TakeQueueBack(db, copy, other, dbPath);
+            return CopyVerdict::Settled;
+        } catch (const SQLite::Exception& ex) {
+            LOG_WARN("LocalCacheQueueCopy: bringing the queue back from '%s' stopped: %s", copy.Target.c_str(),
+                     ex.what());
+        }
+    }
+    if (time.Aborted()) {
+        throw std::runtime_error("the open was aborted");
+    }
+    if (HasMeta(db, kTakenBackPrefix + copy.Token)) {
+        return IsMissing(copy.Target) ? CopyVerdict::Settled : CopyVerdict::MustStay;
+    }
+    const bool sentFromThere = other.Side == OtherSide::InUse;
+    other.Db.reset();
+    if (sentFromThere) {
+        LeaveQueueThere(db, copy);
+    } else {
+        ParkAll(db, copy);
+    }
+    return CopyVerdict::Settled;
+}
+
+/// Settles the newest copy that was made, and the older ones it continues. False when the records must stay.
+bool ResolveCopiesInOrder(SQLite::Database& db, const std::string& dbPath, const std::vector<QueueCopyRecord>& copies,
+                          const std::atomic<bool>* abort, int askingBudgetMs) {
+    const AskingTime time(abort, askingBudgetMs);
+    bool settled = true;
+    for (const QueueCopyRecord& copy : copies) {
+        const CopyVerdict verdict = ResolveOneCopy(db, dbPath, copy, time);
+        settled = settled && verdict != CopyVerdict::MustStay;
+        if (verdict != CopyVerdict::NeverMade && !copy.Continues) {
+            break;
+        }
+    }
+    return settled;
 }
 
 } // namespace
 
-void ResolveQueueCopies(SQLite::Database& db, const std::string& dbPath, const std::vector<std::string>& held) {
+void ResolveQueueCopies(SQLite::Database& db, const std::string& dbPath, const std::vector<std::string>& held,
+                        const std::atomic<bool>* abort, int askingBudgetMs) {
     std::vector<QueueCopyRecord> copies;
     if (!ReadQueueCopies(dbPath, copies)) {
         // Going on would send the copied rows a second time.
@@ -696,7 +905,7 @@ void ResolveQueueCopies(SQLite::Database& db, const std::string& dbPath, const s
         return;
     }
     const DurableCommits durable(db);
-    if (!ResolveCopiesInOrder(db, dbPath, open)) {
+    if (!ResolveCopiesInOrder(db, dbPath, open, abort, askingBudgetMs)) {
         return;
     }
     std::string error;
@@ -711,13 +920,19 @@ namespace {
 enum class Lender { TookThem, LeftThem, Unknown };
 
 /// Asks the database that began to take rows back whether it has them.
-Lender AskTaker(const std::string& taker, const std::string& token, const std::string& dbPath) {
+Lender AskTaker(const std::string& taker, const std::string& token, const std::string& dbPath, const AskingTime& time) {
     std::vector<QueueCopyRecord> copies;
-    if (!IsFollowableTarget(taker, dbPath) || !IsOwnRegularFile(taker) || !ReadQueueCopies(taker, copies)) {
+    if (time.LeftMs() == 0 || !IsFollowableTarget(taker, dbPath) || !IsOwnRegularFile(taker) ||
+        JournalNamesAnotherFile(taker) || !ReadQueueCopies(taker, copies)) {
         return Lender::Unknown;
+    }
+    std::error_code ec;
+    if (fs::equivalent(fs::u8path(taker), fs::u8path(dbPath), ec)) {
+        return Lender::Unknown; // the file itself under another name, which this caller may hold
     }
     try {
         SQLite::Database db(taker, SQLite::OPEN_READONLY, kOtherDatabaseBusyMs);
+        const StatementLimit limit(db, time.LeftMs(), time.Abort);
         db.exec("PRAGMA trusted_schema = OFF");
         if (IsPlainTable(db, "cache_meta") && HasMeta(db, kTakenBackPrefix + token)) {
             return Lender::TookThem;
@@ -736,13 +951,59 @@ Lender AskTaker(const std::string& taker, const std::string& token, const std::s
                : Lender::Unknown;
 }
 
+/// Adds the rows of table `live` that a lent marker names, unless its numbers are not ones this app writes.
+void ReadLentRange(const nlohmann::json& range, const char* live, QueueCopyRecord& record, QueueIdShifts& shifts) {
+    const auto number = [&range](const char* key, std::int64_t missing) {
+        const nlohmann::json::const_iterator it = range.find(key);
+        return it != range.end() && it->is_number_integer() ? it->get<std::int64_t>() : missing;
+    };
+    const std::int64_t shift = number("shift", -1);
+    const std::int64_t maxId = number("max_id", -1);
+    const std::int64_t afterId = number("after_id", 0);
+    const bool ours = shift >= 0 && shift <= kMaxQueueNumber && afterId >= 0 && afterId <= maxId && maxId > 0 &&
+                      maxId <= kMaxQueueNumber;
+    if (!ours) {
+        return;
+    }
+    shifts[live] = shift;
+    record.Tables[live].AfterId = afterId;
+    record.Tables[live].MaxId = maxId;
+}
+
 } // namespace
 
-void ResolveLentQueues(SQLite::Database& db, const std::string& dbPath) {
+void ForgetRowFixes(SQLite::Database& db) {
+    if (!IsPlainTable(db, "cache_meta")) {
+        return; // older than the steps
+    }
+    for (const char* const flag : kRowFixFlags) {
+        DeleteMeta(db, flag);
+    }
+}
+
+void DropLentMarkers(SQLite::Database& db) {
+    if (IsPlainTable(db, "cache_meta")) {
+        std::string end = kLentPrefix;
+        ++end[end.size() - 1]; // the range MetaWithPrefix reads
+        SQLite::Statement drop(db, "DELETE FROM cache_meta WHERE key >= ? AND key < ?");
+        drop.bind(1, kLentPrefix);
+        drop.bind(2, end);
+        drop.exec();
+    }
+}
+
+void ResolveLentQueues(SQLite::Database& db, const std::string& dbPath, const std::atomic<bool>* abort) {
     if (!IsPlainTable(db, "cache_meta")) {
         return;
     }
+    const AskingTime time(abort, kAskingBudgetMs);
     const std::map<std::string, std::string> lent = MetaWithPrefix(db, kLentPrefix);
+    if (lent.size() >= kMaxMarkers) {
+        // Not this app's. Believed a part at a time, the later ones would speak about rows queued since.
+        LOG_WARN("LocalCacheQueueCopy: '%s' holds too many markers of lent rows; none is used", dbPath.c_str());
+        DropLentMarkers(db);
+        return;
+    }
     for (std::map<std::string, std::string>::const_iterator it = lent.begin(); it != lent.end(); ++it) {
         std::string error;
         const nlohmann::json value = json_safe::ParseBounded(it->second, error, 64u * 1024u);
@@ -758,21 +1019,13 @@ void ResolveLentQueues(SQLite::Database& db, const std::string& dbPath) {
                 if (range == tables.end() || !range->is_object()) {
                     continue;
                 }
-                const nlohmann::json::const_iterator by = range->find("shift");
-                const nlohmann::json::const_iterator last = range->find("max_id");
-                if (by == range->end() || !by->is_number_integer() || last == range->end() ||
-                    !last->is_number_integer()) {
-                    continue;
-                }
-                const std::int64_t shift = by->get<std::int64_t>();
-                const std::int64_t maxId = last->get<std::int64_t>();
-                if (shift >= 0 && shift <= kMaxQueueNumber && maxId > 0 && maxId <= kMaxQueueNumber) {
-                    shifts[kQueueTablePairs[i].Live] = shift;
-                    record.Tables[kQueueTablePairs[i].Live].MaxId = maxId;
-                }
+                ReadLentRange(*range, kQueueTablePairs[i].Live, record, shifts);
             }
         }
-        const Lender answer = AskTaker(taker, it->first, dbPath);
+        const Lender answer = AskTaker(taker, it->first, dbPath, time);
+        if (time.Aborted()) {
+            throw std::runtime_error("the open was aborted"); // no answer: the marker stays for the next open
+        }
         SQLite::Transaction txn(db, SQLite::TransactionBehavior::IMMEDIATE);
         for (std::size_t i = 0; answer != Lender::LeftThem && i < kQueueTablePairCount; ++i) {
             const QueueTablePair& pair = kQueueTablePairs[i];
@@ -790,25 +1043,14 @@ void ResolveLentQueues(SQLite::Database& db, const std::string& dbPath) {
             }
         }
         DeleteMeta(db, kLentPrefix + it->first);
+        if (answer == Lender::TookThem) {
+            DeleteMeta(db, kSourcePrefix + it->first); // they are its own again: there is nothing to tell it
+        }
         txn.commit();
         LOG_WARN("LocalCacheQueueCopy: a queue '%s' was taking back when it stopped: %s", taker.c_str(),
                  answer == Lender::TookThem   ? "it has the rows"
                  : answer == Lender::LeftThem ? "the rows stay here"
                                               : "it cannot say; they are in the failed list");
-    }
-}
-
-void WriteQueueSource(SQLite::Database& db, const std::string& token, const std::string& sourcePath) {
-    SetMeta(db, kSourcePrefix + token, EncodeLedgerPath(sourcePath));
-}
-
-void ConfirmQueueSources(SQLite::Database& db, const std::string& dbPath) {
-    const std::map<std::string, std::string> sources = MetaWithPrefix(db, kSourcePrefix);
-    for (std::map<std::string, std::string>::const_iterator it = sources.begin(); it != sources.end(); ++it) {
-        const std::string source = DecodeLedgerPath(it->second);
-        if (!IsFollowableTarget(source, dbPath) || IsMissing(source) || MarkQueueCopyDone(source, it->first)) {
-            DeleteMeta(db, kSourcePrefix + it->first);
-        }
     }
 }
 

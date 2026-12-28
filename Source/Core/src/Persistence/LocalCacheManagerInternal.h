@@ -5,6 +5,7 @@
 
 #include "Logger.h"
 #include "Persistence/LocalCacheManager.h"
+#include "Persistence/LocalCacheQueueCopy.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
@@ -18,6 +19,15 @@
 #include <thread> // sleep_for: bounded backoff between transaction attempts
 #include <type_traits>
 #include <utility>
+
+/// A working copy ready to be read, and what is known about earlier copies of its rows.
+struct LocalCacheManager::WorkingQueues {
+    std::unique_ptr<SQLite::Database> Db;                         ///< null: nothing in it can be read
+    std::unique_ptr<smatchet::persistence::StatementLimit> Limit; ///< goes before Db
+    const std::atomic<bool>* Abort = nullptr;
+    std::vector<smatchet::persistence::QueueCopyRecord> Recorded;
+    std::vector<smatchet::persistence::QueueCopyRecord> Copies; ///< without those that were never made
+};
 
 namespace lcm_detail {
 

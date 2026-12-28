@@ -301,6 +301,8 @@ bool ParseCopy(const std::string& sourcePath, const nlohmann::json& entry, Queue
     out.Target = DecodePath(StringField(entry, "target"));
     const nlohmann::json::const_iterator done = entry.find("done");
     out.Done = done != entry.end() && done->is_boolean() && done->get<bool>();
+    const nlohmann::json::const_iterator continues = entry.find("continues");
+    out.Continues = continues != entry.end() && continues->is_boolean() && continues->get<bool>();
     const nlohmann::json::const_iterator tables = entry.find("tables");
     if (out.Token.empty() || tables == entry.end() || !tables->is_object()) {
         return false;
@@ -313,12 +315,32 @@ bool ParseCopy(const std::string& sourcePath, const nlohmann::json& entry, Queue
     for (nlohmann::json::const_iterator it = tables->begin(); it != tables->end(); ++it) {
         if (it->is_object()) {
             CopiedQueueRows rows;
+            rows.AfterId = IntField(*it, "after_id");
             rows.MaxId = IntField(*it, "max_id");
             rows.MaxCreatedAt = IntField(*it, "max_created");
             out.Tables[it.key()] = rows;
         }
     }
     return true;
+}
+
+nlohmann::json CopyEntry(const QueueCopyRecord& copy) {
+    nlohmann::json tables = nlohmann::json::object();
+    for (std::map<std::string, CopiedQueueRows>::const_iterator it = copy.Tables.begin(); it != copy.Tables.end();
+         ++it) {
+        nlohmann::json rows = nlohmann::json::object();
+        rows["after_id"] = it->second.AfterId;
+        rows["max_id"] = it->second.MaxId;
+        rows["max_created"] = it->second.MaxCreatedAt;
+        tables[it->first] = rows;
+    }
+    nlohmann::json entry = nlohmann::json::object();
+    entry["token"] = copy.Token;
+    entry["target"] = copy.Target.empty() ? std::string() : EncodePath(AbsolutePath(copy.Target));
+    entry["done"] = copy.Done;
+    entry["continues"] = copy.Continues;
+    entry["tables"] = tables;
+    return entry;
 }
 
 } // namespace
@@ -408,22 +430,17 @@ bool WriteQueueCopies(const std::string& sourcePath, const std::vector<QueueCopy
     nlohmann::json entries = nlohmann::json::array();
     // Newest first: beyond the cap the oldest are dropped, which only count when none of the newer copies was made.
     for (std::size_t i = 0; i < std::min(copies.size(), kMaxLedgerEntries); ++i) {
-        nlohmann::json tables = nlohmann::json::object();
-        for (std::map<std::string, CopiedQueueRows>::const_iterator it = copies[i].Tables.begin();
-             it != copies[i].Tables.end(); ++it) {
-            nlohmann::json rows = nlohmann::json::object();
-            rows["max_id"] = it->second.MaxId;
-            rows["max_created"] = it->second.MaxCreatedAt;
-            tables[it->first] = rows;
-        }
-        nlohmann::json entry = nlohmann::json::object();
-        entry["token"] = copies[i].Token;
-        entry["target"] = copies[i].Target.empty() ? std::string() : EncodePath(AbsolutePath(copies[i].Target));
-        entry["done"] = copies[i].Done;
-        entry["tables"] = tables;
-        entries.push_back(entry);
+        entries.push_back(CopyEntry(copies[i]));
     }
     return WriteEntries(QueueCopiedPath(sourcePath), "copies", entries, error);
+}
+
+std::string EncodeQueueCopy(const QueueCopyRecord& copy) { return CopyEntry(copy).dump(); }
+
+bool DecodeQueueCopy(const std::string& text, const std::string& beside, QueueCopyRecord& out) {
+    std::string error;
+    const nlohmann::json entry = json_safe::ParseBounded(text, error, kMaxLedgerBytes);
+    return error.empty() && ParseCopy(beside, entry, out);
 }
 
 bool IsFollowableTarget(const std::string& target, const std::string& sourcePath) {

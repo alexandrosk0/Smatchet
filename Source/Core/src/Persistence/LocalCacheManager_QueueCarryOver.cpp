@@ -211,7 +211,8 @@ void FinishInterruptedQuarantine(const std::string& dbPath) {
 
 void PrepareDatabaseFile(const std::string& dbPath) {
     if (smatchet::persistence::JournalNamesAnotherFile(dbPath)) {
-        throw std::runtime_error("the database is not opened: the file '" + dbPath + "-journal' names another file");
+        throw std::runtime_error("the database is not opened: a side file of '" + dbPath +
+                                 "' (-journal, -wal or -shm) is not one that SQLite wrote");
     }
 #if !defined(_WIN32)
     if (!dbPath.empty() && dbPath != ":memory:") { // SQLite would create it readable for every user of the machine
@@ -458,7 +459,12 @@ LocalCacheManager::CarryOver LocalCacheManager::SettleOneOwedQueue_(const ConnGu
             }
         }
         if (!skip) {
-            outcome = CopyQueuesFromWorkingFile_(guard, working, source, run);
+            const std::unique_ptr<WorkingQueues> queues =
+                OpenWorkingQueues_(working, source,
+                                   legacy ? smatchet::persistence::CopiesNotedIn(conn(guard), dbPath_, source.Main)
+                                          : std::vector<smatchet::persistence::QueueCopyRecord>(),
+                                   run, openBusy_ != nullptr ? openBusy_->Abort : nullptr);
+            outcome = queues ? CopyQueuesFromWorkingFile_(guard, *queues, source, run) : CarryOver::StillOwed;
         }
     } catch (const std::exception& ex) {
         LOG_ERROR("LocalCacheManager: salvage from '%s' failed and will be tried again at the next start: %s",
@@ -482,7 +488,8 @@ LocalCacheManager::CarryOver LocalCacheManager::SettleOneOwedQueue_(const ConnGu
 void LocalCacheManager::SettleQueues_(const ConnGuard& guard, const OpenOptions& options) {
     try {
         // First of all: rows another database had begun to take back from this one must not move on from here.
-        smatchet::persistence::ResolveLentQueues(conn(guard), dbPath_);
+        smatchet::persistence::ResolveLentQueues(conn(guard), dbPath_,
+                                                 openBusy_ != nullptr ? openBusy_->Abort : nullptr);
         if (options.RebuildCorruptFile) { // a borrowed older file takes nothing over: it is not the planned cache
             SettleOwedQueues_(guard);
         }
@@ -494,8 +501,11 @@ void LocalCacheManager::SettleQueues_(const ConnGuard& guard, const OpenOptions&
         for (std::size_t i = 0; i < owed.size(); ++i) {
             held.insert(held.end(), owed[i].Copies.begin(), owed[i].Copies.end());
         }
-        smatchet::persistence::ResolveQueueCopies(conn(guard), dbPath_, held);
-        smatchet::persistence::ConfirmQueueSources(conn(guard), dbPath_);
+        smatchet::persistence::ResolveQueueCopies(conn(guard), dbPath_, held,
+                                                  openBusy_ != nullptr ? openBusy_->Abort : nullptr);
+        if (options.RebuildCorruptFile) { // what a borrowed file notes is not this app's word: it may be anybody's file
+            TellOlderCaches_(guard, options);
+        }
     } catch (const SQLite::Exception& ex) {
         if (!options.RebuildCorruptFile || !smatchet::IsRebuildableCorruptCode(ex.getErrorCode())) {
             throw;
@@ -504,5 +514,179 @@ void LocalCacheManager::SettleQueues_(const ConnGuard& guard, const OpenOptions&
         // removes them.
         RebuildFreshAfterCorruption(guard, ex.what(), options, RebuildCause::QueueDamage);
         SettleOwedQueues_(guard);
+        TellOlderCaches_(guard, options);
+    }
+}
+
+void LocalCacheManager::TellOlderCaches_(const ConnGuard& guard, const OpenOptions& options) {
+    smatchet::persistence::TellRequest request;
+    request.NoteTemplate = options.HandedOverNote;
+    request.Planned = options.OlderCaches;
+    request.Abort = openBusy_ != nullptr ? openBusy_->Abort : nullptr;
+    const smatchet::persistence::TellOutcome told =
+        smatchet::persistence::TellQueueSources(conn(guard), dbPath_, request);
+    olderCachesNotTold_ = told.NotTold;
+    if (smatchet::IsRebuildableCorruptCode(told.OwnError)) {
+        NoteCorruption_("TellOlderCaches", "telling an older cache what was taken from it");
+    }
+    if (!told.InUse.empty()) {
+        throw std::runtime_error("another Smatchet is using the older database '" + told.InUse +
+                                 "', which lists the same queued changes; close it first");
+    }
+}
+
+std::vector<smatchet::persistence::OlderQueue>
+LocalCacheManager::FindOlderQueues(const std::vector<std::string>& olderCaches, const std::atomic<bool>* abort) {
+    std::vector<OwedQueueSource> owed;
+    (void)smatchet::persistence::ReadOwedQueues(dbPath_, owed);
+    std::vector<smatchet::persistence::OlderQueue> found;
+    for (const std::string& path : olderCaches) {
+        if (std::any_of(owed.begin(), owed.end(), [&path](const OwedQueueSource& source) {
+                return source.SourceKind == OwedQueueSource::Kind::Legacy && source.Main == path;
+            })) {
+            continue; // taken over without asking as soon as it can be read
+        }
+        std::vector<smatchet::persistence::QueueCopyRecord> noted;
+        {
+            const ConnGuard guard(*this, "FindOlderQueues");
+            noted = smatchet::persistence::CopiesNotedIn(conn(guard), dbPath_, path);
+        }
+        smatchet::persistence::OlderQueue queue;
+        queue.Path = path;
+        queue.Rows = smatchet::persistence::CountUntakenRows(dbPath_, path, noted, abort);
+        if (queue.Rows != 0) {
+            LOG_INFO("LocalCacheManager: the older cache '%s' holds %lld queued change(s) nobody took over (-1: it "
+                     "cannot be read)",
+                     path.c_str(), static_cast<long long>(queue.Rows));
+            found.push_back(queue);
+        }
+    }
+    return found;
+}
+
+LocalCacheManager::TakeOverResult LocalCacheManager::TakeOverOlderQueues(const std::vector<std::string>& olderCaches,
+                                                                         const std::string& handedOverNote,
+                                                                         const std::atomic<bool>* abort) {
+    bool inUse = false;
+    const std::unique_ptr<FileLease> lease = AcquireLedgerLease(dbPath_, kLedgerWaitMs, inUse);
+    if (inUse) {
+        throw std::runtime_error("another Smatchet process is taking over queued changes right now");
+    }
+    TakeOverResult result;
+    for (const std::string& path : olderCaches) {
+        if (abort != nullptr && abort->load(std::memory_order_acquire)) {
+            break;
+        }
+        try {
+            TakeOverOlderQueue_(path, handedOverNote, abort, result);
+        } catch (const smatchet::persistence::OwnDatabaseError& ex) {
+            NoteIfCorruption_("TakeOverOlderQueues", ex);
+            LOG_ERROR("LocalCacheManager: the queue of '%s' is not taken over: %s", path.c_str(), ex.what());
+            result.Failed = ex.what(); // the next file would fare no better
+            break;
+        } catch (const SQLite::Exception& ex) {
+            // Rolled back. What the other files gave stays taken, and the caller has to hear of it.
+            NoteIfCorruption_("TakeOverOlderQueues", ex);
+            LOG_WARN("LocalCacheManager: the queue of '%s' is not taken over: %s", path.c_str(), ex.what());
+            result.Unreadable.push_back(path);
+        } catch (const std::exception& ex) {
+            LOG_WARN("LocalCacheManager: the queue of '%s' is not taken over: %s", path.c_str(), ex.what());
+            result.Unreadable.push_back(path);
+        }
+    }
+    const ConnGuard guard(*this, "TakeOverOlderQueues");
+    result.NotTold = olderCachesNotTold_;
+    return result;
+}
+
+void LocalCacheManager::TakeOverOlderQueue_(const std::string& olderCache, const std::string& handedOverNote,
+                                            const std::atomic<bool>* abort, TakeOverResult& result) {
+    using smatchet::persistence::LegacyWorkingCopy;
+    using smatchet::persistence::OlderFile;
+    const std::string working = dbPath_ + ".salvage-legacy";
+    const smatchet::ScopeExit removeWorking([&working]() { RemoveWithSidecars(working); });
+    RemoveWithSidecars(working); // left by a killed process
+    CarryRun run;
+    run.OnRequest = true;
+    std::string why;
+    smatchet::persistence::LegacyCacheImportOptions limits;
+    limits.BusyBudgetMs = kOwedLegacyBusyMs;
+    limits.Abort = abort;
+    const smatchet::persistence::DatabaseFingerprint before = smatchet::persistence::FingerprintOf(olderCache);
+    const LegacyWorkingCopy copied =
+        smatchet::persistence::CopyLegacyCacheForQueues(olderCache, working, limits, run.HadWal, why);
+    if (copied != LegacyWorkingCopy::Clean) {
+        // A damaged file is not salvaged on request: nothing is lost by leaving it, and the user can still use the
+        // version that wrote it.
+        LOG_WARN("LocalCacheManager: the queue of '%s' is not taken over: %s", olderCache.c_str(), why.c_str());
+        (copied == LegacyWorkingCopy::NotNow ? result.InUse : result.Unreadable).push_back(olderCache);
+        return;
+    }
+    std::unique_ptr<OlderFile> older; // null: it cannot be written, so no version can send from it and forget it
+    try {
+        older = OlderFile::Open(olderCache, kOwedLegacyBusyMs, abort);
+    } catch (const SQLite::Exception& ex) {
+        if (ex.getErrorCode() == SQLITE_BUSY) {
+            result.InUse.push_back(olderCache);
+            return;
+        }
+        LOG_WARN("LocalCacheManager: '%s' cannot be opened to be changed: %s", olderCache.c_str(), ex.what());
+        if (ex.getErrorCode() != SQLITE_READONLY && ex.getErrorCode() != SQLITE_CANTOPEN &&
+            ex.getErrorCode() != SQLITE_PERM) {
+            result.Unreadable.push_back(olderCache); // it may be writable, and then a version could still send from it
+            return;
+        }
+    } catch (const std::runtime_error& ex) {
+        LOG_WARN("LocalCacheManager: the queue of '%s' is not taken over: %s", olderCache.c_str(), ex.what());
+        result.Unreadable.push_back(olderCache);
+        return;
+    }
+    if (!(smatchet::persistence::FingerprintOf(olderCache) == before)) {
+        result.InUse.push_back(olderCache); // somebody changed it after it was copied
+        return;
+    }
+    OwedQueueSource source;
+    source.SourceKind = OwedQueueSource::Kind::Legacy;
+    source.Token = smatchet::persistence::NewQueueToken();
+    source.Main = olderCache;
+    source.Wal = olderCache + "-wal";
+    source.Reason = "queued by an older version";
+    std::vector<smatchet::persistence::QueueCopyRecord> noted;
+    {
+        const ConnGuard guard(*this, "TakeOverOlderQueues");
+        noted = smatchet::persistence::CopiesNotedIn(conn(guard), dbPath_, olderCache);
+    }
+    const std::unique_ptr<WorkingQueues> queues = OpenWorkingQueues_(working, source, noted, run, abort);
+    if (!queues) {
+        result.Unreadable.push_back(olderCache);
+        return;
+    }
+    // From here on no file is copied and nobody is asked: other users of this connection wait for milliseconds.
+    const ConnGuard guard(*this, "TakeOverOlderQueues");
+    if (CopyQueuesFromWorkingFile_(guard, *queues, source, run) == CarryOver::StillOwed) {
+        result.Unreadable.push_back(olderCache);
+        return;
+    }
+    result.Rows += run.QueuedRows;
+    result.Parked += run.ParkedRows;
+    if (!run.Incomplete.empty()) {
+        result.Unreadable.push_back(olderCache);
+    }
+    smatchet::persistence::TellRequest request;
+    request.NoteTemplate = handedOverNote;
+    request.Planned.push_back(olderCache);
+    request.Only = olderCache;
+    request.Held = older.get();
+    try {
+        const smatchet::persistence::TellOutcome told =
+            smatchet::persistence::TellQueueSources(conn(guard), dbPath_, request);
+        olderCachesNotTold_ = told.NotTold;
+        if (smatchet::IsRebuildableCorruptCode(told.OwnError)) {
+            NoteCorruption_("TakeOverOlderQueues", "telling an older cache what was taken from it");
+        }
+    } catch (const SQLite::Exception& ex) { // the rows are here all the same; the next open tells the file
+        NoteIfCorruption_("TakeOverOlderQueues", ex);
+        LOG_WARN("LocalCacheManager: '%s' could not be told now: %s", olderCache.c_str(), ex.what());
+        olderCachesNotTold_.push_back(olderCache);
     }
 }

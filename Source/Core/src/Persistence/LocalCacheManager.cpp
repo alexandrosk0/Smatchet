@@ -276,6 +276,9 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
         }
         try {
             const ConnGuard guard(*this, "InitSchema");
+            if (!options.RebuildCorruptFile) {
+                RefuseForeignFile_(guard, options);
+            }
             InitSchema(guard);
             break;
         } catch (const SQLite::Exception& ex) {
@@ -306,6 +309,17 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
         NoteCorruption_("Open", "reported before this file was reopened");
     }
     LOG_INFO("LocalCacheManager: schema ready");
+}
+
+void LocalCacheManager::RefuseForeignFile_(const ConnGuard& guard, const OpenOptions& options) {
+    // A borrowed file may have been locked when it was looked at, so nobody has seen its schema yet. A trigger in it
+    // would change what the user queues.
+    constexpr int kBudgetMs = 30000;
+    const smatchet::persistence::StatementLimit limit(conn(guard), kBudgetMs, options.Abort);
+    conn(guard).exec("PRAGMA trusted_schema = OFF");
+    if (smatchet::persistence::HoldsForeignSchema(conn(guard))) {
+        throw std::runtime_error("the tables or indexes of '" + dbPath_ + "' are not ones that Smatchet creates");
+    }
 }
 
 std::string LocalCacheManager::MakeClaimToken_() {
@@ -347,7 +361,10 @@ void LocalCacheManager::NoteCorruption_(const char* op, const char* what) noexce
 
 void LocalCacheManager::NoteIfCorruption_(const char* op, const std::exception& ex) noexcept {
     const SQLite::Exception* const sqlite = dynamic_cast<const SQLite::Exception*>(&ex);
-    if (sqlite != nullptr && smatchet::IsRebuildableCorruptCode(sqlite->getErrorCode())) {
+    const smatchet::persistence::OwnDatabaseError* const own =
+        dynamic_cast<const smatchet::persistence::OwnDatabaseError*>(&ex);
+    const int code = sqlite != nullptr ? sqlite->getErrorCode() : own != nullptr ? own->Code : SQLITE_OK;
+    if (smatchet::IsRebuildableCorruptCode(code)) {
         NoteCorruption_(op, ex.what());
     }
 }

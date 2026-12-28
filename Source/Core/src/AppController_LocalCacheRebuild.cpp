@@ -141,6 +141,10 @@ VoidResult AppController::StartCacheRebuild_(bool repair,
     if (IsLocalCacheOpening()) {
         return VoidResult::Err(smatchet::sync::CacheRecreateStartRefusal(false, false, false, true, true));
     }
+    if (takingOverOlderQueues_) { // it holds the cache and would only make the rebuild time out
+        return VoidResult::Err(
+            SmatchetLocalization::T("cache.take_over.busy", "The local cache is busy; try again in a moment."));
+    }
     // The gate goes up first, so two callers cannot both start; a refusal lowers it again.
     bool expected = false;
     if (!cacheRecreating_.compare_exchange_strong(expected, true)) {

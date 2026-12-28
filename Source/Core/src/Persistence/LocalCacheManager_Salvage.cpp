@@ -47,13 +47,11 @@ const char* const kSalvageTables[] = {
     "pending_creates", "pending_creates_dead", "pending_field_edits", "pending_field_edits_dead",
     "pending_actions", "pending_actions_dead", "cache_meta"};
 
-/// `cache_meta` flags of the one-time steps that fix up queue rows. When the other file never ran one, its rows still
-/// need it, so the flag is cleared here and the step runs again (each one leaves rows it has already fixed alone).
-const char* const kRowFixFlags[] = {"pending_queue_backend_key_stamp_v1", "cache_identity_rekey_v1",
-                                    "legacy_project_swept_v1"};
-
 /// Written by the salvage itself, after the copy, so the new record always wins over one copied from the old file.
 constexpr const char* kRecoveryMetaKey = "last_corruption_recovery_v1";
+
+/// How long the statements on one table of a working copy may run.
+constexpr int kWorkingCopyBudgetMs = 15000;
 
 struct ColumnInfo {
     std::string Name;
@@ -143,6 +141,7 @@ struct IdShift {
 /// is thrown on: the whole copy is undone and tried again later, not reported as rows that cannot be recovered.
 bool IsReadDamage(const SQLite::Exception& ex) {
     switch (ex.getErrorCode()) {
+    case SQLITE_INTERRUPT: // its StatementLimit: no queue takes that long, so its pages go round in a circle
     case SQLITE_CORRUPT:
     case SQLITE_NOTADB:
     case SQLITE_ERROR: // its schema does not parse
@@ -172,13 +171,14 @@ void RebuildMarkers(SQLite::Database& working) {
 }
 
 /// Settles the rows a third database was taking back from the working copy of `sourcePath`.
-void ResolveLentInWorkingCopy(SQLite::Database& working, const std::string& sourcePath, const std::string& dbPath) {
+void ResolveLentInWorkingCopy(SQLite::Database& working, const std::string& sourcePath, const std::string& dbPath,
+                              const std::atomic<bool>* abort) {
     for (int attempt = 0; attempt < 2; ++attempt) {
         try {
             if (attempt > 0) {
                 RebuildMarkers(working);
             }
-            smatchet::persistence::ResolveLentQueues(working, dbPath);
+            smatchet::persistence::ResolveLentQueues(working, dbPath, abort);
             return;
         } catch (const SQLite::Exception& ex) {
             if (!IsReadDamage(ex)) {
@@ -258,9 +258,9 @@ bool CopyRows(const LocalCacheManager::ConnGuard& /*guard*/, SQLite::Database& d
             complete = complete && inserted > 0; // OR IGNORE skips a damaged record without an error
         } catch (const SQLite::Exception& ex) {
             if (!IsRowProblem(ex)) {
-                // This database failed, not the other file: not an SQLite::Exception, so nobody takes it for damage
-                // over there and settles the debt.
-                throw std::runtime_error("storing a row in " + plan.Table + " failed: " + ex.what());
+                // Taken for damage over there, it would settle the debt.
+                throw smatchet::persistence::OwnDatabaseError(
+                    "storing a row in " + plan.Table + " failed: " + ex.what(), ex.getErrorCode());
             }
             complete = false; // this one row would not go in; the rest still can
         }
@@ -285,7 +285,7 @@ bool CopyTable(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, 
         }
         // The id bound leaves a damaged record out without an error, so the row count has the last word. Never counted
         // from an index, which can disagree with a damaged table.
-        SQLite::Statement count(other, "SELECT COUNT(*) FROM main." + Quoted(table) + " NOT INDEXED");
+        SQLite::Statement count(other, "SELECT COUNT(*) FROM main." + Quoted(table) + " NOT INDEXED WHERE 1");
         return complete && count.executeStep() && copied == count.getColumn(0).getInt64();
     } catch (const SQLite::Exception& ex) {
         if (!IsReadDamage(ex)) {
@@ -360,8 +360,9 @@ std::unique_ptr<SQLite::Database> OpenWorkingCopy(const std::string& path, bool 
     for (int attempt = 0; attempt < 2; ++attempt) {
         try {
             std::unique_ptr<SQLite::Database> other = std::make_unique<SQLite::Database>(path, SQLite::OPEN_READWRITE);
+            const smatchet::persistence::StatementLimit limit(*other, kWorkingCopyBudgetMs, nullptr);
             other->exec("PRAGMA trusted_schema = OFF");
-            SQLite::Statement probe(*other, "SELECT COUNT(*) FROM sqlite_master"); // the first read decides
+            SQLite::Statement probe(*other, "SELECT COUNT(*) FROM sqlite_master WHERE 1"); // the first read decides
             probe.executeStep();
             return other;
         } catch (const SQLite::Exception& ex) {
@@ -381,20 +382,22 @@ std::unique_ptr<SQLite::Database> OpenWorkingCopy(const std::string& path, bool 
 }
 
 /// Clears the flag of every row fix-up the other file never had, so the step runs again over the rows just copied.
-void ReopenRowFixes(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, SQLite::Database& other) {
-    for (std::size_t i = 0; i < sizeof(kRowFixFlags) / sizeof(kRowFixFlags[0]); ++i) {
+/// `older`: an older build may have queued rows after a newer one ran the steps on that file, so its flags say nothing.
+void ReopenRowFixes(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, SQLite::Database& other,
+                    bool older) {
+    for (const char* const flag : smatchet::persistence::kRowFixFlags) {
         bool theirs = false;
         try {
-            theirs = smatchet::persistence::IsPlainTable(other, "cache_meta") &&
-                     QueryId(guard, other,
-                             std::string("SELECT 1 FROM main.cache_meta WHERE key = '") + kRowFixFlags[i] + "'") != 0;
+            theirs =
+                !older && smatchet::persistence::IsPlainTable(other, "cache_meta") &&
+                QueryId(guard, other, std::string("SELECT 1 FROM main.cache_meta WHERE key = '") + flag + "'") != 0;
         } catch (const SQLite::Exception& ex) {
             if (!IsReadDamage(ex)) {
                 throw;
             }
         }
         if (!theirs) {
-            db.exec(std::string("DELETE FROM main.cache_meta WHERE key = '") + kRowFixFlags[i] + "'");
+            db.exec(std::string("DELETE FROM main.cache_meta WHERE key = '") + flag + "'");
         }
     }
 }
@@ -403,7 +406,8 @@ void ReopenRowFixes(const LocalCacheManager::ConnGuard& guard, SQLite::Database&
 /// turns `sending` actions into `ambiguous`. Inside the caller's transaction.
 void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Database& db, SQLite::Database& other,
                           bool withMeta, const std::function<bool()>& aborted, std::vector<std::string>& incomplete,
-                          std::int64_t& queuedRows, smatchet::persistence::QueueIdShifts& shifts) {
+                          std::int64_t& queuedRows, smatchet::persistence::QueueIdShifts& shifts,
+                          smatchet::persistence::StatementLimit& limit) {
     // Without its meta it is a file from elsewhere, whose ids are held to the limit of an import. This database's own
     // earlier file may hold ids that were shifted past that.
     const std::int64_t maxId =
@@ -438,6 +442,7 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
             continue;
         }
         std::int64_t rows = 0;
+        limit.Restart(); // a table that never ends must not cost the next one its rows
         const bool whole = CopyTable(guard, db, other, table, byTable[table], rows);
         LOG_TRACE("cache.db: salvage table %s: %lld row(s) copied, %s", table.c_str(), static_cast<long long>(rows),
                   whole ? "complete" : "incomplete");
@@ -448,7 +453,11 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
             queuedRows += rows;
         }
     }
-    ReopenRowFixes(guard, db, other);
+    if (aborted()) {
+        throw std::runtime_error("the open was aborted"); // it also interrupts a read, which looks like damage
+    }
+    limit.Restart();
+    ReopenRowFixes(guard, db, other, !withMeta);
     RaiseQueueSequences(guard, db, other, shifts, maxId);
     // A request that was `sending` when the file broke may or may not have reached the tracker, exactly as one found
     // `sending` on an ordinary open: it is checked before it is ever resent.
@@ -459,6 +468,22 @@ void CopyAllSalvageTables(const LocalCacheManager::ConnGuard& guard, SQLite::Dat
     ambiguous.bind(3, shifts["pending_actions"]);
     const int madeAmbiguous = ambiguous.exec();
     LOG_TRACE("cache.db: salvage fix-ups done: %d sending action(s) marked ambiguous", madeAmbiguous);
+}
+
+/// Moves the rows one earlier copy took to the failed list of `db`. Returns how many.
+std::int64_t ParkRowsOf(SQLite::Database& db, const smatchet::persistence::QueueCopyRecord& copy,
+                        const smatchet::persistence::QueueIdShifts& shifts) {
+    std::int64_t parked = 0;
+    for (std::size_t i = 0; i < smatchet::persistence::kQueueTablePairCount; ++i) {
+        const smatchet::persistence::QueueTablePair& pair = smatchet::persistence::kQueueTablePairs[i];
+        const auto rows = copy.Tables.find(pair.Live);
+        const auto shift = shifts.find(pair.Live);
+        if (rows != copy.Tables.end() && shift != shifts.end()) {
+            parked += static_cast<std::int64_t>(
+                smatchet::persistence::ParkCopiedRows(db, pair, rows->second, shift->second, copy.Target));
+        }
+    }
+    return parked;
 }
 
 /// Puts `record` first in the older file's list and stores it.
@@ -476,23 +501,27 @@ bool AnnounceCopy(const std::string& source, const smatchet::persistence::QueueC
 
 } // namespace
 
-LocalCacheManager::CarryOver
-LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std::string& workingPath,
-                                              const smatchet::persistence::OwedQueueSource& source, CarryRun& run) {
+std::unique_ptr<LocalCacheManager::WorkingQueues>
+LocalCacheManager::OpenWorkingQueues_(const std::string& workingPath,
+                                      const smatchet::persistence::OwedQueueSource& source,
+                                      const std::vector<smatchet::persistence::QueueCopyRecord>& noted, CarryRun& run,
+                                      const std::atomic<bool>* abort) const {
     using smatchet::persistence::QueueCopyRecord;
-    SQLite::Database& db = conn(guard);
-    const std::unique_ptr<SQLite::Database> other = OpenWorkingCopy(workingPath, run.HadWal);
+    std::unique_ptr<WorkingQueues> queues = std::make_unique<WorkingQueues>();
+    queues->Abort = abort;
+    queues->Db = OpenWorkingCopy(workingPath, run.HadWal);
     LOG_TRACE("cache.db: salvage from '%s': working copy made (wal=%d), opened=%d", source.Main.c_str(),
-              run.HadWal ? 1 : 0, other ? 1 : 0);
-    if (!other) {
+              run.HadWal ? 1 : 0, queues->Db ? 1 : 0);
+    if (!queues->Db) {
         run.Incomplete = AllSalvageTables();
-        return CarryOver::Settled;
+        return queues;
     }
+    queues->Limit = std::make_unique<smatchet::persistence::StatementLimit>(*queues->Db, kWorkingCopyBudgetMs, abort);
     const bool legacy = source.SourceKind == smatchet::persistence::OwedQueueSource::Kind::Legacy;
     // The records of a quarantined file stay beside the database that took its place.
-    std::vector<QueueCopyRecord> copies;
+    std::vector<QueueCopyRecord>& copies = queues->Copies;
     if (!smatchet::persistence::ReadQueueCopies(legacy ? source.Main : dbPath_, copies)) {
-        return CarryOver::StillOwed; // its rows may have been sent from somewhere else already
+        return nullptr; // its rows may have been sent from somewhere else already
     }
     if (!legacy) {
         copies.erase(std::remove_if(copies.begin(), copies.end(),
@@ -502,10 +531,32 @@ LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std:
                                     }),
                      copies.end());
     }
-    const std::vector<QueueCopyRecord> recorded = copies;
-    smatchet::persistence::DropCopiesNeverMade(copies);
-    ResolveLentInWorkingCopy(*other, source.Main, dbPath_);
+    smatchet::persistence::AddMissingCopies(noted, copies);
+    queues->Recorded = copies;
+    smatchet::persistence::DropCopiesNeverMade(copies, abort);
+    ResolveLentInWorkingCopy(*queues->Db, source.Main, dbPath_, abort);
+    return queues;
+}
+
+LocalCacheManager::CarryOver
+LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, WorkingQueues& queues,
+                                              const smatchet::persistence::OwedQueueSource& source, CarryRun& run) {
+    using smatchet::persistence::QueueCopyRecord;
+    if (!queues.Db) {
+        return CarryOver::Settled;
+    }
+    SQLite::Database& db = conn(guard);
+    SQLite::Database& other = *queues.Db;
+    smatchet::persistence::StatementLimit& limit = *queues.Limit;
+    const bool legacy = source.SourceKind == smatchet::persistence::OwedQueueSource::Kind::Legacy;
+    std::vector<QueueCopyRecord>& copies = queues.Copies;
+    limit.Restart();
     QueueCopyRecord record;
+    const std::vector<QueueCopyRecord> earlier = copies; // what stays noted beside the older file
+    if (legacy) {
+        smatchet::persistence::ForgetRowsTakenBefore(db, dbPath_, other, copies, record);
+    }
+    limit.Restart();
     bool announced = false;
     const smatchet::persistence::LocalCacheRecoveryReport before = recovery_;
     try {
@@ -517,39 +568,52 @@ LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std:
             return CarryOver::Settled;
         }
         CopyAllSalvageTables(
-            guard, db, *other, !legacy, [this]() { return OpenAbortRequested_(); }, run.Incomplete, run.QueuedRows,
-            shifts);
+            guard, db, other, !legacy,
+            [&queues]() { return queues.Abort != nullptr && queues.Abort->load(std::memory_order_acquire); },
+            run.Incomplete, run.QueuedRows, shifts, limit);
         if (legacy) {
             record.Token = source.Token;
             record.Target = dbPath_;
+            const std::map<std::string, smatchet::persistence::CopiedQueueRows> taken = std::move(record.Tables);
             record.Tables = smatchet::persistence::DescribeQueueRows(db, shifts);
-        }
-        for (std::size_t i = 0; !copies.empty() && i < smatchet::persistence::kQueueTablePairCount; ++i) {
-            // Rows an even earlier copy took elsewhere may have been sent there: the user decides.
-            const smatchet::persistence::QueueTablePair& pair = smatchet::persistence::kQueueTablePairs[i];
-            const auto rows = copies.front().Tables.find(pair.Live);
-            if (rows != copies.front().Tables.end()) {
-                (void)smatchet::persistence::ParkCopiedRows(db, pair, rows->second, shifts[pair.Live],
-                                                            copies.front().Target);
+            for (auto& table : record.Tables) {
+                const auto older = taken.find(table.first);
+                table.second.AfterId = older == taken.end() ? 0 : older->second.AfterId;
             }
         }
-        smatchet::persistence::WriteQueueReceipt(db, source.Token, shifts);
-        if (!legacy) {
-            smatchet::persistence::MarkQueueCopiesSettled(db, recorded);
+        // Rows an even earlier copy took elsewhere may have been sent there: the user decides.
+        for (const QueueCopyRecord& copy : copies) {
+            run.ParkedRows += ParkRowsOf(db, copy, shifts);
+            if (!copy.Continues) {
+                break; // what came before it was settled when that copy was made
+            }
         }
-        if (run.Damaged || !run.Incomplete.empty()) {
+        run.QueuedRows -= run.ParkedRows;
+        smatchet::persistence::WriteQueueReceipt(db, source.Token, shifts);
+        if (legacy && !record.Tables.empty()) {
+            smatchet::persistence::WriteQueueSource(db, record, source.Main); // told once this has committed
+        }
+        if (!legacy) {
+            smatchet::persistence::MarkQueueCopiesSettled(db, queues.Recorded);
+        }
+        if (!run.OnRequest && (run.Damaged || !run.Incomplete.empty())) {
             RecordRecovery_(guard, source, run.Incomplete, run.QueuedRows); // stored with the receipt, or not at all
             run.Recorded = true;
         }
-        announced = !record.Tables.empty() && AnnounceCopy(source.Main, record, copies);
+        announced = !record.Tables.empty() && AnnounceCopy(source.Main, record, earlier);
         if (!record.Tables.empty() && !announced && !smatchet::persistence::IsReadOnlyFolder(source.Main)) {
             // Without the record that file would send the same rows when it is used again.
             throw std::runtime_error("it could not be noted beside the older cache that its queue was copied");
         }
-        txn.commit();
+        try {
+            txn.commit();
+        } catch (const SQLite::Exception& ex) { // a full disk often shows only here
+            throw smatchet::persistence::OwnDatabaseError(std::string("storing the queue failed: ") + ex.what(),
+                                                          ex.getErrorCode());
+        }
     } catch (...) {
         std::string error;
-        if (announced && !smatchet::persistence::WriteQueueCopies(source.Main, copies, error)) {
+        if (announced && !smatchet::persistence::WriteQueueCopies(source.Main, earlier, error)) {
             LOG_WARN("LocalCacheManager: '%s' still announces a copy that was not made: %s", source.Main.c_str(),
                      error.c_str());
         }
@@ -559,7 +623,7 @@ LocalCacheManager::CopyQueuesFromWorkingFile_(const ConnGuard& guard, const std:
     }
     if (announced) {
         record.Done = true;
-        (void)AnnounceCopy(source.Main, record, copies);
+        (void)AnnounceCopy(source.Main, record, earlier);
     }
     return CarryOver::Settled;
 }

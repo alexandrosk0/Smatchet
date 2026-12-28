@@ -416,6 +416,7 @@ class AppController : public IAppThreading,
     /// UI thread: tries the durable file again after a session-only start (the Preferences "Retry"). The open runs on
     /// a worker behind the same gate as the first one; on success a full sync follows. Err when it cannot start.
     VoidResult StartReopenLocalCache() override;
+    VoidResult StartTakeOverOlderQueues() override;
     /// TEST SEAM (headless AppController tests): the startup open for `dbPath` and cache key `cacheKey`, as
     /// `InitBackends` launches it, without a full `Initialize`. Raises the gate and sets the state to Opening. No
     /// production caller.
@@ -2719,6 +2720,7 @@ class AppController : public IAppThreading,
         std::string FocusedCacheKey;
         std::vector<std::pair<std::string, std::string>> Rekeys;
         std::string ActiveTrackerType;
+        std::string HandedOverNote; ///< LocalCacheManager::OpenOptions::HandedOverNote, in the user's language
     };
     /// What the open worker hands back to the UI thread.
     struct StartupCacheOpenOutcome {
@@ -2733,6 +2735,8 @@ class AppController : public IAppThreading,
         std::string LegacyPath;
         std::string ImportedFrom;
         std::vector<std::string> OtherLegacyCaches;
+        std::vector<smatchet::persistence::OlderQueue> OlderQueues;
+        std::vector<std::string> OlderCachesNotTold;
         /// Keeps other processes from importing a borrowed older file; handed to the cache that opens it.
         std::shared_ptr<void> BorrowLease;
         smatchet::persistence::LocalCacheRecoveryReport
@@ -2771,6 +2775,15 @@ class AppController : public IAppThreading,
     /// UI thread only. Never due until a cache publish seeds it (SeedCacheRetentionSchedule_).
     std::chrono::steady_clock::time_point nextRetentionCheckAt_ = std::chrono::steady_clock::time_point::max();
     std::atomic<bool> retentionSweepRunning_{false};
+    /// UI thread only: a take-over of an older version's queued changes runs on a worker.
+    bool takingOverOlderQueues_ = false;
+    struct OlderQueueTakeOver {
+        LocalCacheManager::TakeOverResult Result;
+        std::vector<smatchet::persistence::OlderQueue> Left; ///< still not taken over
+        std::string Error;
+    };
+    /// UI thread: the result of a take-over, in the status and as a toast.
+    void FinishTakeOverOlderQueues_(const OlderQueueTakeOver& outcome);
     /// UI thread: flags every pane's sync cancelled and blocked behind the cache gate; returns the worker threads
     /// handed out to be joined OFF the UI thread, and the services in `outServices`.
     std::shared_ptr<std::vector<std::thread>>
