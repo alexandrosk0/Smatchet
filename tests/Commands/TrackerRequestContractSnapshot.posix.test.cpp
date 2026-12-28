@@ -347,39 +347,62 @@ Inputs BuildInputs(const BackendProfile& profile, const smatchet_tests::TestEnvG
     return in;
 }
 
-// ConfigManager::Load lets these variables win over the saved settings, on every config-less client reload
-// too. Left set, a developer's own SMATCHET_TRACKER_BASE_URL would send the recorded operations, writes
-// included, to that server instead of the loopback fixture. Unset for the scope, then put back.
-class TrackerEnvOverridesCleared {
+// Sets or unsets environment variables for a scope and puts back what was there, a variable that was unset
+// included, on every way out of the scope.
+class ScopedEnv {
   public:
-    TrackerEnvOverridesCleared() {
-        static const char* const kNames[] = {"SMATCHET_TRACKER_BASE_URL", "SMATCHET_TRACKER_TOKEN",
-                                             "SMATCHET_TRACKER_TYPE", "SMATCHET_BACKEND_TYPE"};
-        for (const char* name : kNames) {
-            const char* value = std::getenv(name);
-            if (value != nullptr) {
-                saved_.emplace_back(name, value);
-                ::unsetenv(name);
+    ScopedEnv() = default;
+    ~ScopedEnv() {
+        for (auto it = saved_.rbegin(); it != saved_.rend(); ++it) {
+            if (it->WasSet) {
+                ::setenv(it->Name.c_str(), it->Value.c_str(), 1);
+            } else {
+                ::unsetenv(it->Name.c_str());
             }
         }
     }
-    ~TrackerEnvOverridesCleared() {
-        for (const std::pair<std::string, std::string>& entry : saved_) {
-            ::setenv(entry.first.c_str(), entry.second.c_str(), 1);
-        }
+    ScopedEnv(const ScopedEnv&) = delete;
+    ScopedEnv& operator=(const ScopedEnv&) = delete;
+
+    bool Set(const char* name, const char* value) {
+        Remember(name);
+        return ::setenv(name, value, 1) == 0;
     }
-    TrackerEnvOverridesCleared(const TrackerEnvOverridesCleared&) = delete;
-    TrackerEnvOverridesCleared& operator=(const TrackerEnvOverridesCleared&) = delete;
+    void Clear(const char* name) {
+        Remember(name);
+        ::unsetenv(name);
+    }
 
   private:
-    std::vector<std::pair<std::string, std::string>> saved_;
+    struct Saved {
+        std::string Name;
+        std::string Value;
+        bool WasSet;
+    };
+    void Remember(const char* name) {
+        const char* value = std::getenv(name);
+        saved_.push_back(Saved{name, value != nullptr ? value : "", value != nullptr});
+    }
+    std::vector<Saved> saved_;
 };
+
+// ConfigManager::Load lets these variables win over the saved settings, on every config-less client reload
+// too. Left set, a developer's own SMATCHET_TRACKER_BASE_URL would send the recorded operations, writes
+// included, to that server instead of the loopback fixture.
+void ClearTrackerEnvOverrides(ScopedEnv& scope) {
+    static const char* const kNames[] = {"SMATCHET_TRACKER_BASE_URL", "SMATCHET_TRACKER_TOKEN", "SMATCHET_TRACKER_TYPE",
+                                         "SMATCHET_BACKEND_TYPE"};
+    for (const char* name : kNames) {
+        scope.Clear(name);
+    }
+}
 
 // Runs every operation against `profile`'s backend and returns what the fixture saw.
 Entries RecordBackend(const BackendProfile& profile) {
     JiraCatalogHttpFixture fx;
     smatchet_tests::TestEnvGuard env;
-    const TrackerEnvOverridesCleared noEnvOverrides;
+    ScopedEnv noEnvOverrides;
+    ClearTrackerEnvOverrides(noEnvOverrides);
     TrackerRequestRecorder recorder(fx.Port());
     fx.SetFallbackHandler(profile.Respond);
     fx.SetRequestObserver([&recorder](const httplib::Request& request) { recorder.Observe(request); });
@@ -699,15 +722,20 @@ TEST_CASE("contract snapshot: the checked-in request snapshots hold no fixture c
 
 TEST_CASE("contract snapshot: tracker overrides in the environment do not redirect the recording") {
     // Port 9 (discard) answers nothing: were the override honoured, GitHub would record no request at all.
-    // No tracker-type override here: it would route the URL override into the Jira slot and hide the fault.
-    REQUIRE(::setenv("SMATCHET_TRACKER_BASE_URL", "http://127.0.0.1:9", 1) == 0);
-    REQUIRE(::setenv("SMATCHET_TRACKER_TOKEN", "env-override-token", 1) == 0);
-    const Entries entries = RecordBackend(Profiles()[1]);
-    const char* restored = std::getenv("SMATCHET_TRACKER_BASE_URL");
-    CHECK(restored != nullptr);
-    CHECK(std::string(restored != nullptr ? restored : "") == "http://127.0.0.1:9");
-    ::unsetenv("SMATCHET_TRACKER_BASE_URL");
-    ::unsetenv("SMATCHET_TRACKER_TOKEN");
+    // The tracker-type overrides are cleared: one would route the URL override into the Jira slot and hide
+    // the fault.
+    Entries entries;
+    {
+        ScopedEnv overrides;
+        overrides.Clear("SMATCHET_TRACKER_TYPE");
+        overrides.Clear("SMATCHET_BACKEND_TYPE");
+        REQUIRE(overrides.Set("SMATCHET_TRACKER_BASE_URL", "http://127.0.0.1:9"));
+        REQUIRE(overrides.Set("SMATCHET_TRACKER_TOKEN", "env-override-token"));
+        entries = RecordBackend(Profiles()[1]);
+        // The recording put its own scope back: the override is in place again here.
+        const char* restored = std::getenv("SMATCHET_TRACKER_BASE_URL");
+        CHECK(std::string(restored != nullptr ? restored : "") == "http://127.0.0.1:9");
+    }
     const Entries plain = RecordBackend(Profiles()[1]);
     CHECK(plain.size() >= 20);
     CHECK(entries == plain);
