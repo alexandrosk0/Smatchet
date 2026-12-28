@@ -3438,7 +3438,7 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ## Review comments\n\n<details>\n<summary>Major comments (2)</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>&nbsp;&nbsp;<strong>Security</strong> · 2</summary>\n\nText.\n</details>
 ## Review comments\n\n# Security Findings\n\nText.
-## Review comments\n\n#### Inline Comments\n\n```\nnever closed\n\n#### Security Findings\n\nText.
+Text.\n\n```\nnever closed\n\n#### Security Findings\n\nText.
 ## Review comments\n\n<pre>never closed\n\n#### Security Findings\n\nText.
 ## Review comments\n\n<details>\n<summary>Files with findings: 3</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>Security-2: 2</summary>\n\nText.\n</details>
