@@ -2,6 +2,8 @@
 
 #include "CompactDateFormat.h" // TryParseJiraDateTime, FormatJiraDateOrDateTimeForApi
 #include "StringUtil.h"
+#include "Tracker/ProjectResolver.h" // ExtractIssueKeyPrefix
+#include "Tracker/TrackerFieldOptionLookup.h"
 #include "Tracker/TrackerFieldPayloadPure.h"
 #include "Tracker/TrackerFieldValueUtils.h"
 #include "Ui/BulkFieldEditPure.h"
@@ -108,12 +110,66 @@ bool ResolveDuration(const std::string& raw, std::vector<std::string>& out) {
     return true;
 }
 
+// The longest text read as option names. The longest real selections are a few hundred short names.
+constexpr std::size_t kMaxChoiceTextBytes = 16u * 1024u;
+
+// The options shown as `name` with an id of their own, counted up to two. The Jira roster lists the second account of a
+// shared display name as "<name>_<first characters of its account id>", while the issue's cell still holds the plain
+// name, so such an option counts for the plain name too.
+int CountOptionsNamed(const std::vector<TrackerFieldOption>& options, const std::string& name, bool userField,
+                      const TrackerFieldOption*& first) {
+    int count = 0;
+    for (const TrackerFieldOption& option : options) {
+        const bool suffixed = userField && !option.Id.empty() && option.Value.size() > name.size() + 1 &&
+                              option.Value.compare(0, name.size(), name) == 0 && option.Value[name.size()] == '_' &&
+                              option.Id.compare(0, option.Value.size() - name.size() - 1, option.Value, name.size() + 1,
+                                                std::string::npos) == 0;
+        if (option.HasName(name) || suffixed) {
+            if (first == nullptr) {
+                first = &option;
+                count = 1;
+            } else if (!first->HasId(option.Id)) {
+                return 2;
+            }
+        }
+        count += CountOptionsNamed(option.Children, name, userField, first);
+        if (count > 1) {
+            return 2;
+        }
+    }
+    return count;
+}
+
+// True when `text` names two options or more, so it does not say which one is meant. An option's id always does.
+bool NamesSeveralOptions(const TrackerField& field, const std::string& text) {
+    if (tracker_field_options::FindById(field.AllowedValueOptions, text) != nullptr) {
+        return false;
+    }
+    const TrackerFieldOption* first = nullptr;
+    return CountOptionsNamed(field.AllowedValueOptions, text, field.IsUserType, first) > 1;
+}
+
+bool HasAmbiguousEntry(const TrackerField& field, bulk::BulkFieldKind kind, const std::string& text) {
+    if (kind != bulk::BulkFieldKind::MultiChoice) {
+        return kind == bulk::BulkFieldKind::SingleChoice && NamesSeveralOptions(field, text);
+    }
+    const std::vector<std::string> parts = SplitAndTrim(text);
+    return std::any_of(parts.begin(), parts.end(),
+                       [&field](const std::string& part) { return NamesSeveralOptions(field, part); });
+}
+
 bool ResolveChoice(const TrackerField& field, bulk::BulkFieldKind kind, const std::string& raw,
                    std::vector<std::string>& out) {
     const std::string text = TrimCopy(raw);
     if (text.empty()) {
         // A ticket always has a status and a type.
         return field.Family != TrackerFieldFamily::Status && field.Family != TrackerFieldFamily::IssueType;
+    }
+    if (kind != bulk::BulkFieldKind::Labels && text.size() > kMaxChoiceTextBytes) {
+        return false; // every entry is looked up in the option list, so an endless one would freeze the window
+    }
+    if (HasAmbiguousEntry(field, kind, text)) {
+        return false; // two people, or two sprints, with one name: writing the first could be the wrong one
     }
     std::vector<std::string> values = bulk::BeforeValuesFor(field, kind, text);
     if (values.empty() || (kind != bulk::BulkFieldKind::Labels && !bulk::AllEntriesResolve(field, values))) {
@@ -235,12 +291,30 @@ bool ResolveCellText(const TrackerField& field, const PasteValueInput& in, const
     return true;
 }
 
-ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out) {
+const TrackerIssueTypeCreateMeta* IssueTypeMetaOf(const std::vector<TrackerIssueTypeCreateMeta>& meta,
+                                                  const CachedTicket& ticket) {
+    const std::string issueType = TrimCopy(ticket.GetFieldValue("issuetype"));
+    if (meta.empty() || issueType.empty()) {
+        return nullptr;
+    }
+    const std::string projectKey = ExtractIssueKeyPrefix(ticket.id);
+    const auto found = std::find_if(meta.begin(), meta.end(), [&](const TrackerIssueTypeCreateMeta& m) {
+        return (m.ProjectKey.empty() || EqualsIgnoreCaseAscii(m.ProjectKey, projectKey)) &&
+               (m.IssueTypeId == issueType || EqualsIgnoreCaseAscii(m.IssueTypeName, issueType));
+    });
+    return found != meta.end() ? &*found : nullptr;
+}
+
+bool IsRequiredOnType(const TrackerIssueTypeCreateMeta* meta, const std::string& fieldId) {
+    return meta != nullptr && meta->RequiredFieldIds.count(fieldId) != 0;
+}
+
+ClearVerdict ResolveCellClear(const TrackerField& field, std::vector<std::string>& out, bool requiredOnType) {
     out.clear();
     if (field.ReadOnly || TrackerFieldPayloadPure::FieldUsesAdfDocument(field)) {
         return ClearVerdict::NotClearable;
     }
-    if (field.IsRequired || field.Id == "summary" || field.Id == "project" ||
+    if (field.IsRequired || requiredOnType || field.Id == "summary" || field.Id == "project" ||
         field.Family == TrackerFieldFamily::Status || field.Family == TrackerFieldFamily::IssueType) {
         return ClearVerdict::Required;
     }
@@ -266,11 +340,18 @@ bool CanRestore(const TrackerField& field, const std::string& shown) {
     if (kind == bulk::BulkFieldKind::Unsupported) {
         return IsFreeValueField(field);
     }
+    if (HasAmbiguousEntry(field, kind, shown)) {
+        return false;
+    }
     const std::vector<std::string> values = bulk::BeforeValuesFor(field, kind, shown);
     if (kind == bulk::BulkFieldKind::Labels) {
         return !values.empty();
     }
     return !values.empty() && bulk::AllEntriesResolve(field, values);
+}
+
+bool IsAmbiguousChoice(const TrackerField& field, const std::string& shown) {
+    return HasAmbiguousEntry(field, bulk::ClassifyBulkField(field), shown);
 }
 
 } // namespace paste

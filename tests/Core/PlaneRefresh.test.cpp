@@ -95,8 +95,8 @@ struct PlaneSite {
         }
     }
 
-    // A project OPS with the one issue OPS-7.
-    void AddSecondProject() {
+    // A project OPS with the one issue OPS-7. Returns the answer that lists both.
+    nlohmann::json AddSecondProject() {
         const std::string other = "22222222-aaaa-bbbb-cccc-000000000002";
         nlohmann::json projects = nlohmann::json::object();
         nlohmann::json row = nlohmann::json::object();
@@ -110,6 +110,7 @@ struct PlaneSite {
         nlohmann::json items = nlohmann::json::object();
         items["results"].push_back(Item(7, 100, 100));
         Fixture.ScriptJson(kProjects + other + "/work-items/", items);
+        return projects;
     }
 
     void Touch(int number, long long updatedAgo) {
@@ -665,4 +666,40 @@ TEST_CASE("Plane refresh: only a project that may not be read is left out of a r
         REQUIRE_FALSE(rows.has_value());
         CHECK(rows.error().Kind == TrackerErrorKind::RateLimited);
     }
+}
+
+TEST_CASE("Plane refresh: an older list of projects names some parents, but a gap in it keeps the cached issues") {
+    int answers = 1000; // how often the projects can still be listed; before what the server's thread uses
+    PlaneSite plane;
+    plane.Fill(3);
+    const nlohmann::json projects = plane.AddSecondProject();
+    plane.Fixture.ScriptHandler(kProjects, [&answers, projects](const httplib::Request&) {
+        return --answers >= 0 ? projects : nlohmann::json("no list");
+    });
+    const auto parentIn = [](const std::string& projectId) {
+        nlohmann::json parent = nlohmann::json::object();
+        parent["id"] = "99999999-aaaa-bbbb-cccc-000000000077";
+        parent["sequence_id"] = 7;
+        parent["project_id"] = projectId;
+        return parent;
+    };
+    const std::string known = "22222222-aaaa-bbbb-cccc-000000000002";
+    const std::string unknown = "33333333-aaaa-bbbb-cccc-000000000003";
+    // The known project is met first, so the list was already asked for when the unknown one comes.
+    plane.Items[0]["parent"] = parentIn(known);
+    REQUIRE(plane.Load().Full);
+    answers = 1;                              // the view finds its own project, and then the list fails
+    plane.Config.PlaneApiKey = "another-key"; // the list was read with the first key, so it is asked for again
+
+    bool complete = true;
+    SUBCASE("every project is in the older list") {}
+    SUBCASE("a later one is not") {
+        plane.Items[1]["parent"] = parentIn(unknown);
+        complete = false;
+    }
+    const PlaneSite::Grid grid = plane.Load();
+    REQUIRE(grid.Rows.size() == 3);
+    CHECK(grid.Rows[0].GetFieldValue("parent") == "OPS-7");
+    CHECK(grid.Full == complete);
+    CHECK(grid.Warning.empty() == complete);
 }

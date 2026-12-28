@@ -850,6 +850,58 @@ TEST_CASE("PendingActionQueueService a comment written for another account is ke
     CHECK(withFile.HeldForAccount);
 }
 
+TEST_CASE("PendingActionQueueService a GitHub action while the settings name another place" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const auto useGitHub = [](const char* url, const char* repo) {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "GitHub";
+        cfg.GitHubBaseUrl = url;
+        cfg.GitHubOwner = "octo";
+        cfg.GitHubRepo = repo;
+        ConfigManager::Save(cfg);
+    };
+    useGitHub("https://git.example.com/api/v3", "one");
+    Rig rig;
+    PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    rig.deps.CacheBackendKeyImpl = target.BackendKey;
+    const auto comment = [&]() {
+        return rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "octo/one#7", CommentPayload("hello"));
+    };
+    const auto watch = [&]() {
+        return rig.svc.SubmitOrQueue(PendingActionKind::WatchAdd, target, "octo/one#7",
+                                     smatchet::pendingaction::kWatchActionPayload);
+    };
+
+    SUBCASE("another repository of the same server: sent, because the key names the repository") {
+        useGitHub("https://git.example.com/api/v3", "two");
+        CHECK(comment().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(watch().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(rig.Cache().LoadPendingActions().empty());
+    }
+    SUBCASE("another server: kept for the one it was made for") {
+        useGitHub("https://api.github.com", "one");
+        for (const PendingActionSubmitResult& held : {comment(), watch()}) {
+            CHECK(held.K == PendingActionSubmitResult::Kind::Queued);
+            CHECK(held.HeldForSite);
+            CHECK_FALSE(held.HeldForAccount);
+        }
+        PendingAttachmentRef file; // a comment that waits for its file says so too
+        file.StagedId = "staged-1";
+        file.FileName = "log.txt";
+        CHECK(rig.svc.SubmitOrQueueCommentWithAttachments(target, "octo/one#7", "see the log", {file}, nullptr)
+                  .HeldForSite);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().AddCommentCalls().empty());
+        CHECK(rig.Tracker().AddWatcherCalls().empty());
+        useGitHub("https://git.example.com/api/v3", "one");
+        rig.ReplayNow();
+        CHECK(rig.Tracker().AddWatcherCalls().size() == 1u);
+        CHECK_FALSE(rig.Tracker().AddCommentCalls().empty());
+    }
+}
+
 TEST_CASE("PendingActionQueueService an account switch during the already-posted check sends nothing" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;

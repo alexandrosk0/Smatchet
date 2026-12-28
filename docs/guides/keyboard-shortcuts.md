@@ -484,6 +484,7 @@ No row is highlighted until you press a key:
 | `Down` / `Up` | Highlight the next / previous row |
 | `Enter` | With a row highlighted, take it (a recent query is applied at once); with none, run the box as typed (filter titles, open a key, or apply a query) |
 | `Tab` | Take the highlighted row; with none, move on |
+| Click | Take the row clicked, as `Enter` does on a highlighted one |
 | `Esc` | Close the list and keep the text; with no list showing, clear the search and leave the box. A query this box applied and you have not saved goes too: the view runs its saved query again. **Clear** does the same |
 
 The Views editor's query field lists the same recent queries while it is empty; picking

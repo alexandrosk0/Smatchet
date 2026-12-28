@@ -396,13 +396,19 @@ PendingActionTarget AppController::LatchPendingActionTarget() const {
     return LatchTargetFrom(focusedContext(), GetLastTrackerConnectivityState());
 }
 
+const GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    const auto it = gridContexts_.find(paneId);
+    return it != gridContexts_.end() ? it->second.get() : nullptr;
+}
+
+LatchedBackend AppController::LatchPaneBackend(const std::string& paneId) const {
+    const GridLiveContext* const pane = FindPaneContext_(paneId);
+    return pane != nullptr ? pane->LatchBackend() : LatchedBackend();
+}
+
 PendingActionTarget AppController::LatchPendingActionTargetForPane(const std::string& paneId) const {
-    const GridLiveContext* pane = nullptr;
-    {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        const auto it = gridContexts_.find(paneId);
-        pane = (it != gridContexts_.end()) ? it->second.get() : nullptr;
-    }
+    const GridLiveContext* const pane = FindPaneContext_(paneId);
     if (pane == nullptr) {
         PendingActionTarget none;
         none.PaneId = paneId;
