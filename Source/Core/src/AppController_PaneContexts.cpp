@@ -477,9 +477,9 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
     // The deps session-end hook opens a 30 s retry window (syncRetryAfter) — bail inside it.
     // A refused request waits much longer, but a changed one does not wait at all (#3008).
     if (it->second->lastSyncFailure == smatchet::PaneSyncFailure::Refused &&
-        smatchet::RefusedSyncRequestChanged(it->second->lastSyncRequest,
-                                            smatchet::sync::TrackerConnectionFingerprint(paneCfg), viewId,
-                                            paneCfg.JqlQuery, paneId == focusedPaneId_)) {
+        smatchet::RefusedSyncRequestChanged(
+            it->second->lastSyncRequest, smatchet::sync::TrackerConnectionFingerprint(paneCfg),
+            smatchet::sync::TrackerSignInSet(paneCfg), viewId, paneCfg.JqlQuery, paneId == focusedPaneId_)) {
         it->second->syncRetryAfter = std::chrono::steady_clock::time_point();
     }
     const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();

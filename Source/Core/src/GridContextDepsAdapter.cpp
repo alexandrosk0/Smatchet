@@ -437,7 +437,7 @@ void GridContextDepsAdapter::OnStreamingSyncSessionFinished(TrackerErrorKind err
     }
     c.syncRetryAfter = std::chrono::steady_clock::now() + smatchet::kRefusedSyncRetry;
     LOG_INFO("GridContextDepsAdapter: the tracker refused the sync of pane '%s' (%s); it is sent again in 15 minutes, "
-             "or once the query, the view or the tracker settings change, or on a refresh.",
+             "or once the tracker settings or (with a sign-in) the query or the view change, or on a refresh.",
              c.PaneId.c_str(), ToString(errorKind));
 }
 

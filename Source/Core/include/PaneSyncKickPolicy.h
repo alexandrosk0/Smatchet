@@ -61,10 +61,15 @@ struct PaneSyncRequestMark {
 };
 
 /// True when a pane whose last sync was refused should sync again at once: its tracker settings, its view or (for the
-/// focused pane, whose configuration carries its own query) its query changed. An explicit refresh never asks this.
-inline bool RefusedSyncRequestChanged(const PaneSyncRequestMark& refused, std::size_t connection,
+/// focused pane, whose configuration carries its own query) its query changed. Without a sign-in (`signInSet`,
+/// sync::TrackerSignInSet) nothing is ever sent, so only the settings count: another query or view would just repeat
+/// the same two notices. An explicit refresh never asks this.
+inline bool RefusedSyncRequestChanged(const PaneSyncRequestMark& refused, std::size_t connection, bool signInSet,
                                       const std::string& viewId, const std::string& query, bool paneFocused) {
-    return refused.Connection != connection || refused.ViewId != viewId || (paneFocused && refused.Query != query);
+    if (refused.Connection != connection) {
+        return true;
+    }
+    return signInSet && (refused.ViewId != viewId || (paneFocused && refused.Query != query));
 }
 
 /// What the focused pane does when the tracker is reachable again.

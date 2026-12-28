@@ -59,6 +59,23 @@ inline std::size_t TrackerConnectionFingerprint(const TrackerConfig& cfg) {
     return hash;
 }
 
+/// True when `cfg` names what its tracker's client needs before it sends anything: the address and the secret. Less
+/// than ConfigManager::BackendCredentialsPresent, which also asks for a repository or a team that a query may name
+/// itself.
+inline bool TrackerSignInSet(const TrackerConfig& cfg) {
+    const std::string kind = ConfigManager::NormalizeViewsBackendKey(cfg.TrackerType);
+    if (kind == "Plane") {
+        return !cfg.PlaneUrl.empty() && !cfg.PlaneWorkspaceSlug.empty() && !cfg.PlaneApiKey.empty();
+    }
+    if (kind == "GitHub") {
+        return !cfg.GitHubPat.empty();
+    }
+    if (kind == "Linear") {
+        return !cfg.LinearApiKey.empty();
+    }
+    return !cfg.Domain.empty() && !cfg.ApiToken.empty();
+}
+
 /// Points `cfg` and `views` at the view the pane shows and returns its id (empty: none adopted, `cfg` keeps its query).
 /// `viewId` is the pane's saved view. When its tracker has no such view any more (deleted while another pane showed it)
 /// the pane gets that tracker's active view, else its first one, instead of the focused view's query. With

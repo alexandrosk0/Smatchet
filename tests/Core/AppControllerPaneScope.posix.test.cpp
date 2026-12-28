@@ -13,6 +13,7 @@
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
 #include "ITrackerBackendFactory.h"
+#include "Sync/PaneQueryPure.h"
 #include "Sync/TicketSyncService.h"
 
 #include <chrono>
@@ -264,6 +265,7 @@ TEST_CASE("EnsurePaneLiveSyncStarted (#3306): the retry of a failed sync waits w
 
 TEST_CASE("EnsurePaneLiveSyncStarted (#3008): a refused sync waits until what it asks changes") {
     GitHubPaneRig rig;
+    rig.Cfg.GitHubPat = "token";
     rig.Queries->SetFailure(TrackerErrorInvalidRequest("The search is not valid", 422));
     const auto kick = [&](const std::string& viewId) {
         rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, viewId);
@@ -329,6 +331,19 @@ TEST_CASE("EnsurePaneLiveSyncStarted (#3008): a refused sync waits until what it
         REQUIRE(rig.Pane->ActiveTickets.empty());
         CHECK(kick("v1"));
     }
+}
+
+TEST_CASE("EnsurePaneLiveSyncStarted (#3008): with no token another view does not repeat the refused sync") {
+    GitHubPaneRig rig;
+    GridContextDepsAdapter adapter(rig.App, *rig.Pane);
+    rig.Pane->lastSyncRequest.Connection = smatchet::sync::TrackerConnectionFingerprint(rig.Cfg);
+    rig.Pane->lastSyncRequest.ViewId = "v1";
+    adapter.OnStreamingSyncSessionFinished(TrackerErrorKind::Auth);
+    rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v2");
+    CHECK_FALSE(rig.Pane->initialSyncKicked);
+    rig.Cfg.GitHubPat = "token";
+    rig.App.EnsurePaneLiveSyncStarted(kGitHubPane, rig.Cfg, "v2");
+    CHECK(rig.Pane->initialSyncKicked);
 }
 
 TEST_CASE("EnsurePaneLiveSyncStarted (#3008): a failure that may pass keeps its 30 s retry") {

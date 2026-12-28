@@ -4451,14 +4451,15 @@ TEST_CASE("Pane sync failures: a refusal is told from what can pass by itself (#
 TEST_CASE("A refused sync runs again when what it asks changed (#3008)") {
     TrackerConfig cfg;
     cfg.TrackerType = "Jira";
+    cfg.Domain = "example.atlassian.net";
     cfg.ApiToken = "expired";
     smatchet::PaneSyncRequestMark refused;
     refused.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
     refused.ViewId = "v1";
     refused.Query = "bad";
     const auto changed = [&](const TrackerConfig& now, const std::string& view, const std::string& query, bool focus) {
-        return smatchet::RefusedSyncRequestChanged(refused, smatchet::sync::TrackerConnectionFingerprint(now), view,
-                                                   query, focus);
+        return smatchet::RefusedSyncRequestChanged(refused, smatchet::sync::TrackerConnectionFingerprint(now),
+                                                   smatchet::sync::TrackerSignInSet(now), view, query, focus);
     };
     CHECK_FALSE(changed(cfg, "v1", "bad", true));
     CHECK_FALSE(changed(cfg, "v1", "the focused pane's", false)); // another pane's query says nothing about this one
@@ -4471,6 +4472,54 @@ TEST_CASE("A refused sync runs again when what it asks changed (#3008)") {
     saved.GitHubBaseUrl = "https://api.github.com";
     saved.PlaneUrl = "https://api.plane.so";
     CHECK_FALSE(changed(saved, "v1", "bad", true));
+}
+
+TEST_CASE("Without a sign-in only changed settings run a refused sync again (#3008)") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    smatchet::PaneSyncRequestMark refused;
+    refused.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
+    refused.ViewId = "v1";
+    refused.Query = "one";
+    const auto changed = [&](const TrackerConfig& now, const std::string& view, const std::string& query) {
+        return smatchet::RefusedSyncRequestChanged(refused, smatchet::sync::TrackerConnectionFingerprint(now),
+                                                   smatchet::sync::TrackerSignInSet(now), view, query, true);
+    };
+    CHECK_FALSE(changed(cfg, "v1", "two"));
+    CHECK_FALSE(changed(cfg, "v2", "one"));
+    cfg.Domain = "example.atlassian.net";
+    CHECK(changed(cfg, "v1", "one"));
+}
+
+TEST_CASE("A sign-in is what each tracker's client needs before it sends anything (#3008)") {
+    using smatchet::sync::TrackerSignInSet;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "example.atlassian.net";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.ApiToken = "t";
+    CHECK(TrackerSignInSet(cfg));
+    cfg.Domain.clear();
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.TrackerType = "GitHub";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.GitHubPat = "t"; // the query may name the repository itself
+    CHECK(TrackerSignInSet(cfg));
+    cfg.TrackerType = "Linear";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.LinearApiKey = "t";
+    CHECK(TrackerSignInSet(cfg));
+    cfg.TrackerType = "Plane";
+    cfg.PlaneUrl = "https://plane.example";
+    cfg.PlaneApiKey = "t";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.PlaneWorkspaceSlug = "w";
+    CHECK(TrackerSignInSet(cfg));
+    cfg.PlaneUrl.clear();
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.PlaneUrl = "https://plane.example";
+    cfg.PlaneApiKey.clear();
+    CHECK_FALSE(TrackerSignInSet(cfg));
 }
 
 TEST_CASE("The connection fingerprint covers each setting of its own tracker, and no other's (#3008)") {
