@@ -94,11 +94,20 @@ runs:
           if [ -n "${GITHUB_RUN_ID:-}" ]; then
             url_args=(-f target_url="${GITHUB_SERVER_URL:-https://github.com}/${OWNER}/${REPO}/actions/runs/${GITHUB_RUN_ID}")
           fi
-          gh api "repos/${OWNER}/${REPO}/statuses/${SHA}" \
-            -f state="${state}" \
-            -f context="${CONTEXT}" \
-            -f description="${desc}" "${url_args[@]}" >/dev/null \
-            || echo "WARN: gh api statuses POST failed (fork PR / missing statuses:write?)" >&2
+          local write
+          for write in 1 2 3; do
+            gh api "repos/${OWNER}/${REPO}/statuses/${SHA}" \
+              -f state="${state}" \
+              -f context="${CONTEXT}" \
+              -f description="${desc}" "${url_args[@]}" >/dev/null && return 0
+            [ "$write" = 3 ] || sleep 5
+          done
+          echo "WARN: gh api statuses POST failed (fork PR / missing statuses:write?)" >&2
+          # Unwritten here means that the pass this run posted before it read the
+          # answers again still stands: end the step, so that the workflow's
+          # fallback posts pending. Elsewhere only warn: a fork's token can never
+          # write, and this must not fail its job.
+          [ "${answers_reread:-}" != true ] || exit 1
         }
 
         # --- Stale-evidence auto-nudge (shapes 1-2 of the 2026-08-12 entry) ----
@@ -1334,7 +1343,7 @@ runs:
             # marker on any CodeRabbit review on SHA (v1_on_sha, above); a
             # later layout's marker retries there, before any count is parsed.
             if [ "$v1_on_sha" = true ]; then
-              local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched v1_arch v1_unanswered v1_refs v1_ref
+              local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched v1_arch v1_unanswered v1_unknown v1_refs v1_ref
               v1_counts=$(printf '%s' "$resp" | CR_SHA="$SHA" CR_ACTIONABLE_DIGIT_RE="$actionable_digit_re" jq -r '
                 def is_cr: (.author.login // "") as $l | ($l == "coderabbitai" or $l == "coderabbitai[bot]");
                 .data.repository.pullRequest as $pr
@@ -1396,17 +1405,24 @@ runs:
                       d: ([ split("\n")[]
                             | select(test($ENV.CR_ACTIONABLE_DIGIT_RE; "i")
                                      and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
-                      h: (([ $prose | split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end)
-                             | scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ]) as $heads
-                          | any($heads[]; test("^(Review comments|Inline Comments)$"; "i") | not)
-                            or any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
+                      # Section titles outside code: the headings, and whether a
+                      # <summary> is none of the known ones.
+                      heads: [ $prose | split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end)
+                             | scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ],
+                      title: (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
                                    | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
-                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|Proposed fix( [(][^\n]*[)])?|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)
-                            or (($heads | length) > 0 and ($badges | length) == 0)
-                            or test("<!--\\s*severity:|#finding-"; "i")),
+                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|Proposed fix( [(][^\n]*[)])?|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)),
+                      badges: ($badges | length),
+                      hint: test("<!--\\s*severity:|#finding-"; "i"),
                       p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")
                            | { id: .[0], i: (.[1] | tonumber), n: (.[2] | tonumber) } ]
-                    } ] as $per
+                    }
+                    # u: a section this gate cannot count in, so nothing beside it is settled.
+                    # h: any sign of a finding, for a review that declares none.
+                    | .u = (.title or any(.heads[]; test("^(Review comments|Inline Comments|Architecture Findings|Actionable comments)$"; "i") | not)
+                            or (.a == 0 and any(.heads[]; test("^Architecture Findings$"; "i"))))
+                    | .h = (.u or .hint or ((.heads | length) > 0 and .badges == 0)
+                            or any(.heads[]; test("^(Architecture Findings|Actionable comments)$"; "i"))) ] as $per
                 | $pr.reviewThreads as $t
                 | if ($v1 | length) == 0 or ($v1 | length) != ($bodies | length) then "mixed"
                   elif ([ $per[].p[] ] | group_by(.id)
@@ -1448,12 +1464,12 @@ runs:
                          | if $k == null then $want
                            else ([ $tkeys[] | select(any(.[]; . == $k)) ] | length) as $have
                                 | (if $want > $have then $want - $have else 0 end) end ] | add // 0) as $unm
-                    | "\(($marks | length) + $extra + $arch) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end) \(if any($per[]; .h) then 1 else 0 end) \($unm + $lost + $extra) \($arch) \($refs | length) \($refs | join(",") | if . == "" then "-" else . end)"
+                    | "\(($marks | length) + $extra + $arch) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end) \(if any($per[]; .h) then 1 else 0 end) \($unm + $lost + $extra) \($arch) \($refs | length) \(if any($per[]; .u) then 1 else 0 end) \($refs | join(",") | if . == "" then "-" else . end)"
                   end
                 ' 2>/dev/null) || v1_counts=unknown
               v1_counts="${v1_counts//$'\r'/}"
-              v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_heading="" v1_unmatched="" v1_arch="" v1_unanswered="" v1_refs=""
-              read -r v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched v1_arch v1_unanswered v1_refs <<<"$v1_counts"
+              v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_heading="" v1_unmatched="" v1_arch="" v1_unanswered="" v1_unknown="" v1_refs=""
+              read -r v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched v1_arch v1_unanswered v1_unknown v1_refs <<<"$v1_counts"
               case "$v1_counts" in
                 unauthored)
                   echo "CR finding gate: an unresolved review thread on ${SHA:0:12} has no readable first-comment author (a deleted account?); resolve it, then re-run this gate"
@@ -1467,7 +1483,7 @@ runs:
               esac
               if ! [[ "$v1_declared" =~ ^[0-9]+$ && "$v1_open" =~ ^[0-9]+$ && "$v1_threads" =~ ^[0-9]+$ \
                       && "$v1_digit" =~ ^[01]$ && "$v1_heading" =~ ^[01]$ && "$v1_unmatched" =~ ^[0-9]+$ \
-                      && "$v1_arch" =~ ^[0-9]+$ && "$v1_unanswered" =~ ^[0-9]+$ ]]; then
+                      && "$v1_arch" =~ ^[0-9]+$ && "$v1_unanswered" =~ ^[0-9]+$ && "$v1_unknown" =~ ^[01]$ ]]; then
                 echo "CR finding gate: v1-layout review on ${SHA:0:12}, but its reviews or review threads could not be read in full; retrying"
                 return 1
               fi
@@ -1479,6 +1495,10 @@ runs:
                   echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
+                fi
+                if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unknown" = 1 ]; then
+                  echo "CR finding gate: every counted finding on ${SHA:0:12} is settled, but its v1-layout review has a heading or section this gate does not know, which may hold more; not settled"
+                  return 1
                 fi
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_arch" -gt 0 ]; then
                   # This pass rests on a comment, which can be edited or deleted while

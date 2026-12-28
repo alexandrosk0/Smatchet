@@ -3664,6 +3664,56 @@ recheck_run() {
     [[ "$(tail -n 1 <<<"$out")" == "pending: "*"re-run this gate" ]]
 }
 
+@test "v1 change-stack: settled findings do not cover a section the gate does not know" {
+    setup_decide
+    local f b thr ans add ids n=0
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')"
+    for f in "$CS_FIXTURE" "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        mapfile -t ids < <(sed -n 's/.*#finding-\([0-9a-f]*\)">.*<!-- actionable-inline:.*/\1/p' "$REPO_ROOT/$f")
+        thr="$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")"
+        for add in '#### Security Findings\n\nText.' '<details>\n<summary>Security · 1</summary>\n\nText.\n</details>'; do
+            echo "case: $f, $add"
+            b=$(awk -v add="$add" '{print} /^## Review comments$/ {print "\n" add "\n"}' "$REPO_ROOT/$f" | v1_file)
+            grep -q '^## Review comments' "$b"
+            v1_retry "$(cs_payload "$b" "$thr" 7 "$ans")"
+            n=$((n + 1))
+        done
+    done
+    [ "$n" -eq 6 ]
+    # An architecture section in which no finding can be counted is one of these.
+    b=$(sed 's/^#### Inline Comments$/#### Architecture Findings\n\nText.\n\n&/' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    [ "$(grep -c '^#### Architecture Findings' "$b")" -eq 1 ]
+    v1_retry "$(cs_payload "$b" "$thr" 7 "$ans")"
+}
+
+@test "post(): a write is tried three times, and a correction that cannot be written ends the step" {
+    awk '/^        post\(\) \{/{f=1} f{print} f && /^        \}$/{exit}' "$ACTION" > "$BATS_TEST_TMPDIR/post.fn"
+    grep -q 'statuses/' "$BATS_TEST_TMPDIR/post.fn"
+    # write <failures> <state> [answers_reread] -> tries made, then how the step went on
+    write() {
+        ( set +e -uo pipefail
+          # shellcheck disable=SC2034
+          SHA=HEAD OWNER=o REPO=r CONTEXT=c waiver_check_ready=false
+          fail="$1" tries="$BATS_TEST_TMPDIR/tries"; : > "$tries"
+          # shellcheck disable=SC2034
+          [ -z "${3:-}" ] || answers_reread="$3"
+          gh() { echo >> "$tries"; [ "$(wc -l < "$tries")" -gt "$fail" ]; }
+          sleep() { :; }
+          # shellcheck disable=SC1091
+          source "$BATS_TEST_TMPDIR/post.fn"
+          post "$2" text >/dev/null 2>&1
+          echo "went on" )
+        echo "rc=$? tries=$(wc -l < "$BATS_TEST_TMPDIR/tries")"
+    }
+    [ "$(write 0 failure true)" = $'went on\nrc=0 tries=1' ]
+    [ "$(write 2 failure true)" = $'went on\nrc=0 tries=3' ]
+    # The pass posted before the reread still stands: the fallback has to post.
+    [ "$(write 9 failure true)" = 'rc=1 tries=3' ]
+    [ "$(write 9 pending true)" = 'rc=1 tries=3' ]
+    # Any other verdict only warns, as before (a fork's token cannot write at all).
+    [ "$(write 9 failure)" = $'went on\nrc=0 tries=3' ]
+}
+
 @test "v1 change-stack: the query asks for what the matching reads, and an answer re-runs the gate" {
     local q
     q="$(sed -n "/^        q='query(/,/^        }'/p" "$ACTION")"

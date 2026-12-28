@@ -253,7 +253,11 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   finding.
 
 - A pass that rests on an answer is read again after it is posted, so a run that
-  began before an answer was edited away or deleted cannot leave its pass standing.
+  began before an answer was edited away or deleted corrects its own pass. If that
+  correction cannot be written in three tries, the step fails and the workflow's
+  fallback tries to post pending.
+- A review with a section the gate does not know stays pending, also when every
+  finding it can count is settled.
 - Only a marker at the start of a line and outside code stands for a finding with a
   thread or an answer. A quoted one, in any kind of fence, never hides a finding.
 
