@@ -89,12 +89,13 @@ begin
   SetArrayLength(HeldScripts, 0);
 end;
 
-{ Runs before the first entry of the log. An exception here ends the uninstall with nothing removed. }
+{ Runs before the first entry of the log. Abort here ends the uninstall with exit code 1 and nothing removed. }
 procedure HoldScripts;
 var
   Dir: String;
   Found: TFindRec;
   Count: Integer;
+  Reason: String;
 begin
   Dir := ExpandConstant('{app}\Scripts\');
   if not FindFirst(Dir + '*.lua', Found) then
@@ -108,10 +109,14 @@ begin
           { fmShareDenyNone lets others read and write. It does not let them delete. }
           HeldScripts[Count] := TFileStream.Create(Dir + Found.Name, fmOpenRead or fmShareDenyNone);
         except
+          Reason := GetExceptionMessage;
           SetArrayLength(HeldScripts, Count);
-          Log('Cannot hold ' + Dir + Found.Name + ': ' + GetExceptionMessage);
-          RaiseException('Your script ' + Dir + Found.Name + ' cannot be opened, so it cannot be protected while ' +
-            '{#MyAppName} is removed. Nothing was removed. Close the program that uses the file, then uninstall again.');
+          Log('Cannot hold ' + Dir + Found.Name + ': ' + Reason);
+          SuppressibleMsgBox('Your script cannot be opened, so it cannot be protected while {#MyAppName} is removed. ' +
+            'Nothing was removed.' + #13#10#13#10 + Reason + #13#10#13#10 +
+            'Close any program that uses the file, or move the file to another folder. Then uninstall again.',
+            mbError, MB_OK, IDOK);
+          Abort;
         end;
         Log('Keeping the user''s script: ' + Dir + Found.Name);
       end;

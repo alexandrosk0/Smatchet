@@ -317,6 +317,23 @@ PY
     _fails_with refused-uninstall-removes "v0.6.9 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: ['payload.dll']"
 }
 
+@test "an uninstaller that refuses after it has removed its registration fails" {
+    _fails_with refused-uninstall-unregisters "v0.7.0 -> candidate: Smatchet can still be uninstalled after the refusal -- the registration or unins000.exe is gone"
+}
+
+@test "an uninstaller that refuses and never ends fails" {
+    _fails_with refused-uninstall-never-ends "v0.7.0 -> candidate: the refused uninstall ended -- it is still running"
+}
+
+@test "a later published release standing in as the candidate must keep the scripts: the exemption is v0.7.0's" {
+    _installer "$W/published/Smatchet-v1.0.0-windows-setup.exe" 1.0.0
+    printf 'v1.0.0 2026-12-01T00:00:00Z\nv0.7.0 2026-08-18T00:00:00Z\nv0.6.9 2026-08-05T00:00:00Z\n' > "$W/published/releases.txt"
+    STUB_FAULT=uninstall-deletes-logged-scripts _matrix --candidate-tag v1.0.0 --candidate-is-published
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"ok: v0.6.9 -> candidate: an uninstall that cannot protect a script exits with an error"* ]]
+    [[ "$output" == *"FAIL: v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"* ]]
+}
+
 @test "a user-data file that cannot be read fails the row: a snapshot with a hole proves nothing" {
     _fails_with dangling-user-file "cannot read"
 }

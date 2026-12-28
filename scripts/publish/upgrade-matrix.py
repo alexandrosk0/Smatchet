@@ -1142,9 +1142,15 @@ def held_exclusively(path):
     kernel32.CreateFileW.restype = wintypes.HANDLE
     kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
     generic_read, share_nothing, open_existing = 0x80000000, 0, 3
-    handle = kernel32.CreateFileW(path, generic_read, share_nothing, None, open_existing, 0, None)
-    if handle == wintypes.HANDLE(-1).value:
-        raise ctypes.WinError(ctypes.get_last_error())
+    sharing_violation = 32
+    for attempt in range(10):  # a virus scanner or the indexer may have the file open for a moment
+        handle = kernel32.CreateFileW(path, generic_read, share_nothing, None, open_existing, 0, None)
+        if handle != wintypes.HANDLE(-1).value:
+            break
+        error = ctypes.get_last_error()
+        if error != sharing_violation or attempt == 9:
+            raise ctypes.WinError(error)
+        time.sleep(0.5)
     try:
         yield
     finally:

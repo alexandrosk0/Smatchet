@@ -156,7 +156,8 @@ python scripts/publish/package-contents.py compare --package portable \
 The uninstaller leaves every `Scripts\*.lua`, edited or not, whichever release installed it. It keeps
 the scripts open while it runs, so they are never moved and an interrupted uninstall loses none.
 If another program holds a script so that it cannot be opened, the uninstall stops with an error
-before it removes anything: close that program and uninstall again. After an upgrade from 0.6.9 or
+before it removes anything: close that program, or move the file to
+another folder, and uninstall again. After an upgrade from 0.6.9 or
 older an interactive uninstall ends with "Some elements could not be removed": those are the scripts.
 
 ## Expected results
