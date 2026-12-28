@@ -339,6 +339,14 @@ TEST_CASE("builtins — debug.log_tail rejects an out-of-range line count at the
     CHECK(tooFew.Error.Code == ErrorCode::ValidationError);
 }
 
+// Pins today's behaviour, which is wrong: the handler reads `seconds` as int, and 2^32 + 1 becomes one second.
+TEST_CASE("builtins — ticket.add_worklog accepts seconds beyond int's range") {
+    BuiltinsFixture fx;
+    const nlohmann::json args = {{"id", "PROJ-1"}, {"seconds", 4294967297LL}};
+    const CommandResult r = fx.Reg.Dispatch("ticket.add_worklog", args, fx.Ctx); // unconfirmed: no handler runs
+    CHECK(r.Error.Code == ErrorCode::ConfirmRequired);                           // past the validator
+}
+
 TEST_CASE("builtins — debug.dump_self reports the capability as absent with no provider installed") {
     // The POSIX gate installs no writer (the Win32 one lives in Source/Standalone), so
     // this target exercises the not-available branch: a host without a provider must
