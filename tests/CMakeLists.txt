@@ -2338,6 +2338,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerBulkEditWait.cpp"
     Core/LinearParents.test.cpp
     Core/LinearRefresh.test.cpp
+    Core/LinearActivity.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
@@ -2348,6 +2349,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearPeople.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearActivityFeed.cpp"
+    Core/UserInfoTargetPure.test.cpp
     # build-quality-velocity-hardening #32 — flaky-test quarantine mechanism self-test.
     # Demonstrates SMATCHET_QUARANTINED_TEST_CASE / SMATCHET_QT_CHECK env-flip behaviour.
     # Header-only (QuarantineTestCase.h in tests/support/); no extra .cpp source.
@@ -2949,7 +2952,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # ticket.set_field_bulk at quit: BeginClosing queues an MCP call's unsent rows (#2698), and a palette job whose
         # task the quit destroyed unrun has its rows queued after the worker join (#2700).
         Core/AppControllerBulkEditShutdown.posix.test.cpp
-        # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
+        # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2),
+        # and the group members a pane keeps.
         Core/AppControllerPaneRoster.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp

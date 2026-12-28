@@ -1,5 +1,6 @@
 #include "LinearHistoryPure.h"
 
+#include "ActivityFeedFinish.h"
 #include "LinearIssueMappingPure.h"
 #include "StringUtil.h"
 
@@ -28,6 +29,18 @@ const nlohmann::json& Member(const nlohmann::json& object, const std::string& ke
 }
 
 std::string Text(const nlohmann::json& value) { return value.is_string() ? value.get<std::string>() : std::string(); }
+
+// The issue's own address, which is copied into every entry and may be opened in the browser. Empty when it is too long
+// or leads elsewhere.
+std::string IssueAddress(const nlohmann::json& issue) {
+    const std::string site = "https://linear.app/";
+    const auto url = issue.find("url");
+    if (url == issue.end() || !url->is_string()) {
+        return std::string();
+    }
+    const std::string& address = url->get_ref<const std::string&>();
+    return address.size() <= kMaxTextBytes && address.compare(0, site.size(), site) == 0 ? address : std::string();
+}
 
 // A record's name as the grid shows it.
 std::string RecordName(const nlohmann::json& record, const char* nameKey) {
@@ -155,6 +168,44 @@ std::vector<TrackerFieldChange> FieldChangesFromLinearIssue(const nlohmann::json
         addIfChanged("trashed", "In the trash", std::string(), YesNo(Member(entry, "trashed")));
     }
     return changes;
+}
+
+std::vector<TrackerActivityEntry> ActivityFromLinearIssue(const nlohmann::json& issue, const std::string& accountId,
+                                                          const std::string& dayFrom, const std::string& dayTo) {
+    std::vector<TrackerActivityEntry> activity;
+    const nlohmann::json& entries = Member(Member(issue, "history"), "nodes");
+    if (accountId.empty() || !entries.is_array()) {
+        return activity;
+    }
+    nlohmann::json byPerson = nlohmann::json::object();
+    byPerson["identifier"] = Member(issue, "identifier");
+    nlohmann::json& kept = byPerson["history"]["nodes"];
+    kept = nlohmann::json::array();
+    const std::size_t count = (std::min)(entries.size(), kMaxLinearHistoryEntries);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (Text(Member(entries[i], "actorId")) == accountId) {
+            kept.push_back(entries[i]);
+        }
+    }
+    const std::string address = IssueAddress(issue);
+    const std::string title = Bounded(Text(Member(issue, "title")));
+    for (TrackerFieldChange& change : FieldChangesFromLinearIssue(byPerson)) {
+        if (!activityfeed::TimestampInWindow(change.changedAt, dayFrom, dayTo)) {
+            continue;
+        }
+        TrackerActivityEntry entry;
+        entry.Timestamp = std::move(change.changedAt);
+        entry.IssueKey = std::move(change.issueKey);
+        entry.IssueUrl = address;
+        entry.Summary = title;
+        entry.ActionLabel = std::move(change.fieldLabel);
+        // What Linear records without an earlier value says all of it in the later one: "+ui, -bug", "yes".
+        const bool oneSided = change.fieldId == "labels" || change.fieldId == "archived" || change.fieldId == "trashed";
+        const auto side = [](const std::string& value) { return value.empty() ? std::string("(none)") : value; };
+        entry.Details = oneSided ? change.toValue : side(change.fromValue) + " -> " + side(change.toValue);
+        activity.push_back(std::move(entry));
+    }
+    return activity;
 }
 
 } // namespace linear
