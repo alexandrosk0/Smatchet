@@ -588,7 +588,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cmake --build --preset ninja-ui-test-asan-clang 2>&1 | tee build-ninja-ui-test-asan-clang.log
+          cmake --build --preset ninja-ui-test-asan-clang -- -k 0 2>&1 | tee build-ninja-ui-test-asan-clang.log
 
       - name: Check the app is instrumented
         shell: bash
@@ -712,7 +712,7 @@ jobs:
         shell: bash
         run: |
           set -o pipefail
-          cmake --build --preset ninja-ui-test-asan-msvc 2>&1 | tee build-ninja-ui-test-asan-msvc.log
+          cmake --build --preset ninja-ui-test-asan-msvc -- -k 0 2>&1 | tee build-ninja-ui-test-asan-msvc.log
 
       - name: Check the app is instrumented
         shell: bash

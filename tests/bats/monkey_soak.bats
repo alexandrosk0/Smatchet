@@ -76,6 +76,8 @@ case "$how" in
            echo '{"command":"ui_test.run","error":{"childExitCode":0,"code":"child-died","message":"exited"},"ok":false}'; exit 4 ;;
     quit0asan) echo "==1234==ERROR: AddressSanitizer: heap-use-after-free on address 0x0"
                echo '{"command":"ui_test.run","error":{"childExitCode":0,"code":"child-died","message":"exited"},"ok":false}'; exit 4 ;;
+    slowexit) echo "[9000] ui-monkey: completed 2500 steps without a crash"
+              echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"; echo "$pass" ;;
     died3) echo '{"command":"ui_test.run","error":{"childExitCode":3,"code":"child-died","message":"exited"},"ok":false}'; exit 4 ;;
     childlog) echo "[9000] ui-monkey: completed 300 steps without a crash" > "$BATS_TEST_TMPDIR/child.log"
               echo "spawn: child stdout/stderr: $BATS_TEST_TMPDIR/child.log"; echo "$pass" ;;
@@ -289,6 +291,26 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     STUB_UI=quit0asan run bash "$UI_SOAK" --exe ./app
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "crash" ]
+}
+
+@test "UI monkey: an app that cannot be shown to have exited after a passed walk is a finding of kind hung" {
+    # The process list is Windows-only (cygpath + powershell.exe); stand-ins make it say that
+    # nothing ran before the walk and one process, 520, is there every time afterwards.
+    mkdir -p "$BATS_TEST_TMPDIR/winbin"
+    printf '#!/usr/bin/env bash\necho "C:\\\\fake\\\\app"\n' > "$BATS_TEST_TMPDIR/winbin/cygpath"
+    cat > "$BATS_TEST_TMPDIR/winbin/powershell.exe" <<'SH'
+#!/usr/bin/env bash
+n=$(( $(cat "$BATS_TEST_TMPDIR/ps.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$BATS_TEST_TMPDIR/ps.count"
+[ "$n" -eq 1 ] || echo "520"
+SH
+    printf '#!/usr/bin/env bash\nexit 0\n' > "$BATS_TEST_TMPDIR/winbin/taskkill"
+    chmod +x "$BATS_TEST_TMPDIR/winbin/"*
+    PATH="$BATS_TEST_TMPDIR/winbin:$PATH" UI_MONKEY_EXIT_SECS=1 STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
+    [[ "$output" == *"had not exited 1 s after the walk"* ]]
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "hung" ]
+    [ "$(_out walks)" = "0" ]
 }
 
 @test "UI monkey: a sanitizer report in the output or the child log is kind crash although the counts are clean" {

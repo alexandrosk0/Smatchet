@@ -17,9 +17,11 @@
 #   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
 #   quit        the instance ended with exit code 0 before the result was written: the walk
 #               made the app quit (or the app has an exit path that is not a crash)
+#   hung        the walk ended, the app was asked to quit and was still running (or could not
+#               be shown to have exited) after the wait
 #   crash       everything else that is not clean: a failed test, an error or timeout
 #               envelope, a hard-killed or hung parent, a sanitizer report anywhere in the
-#               output (whatever the counts say), or an app that did not exit after the walk
+#               output (whatever the counts say)
 # The first finding ends the script.
 #
 # Usage: bash scripts/ci/ui-monkey-soak.sh --exe <path/to/Smatchet.exe>
@@ -34,7 +36,7 @@
 #   UI_MONKEY_EXIT_SECS  how long the app may take to exit after the walk     (default 120)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
-# Outputs: finding (0|1), kind (none|harness|incomplete|quit|crash), seed (the failing walk's seed,
+# Outputs: finding (0|1), kind (none|harness|incomplete|quit|hung|crash), seed (the failing walk's seed,
 #          else the last one), seeds (every seed run, comma-separated), walks (walks that
 #          passed), steps (steps those walks completed), held_quits (app-quit requests the
 #          walks held back: input the monkey reached but did not let happen), tested, rc.
@@ -203,7 +205,7 @@ while [ "$walk" -lt "$WALKS" ]; do
         echo "ui-monkey-soak: a sanitizer report is in the walk's output; that is a finding whatever the counts say."
         finding=1; kind=crash
     elif [ "$exit_hung" -eq 1 ]; then
-        finding=1; kind=crash
+        finding=1; kind=hung
     elif [ "$okflag" = "true" ] && [ "$rc" -eq 0 ] && ! spawned_own_instance "$walk_out"; then
         echo "ui-monkey-soak: the CLI did not start its own instance: a Smatchet that was already running answered, and its result is not this build's."
         finding=1; kind=harness

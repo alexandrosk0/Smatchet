@@ -186,8 +186,13 @@ jobs:
           # so the first error (usually the cause) leads.
           sig="$(grep -aE '^\[[0-9]+\] (Error |\[Watchdog\]|.*IM_ASSERT)' ui-monkey.log 2>/dev/null \
                    | cut -c1-300 | awk '!seen[$0]++' | head -8 || true)"
-          [ -n "$sig" ] || sig="(no engine error line in the log: the child process died or hung; read the run log)"
-          [ "$KIND" != "quit" ] || sig="(the app instance ended with exit code 0 during the walk; no crash was reported)"
+          if [ -z "$sig" ]; then
+            case "$KIND" in
+              quit) sig="(the app instance ended with exit code 0 during the walk; no crash was reported)" ;;
+              hung) sig="(the walk passed; the app was still running after it was asked to quit)" ;;
+              *) sig="(no engine error line in the log: the child process died or hung; read the run log)" ;;
+            esac
+          fi
           # Two DISTINCT issue shapes (Issue #1666 lesson — the original zero-match got
           # filed under the crash title with seed=unknown, sending a human after a
           # phantom crash). Each kind gets its own stable title so dedup upserts the
@@ -216,6 +221,21 @@ jobs:
           Seed: \`${SEED:-unknown}\`
 
           Read the spawned child's log in the run for the \`ui-monkey:\` line that says why."
+          elif [ "$KIND" = "hung" ]; then
+            title="UI monkey nightly walk left an app that did not exit"
+            body="A random walk ran to its end and passed, the app was then asked to quit
+          (\`app.quit\`), and its process was still running after the runner's wait
+          (10 s in the CLI, then UI_MONKEY_EXIT_SECS, 120 s by default). The runner
+          killed it. Something the walk started keeps shutdown from finishing.
+
+          Run: ${RUN_URL}
+          Seed: \`${SEED:-unknown}\`
+          Replay: build \`ninja-ui-test-msvc\`, then run under llvmpipe and watch the
+          process after the result is printed:
+          \`\`\`
+          SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED=${SEED:-<seed>} \\
+            ./Smatchet.exe cmd ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes
+          \`\`\`"
           elif [ "$KIND" = "quit" ]; then
             title="UI monkey nightly walk made the app quit (exit code 0, not a crash)"
             body="The app instance ended with exit code 0 in the middle of a random walk, before
