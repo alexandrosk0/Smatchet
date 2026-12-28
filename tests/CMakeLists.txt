@@ -2947,7 +2947,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # ticket.set_field_bulk at quit: BeginClosing queues an MCP call's unsent rows (#2698), and a palette job whose
         # task the quit destroyed unrun has its rows queued after the worker join (#2700).
         Core/AppControllerBulkEditShutdown.posix.test.cpp
-        # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
+        # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2),
+        # and the group members a pane keeps.
         Core/AppControllerPaneRoster.posix.test.cpp
         # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
         Core/AppControllerSavedIssueInPane.posix.test.cpp
