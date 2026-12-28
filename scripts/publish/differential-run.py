@@ -336,6 +336,8 @@ class Driver:
                  "expect": spec["expect"]}
         if spec.get("shape") and spec["class"] != "shape":
             entry["shape"] = True
+        if spec.get("timings"):
+            entry["timings"] = list(spec["timings"])
         listed = self.surface.get("commands", {}).get(command, {})
         if spec["class"] == "unconfirmed" and listed.get("destructive") is not True:
             # Sent without confirmation, a command that is NOT destructive here would simply run.
@@ -412,8 +414,12 @@ class Driver:
             name = item.get("name") if isinstance(item, dict) else item
             if isinstance(name, str):
                 scenarios[name] = True
+        # What the installer put beside the program, by name, before the first start: a bundled script or
+        # font that is no longer shipped is a change in what the release does.
+        installed = {name.replace("\\", "/"): True for name in self.installed}
         self.surface = {"commands": commands, "tools": self.read_tools(), "scenarios": scenarios,
-                        "lua_main": self.lua_walk("debug.lua_eval"), "lua_core": self.lua_walk("run_lua")}
+                        "lua_main": self.lua_walk("debug.lua_eval"), "lua_core": self.lua_walk("run_lua"),
+                        "installed": installed}
 
     def read_tools(self):
         request = urllib.request.Request("http://127.0.0.1:%d/mcp/tools/list" % self.instance.port,
@@ -967,6 +973,7 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         "proposed_entries": [differential.proposed_entry(item) for item in unapproved],
         "limits": {"read_requests_counted_differently": notes.get("read_requests_counted_differently", 0),
                    "shape_only_steps": notes.get("shape_only_steps", []), "listing_steps": notes.get("listing_steps", []),
+                   "timing_steps": notes.get("timing_steps", []),
                    "not_compared_new_command": notes.get("not_compared_new_command", []),
                    "images": notes.get("images", {}),
                    "old_build_steps_unlike_the_script": old_notes,
@@ -1000,9 +1007,10 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
             % (request.get("method"), request.get("path")))
     for note in old_notes + (old["meta"].get("notes") or []) + (new["meta"].get("notes") or []):
         say("  note: %s" % note)
-    say("  limits: %d read request(s) sent a different number of times; %d step(s) compared by shape; %d listing step(s) "
-        "compared in the surface stream" % (report["limits"]["read_requests_counted_differently"],
-                                            len(report["limits"]["shape_only_steps"]), len(report["limits"]["listing_steps"])))
+    say("  limits: %d read request(s) sent a different number of times; %d step(s) compared by shape; %d step(s) with "
+        "measured durations compared by type; %d listing step(s) compared in the surface stream"
+        % (report["limits"]["read_requests_counted_differently"], len(report["limits"]["shape_only_steps"]),
+           len(report["limits"]["timing_steps"]), len(report["limits"]["listing_steps"])))
     if ok:
         say("differential-run: OK")
         return 0

@@ -387,7 +387,7 @@ d["startedAt"] = d["startedAt"].replace(".000Z", "Z")'
     _fails "answers / reads / app.version#1 / data / version: <version> -> 0.7.0"
 }
 
-@test "rule build-identity: the commit, build time and branch a build reports about itself are not differences" {
+@test "rule build-identity: the commit and build time a build reports about itself are not differences; its branch is" {
     _records
     _edit old 'd = r["steps"][0]["answer"]["data"]
 d["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397", "shaShort": "84799bf62cea", "branch": "develop"}
@@ -398,7 +398,8 @@ d["git"] = {"sha": "dd8c2a3e20f973cdace8c637efd80bc60d7b0f0e", "shaShort": "dd8c
 d["build"] = {"dateTime": "Aug 18 2026 16:22:48"}
 d["origin"] = "built from dd8c2a3e20f9 on develop"'
     _compare
-    _passes
+    # The branch is not replaced: which ref a release was built from is for a reviewer to see.
+    _fails "1 difference(s)" "answers / reads / app.version#1 / data / git / branch: develop -> v<version>"
 }
 
 @test "rule build-identity: a commit that is not the build's own, and the branch as a word in a sentence, stay" {
@@ -419,27 +420,53 @@ d["origin"] = "synced from main at 2222222222222222"'
 n["Smatchet-1532.log"] = True; n["Smatchet-808.log"] = True; n["perf/perf-snapshot-20261228-202514.json"] = True
 r["surface"]["lua_main"]["sol.gc@140703053967989"] = "userdata"'
     _edit new 'n = r["files"]["writes"]["names"]
-n["Smatchet-1284.log"] = True; n["perf/perf-snapshot-20261228-202902.json"] = True
+n["Smatchet-1284.log"] = True; n["Smatchet-77.log"] = True; n["perf/perf-snapshot-20261228-202902.json"] = True
 r["surface"]["lua_main"]["sol.gc@140700056772322"] = "userdata"'
     _compare
     _passes
 }
 
-@test "rule run-identity-name: no log at all, another file name, and one address key more are differences" {
+@test "rule run-identity-name: one log fewer, another file name, one address key more, an address in another key" {
     _records
     _edit old 'n = r["files"]["writes"]["names"]
-n["Smatchet-1532.log"] = True; n["Smatchet-notes.log"] = True
-r["surface"]["lua_main"]["sol.gc@140703053967989"] = "userdata"'
+n["Smatchet-1532.log"] = True; n["Smatchet-808.log"] = True; n["Smatchet-notes.log"] = True
+r["surface"]["lua_main"]["sol.gc@140703053967989"] = "userdata"
+r["surface"]["lua_main"]["handle@1234567"] = "userdata"'
     _edit new 'n = r["files"]["writes"]["names"]
-n["Smatchet-other.log"] = True
+n["Smatchet-1284.log"] = True; n["Smatchet-other.log"] = True
 r["surface"]["lua_main"]["sol.gc@140700056772322"] = "userdata"
-r["surface"]["lua_main"]["sol.gc@140700056772328"] = "userdata"'
+r["surface"]["lua_main"]["sol.gc@140700056772328"] = "userdata"
+r["surface"]["lua_main"]["handle@7654321"] = "userdata"'
     _compare
-    _fails "files / writes / names / Smatchet-<pid>.log: true -> <absent>" \
+    _fails "files / writes / names / Smatchet-<pid>.log x2: true -> <absent>" \
+        "files / writes / names / Smatchet-<pid>.log: <absent> -> true" \
         "files / writes / names / Smatchet-notes.log: true -> <absent>" \
         "files / writes / names / Smatchet-other.log: <absent> -> true" \
         "surface / lua_main / sol.gc@<address>: userdata -> <absent>" \
-        "surface / lua_main / sol.gc@<address> x2: <absent> -> userdata"
+        "surface / lua_main / sol.gc@<address> x2: <absent> -> userdata" \
+        "surface / lua_main / handle@1234567: userdata -> <absent>"
+}
+
+@test "compare: surface, a file the installer no longer ships is a difference" {
+    _records
+    _edit old 'r["surface"]["installed"] = {"Smatchet.exe": True, "Scripts/SmatchetHooks.lua": True}'
+    _edit new 'r["surface"]["installed"] = {"Smatchet.exe": True}'
+    _compare
+    _fails "surface / installed / Scripts/SmatchetHooks.lua: true -> <absent>"
+}
+
+@test "limit timings: a step's measured durations are compared by type, every other member exactly" {
+    _records
+    _edit old 's = r["steps"][0]; s["timings"] = ["wall_clock_ms"]
+s["answer"]["data"]["wall_clock_ms"] = 0.096; s["answer"]["data"]["edits"] = 1'
+    _edit new 's = r["steps"][0]; s["timings"] = ["wall_clock_ms"]
+s["answer"]["data"]["wall_clock_ms"] = 0.1223; s["answer"]["data"]["edits"] = 1'
+    _compare
+    _passes
+    [[ "$output" == *"1 step(s) with measured durations compared by type"* ]] || { echo "$output"; false; }
+    _edit new 's = r["steps"][0]; s["answer"]["data"]["wall_clock_ms"] = "slow"; s["answer"]["data"]["edits"] = 2'
+    _compare
+    _fails "app.version#1 / data / wall_clock_ms: <number> -> slow" "app.version#1 / data / edits: 1 -> 2"
 }
 
 @test "rule secret-setting: a secret stored in clear, a key gone, a value emptied; and no value is ever printed" {

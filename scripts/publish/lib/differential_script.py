@@ -42,8 +42,10 @@ NO_SUCH_SCRIPT = "differential-no-such-script.lua"
 SESSIONS = ("setup", "reads", "writes", "queue", "replay", "interface")
 
 
-def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=()):
+def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=(),
+         timings=()):
     """`shape`: the answer is compared by its keys and types (it holds a process id or a path of the run).
+    `timings`: the members of the answer that are measured durations, compared by type; the rest stays exact.
     `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command."""
     assert cls in ("call", "dry-run", "unconfirmed", "shape", "listing"), cls
     if cls == "unconfirmed":
@@ -51,7 +53,7 @@ def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle
         expect = "confirm-required"
     return {"command": command, "arguments": dict(arguments or {}), "class": cls, "expect": expect,
             "confirm": bool(confirm), "settle": bool(settle), "note": note, "shape": bool(shape or cls == "shape"),
-            "lead": list(lead)}
+            "lead": list(lead), "timings": list(timings)}
 
 
 def lua(code, expect="ok", note=""):
@@ -298,7 +300,8 @@ SEQUENCES = {
             "local ok, err = t:transition('Done') "
             "return tostring(ok) .. '|' .. tostring(err)" % SECOND),
         step("debug.grid.edit-burst", {"count": 1, "issue": "UPG-3", "field": "summary", "value": "Differential grid edit"},
-             shape=True,  # the answer is the timings of the edit; the edit itself is in the database stream
+             timings=("per_event_max_ms", "per_event_mean_ms", "per_event_p50_ms", "per_event_p95_ms",
+                      "per_event_p99_ms", "wall_clock_ms"),
              settle=True),
         step("sync.incremental", settle=True),
         step("tickets.get", {"id": FIRST}),

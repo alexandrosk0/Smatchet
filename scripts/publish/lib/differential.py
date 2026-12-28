@@ -25,18 +25,21 @@ each a function with its own tests, including a case it must not hide:
                      value), unless that would make two rows of one build the same row
   spawn-chatter      the port and the log path in two `[spawn]` lines of a `cmd --spawn` run's
                      stderr; every line stays
-  build-identity     the commit, the commit's short form, the build time and the branch that
-                     the build's own `app.version` reports -> <build ...>, wherever those exact
-                     values stand; a build that reports none has nothing replaced
+  build-identity     the commit, the commit's short form and the build time that the build's
+                     own `app.version` reports -> <build ...>, wherever those exact values
+                     stand; the branch it reports is NOT replaced (a release built from another
+                     ref is a difference), and a build that reports none has nothing replaced
   run-identity-name  a process id, a clock time or a memory address inside a NAME (a file the
                      build wrote, a key of the Lua surface): Smatchet-<pid>.log,
-                     perf-snapshot-<time>.json, sol.gc@<address>; how many there are of a Lua
-                     key stays in the name, how many log and snapshot files does not
+                     perf-snapshot-<time>.json, sol.gc@<address>; how many there were stays
+                     in the name (`x15`)
 
-Three limits are declared, counted in every report, and are not rules: read requests are
+Four limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
-beyond READ_COUNT_RATIO), `shape` steps compare keys and JSON types only, and a `listing` step
-is not compared as an answer because the surface stream compares the same list entry by entry.
+beyond READ_COUNT_RATIO), `shape` steps compare keys and JSON types only, a step may name the
+members of its answer that are measured durations (compared by type; the rest stays exact), and
+a `listing` step is not compared as an answer because the surface stream compares the same list
+entry by entry.
 
 Standard library only.
 """
@@ -218,14 +221,14 @@ def run_clock_number(number, context):
 
 
 BUILD_IDENTITY_KEYS = (("git", "sha", "<build commit>"), ("git", "shaShort", "<build commit, short>"),
-                       ("build", "dateTime", "<build time>"), ("git", "branch", "<build branch>"))
-MIN_IDENTITY_LENGTH = 7  # a shorter value (a branch called "v1") is too common a text to replace everywhere
+                       ("build", "dateTime", "<build time>"))
+MIN_IDENTITY_LENGTH = 7  # a shorter value is too common a text to replace wherever it stands
 
 
 def build_identity(record):
     """build-identity, what to replace: the values this build's own `app.version` answer gives for its
-    commit, build time and branch. Longest first, so the short commit never eats the start of the long one.
-    The branch is replaced only where it is the whole string: a branch is an ordinary word ("develop")."""
+    commit and build time. Longest first, so the short commit never eats the start of the long one. The
+    branch is left alone: which ref a release was built from is something a reviewer must see."""
     for step in record.get("steps") or []:
         answer = step.get("answer") if isinstance(step, dict) else None
         data = answer.get("data") if isinstance(answer, dict) and step.get("command") == "app.version" else None
@@ -234,53 +237,43 @@ def build_identity(record):
         found = []
         for group, key, name in BUILD_IDENTITY_KEYS:
             value = data.get(group, {}).get(key) if isinstance(data.get(group), dict) else None
-            if isinstance(value, str) and value.strip():
-                found.append((value, name, key == "branch"))
+            if isinstance(value, str) and len(value.strip()) >= MIN_IDENTITY_LENGTH:
+                found.append((value, name))
         return sorted(found, key=lambda item: -len(item[0]))
     return []
 
 
-_BRANCH_LINE = re.compile(r'("branch"\s*:\s*")([^"\\]*)(")')
-
-
 def build_identity_text(text, context):
-    """build-identity, for text. A value shorter than MIN_IDENTITY_LENGTH is replaced only as a whole string;
-    the branch only as a whole string or as the value of a "branch" member in printed JSON."""
-    for value, name, is_branch in context.identity:
-        if text == value:
-            return name
-        if is_branch:
-            text = _BRANCH_LINE.sub(lambda match: match.group(1) + (name if match.group(2) == value else match.group(2))
-                                    + match.group(3), text)
-        elif len(value) >= MIN_IDENTITY_LENGTH:
-            text = text.replace(value, name)
+    """build-identity, for text: each of the build's own values, wherever it stands."""
+    for value, name in context.identity:
+        text = text.replace(value, name)
     return text
 
 
 _PID_LOG = re.compile(r"^((?:.*/)?Smatchet-)\d+(\.log)$")
 _SNAPSHOT = re.compile(r"^((?:.*/)?perf-snapshot-)\d{8}-\d{6}(\.json)$")
-_ADDRESS_KEY = re.compile(r"^(.*@)(?:0x[0-9a-fA-F]+|\d{6,})$")
+_ADDRESS_KEY = re.compile(r"^(sol\.gc@)(?:0x[0-9a-fA-F]+|\d+)$")  # sol2's finaliser entries, keyed by address
+FILE_NAME_PATTERNS = ((_PID_LOG, r"\1<pid>\2"), (_SNAPSHOT, r"\1<time>\2"))
+LUA_KEY_PATTERNS = ((_ADDRESS_KEY, r"\1<address>"),)
 
 
-def run_identity_names(mapping):
+def run_identity_names(mapping, patterns):
     """run-identity-name: the same mapping with the process id, the clock time or the memory address in a
-    name replaced. Names that become one keep the first value; of an address key the count joins the name
-    (two finalisers where there was one is a difference), of a log or a snapshot file it does not (how many
-    processes a session started, and in which second, is the run's own timing)."""
+    name replaced, and nothing else of the name. Names that become one keep the first value and how many
+    there were (`Smatchet-<pid>.log x15`): a build that stops writing a log, or writes one more, differs."""
     if not isinstance(mapping, dict):
         return mapping
-    out, addresses = {}, {}
+    out, counts = {}, {}
     for key in sorted(mapping):
-        match = _ADDRESS_KEY.match(key)
-        if match:
-            name = match.group(1) + "<address>"
-            addresses[name] = addresses.get(name, 0) + 1
-            out.setdefault(name, mapping[key])
+        name = key
+        for pattern, replacement in patterns:
+            name = pattern.sub(replacement, name)
+        if name == key:
+            out[key] = mapping[key]
             continue
-        name = _PID_LOG.sub(r"\1<pid>\2", key)
-        name = _SNAPSHOT.sub(r"\1<time>\2", name)
+        counts[name] = counts.get(name, 0) + 1
         out.setdefault(name, mapping[key])
-    for name, count in addresses.items():
+    for name, count in counts.items():
         if count > 1:
             out["%s x%d" % (name, count)] = out.pop(name)
     return out
@@ -458,7 +451,7 @@ def diff_values(old, new, where, keyed, out):
 def _surface(record):
     surface = dict(record["surface"])
     for part in ("lua_main", "lua_core"):
-        surface[part] = run_identity_names(surface.get(part))
+        surface[part] = run_identity_names(surface.get(part), LUA_KEY_PATTERNS)
     return surface
 
 
@@ -472,7 +465,21 @@ def _answer(step, context):
         answer = dict(answer, stderr=spawn_chatter(answer["stderr"]))
     answer = secret_settings(answer)
     # Shape first: after the rules a number inside the run's window reads as text.
-    return shape_of(answer) if step.get("class") == "shape" or step.get("shape") is True else normalise(answer, context)
+    if step.get("class") == "shape" or step.get("shape") is True:
+        return shape_of(answer)
+    return normalise(_timings_by_type(answer, step.get("timings") or ()), context)
+
+
+def _timings_by_type(value, names):
+    """The members a step declares as measured durations, by type only; every other member stays exact."""
+    if not names:
+        return value
+    if isinstance(value, dict):
+        return {key: (shape_of(item) if key in names and isinstance(item, (int, float)) and not isinstance(item, bool)
+                      else _timings_by_type(item, names)) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_timings_by_type(item, names) for item in value]
+    return value
 
 
 def outcome_of(answer):
@@ -592,6 +599,8 @@ def _compare_answers(old, new, contexts, out, notes):
             continue
         if new_step.get("class") == "shape" or new_step.get("shape") is True:
             notes["shape_only_steps"].append(new_step["id"])
+        elif new_step.get("timings") or old_step.get("timings"):
+            notes["timing_steps"].append(new_step["id"])
         diff_values(_answer(old_step, contexts[0]), _answer(new_step, contexts[1]),
                     ["answers", str(new_step.get("session")), new_step["id"]], [False, False, False], out)
 
@@ -723,7 +732,7 @@ def _files(record, context):
     files = normalise(secret_settings(record["files"]), context)
     for session, parts in files.items():
         if isinstance(parts, dict) and "names" in parts:
-            files[session] = dict(parts, names=run_identity_names(parts["names"]))
+            files[session] = dict(parts, names=run_identity_names(parts["names"], FILE_NAME_PATTERNS))
     return files
 
 
@@ -937,7 +946,7 @@ def _compare_images(old, new, out, notes, picture_dir):
 def compare(old, new, picture_dir=None):
     """Every difference between two loaded records, in stream order, and the notes a report must carry."""
     contexts = (Context(old), Context(new))
-    notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [],
+    notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [], "timing_steps": [],
              "read_requests_counted_differently": 0, "images": {}, "failures": []}
     out = []
     _compare_surface(old, new, out)
