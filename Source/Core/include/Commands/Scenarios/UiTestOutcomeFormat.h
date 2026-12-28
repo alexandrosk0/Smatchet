@@ -24,28 +24,12 @@ struct UiTestOutcomeRow {
     std::string errorLog;
 };
 
-// How a case that ended without a failure got there. A bucket-E case that cannot run logs
-// "SKIP: <reason>" and returns; the engine counts that as passed.
-enum class UiTestSkip {
-    None,       // no SKIP line: the case ran
-    SoftwareGl, // the headless software-GL carve-out (tests/ui/ui_test_skip.h): expected in CI
-    Unmet       // any other reason: a fixture, variable or capability the run did not provide
-};
+// True when a passed case's log text (nullptr reads as empty) says it did not run: a bucket-E case that cannot run logs
+// "SKIP: <reason>" and returns, and the engine counts that as passed.
+bool UiTestSkipped(const char* logText);
 
-// Classify one case from its log text (nullptr reads as empty).
-UiTestSkip ClassifyUiTestSkip(const char* logText);
-
-struct UiTestSkipCounts {
-    int softwareGl = 0;
-    int unmet = 0;
-
-    void Add(UiTestSkip skip);
-    int Total() const { return softwareGl + unmet; }
-};
-
-// True when every passed case skipped and at least one skip was not the software-GL carve-out:
-// the run is green without having touched the product.
-bool IsHollowUiTestRun(int tested, int passed, const UiTestSkipCounts& skips);
+// True when every case passed and every one of them skipped: the run is green without having touched the product.
+bool IsHollowUiTestRun(int tested, int passed, int skipped);
 
 // Build the multi-line outcome text emitted to the spawn-redirected child stdout:
 //   [ui_test] run complete: filter='<filter>' tested=<n> passed=<n> failed=<n>[ (no tests queued/registered)]
