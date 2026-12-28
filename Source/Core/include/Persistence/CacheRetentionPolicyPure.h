@@ -29,6 +29,13 @@ constexpr std::int64_t kRetentionStartupDelaySec = 60;
 /// Tickets one purge transaction deletes (~5 ms): the connection is free between chunks.
 constexpr std::size_t kRetentionPurgeChunkRows = 500;
 
+/// A cached row is removed once it was last saved, listed by the tracker or held by a pane this long ago (#3169).
+constexpr std::int64_t kCachedRowMaxAgeSec = 30LL * 24 * 60 * 60;
+/// A row's stamp is rewritten only when it is this much older, so a sync every few minutes does not write every row.
+constexpr std::int64_t kRowSeenRefreshSec = 60LL * 60;
+/// Rows one sweep removes at most, over all namespaces; the rest waits for the next one.
+constexpr std::size_t kExpiredRowsPerSweep = 10000;
+
 /// What the sweep knows about one namespace.
 struct CacheNamespaceStat {
     std::string BackendKey;
