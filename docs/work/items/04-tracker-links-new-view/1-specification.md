@@ -82,7 +82,10 @@ saved `Links: …` view, and one message that says what was opened and what was 
 4. An issue that does not exist or that the account may not see is missing from the pane, and the message says how many of
    the issues came back. A failed request is reported as a failure, never as a missing issue.
 5. An issue that the tracker does not answer for, such as a GitHub issue moved to another repository, is reported as one
-   that could not be read. The others still open.
+   that could not be read. The others still open. Linear and Plane report a moved issue as not returned.
+6. A view reopened after the settings changed to another server, repository, workspace or team shows no issues, sends
+   nothing and says why.
+7. A `Links: …` view never removes anything from the local cache. Filters cannot be added to it; its list is fixed.
 
 ### B5. Safety while it runs
 
@@ -90,7 +93,8 @@ saved `Links: …` view, and one message that says what was opened and what was 
    opened and the message says so.
 2. The limits of the Jira gesture apply: 64 KiB of text, 200 links, 8,192 bytes per link. One view
    holds at most 20 issues; the message counts the rest.
-3. Opening links sends only read requests, to the configured server, for the named issues.
+3. Opening links sends only read requests, to the configured server, for the named issues, the titles of
+   their parents, and the lists of states and fields that every view reads.
 4. Linear rows that belong to another workspace than the one in Preferences are refused, because that address is typed by
    hand and may not match the token.
 5. Paste and drop are accepted under the same conditions as today: no text field in use, no dialog open, no gesture still
@@ -123,6 +127,8 @@ the new addresses.
 - **A7** The same links in another order reuse the saved view.
 - **A8** Offline, cached issues show at once with the freshness cue. Issues that are not cached are not reported as missing.
 - **A9** A settings change between paste and opening opens nothing on the new place.
+- **A13** A view reopened after its place changed sends nothing. No sync of a links view deletes a cached row, whatever
+  the tracker answers.
 - **A10** Linear links with no workspace address in Preferences open nothing, and the message names the setting.
 - **A11** The link reader is fuzzed for all four trackers. No token and no text of a rejected link reaches a log.
 - **A12** Manual, with test accounts: one real link per tracker opens its issue.
