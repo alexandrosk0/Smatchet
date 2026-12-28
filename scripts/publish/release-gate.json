@@ -75,7 +75,7 @@
         "dispatch": {"inputs": {"soak": "release"}},
         "required_jobs": ["UI monkey nightly (ImGui Test Engine, llvmpipe)", "Release soak proof (UI monkey)"],
         "soak": {
-          "_doc": "Twelve walks with different seeds, each run to the walk's own 240 s budget (tests/ui/ui_monkey.test.cpp): 48 minutes of input. The nightly walk is 2,500 steps in about two minutes (run 52104117942), so about 5,000 steps a walk are expected and 2,500 a walk is the floor.",
+          "_doc": "Twelve walks with different seeds, each run to the walk's own 240 s budget (tests/ui/ui_monkey.test.cpp): 48 minutes of input. Measured at this size on windows-2022 under llvmpipe (run 52320702345): 1,884 to 3,487 steps a walk, so 20,000 over the twelve walks is the floor.",
           "marker": "[release soak]",
           "proof_job": "Release soak proof (UI monkey)",
           "request": {"walks": 12, "steps_per_walk": 999999},

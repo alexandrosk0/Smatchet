@@ -56,7 +56,7 @@ Why this and not an artifact or a job summary: all three are written by the work
 | Lane | Nightly | Release soak (request) | Minimum the proof job accepts | Expected job time |
 |---|---|---|---|---|
 | Command monkey | 1 seed, 2,000,000 + 200,000 steps (82 s) | 3 random seeds; pre-handler 900 s each, handlers 300 s each, step caps out of reach | `prehandler_seconds` 2700, `handlers_seconds` 900, `seeds` 3 | 14 + 60 min, cap 110 |
-| UI monkey | 1 walk, 2,500 steps | 12 walks, seeds derived from the run id, each to the walk's 240 s budget | `walks` 12, `steps` 20000 (measured 2026-12-28 on windows-2022 under llvmpipe: 1,884 to 3,487 steps a walk in the 240 s budget, 26,177 over ten walks; the first plan value of 30,000 would have failed on a slow runner with no finding behind it) | 18 + 60 min, cap 120 |
+| UI monkey | 1 walk, 2,500 steps | 12 walks, seeds derived from the run id, each to the walk's 240 s budget | `walks` 12, `steps` 20000 (measured 2026-12-28 on windows-2022 under llvmpipe: 1,884 to 3,487 steps a walk in the 240 s budget, 26,177 over ten walks; the first plan value of 30,000 would have failed on a slow runner with no finding behind it) | 18 + 60 min, cap 150 |
 | Fuzz | 1,800 s total | 7,200 s total, about 307 s a driver | `drivers` 21, `min_driver_seconds` 180 | 7 + 120 min, cap 170 |
 | Perf | 1 pass, confirm on exceed | 3 passes a scenario, gate on the median | `passes` 3, `scenarios` 6 | 32 + 5 min, cap 75 |
 | Sanitizer rigs, TSan | fixed work | the same work; no size to raise | (no soak entry) | below |
@@ -88,7 +88,7 @@ N/A for product interfaces — no C++ interface, command, Lua binding, MCP schem
 - `scripts/publish/release-gate.json`: a required workflow may carry `"soak": {"marker": "[release soak]", "proof_job": "<job name>", "request": {<name>: <int>}, "minimum": {<name>: <int>}}`; `proof_job` must be in `required_jobs` and `dispatch.inputs` must hold `soak: release`. New top-level `"finding_issues": {"author": "github-actions[bot]", "title_prefixes": [...]}`. `schema` stays 1: both are additions, and the loader rejects a malformed one.
 - `release-gate.py` snapshot: runs carry `display_title`; new key `open_issues` (list of `{number, title, author, updated_at, html_url}`). `run` gains `--allow-open-findings <reason>`. New blocker kind `finding`.
 - `release.yml`: new `workflow_dispatch` input `allow_open_findings` (string, default empty); job `prove-commit` gains `issues: read`.
-- `soak-profile.py`: `request --workflow <file>` prints `name=value` lines for `$GITHUB_OUTPUT`; `verify --workflow <file> --measured <json>` exits 0 only when every `minimum` key is present in the measured object as an integer at least as large.
+- `soak-profile.py`: `request --workflow <file>` prints `name=value` lines for `$GITHUB_OUTPUT`; `verify --workflow <file> --measured name=value…` exits 0 only when every `minimum` key is measured as an integer at least as large.
 - Soak workflows: input `soak` (`choice`: `nightly`, `release`; default `nightly`).
 
 ## Files to modify
@@ -131,7 +131,7 @@ N/A — two inline workflow scripts move to `scripts/ci/`, but no file under a s
 Revised 2026-12-28, after the first run of the UI sanitizer jobs: the diff now touches two files under `Source/Core/src/` (`AppController_HostIntegration.cpp`, `Ui/SmatchetPreferencesUi_General.cpp`), so this section applies.
 
 - **What changes on a hot path**: nothing. `AppController::RequestAppQuit` runs once in a process's life; the Preferences restart button runs on a click. Neither is per-frame or per-row.
-- **Shipped build**: every added statement is inside `#if defined(SMATCHET_BUILD_UI_TESTS)`, which only the `ninja-ui-test-*` presets define. In a shipped build the only additions are `#include <atomic>` and a file-local function that returns `false`; the check is in § Verification (actual).
+- **Shipped build**: the seam is inside `#if defined(SMATCHET_BUILD_UI_TESTS)`, which only the UI-test presets define (`ninja-ui-test-*` and `ninja-publish-ui-test-msvc`, none of them shipped). A shipped build gains `#include <atomic>`, a file-local function that returns `false`, and one branch on it in the Preferences restart button that is never taken.
 - **Scenarios**: `scripts/dev/perf-scenario-map.json` maps `Ui/SmatchetPreferencesUi*.cpp` to `preferences-slider-drag`; `AppController_HostIntegration.cpp` has no row. The PR's Perf PR-fast lane runs that scenario and must stay green; no local Windows perf run was possible from this session.
 - **Budget**: no new `SMATCHET_UI_PERF_SCOPE`, no baseline change.
 

@@ -43,10 +43,14 @@ if ! listed="$(gh issue list --state open --label "$label" --search "\"$title\" 
 fi
 existing="$(printf '%s' "$listed" | TITLE="$title" jq -r '[.[] | select(.title == env.TITLE) | .number][0] // empty' 2>/dev/null)" || existing=""
 if [[ "$existing" =~ ^[0-9]+$ ]]; then
-    gh issue comment "$existing" --body "Recurred: ${RUN_URL}" >/dev/null || warn "could not comment on #$existing."
-    echo "nightly-issue: recurrence noted on #$existing"
-else
-    gh issue create --title "$title" --label "$label" --body "$body" >/dev/null || warn "could not create the issue."
+    if gh issue comment "$existing" --body "Recurred: ${RUN_URL}" >/dev/null; then
+        echo "nightly-issue: recurrence noted on #$existing"
+    else
+        warn "could not comment on #$existing."
+    fi
+elif gh issue create --title "$title" --label "$label" --body "$body" >/dev/null; then
     echo "nightly-issue: opened \"$title\""
+else
+    warn "could not create the issue."
 fi
 exit 0

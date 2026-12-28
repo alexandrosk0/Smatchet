@@ -68,7 +68,13 @@ case "$how" in
     heldquit) echo "[8000] ui-monkey: 3 app-quit request(s) were held during the walk"
               echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
     aborted) echo "[6884] ui-monkey: the engine stopped the test at step 1200 of 2500; no completion"; echo "$pass" ;;
-    budget) echo "[9000] ui-monkey: stopping after 1800 of 999999 steps (240 s) — walk time budget reached"; echo "$pass" ;;
+    budget) echo "[9000] ui-monkey: stopping after 1800 of 999999 steps (240 s) — walk time budget reached"
+            echo "[9004] ui-monkey: completed 1800 steps without a crash"; echo "$pass" ;;
+    budgetabort) echo "[9000] ui-monkey: stopping after 1800 of 999999 steps (240 s) — walk time budget reached"
+                 echo "[9001] ui-monkey: the engine stopped the test at step 1800 of 999999; no completion"; echo "$pass" ;;
+    quit0) echo "[8300] ui-monkey: completed 999999 steps without a crash"; echo "[8300] Aborted."
+           echo '{"command":"ui_test.run","error":{"childExitCode":0,"code":"child-died","message":"exited"},"ok":false}'; exit 4 ;;
+    died3) echo '{"command":"ui_test.run","error":{"childExitCode":3,"code":"child-died","message":"exited"},"ok":false}'; exit 4 ;;
     childlog) echo "[9000] ui-monkey: completed 300 steps without a crash" > "$BATS_TEST_TMPDIR/child.log"
               echo "spawn: child stdout/stderr: $BATS_TEST_TMPDIR/child.log"; echo "$pass" ;;
     unsettled) echo "[0100] ui-monkey: main UI never settled; skipping walk"; echo "$pass" ;;
@@ -260,6 +266,23 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "incomplete" ]
     [ "$(_out walks)" = "0" ]
+}
+
+@test "UI monkey: the budget line alone is no completion" {
+    STUB_UI=budgetabort run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "incomplete" ]
+}
+
+@test "UI monkey: an instance that exits 0 before the result is a finding of kind quit, any other exit a crash" {
+    STUB_UI=quit0 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "quit" ]
+    [ "$(_out walks)" = "0" ]
+    : > "$GITHUB_OUTPUT"
+    STUB_UI=died3 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "crash" ]
 }
 
 @test "UI monkey: a sanitizer report in the output or the child log is kind crash although the counts are clean" {

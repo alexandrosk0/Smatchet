@@ -15,6 +15,8 @@
 #   harness     the command completed but matched no test (filter, registration, env), or an
 #               instance that was already running answered instead of this build
 #   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
+#   quit        the instance ended with exit code 0 before the result was written: the walk
+#               made the app quit (or the app has an exit path that is not a crash)
 #   crash       everything else that is not clean: a failed test, an error or timeout
 #               envelope, a hard-killed or hung parent, a sanitizer report anywhere in the
 #               output (whatever the counts say), or an app that did not exit after the walk
@@ -32,7 +34,7 @@
 #   UI_MONKEY_EXIT_SECS  how long the app may take to exit after the walk     (default 120)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
-# Outputs: finding (0|1), kind (none|harness|incomplete|crash), seed (the failing walk's seed,
+# Outputs: finding (0|1), kind (none|harness|incomplete|quit|crash), seed (the failing walk's seed,
 #          else the last one), seeds (every seed run, comma-separated), walks (walks that
 #          passed), steps (steps those walks completed), held_quits (app-quit requests the
 #          walks held back: input the monkey reached but did not let happen), tested, rc.
@@ -190,7 +192,9 @@ while [ "$walk" -lt "$WALKS" ]; do
     # The envelope's `ok` tells a clean zero-match (ok true, tested 0) from a hung or crashed
     # test (ok false, no counts; the CLI still exits 0). No envelope at all reads as not ok.
     okflag="$(grep -aoE '"ok"[ :]+(true|false)' "$walk_out" | grep -oE '(true|false)' | tail -1)"
-    done_steps="$(last_number 'ui-monkey: (completed [0-9]+ steps|stopping after [0-9]+ of)' "$walk_out")"
+    # Only the completion line counts: the test logs it after a walk that ended on its time
+    # budget too, and not at all once the engine has stopped the test.
+    done_steps="$(last_number 'ui-monkey: completed [0-9]+ steps' "$walk_out")"
     walk_held="$(last_number 'ui-monkey: [0-9]+ app-quit request' "$walk_out")"
     held_quits=$((held_quits + ${walk_held:-0}))
     echo "ui-monkey-soak: walk $walk tested=$tested passed=$passed failed=$failed ok=${okflag:-none} rc=$rc steps=${done_steps:-none}"
@@ -207,6 +211,12 @@ while [ "$walk" -lt "$WALKS" ]; do
         finding=1; kind=harness
     elif [ "$okflag" != "true" ] || [ "$rc" -ne 0 ] || [ "$tested" = "0" ] || [ "$failed" != "0" ] || [ "$passed" != "$tested" ]; then
         finding=1; kind=crash
+        # The instance ended with exit code 0 before the result was written: it quit, it did
+        # not crash. Still a finding (the walk has no verdict), under its own name.
+        if grep -a -q '"code":"child-died"' "$walk_out" && grep -a -q '"childExitCode":0[,}]' "$walk_out"; then
+            echo "ui-monkey-soak: the app quit during the walk (exit code 0, no result written)."
+            kind=quit
+        fi
     elif [ -z "$done_steps" ] || [ "$done_steps" -eq 0 ]; then
         finding=1; kind=incomplete
     fi
