@@ -64,6 +64,7 @@ void EraseQuickCreateDrafts() {
     smatchet::drafts::Erase("quickcreate.description", "popup");
     smatchet::drafts::Erase("quickcreate.maybe_created", "popup");
     smatchet::drafts::Erase("quickcreate.mention_site", "popup");
+    smatchet::drafts::Erase("quickcreate.saved_by_command", "popup");
 }
 
 // Open Quick Create the way issue.quick_create.open does, with two known templates and nothing kept.
@@ -122,6 +123,133 @@ void RegisterTemplatePicker(ImGuiTestEngine* engine) {
         PickTemplate(ctx, "Beta");
         IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "ALPHA BODY typed\n\nBETA @Bob");
 
+        CloseQuickCreate(ctx);
+    };
+}
+
+std::string SummaryText() {
+    return g_ui.quickCreateSummaryBuf.empty() ? std::string() : std::string(g_ui.quickCreateSummaryBuf.data());
+}
+
+std::string KeptQuickCreate(const char* surface) {
+    smatchet::drafts::DraftEntry kept;
+    return smatchet::drafts::Get(surface, "popup", kept) ? kept.Text : std::string();
+}
+
+// What draft.save keeps.
+void SaveDraftAsACommand() {
+    smatchet::drafts::Put("quickcreate.summary", "popup", "From a command");
+    smatchet::drafts::Put("quickcreate.description", "popup", "Its text");
+    smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
+}
+
+void RegisterCommandDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftShowsInTheOpenWindow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Its text");
+
+        // An edit keeps the note: most of the text is still not the user's.
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("!");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "From a command!");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "1");
+
+        // The warning wraps inside the window and Clear starts a line of its own below it. (After the plain "restored"
+        // line, Clear follows on the same line.) With the second warning too, Clear moves down.
+        const ImRect oneWarning = ctx->ItemInfo("Clear").RectFull;
+        IM_CHECK_EQ_NO_RET(oneWarning.Min.x, ctx->ItemInfo("##quickcreate_desc").RectFull.Min.x);
+        smatchet::drafts::Put("quickcreate.maybe_created", "popup", "1");
+        ctx->Yield(2);
+        IM_CHECK_GT_NO_RET(ctx->ItemInfo("Clear").RectFull.Min.y, oneWarning.Min.y);
+
+        // Clear drops the draft and the note, so what is typed next is the user's own.
+        ctx->ItemClick("Clear");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftShowsAfterFieldsEmptiedByHand");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyChars("x");
+        ctx->Yield(3);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.quickCreateDescUserEdited);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "");
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Its text");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "1");
+
+        // Emptied by hand again, this time a restored draft.
+        ctx->ItemInputValue("##quickcreate_summary", "");
+        ctx->ItemClick("##quickcreate_desc");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "");
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftIsNotSentUnseen");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // The key goes down in the frame the draft comes up, first in an open window, then as the window opens.
+        for (const bool opening : {false, true}) {
+            IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+            if (opening) {
+                g_ui.quickCreateOpenLatch = true;
+            }
+            g_ui.quickCreateDraft.ProjectKey = "PROJ";
+            SaveDraftAsACommand();
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+            IM_CHECK_NO_RET(!g_ui.quickCreateInFlight);
+            IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateError.c_str(), "");
+            IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
+            IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "From a command");
+            CloseQuickCreate(ctx);
+        }
+
+        // A note without a text (a full store drops the oldest entries) leaves the caret where it is.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(GImGui->ActiveId != 0);
+        CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftNeverMixesWithTypedText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        // Both in one frame: the user's first text, and the command's draft. (With the caret in the field, ImGui would
+        // write its own copy over text put in from outside.)
+        ImGui::ClearActiveID();
+        std::strncpy(g_ui.quickCreateSummaryBuf.data(), "Typed", g_ui.quickCreateSummaryBuf.size() - 1);
+        SaveDraftAsACommand();
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "Typed");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.saved_by_command").c_str(), "");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "");
         CloseQuickCreate(ctx);
     };
 }
@@ -1631,6 +1759,7 @@ extern "C" void SmatchetRegisterDescriptionComposerTests(ImGuiTestEngine* engine
     RegisterCreateAnotherOffline(engine);
     RegisterCreateAnotherLeavesTheRestAlone(engine);
     RegisterTemplatePicker(engine);
+    RegisterCommandDraft(engine);
     RegisterPreviewToggle(engine);
     RegisterFormatKeys(engine);
     RegisterProjectChangeLoadsCatalog(engine);

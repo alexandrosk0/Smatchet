@@ -227,10 +227,10 @@ Things to know before tagging:
   installer lane and `verify-shipped` download the newest published installer (checked against the
   digest, or failing that the size, GitHub reports for it) and run it. Whoever can replace a published release file
   can therefore run code in those jobs. They hold a read-only token and no signing credential.
-- **The upgrade check starts from what the old builds can create.** No published build has a
-  command that writes a draft, so `smatchet_drafts.json` is not part of the data the upgrade is
-  checked with; the matrix fails as soon as a build offers a `draft.*` command, so that this is
-  noticed. Queued field edits, comments and transitions are not created either: the published
+- **The upgrade check starts from what the old builds can create.** The builds up
+  to 0.7.0 have no command that keeps a draft, so only a later release brings one into its row; the
+  downgrade row has one already. The matrix fails when a build offers a `draft.*` command it does
+  not use, so that this is noticed. Queued field edits, comments and transitions are not created either: the published
   builds queue only ticket creations from the command endpoint.
 - **The upgrade check runs old installers too.** `verify-upgrade` downloads and runs up to three
   published installers (checked as above), with a read-only token and no signing credential.

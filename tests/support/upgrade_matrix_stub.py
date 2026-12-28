@@ -12,7 +12,8 @@ matrix depends on:
              and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
-             imported once, and the rows are re-keyed to "Jira@site".
+             imported once, and the rows are re-keyed to "Jira@site". Only a current build has the
+             draft commands and reads or writes the drafts file.
   uninstall  removes what the installers listed, and nothing else.
 
 STUB_FAULT names one deliberate defect (see FAULTS); each bats weakening case sets one and
@@ -33,8 +34,10 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 FAULTS = (
+    "draft-command-unknown", "draft-commands-gone", "draft-save-only", "draft-not-kept", "draft-lost", "draft-changed", "draft-lost-at-last-quit",
+    "old-empties-drafts",
     "lose-ticket", "lose-queued", "change-payload", "dead-on-import", "split-keys", "replay-differs",
-    "replay-twice", "reset-layout", "lose-view", "lose-config", "exit-nonzero", "draft-command",
+    "replay-twice", "reset-layout", "lose-view", "lose-config", "exit-nonzero",
     "install-fails", "uninstall-deletes-user-data", "uninstall-leaves-exe", "old-destroys-queue",
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
@@ -44,6 +47,7 @@ FAULTS = (
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
 DB = "Smatchet_LocalCache.sqlite"
+DRAFTS = "smatchet_drafts.json"
 LOCAL = os.environ["LOCALAPPDATA"]
 INSTALL_DIR = os.path.join(LOCAL, "Programs", "Smatchet")
 USER_DATA = os.path.join(LOCAL, "Smatchet")
@@ -178,6 +182,7 @@ class App:
                                  "fields": ["summary", "status"]}])
         self.panes = read_json(os.path.join(USER_DATA, "smatchet_panes.json"),
                                {"focused": "main", "panes": [{"id": "main", "title": "Main", "viewId": "default_view"}]})
+        self.drafts_path = os.path.join(USER_DATA, DRAFTS)
         self.key = "Jira"
         if self.current and self.config.get("domain"):
             self.key = "Jira@" + urllib.parse.urlsplit(self.config["domain"]).hostname
@@ -242,8 +247,16 @@ class App:
                 self.db.execute("DELETE FROM pending_creates WHERE id = ?", first)
         self.db.commit()
 
+    def drafts(self):
+        return read_json(self.drafts_path, {"drafts": []})["drafts"]
+
+    def save_drafts(self, rows):
+        write(self.drafts_path, json.dumps({"version": 1, "drafts": rows}, ensure_ascii=False))
+
     def apply_faults_on_start(self):
         if not self.current:
+            if FAULT == "old-empties-drafts" and os.path.exists(self.drafts_path):
+                self.save_drafts([])
             if FAULT == "old-destroys-queue":
                 newer = os.path.join(USER_DATA, DB)
                 if os.path.exists(newer):  # an old build "repairing" a cache it does not understand
@@ -291,6 +304,10 @@ class App:
             focused = next(p for p in self.panes["panes"] if p["id"] == self.panes["focused"])
             for pane in self.panes["panes"]:
                 pane["viewId"], pane["title"] = focused["viewId"], focused["title"]
+        if FAULT == "draft-lost" and self.drafts():
+            self.save_drafts([row for row in self.drafts() if row["surface"] != "quickcreate.summary"])
+        if FAULT == "draft-changed" and self.drafts():  # the size stays, so only the file shows it
+            self.save_drafts([dict(row, text=row["text"].replace("line", "LINE")) for row in self.drafts()])
         if FAULT == "lose-view":
             self.views = self.views[:1]
         if FAULT == "lose-config" and self.config.get("domain"):
@@ -461,6 +478,17 @@ class App:
             return {"queued": True, "offlineId": cursor.lastrowid}
         if name == "offline.list_pending":
             return self.pending()
+        if name == "draft.save" and self.current:
+            if self.drafts():
+                raise ValueError("handler-error")
+            if FAULT != "draft-not-kept":
+                self.save_drafts([{"surface": "quickcreate." + field, "scope": "popup", "text": args[field], "updated": 1}
+                                  for field in ("description", "summary")] +
+                                 [{"surface": "quickcreate.saved_by_command", "scope": "popup", "text": "1", "updated": 1}])
+            return {"saved": True}
+        if name == "draft.list" and self.current:
+            return {"items": [{"surface": row["surface"], "scope": row["scope"], "updatedUnixMs": row["updated"],
+                               "textBytes": len(row["text"].encode("utf-8"))} for row in self.drafts()]}
         if name == "offline.prune_dead":
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
@@ -504,6 +532,8 @@ class App:
             if settled and FAULT == "ticket-fields-dropped-at-last-quit":  # the ids stay; nothing to show for them
                 self.db.execute("DELETE FROM ticket_field_values_v2")
                 self.db.commit()
+            if settled and FAULT == "draft-lost-at-last-quit":
+                self.save_drafts([])
             if settled and FAULT == "views-emptied-at-last-quit":
                 write(os.path.join(USER_DATA, "smatchet_views.json"), "[]")
             if settled and FAULT == "requeue-at-last-quit":
@@ -548,8 +578,10 @@ def serve(app):
                 return
             names = ["app.version", "config.get", "config.set", "tickets.list_active", "view.create", "view.list",
                      "pane.new", "pane.list", "pane.rename", "ticket.create", "offline.list_pending", "app.quit"]
-            if FAULT == "draft-command":
-                names.append("draft.save")
+            if app.current and FAULT != "draft-commands-gone":
+                names += ["draft.save"] if FAULT == "draft-save-only" else ["draft.save", "draft.list"]
+            if FAULT == "draft-command-unknown":
+                names.append("draft.discard")
             self.reply(200, {"tools": [{"name": name} for name in names]})
 
         def do_POST(self):

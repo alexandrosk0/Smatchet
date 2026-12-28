@@ -114,6 +114,7 @@ void RegisterSyncCommands(CommandRegistry& reg, IAppSync& app, IMainThreadPoster
 void RegisterFieldsCommands(CommandRegistry& reg, IAppFields& app);
 void RegisterUsersCommands(CommandRegistry& reg, IAppUsers& app);
 void RegisterOfflineCommands(CommandRegistry& reg, IAppOfflineQueue& app);
+void RegisterDraftCommands(CommandRegistry& reg);
 void RegisterScenarioCommands(CommandRegistry& reg, IAppScenarios& app, IMainThreadPoster& poster);
 void RegisterUiTestCommands(CommandRegistry& reg, IAppScenarios& app, IMainThreadPoster& poster);
 void RegisterAttachCommands(CommandRegistry& reg, IAppAttachments& app);

@@ -2920,6 +2920,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/ConfigSetLiveUi.posix.test.cpp
         # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
         Commands/ScenarioPinnedConfig.posix.test.cpp
+        # draft.save / draft.list through the registry into the running draft store and its file.
+        Commands/DraftCommands.posix.test.cpp
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp

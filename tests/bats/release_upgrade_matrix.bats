@@ -101,6 +101,8 @@ assert report["ok"] and len(report["rows"]) == 3, report
 for row in report["rows"]:
     assert row["finished"] and len(row["checks"]) >= 30, (row["name"], len(row["checks"]))
 PY
+    # The row whose data the candidate creates carries a draft; the published releases cannot make one.
+    [[ "$output" == *"candidate data: the build lists the draft it keeps"* ]]
     # Nothing is left installed, and the tracker log shows the replays went over HTTP.
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     grep -q '"path": "/rest/api/3/issue"' "$W/work/row-1-upgrade-from-v0.7.0/tracker-requests.jsonl"
@@ -110,7 +112,7 @@ PY
     # What the pull-request workflow runs: the newest published installer stands in as the candidate. Both
     # builds keep the cache beside the program, so the downgraded build finds the queue and delivers it.
     _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
-    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --releases 3 --min-releases 1
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --releases 3 --min-releases 1 --candidate-is-published
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
     [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
@@ -193,8 +195,39 @@ PY
     [[ "$output" != *"PASS  "* ]]
 }
 
-@test "a build with a draft command fails until drafts are in the data set" {
-    _fails_with draft-command "this build can create drafts (draft.save); add them to the data set"
+@test "a build with a draft command the data set does not use fails" {
+    _fails_with draft-command-unknown "no draft command the data set leaves out -- this build has the draft commands draft.discard and the data set uses draft.list, draft.save"
+}
+
+@test "a candidate that lost the draft commands fails: comparing no drafts proves nothing" {
+    _fails_with draft-commands-gone "candidate: the build has the commands that keep a draft -- without them no row carries a draft"
+}
+
+@test "a build that can save a draft and not list it fails: nothing could be compared" {
+    _fails_with draft-save-only "no draft command the data set leaves out -- this build has the draft commands draft.save and"
+}
+
+@test "a build that says it saved a draft and keeps none fails: no data is not a pass" {
+    _fails_with draft-not-kept "candidate data: the build lists the draft it keeps -- it lists {}"
+}
+
+@test "an upgrade that loses a kept draft fails" {
+    _fails_with draft-lost "candidate -> v0.7.0 -> candidate: every draft is listed with the same size -- the old build's data differs: quickcreate.summary / popup is gone"
+    [[ "$output" == *"every draft is in the drafts file with the same text -- the old build's data differs: quickcreate.summary / popup is gone"* ]]
+}
+
+@test "an upgrade that changes the text of a kept draft and not its size fails" {
+    _fails_with draft-changed "candidate -> v0.7.0 -> candidate: every draft is in the drafts file with the same text -- the old build's data differs: quickcreate.description / popup changed from"
+    [[ "$output" != *"FAIL: candidate -> v0.7.0 -> candidate: every draft is listed with the same size"* ]]
+}
+
+@test "a downgrade after which the candidate's drafts are gone fails, though the file is still there" {
+    _fails_with old-empties-drafts "candidate -> v0.7.0: every draft is in the drafts file with the same text -- the candidate's data differs: quickcreate.description / popup is gone"
+    [[ "$output" != *"FAIL: candidate -> v0.7.0: no user-data file is gone"* ]]
+}
+
+@test "a candidate that drops the kept drafts as its last session quits fails: no session follows" {
+    _fails_with draft-lost-at-last-quit "candidate again: the last quit left every draft in the drafts file with the same text -- the last session's data differs: quickcreate.description / popup is gone"
 }
 
 @test "an upgrade that adds a queued create fails" {

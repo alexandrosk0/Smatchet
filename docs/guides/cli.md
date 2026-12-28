@@ -383,6 +383,15 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 ---
 
+### draft
+
+| Command | Params | Notes |
+|---|---|---|
+| `draft.save` | `summary?`, `description?` *(at least one)* | Keep an unsent issue for the Create issue window, which shows it at once or when next opened, and says that a command saved it. Nothing is sent. Fails when the window already keeps a draft or the app keeps as many as it can: no kept draft is ever replaced or dropped. |
+| `draft.list` | `limit?`, `offset?` | Which unsent texts the app keeps: `surface`, `scope`, `textBytes`, `updatedUnixMs`. Never the texts. Some entries are notes about another one, such as `quickcreate.saved_by_command`. |
+
+---
+
 ### config
 
 | Command | Params | Notes |

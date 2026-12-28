@@ -22,6 +22,7 @@
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace drafts {
@@ -300,6 +301,35 @@ void Erase(const std::string& surface, const std::string& scope) {
     s.cv.notify_one();
 }
 
+std::map<std::string, std::string> GetAll(const std::string& scope, const std::vector<std::string>& surfaces) {
+    std::map<std::string, std::string> out;
+    StoreState& s = State();
+    std::lock_guard<std::mutex> lk(s.mu);
+    DraftEntry entry;
+    for (const std::string& surface : surfaces) {
+        if (s.map.Get(surface, scope, entry)) {
+            out[surface] = std::move(entry.Text);
+        }
+    }
+    return out;
+}
+
+void EraseAll(const std::string& scope, const std::vector<std::string>& surfaces) {
+    StoreState& s = State();
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        bool changed = false;
+        for (const std::string& surface : surfaces) {
+            changed = s.map.Erase(surface, scope) || changed;
+        }
+        if (!changed) {
+            return;
+        }
+        MarkChangedLocked(s);
+    }
+    s.cv.notify_one();
+}
+
 void EraseIfText(const std::string& surface, const std::string& scope, const std::string& text) {
     StoreState& s = State();
     {
@@ -322,6 +352,87 @@ void EraseSurface(const std::string& surface) {
         MarkChangedLocked(s);
     }
     s.cv.notify_one();
+}
+
+namespace {
+
+// The file was read and the worker will write the next change. Caller holds the lock.
+bool ReadyLocked(const StoreState& s) { return s.running && !s.stopRequested && s.loaded; }
+
+// Stores every row that has text, or none of them, and drops no other draft for it. None of the keys is in `map`.
+PutIfNoneResult PutAllLocked(DraftMap& map, const std::string& scope, const DraftTexts& texts,
+                             const DraftTexts& notes) {
+    const std::int64_t now = NowUnixMs();
+    PutIfNoneResult result = PutIfNoneResult::Stored;
+    for (const DraftTexts* rows : {&texts, &notes}) {
+        for (const auto& row : *rows) {
+            if (row.second.empty() || result != PutIfNoneResult::Stored) {
+                continue;
+            }
+            if (!map.HasRoomFor(row.first, scope, row.second)) {
+                result = PutIfNoneResult::Full;
+            } else if (map.Put(row.first, scope, row.second, std::string(), now) == PutResult::Rejected) {
+                result = PutIfNoneResult::Rejected;
+            }
+        }
+    }
+    if (result != PutIfNoneResult::Stored) {
+        for (const DraftTexts* rows : {&texts, &notes}) {
+            for (const auto& row : *rows) {
+                map.Erase(row.first, scope);
+            }
+        }
+    }
+    return result;
+}
+
+} // namespace
+
+PutIfNoneResult PutIfNone(const std::string& scope, const DraftTexts& texts, const DraftTexts& notes) {
+    StoreState& s = State();
+    PutIfNoneResult result = PutIfNoneResult::Stored;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (!ReadyLocked(s)) {
+            return PutIfNoneResult::NotReady;
+        }
+        for (const auto& row : texts) {
+            if (s.map.Contains(row.first, scope)) {
+                return PutIfNoneResult::AlreadyKept;
+            }
+        }
+        // With none of the texts kept, a note is left over from an earlier draft.
+        bool changed = false;
+        for (const auto& row : notes) {
+            changed = s.map.Erase(row.first, scope) || changed;
+        }
+        result = PutAllLocked(s.map, scope, texts, notes);
+        if (result != PutIfNoneResult::Stored && !changed) {
+            return result;
+        }
+        MarkChangedLocked(s);
+    }
+    s.cv.notify_one();
+    return result;
+}
+
+bool List(std::vector<DraftInfo>& out) {
+    out.clear();
+    StoreState& s = State();
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!ReadyLocked(s)) {
+        return false;
+    }
+    out.reserve(s.map.Size());
+    s.map.ForEach([&out](const std::string& surface, const std::string& scope, const DraftEntry& entry) {
+        DraftInfo info;
+        info.Surface = surface;
+        info.Scope = scope;
+        info.TextBytes = entry.Text.size();
+        info.UpdatedUnixMs = entry.UpdatedUnixMs;
+        out.push_back(std::move(info));
+    });
+    return true;
 }
 
 void ResetForTests() {

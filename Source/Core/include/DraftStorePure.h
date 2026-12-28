@@ -99,6 +99,13 @@ class DraftMap {
         return entries_.count(Key(surface, scope)) != 0;
     }
 
+    /// Whether Put of this new key would drop no other entry. For a writer that is not the user.
+    bool HasRoomFor(const std::string& surface, const std::string& scope, const std::string& text) const {
+        const std::size_t bytes = EntryBytes(Key(surface, scope), text, std::string());
+        return entries_.size() < limits_.MaxEntries && totalBytes_ <= limits_.MaxTotalBytes &&
+               bytes <= limits_.MaxTotalBytes - totalBytes_;
+    }
+
     bool Erase(const std::string& surface, const std::string& scope) { return EraseKey(Key(surface, scope)); }
 
     /// Erases only while the stored text is still `text`: a post that comes back after the user typed
@@ -132,6 +139,13 @@ class DraftMap {
 
     std::size_t Size() const { return entries_.size(); }
     std::size_t TotalBytes() const { return totalBytes_; }
+
+    /// Calls `visit(surface, scope, entry)` for every entry, ordered by surface and scope.
+    template <typename Visitor> void ForEach(Visitor visit) const {
+        for (const auto& kv : entries_) {
+            visit(kv.first.first, kv.first.second, kv.second);
+        }
+    }
 
     /// Adds every entry of `loaded` whose key is not here yet. A draft typed in this session wins over
     /// the copy read from disk at start.
