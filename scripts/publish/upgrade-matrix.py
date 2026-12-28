@@ -10,6 +10,11 @@ For each of the newest published releases the script runs one ROW on this machin
 One more row installs the newest published release over the candidate (a downgrade), checks
 that nothing is destroyed, then installs the candidate again and replays the queue.
 
+Two more rows per release go back to it after the upgrade. In the first the candidate has delivered
+the old build's queue, and the old build must send none of it again (#3454). In the second the old
+build queues creates after the way back, and the candidate, installed again, must list them or report
+them in the older cache file, and send nothing twice (#3460).
+
 The script never builds. The caller hands it the candidate installer; the old installers are
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
@@ -23,7 +28,9 @@ refuses to start without --disposable-machine.
 
 Everything fails closed. A release that cannot be listed, downloaded or installed, a build
 that cannot create the data, a session that does not exit 0 and a row that did not run are
-failures. There is no flag that skips a row or a check. A difference between two versions
+failures. No flag skips a row or a check of a candidate that is about to be published
+(--candidate-is-published, for the workflow that tries this script against a published installer, is
+refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
 comparisons made item by item read it; any other check is changed itself, in the same way).
 
@@ -33,6 +40,7 @@ Usage:
   upgrade-matrix.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
                         --releases <n> --min-releases <m> --disposable-machine [--candidate-tag <tag>]
                         [--candidate-version <v>] [--baseline-tag <tag>] [--expect-latest]
+                        [--candidate-is-published]
 
 Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage.
 """
@@ -140,6 +148,11 @@ KNOWN_EXIT_DEFECTS = {
     "v0.6.9": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2282", "what": "the sync worker of a pane without focus is not joined when the app exits (std::terminate)"},
     "v0.7.0": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2282", "what": "the sync worker of a pane without focus is not joined when the app exits (std::terminate)"},
 }
+
+# Published releases from before the fix of #3454 and #3460. One of them stands in as the candidate only in the
+# workflow that tries this script (--candidate-is-published): what they do after a rollback is known, and is not
+# what that run is about. A build that is about to be published is never excused.
+RELEASES_WITHOUT_ROLLBACK_FIX = ("v0.6.9", "v0.7.0")
 
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
@@ -1309,6 +1322,122 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         _keep_evidence(row, machine)
 
 
+ROLLBACK_SUMMARIES = ("Upgrade matrix rollback create one", "Upgrade matrix rollback create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+
+
+def _require_version(row, current, label, version):
+    """A rollback row is about the old build: it must not pass on what another exe did."""
+    reported = str((current.call("app.version") or {}).get("version", ""))
+    row.require("%s reports version %s" % (label, version), reported.lstrip("v") == version, "it reports %r" % reported)
+
+
+def rollback_delivered_row(row, machine, options, old_tag, old_installer):
+    """The old build queues creates offline, the candidate delivers them, and the user goes back to the old
+    build and starts it with the tracker in reach: the tracker must get no create a second time (#3454)."""
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        after, _ = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                   len(before["tickets"]), known_exit_defect(options, options.candidate_tag, True))
+        # Checks that each queued create reached the tracker once: what follows must add none.
+        replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
+
+        install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
+        label = "%s -> candidate -> %s" % (old_tag, old_tag)
+        mark = backend.mark()  # before the start: a build replays its queue with its first tick
+        with session(row, machine, old_tag + " again online", options.renderer) as current:
+            _require_version(row, current, old_tag + " again", old_version)
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+        row.check("%s: the old build sends no create the candidate had delivered" % label, not again,
+                  "%d create request(s) received a second time: %s" % (len(again), _short(again)))
+        _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
+def rollback_queued_row(row, machine, options, old_tag, old_installer):
+    """The user upgrades, goes back to the old build, queues creates there offline, and installs the candidate
+    again: it must list those creates, or say where they are (#3460)."""
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        with session(row, machine, old_tag + " sync", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        with session(row, machine, "candidate sync", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+
+        install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
+        with session(row, machine, old_tag + " again", options.renderer) as current:
+            _require_version(row, current, old_tag + " again", old_version)
+            wait_synced(current, backend)
+            backend.down()
+            for summary in ROLLBACK_SUMMARIES:
+                queue_create(current, summary)
+            state = read_state(current)
+            current.quit(known_exit_defect(options, old_tag, False))
+        row.require("%s again lists the creates it queued" % old_tag,
+                    sorted(_summary_of(payload) for payload in state["pending_creates"].values())
+                    == sorted(ROLLBACK_SUMMARIES), "it lists %s" % _short(state["pending_creates"]))
+        disk = snapshot_disk(row, machine, old_tag + " again")
+        older = queue_database(disk)["path"]
+
+        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate -> %s -> candidate" % (old_tag, old_tag)
+        after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
+                                          options.candidate_version, len(state["tickets"]),
+                                          known_exit_defect(options, options.candidate_tag, True))
+        listed = [_summary_of(payload) for payload in after["pending_creates"].values()]
+        # No command reports the notice Preferences shows for another cache file. The log line written together
+        # with it (LocalCacheManager::FindOlderQueues) is what a build can be held to here: it must name the file
+        # and count every create queued there. A line that only mentions the file says nothing to the user.
+        plain = older.replace("\\", "/").lower()
+        counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % len(ROLLBACK_SUMMARIES))
+        said = [line.strip() for line in log_text.splitlines()
+                if plain in line.replace("\\", "/").lower() and counted.search(line)]
+        found = all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
+        print("[%s] note: the candidate lists %s; its log reports the creates in the older cache file (%s) in %d line(s): %s"
+              % (row.name, _short(listed), older, len(said), _short(said)))
+        row.check("%s: the creates queued during the rollback are listed, or the user is told of the older cache file"
+                  % label, found or bool(said), "queued in %s; the candidate lists %s and its log does not report them"
+                  % (older, _short(listed)))
+        mark = backend.mark()
+        backend.up()
+        with session(row, machine, "candidate again online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)
+        sent = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+        row.check("%s: the candidate sends each create it listed once, and no other" % label,
+                  sorted(sent) == sorted(listed), "it listed %s and sent %s" % (_short(listed), _short(sent)))
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
 def _hooks_after_old_build(row, label, hooks, edited_hash, old_tag):
     """The user's edit to the candidate's hooks script, after the old installer and two sessions of the old
     build. Returns the hash the candidate's own installer must then leave alone, or None when the file is
@@ -1430,6 +1559,13 @@ def run(options):
 
     plan = [("upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
     plan.append(("downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    without_fix = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_ROLLBACK_FIX
+    if without_fix:
+        print("upgrade-matrix: note: no rollback rows: %s was published before the fix of #3454 and #3460"
+              % options.candidate_tag)
+    for tag in () if without_fix else tags:
+        plan.append(("back to %s after the upgrade delivered its queue" % tag, rollback_delivered_row, tag))
+        plan.append(("back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
     rows = []
     for index, (name, body, tag) in enumerate(plan):
         row = Row(name, os.path.join(work, "row-%d-%s" % (index + 1, re.sub(r"[^A-Za-z0-9.]+", "-", name))))

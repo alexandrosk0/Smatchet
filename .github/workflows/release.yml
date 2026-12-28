@@ -42,8 +42,9 @@ name: Release
 #   installer built by this run. The data must be intact, the queue must replay
 #   with the requests the old build sends, the layout must not be reset, and
 #   the uninstaller must remove the program and leave the data. One row
-#   downgrades to the newest published release and back
-#   (scripts/publish/upgrade-matrix.py).
+#   downgrades to the newest published release and back. Two rows per release
+#   go back to it after the upgrade: nothing already delivered may be sent
+#   again, and what is queued there must be found (scripts/publish/upgrade-matrix.py).
 #
 #   Only the last job, publish, makes the draft public, and only when every
 #   job before it succeeded. A failed check leaves a draft that was never

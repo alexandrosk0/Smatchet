@@ -12,7 +12,9 @@ matrix depends on:
              and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
-             imported once, and the rows are re-keyed to "Jira@site".
+             imported once, and the rows are re-keyed to "Jira@site". The queue it took is
+             moved to the failed list of the old cache, and a queue an old build adds there
+             later is named in the log.
   uninstall  removes what the installers listed, and nothing else.
 
 STUB_FAULT names one deliberate defect (see FAULTS); each bats weakening case sets one and
@@ -40,6 +42,7 @@ FAULTS = (
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
     "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -209,6 +212,20 @@ class App:
         if self.current and not os.path.exists(self.db_path) and os.path.exists(legacy):
             shutil.copyfile(legacy, self.db_path)  # the one-time import of an old build's cache
             imported = True
+        if self.current and os.path.exists(legacy):
+            older = sqlite3.connect(legacy)
+            if imported and FAULT != "older-queue-stays":  # or the old build, started again, sends them too
+                older.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                              "SELECT id, payload, backend_key, 'moved' FROM pending_creates")
+                older.execute("DELETE FROM pending_creates")
+                older.commit()
+            waiting = older.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0]
+            older.close()
+            if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
+                self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
+            elif waiting and not imported and FAULT != "older-queue-not-told":
+                self.log("t=1 level=info the older cache '%s' holds %d queued change(s) nobody took over"
+                         % (legacy, waiting))
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "

@@ -815,7 +815,7 @@ jobs:
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
     # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
-    # matrix (three upgrade rows and a downgrade, ~30 min).
+    # matrix (three upgrade rows, a downgrade, two rollback rows per release, ~30 min).
     timeout-minutes: 120
     permissions:
       contents: read
