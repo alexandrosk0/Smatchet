@@ -1307,7 +1307,7 @@ runs:
             #     CodeRabbit thread on SHA, no line pairing "actionable" with a
             #     digit, no severity marker, no link to a finding, no <summary>
             #     title but the few a real review has around its findings, and no
-            #     heading but `## Review comments` and `#### Inline Comments`, and
+            #     heading (outside code: a `#` comment in a diff is none) but `## Review comments` and `#### Inline Comments`, and
             #     those only over badges that are all "additional
             #     comments" or "nitpick" (body-only, not counted; review 6512760736
             #     on #3251 is such a body). A heading with nothing counted under it
@@ -1368,11 +1368,12 @@ runs:
                       d: ([ split("\n")[]
                             | select(test($ENV.CR_ACTIONABLE_DIGIT_RE; "i")
                                      and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
-                      h: (([ scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ]) as $heads
+                      h: (([ $prose | split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end)
+                             | scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ]) as $heads
                           | any($heads[]; test("^(Review comments|Inline Comments)$"; "i") | not)
                             or any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
                                    | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
-                                   test("^\\s*(Review info|Run configuration|Commits|Files [a-z ]+: [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|Proposed fix|Additional comments: [0-9]+|\\S+-[0-9]+: [0-9]+)\\s*$") | not)
+                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|Proposed fix( [(][^\n]*[)])?|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)
                             or (($heads | length) > 0 and ($badges | length) == 0)
                             or test("<!--\\s*severity:|#finding-"; "i")),
                       p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")

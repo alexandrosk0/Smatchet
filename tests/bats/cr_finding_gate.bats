@@ -3414,6 +3414,9 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
     grep -q 'review-finding-badges.*additional-comments' <<<"$extra"
     body() { printf '<!-- actionable-findings-layout:v1 -->\n\n%s\n\n%s\n' "$1" "$extra" | v1_file; }
     [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    # A comment in a suggested diff or in the fix prompt is no heading.
+    extra+=$'\n<details>\n<summary>Proposed fix (a.sh, outside this diff)</summary>\n\n<pre><code class="language-diff"> # Stage a fixture.\n-x\n</code></pre>\n</details>\n\n```\n# Another comment\n```'
+    [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
     while IFS= read -r b; do
         [ -n "$b" ] || continue
         echo "case: $b"
@@ -3430,8 +3433,11 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ## Review comments\n\n<details>\n<summary>Major comments (2)</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>&nbsp;&nbsp;<strong>Security</strong> · 2</summary>\n\nText.\n</details>
 ## Review comments\n\n# Security Findings\n\nText.
+## Review comments\n\n<pre>never closed\n\n#### Security Findings\n\nText.
+## Review comments\n\n<details>\n<summary>Files with findings: 3</summary>\n\nText.\n</details>
+## Review comments\n\n<details>\n<summary>Security-2: 2</summary>\n\nText.\n</details>
 CASES
-    [ "$n" -eq 10 ]
+    [ "$n" -eq 13 ]
     # The real bodies with markers and badges renamed.
     for b in "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
         b=$(sed -e 's/<!-- actionable-\(inline\|architecture-row\):[0-9a-z]* -->//' -e 's#badges-v1/compact-v1/\(major\|minor\)#labels/\1#g' \
@@ -3469,6 +3475,34 @@ QUOTES
     ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b')"
     b=$( { cat "$REPO_ROOT/$CS_FIXTURE"; printf '\n%b\n' "$out"; grep 'actionable-inline:' "$REPO_ROOT/$CS_FIXTURE" | head -n 1; } | v1_file)
     [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" = "$(v1_unthreaded_fail 5)" ]
+}
+
+@test "v1 change-stack: a quoted or repeated marker does not stand in for one that is missing" {
+    setup_decide
+    local b sum='<details>\n<summary><sub><picture><img src="https://x/review-finding-badges-v1/compact-v1/minor-dark.svg" /></picture></sub> · %s</summary>\n\nText.\n%s\n</details>\n'
+    # A finding with no marker, and one quoted in the prompt.
+    b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
+           # shellcheck disable=SC2059
+           printf "$sum" 1 ''
+           printf '\n```\nQuoted <!-- actionable-architecture-row:start --> text\n```\n'; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
+    # Two findings, one marker written twice.
+    b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
+           # shellcheck disable=SC2059
+           printf "$sum" 2 '<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>\n<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>'; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads "$(cs_thread true HEAD aa11)")" 7)")" = "$(v1_unthreaded_fail 2)" ]
+}
+
+@test "v1 change-stack: a settled finding of every severity passes" {
+    setup_decide
+    local b sev ans
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')"
+    for sev in critical major minor trivial; do
+        echo "case: $sev"
+        b=$(sed -E "s#/(major|minor)(-dark)?[.]svg#/${sev}\\2.svg#g" "$REPO_ROOT/$ARCH_FIXTURE" | v1_file)
+        grep -q "review-finding-badges.*/$sev-dark.svg" "$b"
+        [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(cs_settled 3 3)" ]
+    done
 }
 
 @test "v1 change-stack: every review of the commit needs its own answers" {
