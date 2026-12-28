@@ -45,21 +45,21 @@ _lint() { run python3 "$LINT" --root "$T"; }
 }
 
 @test "publish no longer waiting for the shipped-package tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade, capture-fixtures]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-shipped`'* ]]
 }
 
 @test "publish no longer waiting for prove-commit or the Release/LTO tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [release, verify-shipped]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [release, verify-shipped]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`prove-commit`'*'`verify-release-tests`'* ]]
 }
 
 @test "publish no longer waiting for the upgrade matrix is refused (R3)" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, capture-fixtures]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, capture-fixtures, verify-differential]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-upgrade`'* ]]
@@ -359,9 +359,9 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
 
 @test "write-all permissions on a job is a finding, not a crash" {
     _swap "$RELEASE" "    name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "    name: Make the release public
     permissions: write-all
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]"
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]"
     run python3 - "$RELEASE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -590,7 +590,7 @@ PY
 }
 
 @test "publish no longer waiting for the release's fixture set is refused (R4)" {
-    _swap "$RELEASE" "verify-release-tests, verify-upgrade, capture-fixtures]" "verify-release-tests, verify-upgrade]"
+    _swap "$RELEASE" "verify-upgrade, capture-fixtures, verify-differential]" "verify-upgrade, verify-differential]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `capture-fixtures`'* ]]
@@ -740,3 +740,165 @@ _store() {
     [ "$status" -eq 1 ]
     [[ "$output" == *"changes something besides it"* ]]
 }
+
+# ----------------------------------------------------------------------------- R5: the differential run
+
+DIFF_STEP='Compare the candidate with the newest published release'
+DIFF_RUN='          python scripts/publish/differential-run.py "${differential_args[@]}"'
+
+@test "publish no longer waiting for the differential run is refused (R5)" {
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `verify-differential`'* ]]
+}
+
+@test "a differential run that can be skipped, or whose failure is ignored, is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release" "    name: Differential run against the previous release
+    if: \${{ needs.prove-commit.outputs.publish == 'true' }}"
+    _swap "$RELEASE" "      - name: $DIFF_STEP" "      - name: $DIFF_STEP
+        continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-differential` has an `if`'* ]]
+    [[ "$output" == *"step \`$DIFF_STEP\` has \`continue-on-error\`"* ]]
+}
+
+@test "a differential run whose job may fail without failing the release is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release" "    name: Differential run against the previous release
+    continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-differential` has `continue-on-error`'* ]]
+}
+
+@test "a differential run replaced by a no-op, or whose verdict is thrown away, is refused (R5)" {
+    _swap "$RELEASE" "$DIFF_RUN" "$DIFF_RUN || true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line `python scripts/publish/differential-run.py'* ]]
+}
+
+@test "a differential run turned into a draft is refused (R5)" {
+    # --draft reports every difference and exits 0: every pinned line would still be in place.
+    _swap "$RELEASE" "$DIFF_RUN" '          differential_args+=(--draft)
+'"$DIFF_RUN"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` passes `--draft`; a release run decides'* ]]
+    [[ "$output" == *"step \`$DIFF_STEP\` has a line that is not pinned: \`differential_args+=(--draft)\`"* ]]
+}
+
+@test "a differential run that treats the release candidate as a published release is refused (R5)" {
+    # Only then may an entry approve a regression, and a published build's known exit defect be accepted.
+    _swap "$RELEASE" "$DIFF_RUN" '          differential_args+=(--candidate-is-published)
+'"$DIFF_RUN"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` passes `--candidate-is-published`'* ]]
+}
+
+@test "a differential run pointed at another approved-changes file or another old release is refused (R5)" {
+    _swap "$RELEASE" '--approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag' '--approved tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json --disposable-machine --candidate-tag'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line `differential_args=(run --candidate-installer'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    # argparse takes the last value: every pinned line in place, and the run compares with a release nobody reviewed against.
+    _swap "$RELEASE" "$DIFF_RUN" '          differential_args+=(--old-tag v0.6.9 --approved /dev/null)
+'"$DIFF_RUN"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"has a line that is not pinned: \`differential_args+=(--old-tag v0.6.9 --approved /dev/null)\`"* ]]
+}
+
+@test "a differential run that no longer requires the newest release on a publishing run is refused (R5)" {
+    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi' '          if [ "$PARAM_PUBLISH" = "never" ]; then differential_args+=(--expect-latest); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi`'* ]]
+}
+
+@test "a differential step with a changed environment, an added key or a second run of the script is refused (R5)" {
+    _swap "$RELEASE" '          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+        run: |
+          set -euo pipefail
+          # The candidate is the file' '          PARAM_TAG: "v0.0.0"
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python scripts/publish/differential-run.py "${differential_args[@]}"
+          # The candidate is the file'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"step \`$DIFF_STEP\`: its \`env\` is not the pinned one (DIFFERENTIAL_STEP_ENV)"* ]]
+    [[ "$output" == *'has `working-directory`; the step is pinned whole (DIFFERENTIAL_STEP_KEYS'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order (DIFFERENTIAL_STEP_RUN)'* ]]
+}
+
+@test "a differential step with a condition of its own, or another shell, is refused (R5)" {
+    _swap "$RELEASE" "      - name: $DIFF_STEP
+        shell: bash" "      - name: $DIFF_STEP
+        if: github.event_name != 'workflow_dispatch'
+        shell: bash -c \"bash {0}; exit 0\""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"step \`$DIFF_STEP\` has an \`if\`"* ]]
+    [[ "$output" == *"step \`$DIFF_STEP\` must run with \`shell: bash\`"* ]]
+}
+
+@test "a differential job that sets an environment, defaults or a container for its steps is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release" "    name: Differential run against the previous release
+    env:
+      PYTHONPATH: /tmp/elsewhere
+    defaults:
+      run:
+        shell: bash"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` sets `env`; the step that runs the differential run is pinned whole and inherits nothing'* ]]
+    [[ "$output" == *'job `verify-differential` sets `defaults`'* ]]
+}
+
+@test "a differential job that does not test the proven commit or the built release is refused (R5)" {
+    _swap "$RELEASE" "    name: Differential run against the previous release
+    needs: [prove-commit, release]" "    name: Differential run against the previous release
+    needs: [prove-commit]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` does not need `release`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    python3 - "$RELEASE" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+head, job = text.split("  verify-differential:\n", 1)
+old = "          ref: ${{ needs.prove-commit.outputs.sha }}\n"
+assert old in job.split("\n  publish:\n")[0]
+open(sys.argv[1], "w", encoding="utf-8").write(head + "  verify-differential:\n" + job.replace(old, "          ref: develop\n", 1))
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` does not check out the commit `prove-commit` resolved'* ]]
+}
+
+@test "the differential job removed altogether is refused (R5)" {
+    python3 - "$RELEASE" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+start = text.index("  verify-differential:\n")
+end = text.index("  # The only place a release becomes public.")
+open(sys.argv[1], "w", encoding="utf-8").write(text[:start] + text[end:])
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'verify-differential'* ]]
+}
+
+@test "the pull-request lane of the differential run is classified, and removing its entry is refused (R5)" {
+    _swap "$T/scripts/publish/release-gate.json" '      "release-differential.yml": {},
+' ''
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'release-differential.yml'* ]]
+}
+

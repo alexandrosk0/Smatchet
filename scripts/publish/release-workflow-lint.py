@@ -52,8 +52,8 @@ except ImportError:  # pragma: no cover - reported, not worked around
     sys.stderr.write("release-workflow-lint: PyYAML is required (pip install pyyaml)\n")
     sys.exit(2)
 
-GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures")
-ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures")
+GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures", "verify-differential")
+ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures", "verify-differential")
 # After the release is public; it gates nothing in its own run.
 STORE_JOB = "store-fixtures"
 PROVEN_SHA = "${{ needs.prove-commit.outputs.sha }}"
@@ -117,6 +117,17 @@ PINNED_LINES = {
         'if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi',
         'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
     ],
+    # R5. `--approved` names the reviewed file; without `--expect-latest` a publishing run could compare
+    # with an older release than the newest.
+    "verify-differential": [
+        "set -euo pipefail",
+        "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
+        'differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
+        '"$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine '
+        '--candidate-tag "$PARAM_TAG")',
+        'if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi',
+        'python scripts/publish/differential-run.py "${differential_args[@]}"',
+    ],
     "publish": [
         "set -euo pipefail",
         'if [ "$tag_commit" != "$PARAM_SHA" ]; then',
@@ -161,6 +172,29 @@ MATRIX_STEP_RUN = (
     'if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi',
     'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
 )
+
+# The step of `verify-differential` that runs the differential run, pinned whole in the same way. An added
+# `differential_args+=(--draft)` would turn every unapproved difference into a report; `--old-tag` or another
+# `--approved` would compare with a release or a file nobody reviewed for this one.
+DIFFERENTIAL_STEP_RUN = (
+    "set -euo pipefail",
+    "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
+    'installer="$(find out/release/assets -maxdepth 1 -type f -name \'*windows-setup.exe\' ! -name \'*arm64*\')"',
+    'differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
+    '"$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine '
+    '--candidate-tag "$PARAM_TAG")',
+    'if [[ "$PARAM_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+ ]]; then',
+    'differential_args+=(--candidate-version "${PARAM_TAG#v}")',
+    "fi",
+    'if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi',
+    'python scripts/publish/differential-run.py "${differential_args[@]}"',
+)
+# job -> (the script its pinned step runs, what a message calls the run, the name the message gives the
+# pinned tables, the pinned lines). Keys, shell and environment are the same for both.
+PINNED_STEPS = {
+    "verify-upgrade": ("upgrade-matrix.py", "the matrix", "MATRIX", MATRIX_STEP_RUN),
+    "verify-differential": ("differential-run.py", "the differential run", "DIFFERENTIAL", DIFFERENTIAL_STEP_RUN),
+}
 
 # The variables a gate job may set for all of its steps, and the ones no gate step may set: with these bash
 # or python does something the script does not say (runs another file first, reads the script without
@@ -329,37 +363,42 @@ def lint_release(workflow, problems):
                                 "It is part of a release gate: see PINNED_LINES in release-workflow-lint.py"
                                 % (name, line))
                 break
-    # The stand-in flag belongs to the workflow that tests the script with a published installer. Here the
-    # candidate is the build being released, and a published release's known defect is never its own.
-    if any("--candidate-is-published" in str(step.get("run") or "") for step in steps_of(jobs["verify-upgrade"])):
-        problems.append("release.yml: job `verify-upgrade` passes `--candidate-is-published`; the candidate of a "
-                        "release run is not a published release")
-    matrix_steps = [step for step in steps_of(jobs["verify-upgrade"]) if "upgrade-matrix.py" in str(step.get("run") or "")]
-    if len(matrix_steps) != 1:
-        problems.append("release.yml: job `verify-upgrade` must run upgrade-matrix.py in exactly one step, not %d"
-                        % len(matrix_steps))
-    for step in matrix_steps:
-        where = "release.yml: job `verify-upgrade`, step `%s`" % step.get("name", "?")
-        extra = sorted(set(step) - set(MATRIX_STEP_KEYS))
-        if extra:
-            problems.append("%s has %s; the step is pinned whole (MATRIX_STEP_KEYS in release-workflow-lint.py)"
-                            % (where, ", ".join("`%s`" % key for key in extra)))
-        if step.get("shell") != MATRIX_STEP_SHELL:
-            problems.append("%s must run with `shell: %s`" % (where, MATRIX_STEP_SHELL))
-        if step.get("env") != MATRIX_STEP_ENV:
-            problems.append("%s: its `env` is not the pinned one (MATRIX_STEP_ENV)" % where)
-        run = str(step.get("run") or "")
-        # bash ends a line at a newline only; a carriage return or a Unicode separator inside a comment
-        # would hide the rest of that line from bash and show it to a splitter that knows more line ends.
-        if any(char not in "\n\t" and (ord(char) < 32 or char in "\x7f\x85\u2028\u2029") for char in run):
-            problems.append("%s: its script holds a control or separator character" % where)
-        lines = [line.strip(" ") for line in run.split("\n")]
-        lines = [line for line in lines if line and not line.startswith("#")]
-        for line in lines:
-            if line not in MATRIX_STEP_RUN:
-                problems.append("%s has a line that is not pinned: `%s` (MATRIX_STEP_RUN)" % (where, line))
-        if [line for line in lines if line in MATRIX_STEP_RUN] != list(MATRIX_STEP_RUN):
-            problems.append("%s: its pinned lines are not each there once and in order (MATRIX_STEP_RUN)" % where)
+    for name, (script, what, table, pinned_run) in PINNED_STEPS.items():
+        scripts_run = [str(step.get("run") or "") for step in steps_of(jobs[name])]
+        # The stand-in flag belongs to the workflow that tests the script with a published installer. Here the
+        # candidate is the build being released, and a published release's known defect is never its own.
+        if any("--candidate-is-published" in run for run in scripts_run):
+            problems.append("release.yml: job `%s` passes `--candidate-is-published`; the candidate of a "
+                            "release run is not a published release" % name)
+        # A draft reports and exits 0. It belongs to the installer lane of build-and-test.yml.
+        if name == "verify-differential" and any("--draft" in run for run in scripts_run):
+            problems.append("release.yml: job `%s` passes `--draft`; a release run decides, it does not report" % name)
+        pinned_steps = [step for step in steps_of(jobs[name]) if script in str(step.get("run") or "")]
+        if len(pinned_steps) != 1:
+            problems.append("release.yml: job `%s` must run %s in exactly one step, not %d"
+                            % (name, script, len(pinned_steps)))
+        for step in pinned_steps:
+            where = "release.yml: job `%s`, step `%s`" % (name, step.get("name", "?"))
+            extra = sorted(set(step) - set(MATRIX_STEP_KEYS))
+            if extra:
+                problems.append("%s has %s; the step is pinned whole (%s_STEP_KEYS in release-workflow-lint.py)"
+                                % (where, ", ".join("`%s`" % key for key in extra), table))
+            if step.get("shell") != MATRIX_STEP_SHELL:
+                problems.append("%s must run with `shell: %s`" % (where, MATRIX_STEP_SHELL))
+            if step.get("env") != MATRIX_STEP_ENV:
+                problems.append("%s: its `env` is not the pinned one (%s_STEP_ENV)" % (where, table))
+            run = str(step.get("run") or "")
+            # bash ends a line at a newline only; a carriage return or a Unicode separator inside a comment
+            # would hide the rest of that line from bash and show it to a splitter that knows more line ends.
+            if any(char not in "\n\t" and (ord(char) < 32 or char in "\x7f\x85\u2028\u2029") for char in run):
+                problems.append("%s: its script holds a control or separator character" % where)
+            lines = [line.strip(" ") for line in run.split("\n")]
+            lines = [line for line in lines if line and not line.startswith("#")]
+            for line in lines:
+                if line not in pinned_run:
+                    problems.append("%s has a line that is not pinned: `%s` (%s_STEP_RUN)" % (where, line, table))
+            if [line for line in lines if line in pinned_run] != list(pinned_run):
+                problems.append("%s: its pinned lines are not each there once and in order (%s_STEP_RUN)" % (where, table))
     # A step's exit status is the gate. `bash` and `pwsh` end with the script's status; a shell given as a
     # command line (`bash -c "bash {0}; exit 0"`) need not, and a default shell would reach steps that name none.
     # The same goes for what a step inherits. A variable can change what bash or python does with a pinned
@@ -368,10 +407,11 @@ def lint_release(workflow, problems):
     for key in ("defaults", "env"):
         if key in workflow:
             problems.append("release.yml: the workflow sets `%s`; a gate step is given what it needs in the step" % key)
-    for key in ("defaults", "env", "container"):
-        if key in jobs["verify-upgrade"]:
-            problems.append("release.yml: job `verify-upgrade` sets `%s`; the step that runs the matrix is pinned "
-                            "whole and inherits nothing" % key)
+    for name, (_, what, _, _) in PINNED_STEPS.items():
+        for key in ("defaults", "env", "container"):
+            if key in jobs[name]:
+                problems.append("release.yml: job `%s` sets `%s`; the step that runs %s is pinned "
+                                "whole and inherits nothing" % (name, key, what))
     for name in GATE_JOBS + ("publish",):
         if "defaults" in jobs[name]:
             problems.append("release.yml: job `%s` sets `defaults`" % name)
@@ -401,11 +441,11 @@ def lint_release(workflow, problems):
             problems.append("release.yml: job `%s` does not need `prove-commit`" % name)
     if needs_of(jobs["prove-commit"]):
         problems.append("release.yml: job `prove-commit` must not wait for another job")
-    for name in ("verify-shipped", "verify-upgrade", "capture-fixtures"):
+    for name in ("verify-shipped", "verify-upgrade", "capture-fixtures", "verify-differential"):
         if "release" not in needs_of(jobs[name]):
             problems.append("release.yml: job `%s` does not need `release` (it tests what that job built)" % name)
 
-    for name in ("release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures", "publish"):
+    for name in ("release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures", "verify-differential", "publish"):
         checkouts = [step for step in steps_of(jobs[name]) if str(step.get("uses", "")).startswith("actions/checkout@")]
         if not checkouts:
             problems.append("release.yml: job `%s` has no checkout step" % name)
