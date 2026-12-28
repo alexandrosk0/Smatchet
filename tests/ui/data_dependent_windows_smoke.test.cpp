@@ -608,6 +608,8 @@ void ClearNewIssueDraftForTest() {
 
 // The draft row's keys are exercised in a host table of their own, drawn only while a DraftRowHostScope lives.
 bool s_drawDraftRowHost = false;
+// Not 0: the host table scrolls, is this high and has rows above the draft, like the grid.
+float s_draftRowHostScrollHeight = 0.0f;
 
 // Draws the host table and keeps the real grid from drawing the same draft: two rows would share one draft and one
 // caret. A read-only grid draws no draft row; the host passes its own settings, which are not read-only.
@@ -619,6 +621,7 @@ class DraftRowHostScope {
     }
     ~DraftRowHostScope() {
         s_drawDraftRowHost = false;
+        s_draftRowHostScrollHeight = 0.0f;
         g_ui.cfg.ReadOnlyMode = readOnlyBefore_;
     }
     DraftRowHostScope(const DraftRowHostScope&) = delete;
@@ -653,7 +656,18 @@ void DrawDraftRowHost(ImGuiTestContext* /*ctx*/) {
     static const std::vector<TicketGridColumn> kCols = DraftRowHostColumns();
     ImGui::SetNextWindowSize(ImVec2(900.0f, 400.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("Draft row keys host", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
-        if (ImGui::BeginTable("draft_host", static_cast<int>(kCols.size()), ImGuiTableFlags_Borders)) {
+        const bool scrolls = s_draftRowHostScrollHeight > 0.0f;
+        const ImGuiTableFlags flags = ImGuiTableFlags_Borders | (scrolls ? ImGuiTableFlags_ScrollY : 0);
+        if (ImGui::BeginTable("draft_host", static_cast<int>(kCols.size()), flags,
+                              ImVec2(0.0f, s_draftRowHostScrollHeight))) {
+            if (scrolls) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                for (int row = 0; row < 8; ++row) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted("above");
+                }
+            }
             TrackerConfig hostCfg = g_ui.cfg;
             hostCfg.ReadOnlyMode = false;
             RenderNewIssueDraftRow(*app, g_ui, kCols, hostCfg, nullptr);
@@ -1093,6 +1107,42 @@ void AskAndAnswerDiscard(ImGuiTestContext* ctx, ImGuiKey key) {
     ctx->KeyPress(key);
     ctx->Yield(3);
     IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before);
+}
+
+// A table lower than the draft row's stacked buttons (a short window with a panel docked under the grid) scrolls to
+// Create when the row opens, not past it to the last button. A higher one shows the whole cell.
+void RegisterDraftRowOpensOnCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_LowTableShowsCreate");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet() || SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        const DraftRowHostScope host;
+        const float line = ImGui::GetTextLineHeightWithSpacing();
+        for (const float height : {line * 3.5f, line * 5.0f, line * 14.0f}) {
+            ClearNewIssueDraftForTest();
+            s_draftRowHostScrollHeight = height;
+            ctx->Yield(3);
+            g_ui.newIssueDraft.ProjectKey = "SMAT";
+            g_ui.newIssueDraftActive = true; // as "+ New Issue" does: the row in view, the caret in Summary
+            g_ui.newIssueScrollDraftRowIntoViewPending = true;
+            g_ui.newIssueFocusSummaryPending = true;
+            ctx->Yield(6);
+            const ImGuiTestItemInfo create = ctx->ItemInfo("**/newissue_draft_id/Create", ImGuiTestOpFlags_NoError);
+            if (create.ID == 0) { // the engine looks nothing up after an error, so the other heights would tell nothing
+                ctx->LogError("Create is not drawn in a table %.0f px high", height);
+                IM_CHECK_NO_RET(create.ID != 0);
+                break;
+            }
+            const ImRect body = create.Window->InnerRect;
+            IM_CHECK_GE_NO_RET(create.RectFull.Min.y, body.Min.y + create.Window->DecoInnerSizeY1);
+            IM_CHECK_LE_NO_RET(create.RectFull.Max.y, body.Max.y);
+        }
+        ClearNewIssueDraftForTest();
+        ctx->Yield(2);
+    };
 }
 
 void RegisterRowDiscardQuestionKeys(ImGuiTestEngine* engine) {
@@ -1773,6 +1823,7 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterQuickCreateEscKeys(engine);
     RegisterQuickCreateCreateNamesItsKey(engine);
     RegisterQuickCreateSaysWhatIsMissing(engine);
+    RegisterDraftRowOpensOnCreate(engine);
     RegisterRowDiscardQuestionKeys(engine);
     RegisterQuickCreateDiscardQuestionKeys(engine);
     RegisterQuickCreateDraftKept(engine);
