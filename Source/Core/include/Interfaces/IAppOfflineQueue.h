@@ -33,6 +33,9 @@ class IAppOfflineQueue {
     virtual void TickOfflineCreates() = 0;
     virtual void TickOfflineFieldEdits() = 0;
 
+    /// Any thread: probe the tracker at the next tick instead of waiting out the interval.
+    virtual void RequestTrackerProbeNow() = 0;
+
     /// Queued (not-yet-dead) offline work — inspection.
     virtual std::size_t GetPendingCreateCount() const = 0;
     virtual std::vector<PendingCreate> GetPendingCreates() const = 0;

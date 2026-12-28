@@ -1181,6 +1181,70 @@ static void RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(ImGuiTestEngi
     };
 }
 
+// OfflineFirst/Queue_ActionButtonStaysWithItsRow (#3257): a button held down in the list of queued changes belongs to
+// its row. When the row above it leaves the queue, the row below moves under the mouse; letting go must not press that
+// row's button.
+static void RegisterOfflineFirstQueueActionButtonStaysWithItsRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Queue_ActionButtonStaysWithItsRow");
+    t->GuiFunc = DrawQueuePanelProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        HeldQueueProbeState() = HeldQueueProbe();
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        AppController* app = SmatchetActiveUiTestAppController();
+        const std::shared_ptr<LocalCacheManager> cache =
+            app ? std::dynamic_pointer_cast<LocalCacheManager>(app->LookupCacheShared()) : nullptr;
+        IM_CHECK_NO_RET(cache != nullptr);
+        if (!cache) {
+            return;
+        }
+        // Rows of a site no pane shows: they are never sent, so only this test changes the list.
+        std::vector<std::int64_t> ids;
+        for (const char* body : {"first", "second", "third"}) {
+            ids.push_back(cache->EnqueuePendingAction(
+                "Jira@other-site.atlassian.net#000000000000", PendingActionKindWire(PendingActionKind::CommentAdd),
+                "OFF-1", std::string(R"({"body":")") + body + R"(","created":1})", "pending"));
+        }
+        app->RetryOfflineQueuesNow();
+        const auto listed = [app]() { return app->GetPendingActionsSnapshot()->Pending.size(); };
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&listed]() { return listed() == 3; }));
+
+        HeldQueueProbeState().Draw = true;
+        ctx->Yield(3);
+        ctx->WindowFocus((std::string("//") + kHeldQueueTestWindow).c_str());
+        ImGuiTestItemList items;
+        ctx->GatherItems(&items, (std::string("//") + kHeldQueueTestWindow).c_str(), 99);
+        std::vector<ImRect> buttons; // top to bottom, one "Discard" per row
+        for (const ImGuiTestItemInfo& item : items) {
+            if (std::strcmp(item.DebugLabel, "Discard") == 0) {
+                buttons.push_back(item.RectFull);
+            }
+        }
+        IM_CHECK_NO_RET(buttons.size() == 3);
+        if (buttons.size() == 3 && listed() == 3) {
+            std::sort(buttons.begin(), buttons.end(),
+                      [](const ImRect& a, const ImRect& b) { return a.Min.y < b.Min.y; });
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->MouseMoveToPos(buttons[1].GetCenter());
+            ctx->MouseDown();
+            const ImGuiID held = GImGui->ActiveId;
+            IM_CHECK_NO_RET(held != 0);
+            app->DiscardPendingActions({app->GetPendingActionsSnapshot()->Pending.front().Id});
+            IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&listed]() { return listed() == 2; }));
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(GImGui->ActiveId == held); // still the second row's button, now one row higher
+            ctx->MouseUp();
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(listed() == 2); // the third row was not discarded
+            IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 0);
+        }
+        HeldQueueProbeState().Draw = false;
+        app->DiscardPendingActions(ids);
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&listed]() { return listed() == 0; }));
+    };
+}
+
 // OfflineFirst/Queue_DiscardOffersUndoAndNeverSends (audit finding #90): Discard on a queued comment takes it off the
 // list at once with no question asked. While its Undo is up a replay sends nothing; Undo puts the same row back, and a
 // discard whose Undo has gone never reaches the tracker.
@@ -1710,6 +1774,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstWatchersOfflineKeepsSavedList(engine);
     RegisterOfflineFirstUserInfoGroupsOfflineOfferRetry(engine);
     RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(engine);
+    RegisterOfflineFirstQueueActionButtonStaysWithItsRow(engine);
     RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(engine);
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);
     RegisterOfflineFirstBulkPrefetchFailureBacksOff(engine);

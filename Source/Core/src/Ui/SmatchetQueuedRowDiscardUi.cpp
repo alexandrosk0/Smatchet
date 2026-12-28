@@ -60,10 +60,10 @@ std::uint64_t Discard(smatchet::sync::QueuedRowDiscards* discards,
 }
 
 void OfferUndo(smatchet::sync::QueuedRowDiscards* discards, std::uint64_t batch, const std::string& title,
-               const std::string& body) {
+               const std::string& body, const std::function<void()>& onDeleted) {
     SmatchetToastManager::Instance().PushUndoable(
         title, body, kUndoToastMs, [discards, batch]() { discards->Undo(batch, &ReportUndo); },
-        [discards, batch]() { discards->Commit(batch, &WarnStillQueued); });
+        [discards, batch, onDeleted]() { discards->Commit(batch, &WarnStillQueued, onDeleted); });
 }
 
 } // namespace
@@ -80,18 +80,19 @@ void DiscardQueuedRowsWithUndo(smatchet::sync::QueuedRowDiscards* discards,
     OfferUndo(
         discards, batch,
         SmatchetLocalization::Format("offline.discard.done_title", "Discarded %d change(s)", static_cast<int>(count)),
-        SmatchetLocalization::T("offline.discard.done_body", "Undo puts them back."));
+        SmatchetLocalization::T("offline.discard.done_body", "Undo puts them back."), nullptr);
 }
 
-void DiscardConflictedEditWithUndo(smatchet::sync::QueuedRowDiscards* discards, std::int64_t id) {
+void DiscardConflictedEditWithUndo(smatchet::sync::QueuedRowDiscards* discards, std::int64_t id,
+                                   std::function<void()> onDeleted) {
     smatchet::sync::QueuedRowRef row;
     row.Queue = SyncQueue::FieldEdits;
     row.Id = id;
     const std::uint64_t batch = Discard(discards, {row});
     if (batch != 0) {
-        OfferUndo(
-            discards, batch, SmatchetLocalization::T("offline.conflict.discarded", "Edit discarded"),
-            SmatchetLocalization::T("offline.conflict.discarded_body", "Undo puts it back in the offline queue."));
+        OfferUndo(discards, batch, SmatchetLocalization::T("offline.conflict.discarded", "Edit discarded"),
+                  SmatchetLocalization::T("offline.conflict.discarded_body", "Undo puts it back in the offline queue."),
+                  onDeleted);
     }
 }
 

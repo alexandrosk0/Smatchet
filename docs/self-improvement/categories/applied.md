@@ -13,6 +13,12 @@
 
 <!-- Latest first. Append on archival. -->
 
+- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
+  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
+  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
+  Status: applied (2026-12-24; was: open): user-observable by reading the code (GitHub's reader returns every value as it is, so a visible Plane pane next to a focused GitHub pane shows any id its own caches would resolve); not reproduced in the running app. Every grid cell now asks the drawing pane's tracker (`ResolveDrawingPaneDisplayValue`).
+  Last-reviewed: 2026-12-24
+
 - 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
 
 Details:
@@ -2787,3 +2793,22 @@ Add a unit test that walks the table and fails on a repeated key. The table has 
   Concrete next action: have the lanes write the names of the tests they really ran, and fail a check that compares the union with the registered tests, apart from a short list with a reason per name. Then find out why the two tests with a software-GL skip fail there, and drop `SmatchetUiTestIsHeadlessSoftwareGl`.
   Status: applied (2026-12-28)
   Applied 2026-12-28. `ui_test.run` writes the names of the tests that ran, skipped and failed to a file when `SMATCHET_UI_TEST_RECORD_DIR` is set, each bucket-E job uploads those files, and the CI job "Every UI test runs in a lane" (`scripts/ci/ui-test-coverage.py`) fails on a test that skipped in all of them. `tests/ui/not-run-in-ci.txt` lists the exceptions, each with a reason. The software-GL skips and `SmatchetUiTestIsHeadlessSoftwareGl` are gone: both tests pass under software GL, alone and inside the full run. The Linear pair, the grid header's fixture case and two hierarchy groups joined the fixture lane. The mobile round trip could run nowhere, because the test engine detaches the layout file while a test runs; the test now attaches one. The docked-tab case docked its windows before they existed, and one of its assertions (focus alone never raises a docked tab) was wrong.
+
+# The release workflow does not capture the release's fixture set by itself
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-26
+- **Status**: applied
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+Release gate R4 ([plan](../../plans/shipped/release-gate-r4-release-fixtures.md)) keeps the data each published build writes under `tests/fixtures/releases/<version>/` and opens every set with current code in `tests/Core/ReleaseFixturesCompat.test.cpp`. The sets for v0.6.9 and v0.7.0 were captured by dispatching `.github/workflows/release-fixtures-capture.yml`. Nothing makes the next release add its own set: the release workflow was being changed by another pull request (release gates R1 and R2) when R4 landed, so the capture was left as a manual dispatch described in `tests/fixtures/releases/README.md` § Adding the set for a new release. A release that skips it leaves that version's data format untested from then on, and nothing fails.
+
+## Resolution
+
+- `release.yml` captures the set from the zip it built (`capture-fixtures`, a gate: `publish` needs it) and, once the release is public, pushes it to the branch `release-fixtures/<tag>` (`store-fixtures`). A person opens the pull request from the link in the run summary: one opened with the run's own token would start no checks.
+- `prove-commit` refuses a release while an earlier published one has no set in the tagged commit (`capture-release-fixtures.py published`).
+- The same capture (`scripts/publish/capture-built-release.sh`) runs on every develop commit in `windows-x64-installer`. Trying it on a current build found that `config.set` had come to need a confirmation, which would have stopped the next release at the capture; the script now confirms when the build asks.
+- Not needed yet: a reader for `smatchet_field_catalog_cache.json`. The Linear fixture backend still writes none, and `ReleaseFixturesCompat.test.cpp` fails on a file it has no reader for.

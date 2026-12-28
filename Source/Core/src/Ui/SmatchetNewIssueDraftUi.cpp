@@ -437,6 +437,8 @@ void StartNextIssueInRow(UiDrawSession& d) {
         }
     }
     draft.ExistingIssueKey.clear();
+    draft.ReplacesPending.reset(); // the next issue takes no queued one's place; the sent copy has its own hold
+    draft.QueuedAccount.clear();   // that one's account; this issue goes to the account of its own submit
     draft.StagedAttachments.clear();
     smatchet::ui::ForgetChips(s_rowChips);
     if (!draft.ParentKey.empty()) {

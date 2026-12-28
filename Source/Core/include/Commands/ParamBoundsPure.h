@@ -10,7 +10,10 @@
 // unaffected. Inspecting the coerced value needs the full nlohmann type (not
 // Command.h's json_fwd), so this lives in its own header.
 
+#include <limits>
+#include <memory>
 #include <string>
+#include <utility>
 
 #include <nlohmann/json.hpp>
 
@@ -18,6 +21,18 @@
 
 namespace smatchet {
 namespace cmd {
+
+/// `p` with each bound it does not set yet at the end of int's range. For an Int param its handler reads as `int`:
+/// JSON integers are 64-bit, and nlohmann's get<int>() wraps a wider one without an error.
+inline ParamSpec BoundedToInt(ParamSpec p) {
+    if (!p.MinInt) {
+        p.MinInt = std::make_shared<long long>((std::numeric_limits<int>::min)());
+    }
+    if (!p.MaxInt) {
+        p.MaxInt = std::make_shared<long long>((std::numeric_limits<int>::max)());
+    }
+    return p;
+}
 
 /// True when `coerced` satisfies `p`'s optional bounds. On failure returns false,
 /// fills `whyNot` with a human-readable reason, and sets one structured key on
