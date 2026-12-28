@@ -635,6 +635,20 @@ jobs:
           UI_MONKEY_LOG: ui-monkey-ninja-ui-test-asan-clang.log
         run: bash scripts/ci/ui-monkey-soak.sh --exe build/ninja-ui-test-asan-clang/Smatchet.exe
 
+      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
+      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
+      # profile and no tracker, and this step's process has no token in its environment.
+      - name: Upload the minidump of an app that did not exit
+        if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-monkey-hang-dump-ninja-ui-test-asan-clang
+          path: |
+            ui-monkey-dumps/*.dmp
+            build/ninja-ui-test-asan-clang/Smatchet.pdb
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Surface sanitizer report in job summary
         if: failure()
         shell: bash
@@ -756,6 +770,20 @@ jobs:
           UI_MONKEY_WALK_SECS: "900"
           UI_MONKEY_LOG: ui-monkey-ninja-ui-test-asan-msvc.log
         run: bash scripts/ci/ui-monkey-soak.sh --exe build/ninja-ui-test-asan-msvc/Smatchet.exe
+
+      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
+      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
+      # profile and no tracker, and this step's process has no token in its environment.
+      - name: Upload the minidump of an app that did not exit
+        if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-monkey-hang-dump-ninja-ui-test-asan-msvc
+          path: |
+            ui-monkey-dumps/*.dmp
+            build/ninja-ui-test-asan-msvc/Smatchet.pdb
+          if-no-files-found: warn
+          retention-days: 14
 
       - name: Surface sanitizer report in job summary
         if: failure()

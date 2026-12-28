@@ -17,8 +17,9 @@
 #   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
 #   quit        the instance ended with exit code 0 before the result was written: the walk
 #               made the app quit (or the app has an exit path that is not a crash)
-#   hung        the walk ended, the app was asked to quit and was still running (or could not
-#               be shown to have exited) after the wait
+#   hung        the walk passed, the app was asked to quit and was still running (or could not
+#               be shown to have exited) after the wait. A minidump of it is taken before it
+#               is killed (see capture_hang_dump); a walk that also failed keeps its own kind
 #   crash       everything else that is not clean: a failed test, an error or timeout
 #               envelope, a hard-killed or hung parent, a sanitizer report anywhere in the
 #               output (whatever the counts say)
@@ -34,6 +35,9 @@
 #                        GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, else the clock)
 #   UI_MONKEY_WALK_SECS  hard bound on one walk's parent process              (default 600)
 #   UI_MONKEY_EXIT_SECS  how long the app may take to exit after the walk     (default 120)
+#   UI_MONKEY_DUMP_DIR   where a minidump of an app that did not exit is kept (default
+#                        ui-monkey-dumps beside the log)
+#   UI_MONKEY_DUMP_SECS  how long asking the stuck app for that dump may take (default 45)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
 # Outputs: finding (0|1), kind (none|harness|incomplete|quit|hung|crash), seed (the failing walk's seed,
@@ -69,6 +73,7 @@ SEED="${UI_MONKEY_SEED:-}"
 WALK_SECS="${UI_MONKEY_WALK_SECS:-600}"
 LOG="${UI_MONKEY_LOG:-ui-monkey.log}"
 EXIT_SECS="${UI_MONKEY_EXIT_SECS:-120}"
+DUMP_SECS="${UI_MONKEY_DUMP_SECS:-45}"
 # A sanitizer's report. UBSan's line is `file:line:col: runtime error: ...`.
 SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
 # The parent's wait for the spawned child: longer than the walk's 240 s budget plus boot,
@@ -79,6 +84,7 @@ SPAWN_TIMEOUT_MS=420000
 # The test ignores a step count of a million or more and silently walks its default instead.
 [[ "$STEPS" =~ ^[1-9][0-9]{0,5}$ ]] || usage "UI_MONKEY_STEPS must be 1..999999, got '$STEPS'"
 [[ "$EXIT_SECS" =~ ^[1-9][0-9]{0,3}$ ]] || usage "UI_MONKEY_EXIT_SECS must be 1..9999, got '$EXIT_SECS'"
+[[ "$DUMP_SECS" =~ ^[1-9][0-9]{0,2}$ ]] || usage "UI_MONKEY_DUMP_SECS must be 1..999, got '$DUMP_SECS'"
 [[ "$WALK_SECS" =~ ^[1-9][0-9]{1,5}$ ]] || usage "UI_MONKEY_WALK_SECS must be a whole number of seconds, got '$WALK_SECS'"
 [ "$((WALK_SECS * 1000))" -gt "$SPAWN_TIMEOUT_MS" ] || usage "UI_MONKEY_WALK_SECS must exceed $((SPAWN_TIMEOUT_MS / 1000))"
 if [ -n "$SEED" ]; then
@@ -109,6 +115,50 @@ to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else 
 last_number() { grep -aoE "$1" "$2" | grep -oE '[0-9]+' | tail -1; }
 
 : > "$LOG" || usage "cannot write $LOG"
+DUMP_DIR="${UI_MONKEY_DUMP_DIR:-$(dirname "$LOG")/ui-monkey-dumps}"
+dump_note=""
+dump_file=""
+
+# capture_hang_dump <walk output> <the walk's user-data dir, native> <the same dir, POSIX>
+# The app outlived its quit wait and is about to be killed. Ask it for a minidump first
+# (`debug.dump_self` runs on the serving thread, so it answers while the UI thread is stuck;
+# the dump holds every thread's stack and nothing else: MiniDumpNormal). Whatever happens here
+# is logged and changes no verdict: the walk is a finding either way. Sets dump_file on
+# success and dump_note to one line that says what was or was not captured.
+capture_hang_dump() {
+    local out="$1" home_native="$2" home="$3" port reply found triage
+    port="$(grep -aoE '^\[spawn\] launching ephemeral instance on port [0-9]+' "$out" | grep -oE '[0-9]+$' | tail -1)"
+    if [ -z "$port" ]; then
+        dump_note="no dump: the walk's output does not name the instance's port"
+        return 0
+    fi
+    # The reply is quoted in the note without its double quotes: the note is written into the
+    # walk's output, and the walk's verdict is read from the JSON fields found there.
+    reply="$(mktemp)" || { dump_note="no dump: mktemp failed"; return 0; }
+    SMATCHET_USER_DATA="$home_native" timeout -k 5 "$DUMP_SECS" \
+        "$EXE" cmd debug.dump_self --mcp-port="$port" > "$reply" 2>&1 < /dev/null
+    local asked=$?
+    found="$(find "$home/agent-dumps" -maxdepth 1 -type f -name '*.dmp' 2>/dev/null | sort | tail -1)"
+    if [ -z "$found" ]; then
+        dump_note="no dump: debug.dump_self on port $port wrote none (exit $asked: $(tr -d '\r"' < "$reply" | tr '\n' ' ' | cut -c1-300))"
+        rm -f "$reply"
+        return 0
+    fi
+    rm -f "$reply"
+    if ! mkdir -p "$DUMP_DIR" || ! cp "$found" "$DUMP_DIR/"; then
+        dump_note="no dump: could not copy $(basename "$found") to $DUMP_DIR"
+        return 0
+    fi
+    dump_file="$DUMP_DIR/$(basename "$found")"
+    dump_note="minidump of the stuck app: $dump_file (every thread's stack; open it with the PDB of this build)"
+    triage="$SCRIPT_DIR/../../agent-layer/agents/scripts/core/dump-triage.sh"
+    if [ -f "$triage" ]; then
+        echo "===== dump triage (no symbols) ====="
+        timeout -k 5 60 bash "$triage" "$dump_file" 2>&1 | cut -c1-300 | head -80 \
+            || echo "ui-monkey-soak: dump triage did not finish; the dump itself is kept."
+    fi
+    return 0
+}
 walk_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
 homes=()
 cleanup() {
@@ -175,6 +225,8 @@ while [ "$walk" -lt "$WALKS" ]; do
             if [ "$waited" -ge "$EXIT_SECS" ]; then
                 echo "ui-monkey-soak: the app (pid$left) had not exited $EXIT_SECS s after the walk."
                 exit_hung=1
+                capture_hang_dump "$walk_out" "$home_native" "$home" >> "$walk_out" 2>&1
+                echo "ui-monkey-soak: $dump_note" >> "$walk_out"
                 break
             fi
             sleep 5
@@ -204,8 +256,6 @@ while [ "$walk" -lt "$WALKS" ]; do
     if grep -a -E -q "$SANITIZER_REPORT" "$walk_out"; then
         echo "ui-monkey-soak: a sanitizer report is in the walk's output; that is a finding whatever the counts say."
         finding=1; kind=crash
-    elif [ "$exit_hung" -eq 1 ]; then
-        finding=1; kind=hung
     elif [ "$okflag" = "true" ] && [ "$rc" -eq 0 ] && ! spawned_own_instance "$walk_out"; then
         echo "ui-monkey-soak: the CLI did not start its own instance: a Smatchet that was already running answered, and its result is not this build's."
         finding=1; kind=harness
@@ -221,6 +271,10 @@ while [ "$walk" -lt "$WALKS" ]; do
         fi
     elif [ -z "$done_steps" ] || [ "$done_steps" -eq 0 ]; then
         finding=1; kind=incomplete
+    elif [ "$exit_hung" -eq 1 ]; then
+        # Last on purpose: `hung` names a walk that really passed and then left an app that
+        # did not exit. A failed or unfinished walk keeps its own kind.
+        finding=1; kind=hung
     fi
     [ "$finding" -eq 0 ] || break
     passed_walks=$((passed_walks + 1))
@@ -229,6 +283,9 @@ while [ "$walk" -lt "$WALKS" ]; do
 done
 
 echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps held_quits=$held_quits finding=$finding kind=$kind seed=$seed"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$dump_note" ]; then
+    echo "UI monkey, app that did not exit: $dump_note" >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
+fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "UI monkey: $passed_walks of $WALKS walk(s) passed, $total_steps steps, $held_quits app-quit request(s) held, finding=$finding (kind=$kind), seeds $seeds" \
         >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
@@ -242,6 +299,8 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
         echo "walks=$passed_walks"
         echo "steps=$total_steps"
         echo "held_quits=$held_quits"
+        echo "dump=$dump_file"
+        echo "dump_note=$dump_note"
         echo "tested=$tested"
         echo "rc=$rc"
     } >> "$GITHUB_OUTPUT" || { echo "ui-monkey-soak: cannot write GITHUB_OUTPUT" >&2; exit 1; }

@@ -164,6 +164,20 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
+      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
+      # profile and no tracker, and this step's process has no token in its environment.
+      - name: Upload the minidump of an app that did not exit
+        if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-monkey-hang-dump
+          path: |
+            ui-monkey-dumps/*.dmp
+            build/ninja-ui-test-msvc/Smatchet.pdb
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Open or update bug issue on finding
         # Also after a release soak on any ref: a soak picks new random inputs every time, so a
         # later soak that passes does not show the finding is gone. The issue is what keeps it
@@ -176,6 +190,7 @@ jobs:
           SEED: ${{ steps.run.outputs.seed }}
           KIND: ${{ steps.run.outputs.kind }}
           TESTED: ${{ steps.run.outputs.tested }}
+          DUMP_NOTE: ${{ steps.run.outputs.dump_note }}
         run: |
           set -uo pipefail
           # What the engine itself reported, so the issue and every recurrence comment
@@ -224,9 +239,12 @@ jobs:
           elif [ "$KIND" = "hung" ]; then
             title="UI monkey nightly walk left an app that did not exit"
             body="A random walk ran to its end and passed, the app was then asked to quit
-          (\`app.quit\`), and its process was still running after the runner's wait
-          (10 s in the CLI, then UI_MONKEY_EXIT_SECS, 120 s by default). The runner
-          killed it. Something the walk started keeps shutdown from finishing.
+          (\`app.quit\`), and its process was still running, or could not be shown to have
+          exited, after the runner's wait (10 s in the CLI, then UI_MONKEY_EXIT_SECS, 120 s
+          by default). Something the walk started keeps shutdown from finishing.
+
+          Dump: ${DUMP_NOTE:-no minidump was taken}. When one was taken it is in the run's
+          \`ui-monkey-hang-dump\` artifact together with the build's PDB.
 
           Run: ${RUN_URL}
           Seed: \`${SEED:-unknown}\`
