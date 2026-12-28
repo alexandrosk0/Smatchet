@@ -222,6 +222,33 @@ None.
 
 ## Implementation log
 
+### 2026-12-28: the layout's second form
+
+From 2026-12-25 a v1 review has the heading `## Review comments`, inline findings
+that link to `app.coderabbit.ai/…#finding-<id>` with no file and line, and
+architecture findings, which have no thread. The gate matched no inline finding, so
+it stayed red with every thread resolved. It did not count architecture findings at
+all: a review with nothing else passed as clean, and #3371 merged that way
+(`postmortems.md`, 2026-12-28).
+
+- An inline finding is matched by its id, which is in the first comment of its
+  thread (`cr-comment:v1:<id>`). Two findings can share one thread. All 72 inline
+  findings of the 39 such reviews on record match by id. A finding without an id
+  keeps the match by file and line.
+- An architecture finding is settled by a written answer: a line
+  `cr-arch-disposition: <review id>#<n> <reason>` in a PR comment by an owner,
+  member or collaborator, newer than the last edit of the review. The gate's log
+  prints the lines to fill in, and such a comment re-runs the gate. A push also
+  settles it, as for every finding: the new head gets its own review.
+- An architecture row inside an inline finding ("Architecture context") belongs to
+  that finding and needs no answer of its own.
+- Badges `additional comments` and `nitpick` are body-only and are not counted, as
+  before. Any other badge counts, so a finding outside the diff stays red.
+- An unknown `actionable-…` marker retries.
+
+Limits: only the newest 100 PR comments are read, and deleting an answer re-runs
+nothing.
+
 ## Deviations from plan
 
 ## Verification (actual)
