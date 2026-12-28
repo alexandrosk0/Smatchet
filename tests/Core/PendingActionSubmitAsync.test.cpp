@@ -72,6 +72,9 @@ TEST_CASE("QueuedWriteText names the API key when a write waits for it, and the 
     CHECK(std::string(smatchet::ui::QueuedWriteText(result, "until reachable")) == "until reachable");
     result.HeldForAccount = true;
     CHECK(std::string(smatchet::ui::QueuedWriteText(result, "until reachable")).find("API key") != std::string::npos);
+    result.HeldForSite = true;
+    CHECK(std::string(smatchet::ui::QueuedWriteText(result, "until reachable")).find("another site") !=
+          std::string::npos);
 }
 
 TEST_CASE("SubmitPendingActionAsync posts the submit's result to the UI thread once") {

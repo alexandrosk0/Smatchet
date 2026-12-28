@@ -77,6 +77,8 @@ table pending_creates
   autoincrement pending_creates
   column pending_creates.attempts INTEGER notnull=1 default=0 pk=0
   column pending_creates.backend_key TEXT notnull=1 default='' pk=0
+  column pending_creates.claimed_at INTEGER notnull=1 default=0 pk=0
+  column pending_creates.claimed_by TEXT notnull=1 default='' pk=0
   column pending_creates.created_at INTEGER notnull=1 default=- pk=0
   column pending_creates.id INTEGER notnull=0 default=- pk=1
   column pending_creates.last_error TEXT notnull=0 default=- pk=0
@@ -86,6 +88,8 @@ table pending_creates_dead
   column pending_creates_dead.archived_at INTEGER notnull=1 default=- pk=0
   column pending_creates_dead.attempts INTEGER notnull=1 default=- pk=0
   column pending_creates_dead.backend_key TEXT notnull=1 default='' pk=0
+  column pending_creates_dead.claimed_at INTEGER notnull=1 default=0 pk=0
+  column pending_creates_dead.claimed_by TEXT notnull=1 default='' pk=0
   column pending_creates_dead.created_at INTEGER notnull=1 default=- pk=0
   column pending_creates_dead.dead_id INTEGER notnull=0 default=- pk=1
   column pending_creates_dead.last_error TEXT notnull=0 default=- pk=0
@@ -149,6 +153,11 @@ table ticket_field_values_v2
   column ticket_field_values_v2.field_value TEXT notnull=0 default=- pk=0
   column ticket_field_values_v2.ticket_id TEXT notnull=1 default=- pk=2
   index ticket_field_values_v2 <primary key> unique=1 (backend_key,ticket_id,field_key)
+table ticket_last_seen
+  column ticket_last_seen.backend_key TEXT notnull=1 default=- pk=1
+  column ticket_last_seen.seen_at INTEGER notnull=1 default=- pk=0
+  column ticket_last_seen.ticket_id TEXT notnull=1 default=- pk=2
+  index ticket_last_seen <primary key> unique=1 (backend_key,ticket_id)
 table ticket_sync_meta
   column ticket_sync_meta.backend_key TEXT notnull=1 default=- pk=1
   column ticket_sync_meta.fields TEXT notnull=1 default=- pk=0

@@ -9,6 +9,7 @@
 
 #include "CacheBackendKeyPure.h"
 #include "Interfaces/IAppSync.h" // fan-in: sync.* depends on the narrow IAppSync facet, not the full AppController.h.
+#include "JsonParseUtil.h"
 #include "LeftViewHistoryService.h"
 #include "Sync/CacheRecreateReportPure.h"
 #include "Sync/SyncMode.h"
@@ -46,16 +47,16 @@ const char* LeftViewReasonKindName(LeftViewReasonKind kind) {
 void RegisterLeftViewListCommand(CommandRegistry& reg, IAppSync& app, IMainThreadPoster& poster) {
     Command c = MakeCommand("left_view.list", "Issues that left a view, newest first, with the reason each one left.",
                             [&app, &poster](const nlohmann::json& args, const CommandContext& /*ctx*/) {
-                                const int limit =
+                                const long long limit =
                                     args.is_object() && args.contains("limit") && args["limit"].is_number_integer()
-                                        ? args["limit"].get<int>()
+                                        ? ParseJsonInt64Loose(args["limit"], -1)
                                         : -1;
                                 return RunOnUiThreadAsCommandResult(poster, [&app, limit]() {
                                     nlohmann::json rows = nlohmann::json::array();
                                     const LeftViewHistoryService* history = app.LeftViewHistory();
                                     if (history != nullptr) {
                                         for (const LeftViewRecord& row : history->Rows()) {
-                                            if (limit >= 0 && static_cast<int>(rows.size()) >= limit) {
+                                            if (limit >= 0 && static_cast<long long>(rows.size()) >= limit) {
                                                 break;
                                             }
                                             nlohmann::json one;

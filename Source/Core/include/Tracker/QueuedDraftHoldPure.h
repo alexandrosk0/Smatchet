@@ -10,9 +10,9 @@
 namespace smatchet {
 namespace cache_keys {
 
-/// Why a draft must wait before it is sent with `cfg`; empty when it may go. A draft that updates an issue is asked for
-/// each of its fields, like a field edit: a Projects v2 field goes to the configured owner's project.
-inline std::string DraftHoldReason(const TrackerConfig& cfg, const std::string& key, const IssueDraft& draft) {
+/// The site half of DraftHoldReason. A draft that updates an issue is asked for each of its fields, like a field edit:
+/// a Projects v2 field goes to the configured owner's project.
+inline std::string DraftSiteHoldReason(const TrackerConfig& cfg, const std::string& key, const IssueDraft& draft) {
     if (!IssueDraftHelpers::UpdatedIssueKey(draft).empty()) {
         for (const auto& field : draft.FieldValues) {
             if (TrimCopy(field.second).empty()) {
@@ -24,7 +24,13 @@ inline std::string DraftHoldReason(const TrackerConfig& cfg, const std::string& 
             }
         }
     }
-    return QueuedCreateHoldReason(cfg, key, draft.QueuedAccount, draft.ProjectKey);
+    return QueuedSiteHoldReason(cfg, key);
+}
+
+/// Why a draft must wait before it is sent with `cfg`; empty when it may go.
+inline std::string DraftHoldReason(const TrackerConfig& cfg, const std::string& key, const IssueDraft& draft) {
+    const std::string site = DraftSiteHoldReason(cfg, key, draft);
+    return site.empty() ? QueuedCreateHoldReason(cfg, key, draft.QueuedAccount, draft.ProjectKey) : site;
 }
 
 } // namespace cache_keys

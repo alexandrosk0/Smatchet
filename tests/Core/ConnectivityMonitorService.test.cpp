@@ -30,6 +30,7 @@
 
 #include <doctest/doctest.h>
 
+#include <atomic>
 #include <chrono>
 #include <string>
 #include <thread>
@@ -122,6 +123,35 @@ TEST_CASE("ConnectivityMonitorService::GetBannerForUi both warnings -> combined 
     const auto first = banner.Message.find("boom");
     REQUIRE(first != std::string::npos);
     CHECK(banner.Message.find("boom", first + 1) == std::string::npos);
+}
+
+TEST_CASE("ConnectivityMonitorService: the sync warning is read off the UI thread while a sync writes it (#2991)") {
+    // sync.tracker_status reads it on the MCP thread. TSan sees an unguarded text; without it, a torn copy shows.
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string warnings[2] = {std::string(200, 'a'), std::string(900, 'b')};
+    std::atomic<bool> stop{false};
+    std::atomic<int> reads{0};
+    int torn = 0;
+    std::thread reader([&]() {
+        while (!stop.load()) {
+            const std::string now = svc.LastTicketSyncWarning();
+            torn += now.empty() || now == warnings[0] || now == warnings[1] ? 0 : 1;
+            ++reads;
+        }
+    });
+    while (reads.load() == 0) {
+        std::this_thread::yield();
+    }
+    for (int i = 0; i < 5000; ++i) {
+        svc.SetLastTicketSyncWarning(warnings[i % 2], true);
+        if (i % 3 == 0) {
+            svc.ClearLastTicketSyncWarning();
+        }
+    }
+    stop.store(true);
+    reader.join();
+    CHECK(torn == 0);
 }
 
 TEST_CASE("ConnectivityMonitorService::GetBannerForUi truncates an over-long catalog error") {
@@ -380,6 +410,35 @@ TEST_CASE("ConnectivityMonitorService launches no probe while background-idle, p
     CHECK(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
 }
 
+// Queued offline work waits for a probe to find the tracker back, so an outage is probed in the background too.
+TEST_CASE("ConnectivityMonitorService keeps probing a tracker that is down while background-idle (#2977)") {
+    ActivityHubReset reset;
+    FakeConnectivityDeps deps;
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
+    ConnectivityMonitorService svc(deps);
+    TrackerConfig cfg;
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::TransportDown));
+    smatchet::activity::NoteFrame(/*focused=*/false, /*hadInput=*/false,
+                                  std::chrono::steady_clock::now() - smatchet::activity::kBackgroundIdleAfter -
+                                      std::chrono::seconds(1));
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    // A deadline still ahead when set, so that it runs out by itself: one already due counts as an explicit request.
+    const auto tickPastDeadline = [&]() {
+        svc.SetNextProbeAt(std::chrono::steady_clock::now() + std::chrono::milliseconds(20));
+        for (int i = 0; i < 100; ++i) {
+            svc.TickTrackerConnectivityMonitor(cfg);
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    };
+    tickPastDeadline();
+    CHECK(svc.GetLastState() == TrackerConnectivityState::AuthenticatedReachable);
+
+    // Reachable again: the idle pause applies as before.
+    const std::size_t probes = deps.Fake()->ProbeReachabilityCallCount();
+    tickPastDeadline();
+    CHECK(deps.Fake()->ProbeReachabilityCallCount() == probes);
+}
+
 TEST_CASE("ConnectivityMonitorService explicit probe request passes the background-idle gate") {
     ActivityHubReset reset;
     FakeConnectivityDeps deps;
@@ -428,4 +487,79 @@ TEST_CASE("ConnectivityMonitorService down streak resets on recovery after a rea
 
     deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
     CHECK(DelayNear(RunOneProbe(svc, cfg), std::chrono::seconds(20)));
+}
+
+TEST_CASE("ConnectivityMonitorService: a recovery says whether a probe had seen the loss (#2992)") {
+    FakeConnectivityDeps deps;
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    ConnectivityMonitorService svc(deps);
+    TrackerConfig cfg;
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
+
+    // A view's query timed out: the sync marks the tracker as down, and the probe reaches it at once.
+    const std::string warning = "Showing cached issues — live refresh did not complete: timeout";
+    svc.SetLastTicketSyncWarning(warning, /*transient=*/true);
+    svc.SetLastState(TrackerConnectivityState::TransportDown);
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
+    REQUIRE(svc.ConsumeTrackerConnectivityRecovery()); // queued edits and lookups go on
+    CHECK_FALSE(svc.RecoveryEndedProbedLoss());
+    CHECK(svc.LastTicketSyncWarning() == warning); // the rows are still the saved ones
+
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::TransportDown, "refused");
+    svc.SetLastState(TrackerConnectivityState::Unknown); // so that the pump waits for the probe
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::TransportDown));
+    deps.Fake()->SetReachabilityResult(TrackerReachabilityProbeKind::AuthenticatedReachable, "ok");
+    REQUIRE(PumpUntilStateSettled(svc, cfg, TrackerConnectivityState::AuthenticatedReachable));
+    REQUIRE(svc.ConsumeTrackerConnectivityRecovery());
+    CHECK(svc.RecoveryEndedProbedLoss());
+    CHECK(svc.LastTicketSyncWarning().empty());
+}
+
+TEST_CASE("ConnectivityMonitorService: a refused refresh is not shown as offline (#3008)") {
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string warning = "Showing cached issues — live refresh did not complete: The query is not valid";
+    svc.SetLastTicketSyncWarning(warning, /*transient=*/false);
+    CHECK(svc.GetBannerForUi(nullptr).RefreshRefused);
+    CHECK_FALSE(svc.GetBannerForUi(nullptr).NeedsToast()); // the failed sync has its own
+    CHECK(std::string(svc.GetBannerForUi(nullptr).WarningChipLabel(false)) == "● TRACKER ERROR");
+    CHECK(std::string(svc.GetBannerForUi(nullptr).WarningChipLabel(true)) == "● TRACKER AUTH");
+    svc.SetLastState(TrackerConnectivityState::TransportDown); // the network drops later: that is what to show
+    CHECK_FALSE(svc.GetBannerForUi(nullptr).RefreshRefused);
+    svc.SetLastState(TrackerConnectivityState::AuthenticatedReachable);
+    CHECK(svc.GetBannerForUi(nullptr).Message.find("Offline") == std::string::npos);
+    CHECK(svc.GetBannerForUi(nullptr).Message.find("The query is not valid") != std::string::npos);
+    svc.ForgetTransientTicketSyncWarning();
+    CHECK(svc.LastTicketSyncWarning() == warning);
+    svc.SetLastTicketSyncWarning(warning, /*transient=*/true);
+    CHECK_FALSE(svc.GetBannerForUi(nullptr).RefreshRefused);
+    CHECK(svc.GetBannerForUi(nullptr).Message.find("Offline") == 0u);
+    CHECK(svc.GetBannerForUi(nullptr).NeedsToast());
+    CHECK(std::string(svc.GetBannerForUi(nullptr).WarningChipLabel(true)) == "● TRACKER OFFLINE");
+    CHECK_FALSE(TrackerConnectivityBannerForUi().NeedsToast());
+    svc.ForgetTransientTicketSyncWarning();
+    CHECK(svc.LastTicketSyncWarning().empty());
+}
+
+TEST_CASE("ConnectivityMonitorService: a huge tracker answer is not kept whole for the banner (#3008)") {
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string prefix = "Showing cached issues — live refresh did not complete: ";
+    svc.SetLastTicketSyncWarning(prefix + std::string(4u * 1024u * 1024u, 'x'), /*transient=*/false);
+    CHECK(svc.LastTicketSyncWarning().size() < 5000u);
+    CHECK(svc.GetBannerForUi(nullptr).RefreshRefused); // still recognised
+}
+
+TEST_CASE("ConnectivityMonitorService: the banner gives a reason shared by catalog and issues once (#3008)") {
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string prefix = "Showing cached issues — live refresh did not complete: ";
+    deps.CatalogErrorImpl = "Missing tracker domain or API token.";
+    // The issue search words the same reason with a capital T.
+    svc.SetLastTicketSyncWarning(prefix + "Missing Tracker domain or API token.", /*transient=*/false);
+    CHECK(svc.GetBannerForUi(nullptr).Message == "Missing tracker domain or API token.");
+
+    svc.SetLastTicketSyncWarning(prefix + "The query is not valid", /*transient=*/false);
+    CHECK(svc.GetBannerForUi(nullptr).Message ==
+          "Missing tracker domain or API token. · Issues: The query is not valid");
 }

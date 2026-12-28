@@ -31,6 +31,7 @@
 // surrounding SmatchetUI::Draw frame, identical to WhisperDictationScenario.
 
 #include "Commands/Scenarios/IScenario.h"
+#include "Commands/Scenarios/ScenarioFrameMathPure.h"
 #include "Ui/UiPerfRowsJson.h"
 
 #include "Interfaces/IAppScenarioHost.h"
@@ -95,7 +96,8 @@ class WhisperAiAssistantAutosendScenario : public IScenario {
         delayMs_ = (std::max)(0, args.value("delayMs", 50));
         frameLimit_ = (std::max)(120, args.value("frames", 360));
         pressFrame_ = (std::max)(1, args.value("pressFrame", 1));
-        releaseFrame_ = (std::max)(pressFrame_ + 1, args.value("releaseFrame", pressFrame_ + 3));
+        releaseFrame_ =
+            (std::max)(SaturatingAdd(pressFrame_, 1), args.value("releaseFrame", SaturatingAdd(pressFrame_, 3)));
         if (g_dictationRouter.IsRecording() || g_dictationRouter.IsTranscribing()) {
             outErr = "a dictation is in progress"; // the scenario's key press would end it
             return;

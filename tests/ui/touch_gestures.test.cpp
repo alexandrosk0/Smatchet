@@ -428,7 +428,7 @@ void RegisterTouchSizing(ImGuiTestEngine* engine) {
             return;
         }
         if (Router(ctx)->Mode() != TouchInputMode::Auto) {
-            ctx->LogWarning("Touch input is not Auto in this config; skipping the Auto sizing check");
+            ctx->LogInfo("SKIP: touch input is not Auto in this config");
             Disarm(ctx);
             return;
         }

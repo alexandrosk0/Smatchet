@@ -8,9 +8,11 @@
 #include "Tracker/ParentHierarchyPure.h"
 #include "Tracker/TrackerFieldOptionLookup.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
+#include "Tracker/TrackerLabelsPure.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <utility>
 
 namespace TrackerFieldPayloadPure {
@@ -258,10 +260,14 @@ Optional<nlohmann::json> ParseNumberValue(const std::string& rawValue) {
     if (trimmed.empty()) {
         return Optional<nlohmann::json>(nlohmann::json(nullptr));
     }
+    // stod also reads "nan", "inf" and hex. JSON has no such numbers: they are written as null, which clears the field.
+    if (trimmed.find_first_not_of("0123456789+-.eE") != std::string::npos) {
+        return Optional<nlohmann::json>();
+    }
     size_t parsedChars = 0;
     try {
         const double parsed = std::stod(trimmed, &parsedChars);
-        if (parsedChars != trimmed.size()) {
+        if (parsedChars != trimmed.size() || !std::isfinite(parsed)) {
             return Optional<nlohmann::json>();
         }
         return Optional<nlohmann::json>(nlohmann::json(parsed));
@@ -289,24 +295,7 @@ bool LooksLikeIssueKey(const std::string& value) {
 }
 
 std::vector<std::string> SplitCommaSeparatedTrimmed(const std::string& input) {
-    std::vector<std::string> segments;
-    std::string cur;
-    for (char ch : input) {
-        if (ch == ',') {
-            const std::string t = TrimCopy(cur);
-            if (!t.empty()) {
-                segments.push_back(t);
-            }
-            cur.clear();
-        } else {
-            cur.push_back(ch);
-        }
-    }
-    const std::string t = TrimCopy(cur);
-    if (!t.empty()) {
-        segments.push_back(t);
-    }
-    return segments;
+    return TrackerLabelsPure::ParseCsv(input);
 }
 
 std::string SanitizeJiraLabelToken(std::string s) {
@@ -372,24 +361,7 @@ bool IsSprintField(const TrackerField& field) {
 }
 
 std::vector<std::string> SplitCommaSeparatedValues(const std::string& input) {
-    std::vector<std::string> segments;
-    std::string cur;
-    for (char ch : input) {
-        if (ch == ',') {
-            const std::string t = TrimCopy(cur);
-            if (!t.empty()) {
-                segments.push_back(t);
-            }
-            cur.clear();
-        } else {
-            cur.push_back(ch);
-        }
-    }
-    const std::string t = TrimCopy(cur);
-    if (!t.empty()) {
-        segments.push_back(t);
-    }
-    return segments;
+    return TrackerLabelsPure::ParseCsv(input);
 }
 
 std::string ResolveSprintIdForAgile(const TrackerField& field, const std::string& rawValue) {
@@ -509,7 +481,17 @@ void BuildLabelsValue(const std::vector<std::string>& values, nlohmann::json& ou
 void BuildArrayValue(const TrackerField& field, const std::vector<std::string>& values, nlohmann::json& outValue) {
     outValue = nlohmann::json::array();
     for (const auto& value : values) {
-        AppendArrayItem(field, value, outValue);
+        // The new-issue form and ticket.set_field pass several items as one comma-joined text. An option whose own
+        // name has a comma wins over the split, and a structured item (JSON) holds commas of its own.
+        const bool joined = value.find(',') != std::string::npos && TrimCopy(value).front() != '{' &&
+                            FindOptionByIdOrValue(field.AllowedValueOptions, TrimCopy(value)) == nullptr;
+        if (!joined) {
+            AppendArrayItem(field, value, outValue);
+            continue;
+        }
+        for (const std::string& item : SplitCommaSeparatedTrimmed(value)) {
+            AppendArrayItem(field, item, outValue);
+        }
     }
 }
 

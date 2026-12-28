@@ -26,11 +26,13 @@
 #include "Commands/IAppThreading.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "GridContextDepsAdapter.h"
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Tracker/IssueDraft.h"
+#include "TrackerError.h"
 #include "TrackerFieldSchema.h"
 
 #include <nlohmann/json.hpp>
@@ -471,13 +473,14 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
         ConfigManager::Save(cfg); // the pane still has the client of the first host
         const PendingActionSubmitResult edit = app->SubmitFieldEditOrQueue(target, "octo/one#1", *field, {"v"});
         CHECK(edit.K == PendingActionSubmitResult::Kind::Queued);
-        CHECK(edit.HeldForAccount); // so the toast does not say that the tracker is unreachable
+        CHECK(edit.HeldForSite); // so the toast does not say that the tracker is unreachable
         const PendingActionSubmitResult comment = app->SubmitOrQueueComment(target, "octo/one#1", "hi");
         CHECK(comment.K == PendingActionSubmitResult::Kind::Queued);
-        CHECK(comment.HeldForAccount);
+        CHECK(comment.HeldForSite);
         const IssueCreateResult create = app->CreateOrQueueIssueAsync(draft).get();
         CHECK(create.QueuedOfflineId > 0);
-        CHECK(create.HeldForAccount);
+        CHECK(create.HeldForSite);
+        CHECK_FALSE(create.HeldForAccount);
         const IssueCreateResult unqueued = app->CreateIssueAsync(draft).get(); // what a script's create gets
         CHECK_FALSE(unqueued.Ok);
         CHECK(unqueued.QueuedOfflineId == 0);
@@ -493,6 +496,54 @@ TEST_CASE("a GitHub write that waited while the site changed is queued, not sent
         CHECK(reopened.LoadPendingActions()[0].BackendKey == target.BackendKey);
         CHECK(reopened.LoadPendingCreates()[0].BackendKey == target.BackendKey);
     }
+}
+
+namespace {
+
+/// Refuses a create without sending it, as the GitHub client does when it finds another server in the settings.
+class RefusingClient : public smatchet_tests::FakeTrackerClient {
+  public:
+    std::function<void()> BeforeRefusal;
+    Result<std::string, TrackerError> CreateIssue(const nlohmann::json&) override {
+        if (BeforeRefusal) {
+            BeforeRefusal();
+        }
+        return Result<std::string, TrackerError>::Err(TrackerErrorTransportNotSent("nothing was sent"));
+    }
+};
+
+} // namespace
+
+TEST_CASE("a create the client did not send says whether it waits for the settings or for the tracker") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("create_refused.sqlite");
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    ConfigManager::Save(cfg);
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "GitHub");
+    std::unique_ptr<RefusingClient> client = std::make_unique<RefusingClient>();
+    bool otherSite = false;
+    SUBCASE("the settings changed after the first check") {
+        otherSite = true;
+        client->BeforeRefusal = [cfg]() mutable {
+            cfg.GitHubBaseUrl = "https://github.example.com/api/v3";
+            ConfigManager::Save(cfg);
+        };
+    }
+    SUBCASE("the tracker could not be reached") {}
+    GridContextDepsAdapter(*app).SetBackend(std::move(client));
+    IssueDraft draft;
+    draft.ProjectKey = "octo/one";
+    draft.IssueTypeId = draft.IssueTypeName = "issue";
+    draft.FieldValues["summary"] = "New";
+    const IssueCreateResult r = app->CreateOrQueueIssueAsync(draft).get();
+    CHECK(r.QueuedOfflineId > 0);
+    CHECK(r.HeldForSite == otherSite);
+    CHECK_FALSE(r.HeldForAccount);
 }
 
 TEST_CASE("a draft that updates a GitHub issue waits when its Projects field would go to another owner's project") {
@@ -530,7 +581,7 @@ TEST_CASE("a draft that updates a GitHub issue waits when its Projects field wou
     ConfigManager::Save(cfg);
     CHECK(app->ReplayOfflineQueuesNow(true).Creates == (held ? 0 : 1));
     const IssueCreateResult r = app->CreateIssueAsync(draft).get();
-    CHECK(r.HeldForAccount == held);
+    CHECK(r.HeldForSite == held);
     CHECK((r.Error.find("Not updated") == 0) == held);
     CHECK(factory->CreatesSent() == 0); // an update in either case
 }
@@ -903,6 +954,16 @@ TEST_CASE("offline.replay_now says whether a replay starts and why not (#2989)")
     app->SetNoFrameLoop(true);
     CHECK(app->ReplayOfflineQueuesNow(true).Reason == "no-frame-loop");
     app->SetNoFrameLoop(false);
+
+    GridContextDepsAdapter connectivity(*app);
+    connectivity.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    for (const bool dryRun : {true, false}) { // the replay passes send nothing to a tracker known to be down
+        const OfflineReplayStart down = app->ReplayOfflineQueuesNow(dryRun);
+        CHECK_FALSE(down.Started);
+        CHECK(down.Reason == "tracker-offline");
+        CHECK(down.FieldEdits == 1);
+    }
+    connectivity.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::AuthenticatedReachable);
 
     LocalCacheManager other(db.Path);
     const std::vector<PendingActionRecord> actions = other.LoadPendingActions();

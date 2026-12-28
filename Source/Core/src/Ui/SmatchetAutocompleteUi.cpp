@@ -16,6 +16,7 @@
 #include "Logger.h"
 #include "SmatchetLocalization.h"
 #include "imgui.h"
+#include "imgui_internal.h" // BringWindowToDisplayFront
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
@@ -423,6 +424,8 @@ void TrackerQueryAcp_DrawPopup(JqlEditorState& st, const ImVec2& fieldRectMin, c
                  ImGuiWindowFlags_NoTitleBar | ImGuiWindowFlags_NoResize | ImGuiWindowFlags_NoMove |
                      ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoFocusOnAppearing |
                      ImGuiWindowFlags_AlwaysAutoResize);
+    // It never takes the focus, so a window that does would cover it and get its clicks.
+    ImGui::BringWindowToDisplayFront(ImGui::GetCurrentWindow());
 
     constexpr float kListMaxPx = 200.0f;
     if (opts.header != nullptr && showList) {

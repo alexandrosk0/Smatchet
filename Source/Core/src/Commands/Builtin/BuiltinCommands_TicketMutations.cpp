@@ -32,6 +32,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <climits>
 #include <cstdint>
 #include <exception>
 #include <functional>
@@ -55,15 +56,25 @@ using builtin_detail::RunOffUiThread;
 
 namespace {
 
-const char* const kWaitsForSettingsMessage =
-    "not sent: the tracker site or API key was changed after this was made; it waits in the offline queue until it is "
-    "changed back";
+const char* const kWaitsForKeyMessage =
+    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+const char* const kWaitsForSiteMessage = "not sent: the settings name another site than this ticket's; it waits in "
+                                         "the offline queue until those settings are back";
+
+// Why a queued write waits for a change of the settings and not for the tracker; null when it does not. The
+// arguments are the two flags of its result.
+const char* HeldMessage(bool heldForAccount, bool heldForSite) {
+    if (heldForSite) {
+        return kWaitsForSiteMessage;
+    }
+    return heldForAccount ? kWaitsForKeyMessage : nullptr;
+}
 
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
 // worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
-// the settings and not for the tracker.
+// its API key or its site and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -72,8 +83,8 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
         if (result.NeedsReview) {
             data["needsReview"] = true;
         }
-        if (result.HeldForAccount) {
-            data["message"] = kWaitsForSettingsMessage;
+        if (const char* const held = HeldMessage(result.HeldForAccount, result.HeldForSite)) {
+            data["message"] = held;
         }
     }
     return data;
@@ -109,10 +120,12 @@ PendingActionTarget TargetForSend(const IAppTicketMutations& app, PendingActionT
 // The toast of a queued write or create; a "message" in `data` says that it waits for the settings.
 OutcomeToast QueuedToast(const std::string& subject, const nlohmann::json& data) {
     std::string text = SmatchetLocalization::Format("toast.lua_queued", "Queued: %s", subject.c_str());
-    const bool waitsForSettings = data.contains("message");
+    const std::string message = data.value("message", std::string());
+    const bool waitsForSettings = !message.empty();
     if (waitsForSettings) {
+        const bool heldForSite = message == kWaitsForSiteMessage;
         text += '\n';
-        text += smatchet::ui::WaitsForSettingsText();
+        text += smatchet::ui::WaitsForSettingsText(!heldForSite, heldForSite);
     }
     return {SmatchetLocalization::T("toast.queued_offline", "Queued Offline"), std::move(text),
             waitsForSettings ? ToastType::Warning : ToastType::Info};
@@ -321,6 +334,7 @@ static void RegisterAddWorklogCommand(CommandRegistry& reg, IAppTicketMutations&
         // for any path that resolves args without the validator (the BuiltinCommands_Debug
         // `lines` param sets the same belt-and-braces precedent).
         ps.MinInt = std::make_shared<long long>(1);
+        ps.MaxInt = std::make_shared<long long>(INT_MAX); // the handler reads an int
         c.Params.push_back(std::move(ps));
     }
     c.Params.push_back(PString("id", "Ticket id.", true));
@@ -830,8 +844,8 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
             if (r.K == PendingActionSubmitResult::Kind::Queued) {
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
-                if (r.HeldForAccount) {
-                    entry["message"] = kWaitsForSettingsMessage;
+                if (const char* const held = HeldMessage(r.HeldForAccount, r.HeldForSite)) {
+                    entry["message"] = held;
                 }
                 ++t.Summary.Queued;
             } else {
@@ -1327,8 +1341,8 @@ CommandResult LiveCreateResult(const IssueCreateResult& r) {
         QueuedCreateOutcome q;
         q.QueueId = r.QueuedOfflineId;
         CommandResult queued = QueuedCreateResult(q);
-        if (r.HeldForAccount) {
-            (*queued.Data)["message"] = kWaitsForSettingsMessage;
+        if (const char* const held = HeldMessage(r.HeldForAccount, r.HeldForSite)) {
+            (*queued.Data)["message"] = held;
         }
         return queued;
     }

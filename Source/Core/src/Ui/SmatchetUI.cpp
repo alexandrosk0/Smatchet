@@ -31,6 +31,7 @@
 #include "UiPerfMonitor.h"
 #include "SmatchetPerfUi.h"
 #include "SmatchetPlanDocViewerUi.h"
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetBugReportUi.h"
 #include "SmatchetQuickCreateIssueUi.h"
@@ -683,12 +684,10 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
     };
     if (app.ConsumeTrackerConnectivityRecovery()) {
         g_ui.triggerCatalogRefetch = true;
-        // A live ticket sync already refreshes the grid; queueing resync here while streaming runs
-        // caused a second "Syncing" toast after the first session finished.
-        if (!app.IsStreamingSyncActive()) {
-            g_ui.connectivityRecoveryTicketResyncPending = true;
-        }
         clearStaleQueuedOfflineGridBanner();
+    }
+    if (app.TakeRecoveryResync()) {
+        g_ui.connectivityRecoveryTicketResyncPending = true;
     }
     if (app.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny()) {
         clearStaleQueuedOfflineGridBanner();
@@ -1061,6 +1060,7 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
 }
 
 SmatchetUI::~SmatchetUI() {
+    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
     if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
         return;
     }

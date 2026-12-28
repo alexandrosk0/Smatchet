@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -406,6 +407,29 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
     }
 }
 
+TEST_CASE("GitHub changed-since probe — a complete list with a warning is used, a cut one is refused (#2941)") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = GitHubConfig(fx);
+    cfg.JqlQuery = "status = open ORDER BY updated DESC"; // the dropped ORDER BY is a warning
+    GitHubClient client("http://bogus.invalid", "pat");
+    const auto probe = [&]() {
+        return client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(120), {});
+    };
+    SUBCASE("complete") {
+        fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
+        const auto changed = probe();
+        REQUIRE(changed.has_value());
+        REQUIRE(changed.value().size() == 1u);
+        CHECK(changed.value()[0].id == "o/r#5");
+    }
+    SUBCASE("cut short: the next page has no cursor") {
+        nlohmann::json page = SinglePageSearch();
+        page["data"]["search"]["pageInfo"]["hasNextPage"] = true;
+        fx.ScriptJson("/graphql", page, "POST");
+        CHECK_FALSE(probe().has_value());
+    }
+}
+
 namespace {
 
 // One changed-since monitor cycle (Sync/ChangeMonitorRosterProbe.h) of a real client at the loopback.
@@ -575,4 +599,125 @@ TEST_CASE("GitHubClient: the query for one issue") {
     CHECK(client.BuildIssueKeyQuery("o/r#7") == "key = \"o/r#7\"");
     CHECK(client.BuildIssueKeyQuery("o/r@a1b2c3d4").empty()); // a commit row
     CHECK(client.BuildIssueKeyQuery("PROJ-1").empty());
+}
+
+TEST_CASE("GitHub teams of a person - one question per team") {
+    JiraCatalogHttpFixture fx;
+    GitHubClient client("http://bogus.invalid", "ctor-pat");
+    const TrackerConfig cfg = GitHubConfig(fx);
+    nlohmann::json teams = nlohmann::json::array();
+    for (const char* name : {"Core", "Docs", "Ops"}) {
+        nlohmann::json team = nlohmann::json::object();
+        team["name"] = name;
+        team["slug"] = std::string(1, static_cast<char>(name[0] - 'A' + 'a')) + (name + 1);
+        teams.push_back(std::move(team));
+    }
+    fx.ScriptJson("/orgs/o/teams", teams);
+    fx.ScriptJson("/orgs/o/teams/core/memberships/octocat", nlohmann::json::object());
+    fx.ScriptStatus("/orgs/o/teams/docs/memberships/octocat", 404); // not a member
+    fx.ScriptJson("/orgs/o/teams/ops/memberships/octocat", nlohmann::json::object());
+
+    SUBCASE("the teams with a membership are listed") {
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE(names.has_value());
+        CHECK(names.value() == std::vector<std::string>{"Core", "Ops"});
+    }
+    SUBCASE("a refused question is an error, not a shorter list, and ends the round") {
+        fx.ScriptStatus("/orgs/o/teams/docs/memberships/octocat", 401);
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE_FALSE(names.has_value());
+        CHECK(names.error().Kind == TrackerErrorKind::Auth);
+        CHECK(fx.RequestCount("/orgs/o/teams/ops/memberships/octocat") == 0);
+    }
+    SUBCASE("a bad token on the list of teams is an error, not no teams") {
+        fx.ScriptStatus("/orgs/o/teams", 401);
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE_FALSE(names.has_value());
+        CHECK(names.error().Kind == TrackerErrorKind::Auth);
+        const auto members = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE_FALSE(members.has_value());
+        CHECK(members.error().Kind == TrackerErrorKind::Auth);
+    }
+    SUBCASE("members: refused is an error, withheld is empty") {
+        fx.ScriptStatus("/orgs/o/teams/core/members", 401);
+        const auto refused = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE_FALSE(refused.has_value());
+        CHECK(refused.error().Kind == TrackerErrorKind::Auth);
+        fx.ScriptStatus("/orgs/o/teams/core/members", 403);
+        const auto withheld = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE(withheld.has_value());
+        CHECK(withheld.value().empty());
+    }
+    SUBCASE("a used-up request limit is an error, not a withheld list") {
+        const httplib::Headers usedUp = {{"X-RateLimit-Remaining", "0"}};
+        fx.ScriptRaw("/orgs/o/teams/core/members", 403, "{}", "application/json", "GET", usedUp);
+        const auto members = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE_FALSE(members.has_value());
+        CHECK(members.error().Kind == TrackerErrorKind::RateLimited);
+        fx.ScriptRaw("/orgs/o/teams", 403, "{}", "application/json", "GET", usedUp);
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE_FALSE(names.has_value());
+        CHECK(names.error().Kind == TrackerErrorKind::RateLimited);
+    }
+    SUBCASE("a connection lost in the middle is an error") {
+        fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", [&fx](const httplib::Request&) {
+            fx.StopListening();
+            return nlohmann::json::object();
+        });
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE_FALSE(names.has_value());
+        CHECK(names.error().Kind == TrackerErrorKind::Transport);
+    }
+    SUBCASE("a cancel ends the round, even when an activity read starts after it") {
+        TrackerActivityProgress progress;
+        std::promise<bool> laterRead;
+        std::future<bool> laterReadOk = laterRead.get_future();
+        fx.ScriptJson("/repos/o/r/issues/events", nlohmann::json::array());
+        fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", [&](const httplib::Request&) {
+            client.ClearUserActivity();
+            laterRead.set_value(
+                client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
+            return nlohmann::json::object();
+        });
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        // The cancelled read can return first; the handler still uses the client and the server.
+        REQUIRE(fx.RequestCount("/orgs/o/teams/core/memberships/octocat") == 1); // else get() has no end
+        CHECK(laterReadOk.get());
+        REQUIRE_FALSE(names.has_value());
+        CHECK(names.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount("/orgs/o/teams/docs/memberships/octocat") == 0);
+    }
+    SUBCASE("a cancel while the list of teams is read") {
+        fx.ScriptHandler("/orgs/o/teams", [&client, teams](const httplib::Request&) {
+            client.ClearUserActivity();
+            return teams;
+        });
+        const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        REQUIRE_FALSE(names.has_value());
+        CHECK(names.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount("/orgs/o/teams/core/memberships/octocat") == 0);
+        const auto members = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE_FALSE(members.has_value());
+        CHECK(members.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount("/orgs/o/teams/core/members") == 0);
+    }
+    SUBCASE("a cancel while the members are read") {
+        fx.ScriptHandler("/orgs/o/teams/core/members", [&client](const httplib::Request&) {
+            client.ClearUserActivity();
+            return nlohmann::json::array();
+        });
+        const auto members = client.FetchGroupMembers(cfg, "Core");
+        REQUIRE_FALSE(members.has_value());
+        CHECK(members.error().Kind == TrackerErrorKind::Cancelled);
+    }
+    SUBCASE("a cancelled activity read is no feed") {
+        TrackerActivityProgress progress;
+        fx.ScriptHandler("/repos/o/r/issues/events", [&client](const httplib::Request&) {
+            client.ClearUserActivity();
+            return nlohmann::json::array();
+        });
+        const auto feed = client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress);
+        REQUIRE_FALSE(feed.has_value());
+        CHECK(feed.error().Kind == TrackerErrorKind::Cancelled);
+    }
 }

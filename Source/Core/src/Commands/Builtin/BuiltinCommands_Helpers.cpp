@@ -4,6 +4,7 @@
 #include "BuiltinCommands_Internal.h"
 
 #include "Commands/IAppThreading.h"
+#include "Commands/ParamBoundsPure.h"
 #include "Commands/SerialWorkLane.h"
 #include "ConfigManager.h"
 #include "Logger.h"
@@ -256,7 +257,7 @@ ParamSpec PInt(std::string name, std::string desc, long long defaultVal) {
     p.Description = std::move(desc);
     p.Type = ParamType::Int;
     p.Default = std::make_shared<nlohmann::json>(defaultVal);
-    return p;
+    return BoundedToInt(std::move(p));
 }
 
 ParamSpec PString(std::string name, std::string desc, bool required) {

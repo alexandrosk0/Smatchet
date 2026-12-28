@@ -140,7 +140,7 @@ Dry-run responses add `"dryRun": true` and a `"wouldDo"` payload:
 
 **Stderr** is for errors, `--tokens` estimates, and diagnostics only. Stdout is always parseable JSON.
 
-**Pagination**: list commands accept `--limit` (default 50, max 500) and `--offset` (default 0). Every list response includes `{items, total, limit, offset, hasMore}`.
+**Pagination**: list commands accept `--limit` (default 50, max 500) and `--offset` (default 0). They refuse a value outside the signed 32-bit range (-2147483648 to 2147483647) with `validation-error`. Every list response includes `{items, total, limit, offset, hasMore}`.
 
 ---
 
@@ -215,7 +215,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.update` | `name?`, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)* | Edit the currently active view in place. Same limits on `name` and `jql` as `view.create`. Omitted keys preserve current value. `columns` takes precedence over `fields` when both are given; `fields` alone keeps each surviving field's position/width and appends new ones. Dry-run supported. |
 | `view.set_column_order` | `order` *(required, JSON array of keys)*, `id?` | Reorder columns without touching which exist or their widths. A key not naming an existing column is reported in `ignored`, not dropped; a column omitted from `order` keeps its position, appended after the ordered ones. Defaults to the active view. Dry-run supported. |
 | `view.set_column_width` | `key` *(required)*, `width` *(required, number, `<=0` resets to default)*, `id?` | Set one column's width. Defaults to the active view. Dry-run supported. |
-| `left_view.list` | `limit?` *(integer; omitted, negative or non-integer returns every row, `0` returns none)* | Issues that left a view, newest first: `{rows: [{id, issueKey, summary, kind (left_view/deleted), reasonKind, reason, author, viewId, viewName, domain, browseUrl, leftAtUnixSec, listedAtUnixSec}]}`. Read-only; no tracker request. |
+| `left_view.list` | `limit?` *(integer; omitted, negative, non-integer or above 2147483647 returns every row, `0` returns none)* | Issues that left a view, newest first: `{rows: [{id, issueKey, summary, kind (left_view/deleted), reasonKind, reason, author, viewId, viewName, domain, browseUrl, leftAtUnixSec, listedAtUnixSec}]}`. Read-only; no tracker request. |
 | `view.delete` | `id` *(required)* | Destructive (`--yes`). Refuses to delete the last remaining view. Dry-run supported. |
 | `view.toggle.<id>` | `action?` | Toggle a side-bar / panel window. `action` is `show`, `hide`, or `toggle` (default), for any `<id>`. `<id>` is one of `views_dashboard`, `source_annotate`, `log`, `notifications`, `left_view_history`, `backend_audit`, `performance`, `bulk_import`, `bulk_export`, `preferences`, `mcp_server`, `scripts`. Returns `{open: bool}`. |
 | `view.toggle.notifications` | `action` | Open / toggle the Notification Center (the newest-first log of every toast the app has raised). `action` is `show`, `hide`, or `toggle` (default). Returns `{open: bool}`. The bare name `notifications` survives as an alias. |
@@ -319,7 +319,7 @@ From the palette, a palette shortcut or a script on the UI thread, a command tha
 
 | Command | Params | Notes |
 |---|---|---|
-| `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits for the tracker site or API key it was made with to be set again, not for the tracker. |
+| `ticket.set_field` | `id`, `field`, `value` *(all required)* | Update one field. Dry-run returns `{wouldDo:{ticket, field, from, to}}`. A write saved offline returns `{queued:true, offlineId, message?}`; `message` is there when it waits until the settings hold its API key or name its tracker site again, not for the tracker. |
 | `ticket.set_fields` | `id` *(required)*, `fields` *(JSON object)* | Update multiple fields in one call. Returns `{results:{<field>:{ok, error, queued?, offlineId?}}, saved, queued, failed}`; when no field was saved or queued it fails, with the same data in `error.details`. A write saved offline has the same fields as `ticket.set_field`. Dry-run supported. |
 | `ticket.set_field_bulk` | `ids` *(JSON array, required, at most 500)*, `field` *(required)*, `value` or `values` *(JSON array)*, `mode?` (`replace` / `add` / `remove`) | Set one field on several tickets. Each ticket is saved or queued offline, and audited, like `ticket.set_field`; on Linear up to 50 tickets go out in one request. `add` / `remove` merge into a multi-value field (labels, components, multi-select). Returns `{rows:[{id, state, message?}], saved, queued, failed, unconfirmed, skipped, jobId}`, without `jobId` when nothing was written. An `unconfirmed` ticket was sent but the answer is missing: check it after the next sync. From the palette it returns `{started:true, rowCount, jobId}` at once and saves in the background. Dry-run returns `{wouldDo:{rows:[{id, from, to, skip?}]}}`. |
 | `ticket.revert_bulk` | `jobId` *(required)* | Write back the values a `ticket.set_field_bulk` job replaced. Needs `--yes`. Rows that changed since, are not loaded in the focused view, or whose previous value was not known (rich text included) are `skipped` with a reason. Rows not written stay under `jobId` to run again. Returns the same shape, with a new `jobId` when it wrote a row. Jobs live in the running app (newest 50), so the one-shot in-process CLI of a build without MCP has nothing to revert. Dry-run supported. |
@@ -364,7 +364,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 | Command | Params | Notes |
 |---|---|---|
 | `users.search` | `query` *(required)*, `limit?` | Search by display-name substring. Returns `{id, displayName, email}`. |
-| `users.watchers` | `ticketId` *(required)* | List watchers for a ticket |
+| `users.watchers` | `ticketId` *(required)* | List watchers for a ticket (Jira and Linear) |
 | `users.votes` | `ticketId` *(required)* | `{voteCount, voters:[{id, displayName}]}` |
 
 ---
@@ -383,7 +383,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 | Command | Params | Notes |
 |---|---|---|
 | `offline.list_pending` | `limit?`, `offset?` | Lists queued creates + field edits separately. From the palette it runs in the background and shows the totals as a toast, like the two below |
-| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for the current tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
+| `offline.replay_now` | — | Destructive (`--yes`). Send every change queued for the current tracker now, comments and worklogs included. Returns `{triggered, pendingCreates, pendingFieldEdits, pendingActions}`; `triggered: false` comes with `reason` (`cache-unavailable`, `no-tracker`, `read-only`, `token-withheld`, `nothing-queued`, `held-rows`, `no-frame-loop`, `tracker-offline`) and `message`. A one-shot CLI process cannot send (`no-frame-loop`): Smatchet sends the queue while it runs. Dry-run shows the counts and the same reason. |
 | `offline.prune_dead` | — | Destructive (`--yes`). Delete all dead-letter items. Dry-run shows counts. |
 
 ---

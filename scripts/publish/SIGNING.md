@@ -159,16 +159,19 @@ Two rules of that workflow to know before a release:
 
 ### What a release run checks
 
-A tag push (or a manual run with `publish=true`) goes through five jobs. Each one has to succeed
-for the next to start; only the last makes anything public.
+A tag push (or a manual run with `publish=true`) goes through eight jobs. All but the
+last two are gates: `publish` starts only when every one of them succeeded, and nothing is public before it.
 
 | Job | What it does | It refuses when |
 |---|---|---|
-| `prove-commit` | Reads every workflow run on the tagged commit from the GitHub API. Re-runs a lane that was cancelled, dispatches a lane that never ran on this commit (a full `build-and-test` run with `full_run=true`, and the nightly lanes: sanitizers, monkey, UI monkey, perf, fresh-clone configure, TSan, Linear live smoke, fuzz), then waits up to 340 minutes. | any lane on the commit failed, is still missing or unfinished at the deadline, is one the gate has never been told about, or the API could not be read. A cancelled or skipped lane does not count as passed. |
+| `prove-commit` | Reads every workflow run on the tagged commit from the GitHub API. Re-runs a lane that was cancelled, dispatches a lane that never ran on this commit (a full `build-and-test` run with `full_run=true`, and the nightly lanes: sanitizers, monkey, UI monkey, perf, fresh-clone configure, TSan, Linear live smoke, fuzz), then waits up to 340 minutes. | an earlier published release has no fixture set in the tagged commit, any lane on the commit failed, is still missing or unfinished at the deadline, is one the gate has never been told about, or the API could not be read. A cancelled or skipped lane does not count as passed. |
 | `release` | Builds, signs and uploads the draft, with checksums, SBOM and attestations, from the commit id `prove-commit` resolved. | as before (version mismatch, tag not on `develop`, signing errors), or the tag no longer points at that commit. |
 | `verify-shipped` | Tests the packages from the draft as they are, on DX12: checksums, each package's file list against the previous release, the portable and light apps start, install / reinstall / uninstall, the command-line probes, the PR-fast scenarios and the screenshot scenarios against the shipped exe. With `sign=true` every exe and the installer must carry a valid signature. | any of it fails, or a file list changed without an approved entry (below). |
 | `verify-release-tests` | Builds the presets `ninja-publish-test-msvc` and `ninja-publish-ui-test-msvc` (the release's Release + LTO + static-runtime settings, with the unit-test rigs and the UI test engine compiled in, which the shipped exe does not have) and runs `ctest` on the first and the whole UI suite on the second. | a test fails, or the UI suite never ran. |
-| `publish` | Checks that the tag still points at the proven commit and that the draft holds exactly the tested files (same names, same SHA-256), then makes the release public. | either check fails. It does not run at all unless the four jobs above succeeded. |
+| `verify-upgrade` | Runs `scripts/publish/upgrade-matrix.py` on the installer from the draft. For each of the three newest published releases (all of them while fewer exist): installs that release, has that build create data through its command endpoint (settings, a saved view, a second pane in the layout, synced tickets, two ticket creations queued while the tracker is unreachable, and an edit to the Lua hooks script when that release shipped one), installs the new build over it and checks that every ticket and queued write is present and equal, that the queue is sent once and in order with the requests the old build would have sent, and that the layout and view load. Then it uninstalls and checks what was removed and kept. One more row installs the newest published release over the new build (a downgrade) and upgrades again. The tracker is a local stand-in on `127.0.0.1`; no real tracker or token is used. | a release cannot be downloaded or installed, an old build cannot create the data, anything is lost, changed, sent twice or sent differently, the layout falls back to the default, a build exits with an error, the uninstaller removes user data or leaves the program, a row did not run, or fewer published releases are found than the workflow's `--min-releases` says exist. Nothing skips a row. |
+| `capture-fixtures` | Starts the app from the portable zip of the draft with a synthetic tracker, has it write a profile, and keeps the files as this release's [fixture set](../../tests/fixtures/releases/README.md). | a command of the capture fails, the build does not exit cleanly, or the files hold machine or credential data. |
+| `publish` | Checks that the tag still points at the proven commit and that the draft holds exactly the tested files (same names, same SHA-256), then makes the release public. | either check fails. It does not run at all unless the six jobs above succeeded. |
+| `store-fixtures` | Adds the captured set to the store as it is on the default branch and pushes that to the branch `release-fixtures/<tag>`. **Someone then opens the pull request**, from the link in the run summary, and merges it. | the set does not match its manifest, or the branch exists with other files. The release is already public then; fix the cause and re-run the job (the set is kept as a run artifact for 90 days). |
 
 Which lanes `prove-commit` requires, which it only reads, and which it ignores (with the reason)
 is the list in `scripts/publish/release-gate.json`; the decision is
@@ -190,8 +193,11 @@ Things to know before tagging:
   or disappear from a package since then. Anything else that differs stops the release. After a
   release is published, set `baseline:` to its tag and empty the list
   (`INSTALLER_SMOKE_TEST.md`, "Package contents").
+- **The previous release's fixture set must be merged first.** Every release run ends with a branch
+  `release-fixtures/<tag>` that waits for a pull request. Until it is merged, and the new tag is on a
+  commit that has it, `prove-commit` refuses.
 - **`publish=false` is a rehearsal.** `prove-commit` reports what it would decide without
-  starting or blocking anything, and both test jobs run on the unpublished build.
+  starting or blocking anything, and the three test jobs and the fixture capture run on the unpublished build.
 
 ### When a release run fails
 
@@ -226,6 +232,31 @@ Things to know before tagging:
   installer lane and `verify-shipped` download the newest published installer (checked against the
   digest, or failing that the size, GitHub reports for it) and run it. Whoever can replace a published release file
   can therefore run code in those jobs. They hold a read-only token and no signing credential.
+- **The upgrade check starts from what the old builds can create.** No published build has a
+  command that writes a draft, so `smatchet_drafts.json` is not part of the data the upgrade is
+  checked with; the matrix fails as soon as a build offers a `draft.*` command, so that this is
+  noticed. Queued field edits, comments and transitions are not created either: the published
+  builds queue only ticket creations from the command endpoint.
+- **The upgrade check runs old installers too.** `verify-upgrade` downloads and runs up to three
+  published installers (checked as above), with a read-only token and no signing credential.
+- **An upgrade difference that is intended is written in the script.** `EXPECTED_DIFFERENCES` in
+  `scripts/publish/upgrade-matrix.py` accepts a known difference in the data compared item by item
+  (tickets, views, panes, settings, queued rows, files). Any other check (the layout version
+  stamp, the docked windows, the focused pane) is accepted by changing that check. Both are code
+  changes, reviewed like any other. There is no option that skips a release.
+- **A published release's known defect is accepted for that release only.** v0.6.9 and v0.7.0 can
+  end in `std::terminate` when they quit with two panes while the tracker is out of reach (#2282, fixed since).
+  The downgrade row has to run such a build, so `KNOWN_EXIT_DEFECTS` in the script accepts exactly
+  that exit code, from that release, in a session that ran with the tracker out of reach, and only if the build was still running when
+  it was asked to quit; the data is still checked afterwards. It never applies to the build being released: a candidate that
+  ends this way fails. An entry needs the issue that records the defect.
+- **Raise `--min-releases` after a release.** `verify-upgrade` asks for the three newest published
+  releases and fails when it finds fewer than `--min-releases` (2 today: v0.7.0 and v0.6.9 are all
+  that exist). Once a third release is published, set it to 3 in `release.yml` and in
+  `scripts/publish/release-workflow-lint.py`, so that a release list that comes back short cannot
+  pass. The two change together: the lint pins the line twice (`PINNED_LINES` and `MATRIX_STEP_RUN`)
+  and fails on a floor it does not name. A fork with fewer published releases than the floor cannot
+  pass `verify-upgrade` until it lowers both to the number it has.
 - **A repository with no published release cannot publish through this workflow.** The package
   comparison needs a previous release and nothing waives it. A fork's first release has to be
   published by hand, once.
@@ -239,7 +270,9 @@ reason.
 `prove-commit` then still reads and prints every lane, records in the run summary who asked for
 the override, the reason and what was unproven, and lets the build start. Use it for a release
 that cannot wait for a lane that is broken for a reason unrelated to the product (a runner image, an expired sandbox key). It does not exist on a tag
-push, and it does not skip `verify-shipped` or `verify-release-tests`: nothing skips those.
+push, and it does not skip `verify-shipped`, `verify-release-tests`, `verify-upgrade` or `capture-fixtures`: nothing
+skips those. The refusal while an earlier release has no fixture set stays too: merge its `release-fixtures/<tag>`
+branch and tag a commit that has it.
 
 It picks the signing identity itself: **Azure Trusted Signing** when the
 `SMATCHET_TRUSTED_SIGNING_*` repository *variables* are configured, otherwise the

@@ -8,6 +8,7 @@
 #include "AuditEventWindow.h"
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "FieldCatalogCache.h"
 #include "SalientRosterResolve.h"
 #include "GitHubClient.h"
@@ -23,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -32,6 +34,7 @@ namespace {
 
 const std::string kIssuePath = "/repos/o/r/issues/7";
 const std::string kLabelsPath = "/repos/o/r/issues/7/labels";
+const std::string kRepoLabelsPath = "/repos/o/r/labels";
 const std::string kMilestonesPath = "/repos/o/r/milestones";
 
 // The cfg-less mutation paths read ConfigManager::Load() per request — persist the
@@ -59,6 +62,8 @@ nlohmann::json IssueWithLabels(const std::vector<std::string>& names) {
     }
     return nlohmann::json{{"number", 7}, {"labels", labels}};
 }
+
+nlohmann::json RepoLabels(const std::vector<std::string>& names) { return IssueWithLabels(names)["labels"]; }
 
 } // namespace
 
@@ -97,6 +102,7 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
 
     SUBCASE("adds the missing labels, removes the stale one, leaves the overlap alone") {
         fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "stale"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug", "stale", "p0"}));
         HttpRequestCapture capture;
         fx.ScriptHandler(
             kLabelsPath,
@@ -114,6 +120,106 @@ TEST_CASE("GitHub UpdateField labels — pre-fetch + diff issues one batch POST 
         CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"p0"})}});
         CHECK(fx.RequestCount(kLabelsPath + "/stale") == 1);
         CHECK(fx.RequestCount(kIssuePath) == 1); // the pre-fetch GET; no PATCH for a labels-only edit
+    }
+    SUBCASE("a label with a comma in its name is kept when another one is added (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug, urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "new"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug,new,urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"new"})}});
+        CHECK(fx.RequestCount(kLabelsPath + "/bug, urgent") == 0);
+    }
+    SUBCASE("half of a label with a comma in its name is refused and nothing is written (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug, urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.Detail.find("bug, urgent") != std::string::npos);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a label with a comma in its name that the issue does not hold now is added whole (#2951)") {
+        // An undo after the label was removed, or a paste onto another issue.
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"old"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "old", "p, q"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "old", "urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"bug, urgent"})}});
+    }
+    SUBCASE("an added label that is also part of one with a comma in its name is refused (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug", "urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(err.Detail.find("bug, urgent") != std::string::npos);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("labels the issue already holds do not make another addition unclear (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug", "urgent", "new"}));
+        fx.ScriptJson(kLabelsPath, nlohmann::json::array(), "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "new", "urgent"}).IsOk());
+        CHECK(fx.RequestCount(kLabelsPath) == 1);
+    }
+    SUBCASE("a label is added beside one that is held, also when both are parts of a comma label (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "bug,", "bug", "urgent"}));
+        HttpRequestCapture capture;
+        fx.ScriptHandler(
+            kLabelsPath,
+            [&capture](const httplib::Request& req) {
+                capture.Push(req.body);
+                return nlohmann::json::array();
+            },
+            "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"}).IsOk());
+        const std::vector<std::string> bodies = capture.Snapshot();
+        REQUIRE(bodies.size() == 1);
+        CHECK(nlohmann::json::parse(bodies[0]) == nlohmann::json{{"labels", nlohmann::json::array({"bug"})}});
+    }
+    SUBCASE("a held part does not let the other part be created as a new label (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({"urgent"}));
+        fx.ScriptJson(kRepoLabelsPath, RepoLabels({"bug, urgent", "urgent"}));
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("without the repository's label list nothing is added, and the edit can be sent again (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptStatus(kRepoLabelsPath, 503);
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.IsRetryable());
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a label list that cannot be read lets a queued edit wait, as nothing was written (#2951)") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kRepoLabelsPath, nlohmann::json{{"unexpected", true}});
+        const TrackerError err = client.UpdateField("o/r#7", FieldWithId("labels"), {"bug", "urgent"});
+        CHECK(err.Kind == TrackerErrorKind::Parse);
+        CHECK(err.RequestNotSent);
+        CHECK(fx.RequestCount(kLabelsPath) == 0);
+    }
+    SUBCASE("a single added label needs no label list") {
+        fx.ScriptJson(kIssuePath, IssueWithLabels({}));
+        fx.ScriptJson(kLabelsPath, nlohmann::json::array(), "POST");
+        CHECK(client.UpdateField("o/r#7", FieldWithId("labels"), {"bug"}).IsOk());
+        CHECK(fx.RequestCount(kRepoLabelsPath) == 0);
     }
     SUBCASE("a stale label already removed server-side (DELETE 404) still converges") {
         fx.ScriptJson(kIssuePath, IssueWithLabels({"bug", "stale"}));
@@ -646,6 +752,111 @@ TEST_CASE("GitHub labels and milestones — picked from the repository's lists")
         CHECK(namesOf("labels", family, warning) == std::vector<std::string>{"bug"});
         CHECK(warning.find("labels of o/r") != std::string::npos);
         CHECK(namesOf("milestone", family, warning) == std::vector<std::string>{"v1"});
+    }
+}
+
+TEST_CASE("GitHub writes — where a client sends once the settings name another place (#3444)") {
+    smatchet_tests::TestEnvGuard guard;
+    HttpRequestCapture writes;
+    JiraCatalogHttpFixture fx;
+    const auto answer = [&fx, &writes](const char* method, const std::string& path, const nlohmann::json& body) {
+        fx.ScriptHandler(
+            path,
+            [&writes, method, body](const httplib::Request&) {
+                writes.Push(method);
+                return body;
+            },
+            method);
+    };
+    answer("PATCH", kIssuePath, IssueWithLabels({}));
+    answer("POST", "/repos/o/r/issues", nlohmann::json{{"number", 12}});
+    answer("POST", kIssuePath + "/comments", nlohmann::json::object());
+    nlohmann::json watched = nlohmann::json::object();
+    watched["data"]["repository"]["issueOrPullRequest"] = {{"id", "I_1"}, {"viewerSubscription", "SUBSCRIBED"}};
+    answer("POST", "/graphql", watched);
+
+    SaveLoopbackGitHubConfig(fx);
+    const TrackerConfig now = ConfigManager::Load();
+    TrackerConfig before = now; // what the client was made with
+    std::size_t sent = 1;       // requests per write
+    SUBCASE("the same server, another repository") { before.GitHubRepo = "elsewhere"; }
+    SUBCASE("the same server, before a repository was set") { before.GitHubRepo.clear(); }
+    SUBCASE("another server: nothing is sent") {
+        before.GitHubBaseUrl = "https://git.example.com/api/v3";
+        sent = 0;
+    }
+    const std::unique_ptr<ITrackerBackend> client = DefaultTrackerBackendFactory().Create("github", before);
+    REQUIRE(client);
+
+    TrackerError result;
+    std::size_t total = 0;
+    const auto check = [&](const char* what) {
+        CAPTURE(what);
+        CHECK(result.IsOk() == (sent == 1));
+        CHECK(result.RequestNotSent == (sent == 0));
+        CHECK(result.IsRetryable() == (sent == 0)); // the offline queue keeps it
+        total += sent;
+        CHECK(writes.Snapshot().size() == total);
+    };
+    result = client->Mutations()->UpdateIssueFields("o/r#7", nlohmann::json{{"summary", "x"}});
+    check("field edit");
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    const auto payload = client->Mutations()->BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+    const auto created = client->Mutations()->CreateIssue(payload.value());
+    result = created ? TrackerError::Ok() : created.error();
+    check("create");
+    result = client->Collaboration()->AddIssueCommentPlain(now, "o/r#7", "hello");
+    check("comment");
+    result = client->Collaboration()->AddIssueWatcher(now, "o/r#7");
+    check("watch");
+}
+
+TEST_CASE("GitHub create — whose server and token a client uses (#3451)") {
+    smatchet_tests::TestEnvGuard guard;
+    HttpRequestCapture credentials;
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler(
+        "/repos/dev/reports/issues",
+        [&credentials](const httplib::Request& req) {
+            credentials.Push(req.get_header_value("Authorization"));
+            return nlohmann::json{{"number", 12}};
+        },
+        "POST");
+    SaveLoopbackGitHubConfig(fx);
+    IssueDraft draft;
+    draft.ProjectKey = "dev/reports";
+    draft.FieldValues["summary"] = "Title";
+    RequiredFieldSet required;
+    required.RequiresIssueType = false;
+    const std::string own = "http://127.0.0.1:" + std::to_string(fx.Port());
+
+    SUBCASE("its own when it was made for its own account, whatever the settings hold") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.GitHubBaseUrl = "http://bogus.invalid";
+        ConfigManager::Save(cfg);
+        GitHubClient client(own, "report-token", GitHubClient::Account::Own);
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK(created.IssueKey == "dev/reports#12");
+        CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer report-token"});
+    }
+    SUBCASE("else those of the settings") {
+        GitHubClient client("http://bogus.invalid", "report-token");
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK(created.IssueKey == "dev/reports#12");
+        CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer loopback-pat"});
+    }
+    SUBCASE("else, without a token in the settings, it creates nothing") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.GitHubPat.clear();
+        ConfigManager::Save(cfg);
+        GitHubClient client(own, "report-token");
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK_FALSE(created.Ok);
+        CHECK(created.Error.find("PAT") != std::string::npos);
+        CHECK(credentials.Snapshot().empty());
     }
 }
 

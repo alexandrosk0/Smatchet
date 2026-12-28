@@ -63,7 +63,6 @@ void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
 struct MainMenuDrawCtx {
     AppController& app;
     UiDrawSession& d;
-    const std::vector<CachedTicket>& tickets;
     const TrackerFieldCatalogIndex& catalogIndex;
     const std::vector<TicketGridColumn>& columns;
     bool hasSelection;
@@ -153,9 +152,7 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
     if (nortonMenuTint) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 1.0f, 1.0f, 1.0f));
     }
-    auto ticketsSnap = app.GetActiveTicketsSnapshot();
-    const std::vector<CachedTicket> emptyTickets;
-    const std::vector<CachedTicket>& tickets = ticketsSnap ? *ticketsSnap : emptyTickets;
+    const auto ticketsSnap = app.GetActiveTicketsSnapshot();
 
     // First-launch tracker gate: lock everything except Tools -> Preferences (which
     // hosts the Tracker tab) until the backend probe confirms a working connection, or
@@ -171,11 +168,10 @@ void SmatchetUI::drawMainMenuBar(AppController& app, UiDrawSession& d) {
 
     MainMenuDrawCtx ctx{app,
                         d,
-                        tickets,
                         *gridFrameCtx_.catalogIndex,
                         gridFrameCtx_.columns,
                         d.focusedPane().gridState.RectSel.HasAnySelection(),
-                        !tickets.empty(),
+                        ticketsSnap && !ticketsSnap->empty(),
                         trackerLocked,
                         trackerUnreachable};
 
@@ -304,7 +300,11 @@ void SmatchetUI::drawMenuBarUnrealCloseButton(MainMenuDrawCtx& ctx) {
 void SmatchetUI::selectAllGridRows(MainMenuDrawCtx& ctx) {
     // Menu actions target the FOCUSED pane (ADR-0018 focused-pane semantics).
     // Shared with the grid-local Ctrl+A handler via GridSelectAllRows.
-    GridSelectAllRows(ctx.d.focusedPane(), ctx.tickets);
+    // The pane's own tickets: its row indices do not fit the live roster (see drawMenuBarEditMenu).
+    GridPane& pane = ctx.d.focusedPane();
+    if (pane.ticketsSnapshot) {
+        GridSelectAllRows(pane, *pane.ticketsSnapshot);
+    }
 }
 
 // File menu. Owns its own BeginMenu/EndMenu pair (EndMenu only when BeginMenu returns true).
@@ -392,8 +392,10 @@ void SmatchetUI::drawMenuBarEditMenu(MainMenuDrawCtx& ctx) {
         gs.ClearBulkCommand();
         gs.BulkCommand = GridBulkCommand::Cut;
     }
-    if (ImGui::MenuItem("Copy", kCopyHint, false, on.Copy)) {
-        CopyGridRectAsTsv(ctx.tickets, pane.filteredIndices, ctx.columns, ctx.catalogIndex, gs.RectSel);
+    // The pane's own tickets: `filteredIndices` index the snapshot it last drew, and a pane behind another dock tab
+    // keeps an old one while the live roster moves on, so the live tickets would copy other issues (#2915).
+    if (ImGui::MenuItem("Copy", kCopyHint, false, on.Copy) && pane.ticketsSnapshot) {
+        CopyGridRectAsTsv(*pane.ticketsSnapshot, pane.filteredIndices, ctx.columns, ctx.catalogIndex, gs.RectSel);
     }
     if (ImGui::MenuItem("Paste", kPasteHint, false, on.Paste)) {
         gs.ClearBulkCommand();

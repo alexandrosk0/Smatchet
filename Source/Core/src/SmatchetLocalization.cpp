@@ -1146,11 +1146,15 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.waits_for_site",
+     "Not sent: the settings name another site than this issue's. It waits in the offline queue until those settings "
+     "are back.",
+     u8"Non envoyé : les paramètres désignent un autre site que celui de ce ticket. L'élément attend dans la file "
+     u8"hors ligne jusqu'au retour de ces paramètres."},
     {"offline.waits_for_key",
-     "Not sent: the tracker site or API key was changed after you saved this. It waits in the offline queue until it "
-     "is changed back.",
-     u8"Non envoyé : le site ou la clé API du tracker a changé après l'enregistrement. L'élément attend dans la file "
-     u8"hors ligne jusqu'à ce que ce réglage soit rétabli."},
+     "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
+     u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
+     u8"retour de cette clé."},
     {"comments.pending_badge", "(waiting to sync)", u8"(en attente de synchronisation)"},
     {"comments.failed_badge", "(failed \xE2\x80\x94 see Offline Queue)", u8"(échec — voir la file hors ligne)"},
 
@@ -1443,9 +1447,9 @@ const TranslationEntry kEntries[] = {
     {"toast.apply_queued_failed", "Failed to apply queued field edit.",
      u8"Impossible d'appliquer la modification de champ en file."},
     {"toast.field_edit_waits_for_key",
-     "Not sent: the tracker site or API key was changed after this edit was made. It waits in the offline queue.",
-     u8"Non envoy\u00e9 : le site ou la cl\u00e9 API du tracker a chang\u00e9 apr\u00e8s cette modification. Elle "
-     u8"attend dans la file hors ligne."},
+     "Not sent: the API key was changed after this edit was made. It waits in the offline queue.",
+     u8"Non envoy\u00e9 : la cl\u00e9 API a chang\u00e9 apr\u00e8s cette modification. Elle attend dans la file hors "
+     u8"ligne."},
     {"toast.field_edit_will_sync", "Field edit will sync when Tracker is reachable.",
      u8"La modification du champ se synchronisera quand le suivi sera joignable."},
     {"toast.save_error", "Save Error", u8"Erreur d'enregistrement"},
@@ -1583,6 +1587,8 @@ const TranslationEntry kEntries[] = {
     {"toast.search", "Search", u8"Recherche"},
     {"gridsearch.no_active_view", "No active view to search — open a grid pane first.",
      u8"Aucune vue active à rechercher — ouvrez d'abord un panneau de grille."},
+    {"gridsearch.other_site", "This link is to an issue on another site, not in this grid.",
+     u8"Ce lien mène à un ticket d'un autre site, absent de cette grille."},
     {"gridsearch.apply_failed", "Could not apply the query.", u8"Impossible d'appliquer la requête."},
     {"gridsearch.mode.ticket_key", "Issue key — Enter opens this issue.", u8"Clé de ticket — Entrée ouvre ce ticket."},
     {"gridsearch.mode.jql", "Filter query — Enter replaces this view's query.",
@@ -1593,6 +1599,7 @@ const TranslationEntry kEntries[] = {
      u8"Rechercher des tickets : clé, requête ou texte du titre"},
     {"quickcreate.discard_confirm", "Discard this issue? The summary and description you typed will be lost.",
      u8"Abandonner ce ticket ? Le résumé et la description saisis seront perdus."},
+    {"quickcreate.discard_title", "Discard this issue?", u8"Abandonner ce ticket ?"},
     {"quickcreate.discard", "Discard", u8"Abandonner"},
     {"quickcreate.needs_summary_and_project", "Type a summary and pick a project to create the issue.",
      u8"Saisissez un résumé et choisissez un projet pour créer le ticket."},
@@ -1646,6 +1653,8 @@ const TranslationEntry kEntries[] = {
      "This tracker cannot read this value in a filter (a double quote, or a comma in a list)",
      u8"Ce tracker ne peut pas lire cette valeur dans un filtre (un guillemet, ou une virgule dans une liste)"},
     {"gridfacet.clear_all", "Clear all", u8"Tout effacer"},
+    {"gridfacet.no_people", "No other people are known for this pane yet.",
+     u8"Aucune autre personne n'est encore connue pour ce volet."},
     {"gridfacet.no_saved_values", "No saved values while the tracker is offline.",
      u8"Aucune valeur enregistrée tant que le tracker est hors ligne."},
     {"gridfacet.block.plane", "A Plane view query filters by issue key only, so it takes no filter conditions.",
@@ -1662,6 +1671,8 @@ const TranslationEntry kEntries[] = {
     // UX critique pass 2 (UX_DESIGN_CRITIQUE.md §8) — confirmation guards, probe verdicts,
     // and feedback strings added by the pass-2 implementation.
     {"toast.new_issue", "New issue", u8"Nouveau ticket"},
+    {"draft.cancel_title", "Discard draft?", u8"Abandonner le brouillon ?"},
+    {"draft.cancel_discard", "Discard draft", u8"Abandonner le brouillon"},
     {"draft.cancel_confirm", "Discard this draft? Typed fields and staged attachments will be lost.",
      u8"Abandonner ce brouillon ? Les champs saisis et les pièces jointes préparées seront perdus."},
     {"draft.discarded_on_view_change", "The in-progress new-issue draft was discarded by the view change.",
@@ -1739,6 +1750,13 @@ const TranslationEntry kEntries[] = {
      u8"Masquer les stories parentes (afficher seulement les tâches/bugs feuilles)"},
     {"grid.key.copy_link", "Copy link", u8"Copier le lien"},
     {"grid.key.copy_rows_csv", "Copy %d selected rows as CSV", u8"Copier les %d lignes sélectionnées en CSV"},
+    {"grid.watch.menu", "Watch %s", u8"Suivre %s"},
+    {"grid.watch.menu_queued", "Watch %s (queued)", u8"Suivre %s (en file)"},
+    {"grid.watch.sent", "Watching", u8"Suivi activé"},
+    {"grid.watch.queued", "Watch queued", u8"Suivi en file"},
+    {"grid.watch.queued_body", "Saved offline; you will watch it when the tracker is reachable.",
+     u8"Enregistré hors ligne ; le suivi sera activé quand le tracker sera joignable."},
+    {"grid.watch.failed", "Watch failed", u8"Échec du suivi"},
     {"grid.bulk.menu_set", "Set %s for %d rows...", u8"Définir %s pour %d lignes..."},
     {"grid.bulk.title", "Set %s for %d rows", u8"Définir %s pour %d lignes"},
     {"grid.bulk.header", "%d rows · %s", u8"%d lignes · %s"},
@@ -1762,6 +1780,8 @@ const TranslationEntry kEntries[] = {
     {"grid.bulk.toast_skipped", "Skipped:", u8"Ignorées :"},
     {"grid.bulk.no_common_status", "(no status that every selected row can move to)",
      u8"(aucun statut accessible à toutes les lignes sélectionnées)"},
+    {"grid.bulk.skip_saving", "an earlier change is still being saved",
+     u8"une modification précédente est encore en cours d'enregistrement"},
     {"grid.bulk.skip_gone", "no longer in this view", u8"n'est plus dans cette vue"},
     {"grid.bulk.skip_not_editable", "not editable on this issue", u8"non modifiable sur ce ticket"},
     {"grid.bulk.skip_unchanged", "already has this value", u8"a déjà cette valeur"},
@@ -1797,6 +1817,8 @@ const TranslationEntry kEntries[] = {
     {"grid.paste.fill_need_range", "Select cells in at least two rows first.",
      u8"Sélectionnez d'abord des cellules sur au moins deux lignes."},
     {"grid.paste.title", "Paste", u8"Coller"},
+    {"grid.paste.too_large", "The clipboard text is too large for the selected cells.",
+     u8"Le texte du presse-papiers est trop volumineux pour les cellules sélectionnées."},
     {"grid.paste.empty", "The clipboard holds no text.", u8"Le presse-papiers ne contient pas de texte."},
     {"grid.saved_run.count", "%d field updates saved to Tracker.",
      u8"%d champs mis à jour et enregistrés dans le tracker."},
@@ -1833,6 +1855,7 @@ const TranslationEntry kEntries[] = {
     {"grid.undo.readonly_message", "Nothing is written in read-only mode, so nothing was changed.",
      u8"Rien n'est écrit en mode lecture seule, rien n'a donc été modifié."},
     {"grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", u8"Annuler %s sur %s (Ctrl+Z)"},
+    {"grid.undo.menu_group", "Undo %d changed cells (Ctrl+Z)", u8"Annuler %d cellules modifiées (Ctrl+Z)"},
     {"grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", u8"Annuler %s sur %d lignes (Ctrl+Z)"},
     {"grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)",
      u8"Annuler la dernière modification en masse (%d lignes)"},
@@ -2038,6 +2061,8 @@ const TranslationEntry kEntries[] = {
      u8"Les modifications en attente concernent un autre suivi ou compte, ou attendent votre v\u00e9rification dans le "
      u8"panneau de "
      u8"la file hors ligne."},
+    {"cmdpalette.replay_offline", "The tracker cannot be reached. The changes are sent once it answers.",
+     u8"Le suivi est injoignable. Les modifications seront envoy\u00e9es d\u00e8s qu'il r\u00e9pondra."},
     {"cmdpalette.replay_no_cache", "The local database is not open.",
      u8"La base de donn\u00e9es locale n'est pas ouverte."},
     {"cmdpalette.offline_replay", "To send: %d new issues, %d field edits, %d other changes.",
@@ -2230,6 +2255,7 @@ const TranslationEntry kEntries[] = {
     {"ai.cancel.tooltip", "Stop the reply (Esc)", u8"Arrêter la réponse (Échap)"},
     {"ai.composer.hint", "Ask about your tickets. Type / for commands.",
      u8"Posez une question sur vos tickets. Tapez / pour les commandes."},
+    {"ai.composer.size", "%.1f of %d KB used", u8"%.1f Ko utilisés sur %d"},
     {"ai.dictation_kept.title", "Dictated text kept", u8"Texte dicté conservé"},
     {"ai.dictation_kept.body", "No field took the dictated text. It is in the Assistant's message box.",
      u8"Aucun champ n'a reçu le texte dicté. Il se trouve dans la zone de message de l'Assistant."},
@@ -2260,6 +2286,11 @@ const TranslationEntry kEntries[] = {
      u8"Les arguments de \"%s\" ne sont pas un objet JSON valide. Effacez le raccourci dans Préférences, sous "
      u8"Raccourcis."},
     {"keybindings.bad_args.title", "Shortcut not run", u8"Raccourci non exécuté"},
+    {"longtext.too_long",
+     "This change does not fit, so it was not made: this editor holds up to 64 KB of text. Shorten the text first, "
+     "or edit it in the tracker.",
+     u8"Cette modification ne tient pas et n'a pas été faite : cet éditeur accepte 64 Ko de texte au plus. "
+     u8"Raccourcissez d'abord le texte, ou modifiez-le dans le tracker."},
     {"longtext.dictation_cut.title", "Dictated text cut short", u8"Texte dicté tronqué"},
     {"longtext.dictation_cut.body", "The text has reached the editor's size limit.",
      u8"Le texte a atteint la taille maximale de l'éditeur."},
@@ -2553,8 +2584,8 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.type_or_pick", "Type a value, or pick a side.",
      u8"Saisissez une valeur ou choisissez une version."},
     {"offline.conflict.other_site",
-     "This edit belongs to another tracker site. Focus a view of that site, then resolve it again.",
-     u8"Cette modification appartient à un autre site de suivi. Activez une vue de ce site, puis résolvez-la à "
+     "This edit belongs to another tracker site. Open a view of that site, then resolve it again.",
+     u8"Cette modification appartient à un autre site de suivi. Ouvrez une vue de ce site, puis résolvez-la à "
      u8"nouveau."},
     {"offline.conflict.kept_edit", "The edit is still waiting and your resolution is still here.",
      u8"La modification est toujours en attente et votre résolution est conservée."},
@@ -2751,6 +2782,9 @@ const TranslationEntry kEntries[] = {
     {"offline.conflict.discarded", "Edit discarded", u8"Modification abandonnée"},
     {"offline.conflict.discarded_body", "Undo puts it back in the offline queue.",
      u8"Annuler la remet dans la file hors ligne."},
+    {"offline.conflict.not_requeued", "The edit could not be re-queued. It is still in the queue, as a conflict.",
+     u8"La modification n'a pas pu être remise en file. Elle y est toujours, en conflit."},
+    {"offline.conflict.working", "Working...", u8"Traitement en cours..."},
     {"offline.conflict.draft_saved",
      "What you typed is saved, also if Smatchet closes. "
      "Open the conflict again to go on with it.",
@@ -3247,6 +3281,15 @@ void SetLanguageWithoutOverrides(const std::string& code) {
 std::uint64_t LanguageGeneration() {
     std::lock_guard<std::mutex> lock(LocalizationMutex());
     return LanguageGenerationRef();
+}
+
+std::vector<const char*> BuiltInKeys() {
+    std::vector<const char*> keys;
+    keys.reserve(sizeof(kEntries) / sizeof(kEntries[0]));
+    for (const TranslationEntry& entry : kEntries) {
+        keys.push_back(entry.Key);
+    }
+    return keys;
 }
 
 const char* T(const char* key, const char* englishFallback) {

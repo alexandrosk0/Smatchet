@@ -351,10 +351,19 @@ TEST_CASE("a write queued from the palette says when it waits for the settings")
     tracker.Field = std::make_shared<const TrackerField>();
     const char* command = "ticket.add_comment";
     nlohmann::json args = {{"id", "PROJ-1"}, {"body", "hi"}};
+    const char* reason = nullptr;
     SUBCASE("a comment waits for the tracker") {}
-    SUBCASE("a comment waits for the key") { tracker.WriteResult.HeldForAccount = true; }
+    SUBCASE("a comment waits for the site") {
+        tracker.WriteResult.HeldForSite = true;
+        reason = "another site";
+    }
+    SUBCASE("a comment waits for the key") {
+        tracker.WriteResult.HeldForAccount = true;
+        reason = "API key";
+    }
     SUBCASE("several fields wait for the key") {
         tracker.WriteResult.HeldForAccount = true;
+        reason = "API key";
         command = "ticket.set_fields";
         args = nlohmann::json::object();
         args["id"] = "PROJ-1";
@@ -369,9 +378,9 @@ TEST_CASE("a write queued from the palette says when it waits for the settings")
     CHECK(ui.Drain() == 1);
     const ToastHistoryEntry* toast = LastToast();
     REQUIRE(toast != nullptr);
-    const bool held = tracker.WriteResult.HeldForAccount;
-    CHECK(toast->Type == (held ? ToastType::Warning : ToastType::Info));
-    CHECK((toast->Message.find("API key") != std::string::npos) == held);
+    CHECK(toast->Type == (reason != nullptr ? ToastType::Warning : ToastType::Info));
+    CHECK((toast->Message.find("Not sent") != std::string::npos) == (reason != nullptr));
+    CHECK((reason == nullptr || toast->Message.find(reason) != std::string::npos));
 }
 
 TEST_CASE("ticket.create from the palette reports a failed create as an error toast") {
@@ -608,9 +617,9 @@ TEST_CASE("ticket.create from the palette toasts a create the unreachable tracke
     tracker.Failure.QueuedOfflineId = 12;
     SUBCASE("the tracker cannot be reached") {}
     SUBCASE("the site changed before it was sent: the toast and the result say so") {
-        tracker.Failure.HeldForAccount = true;
+        tracker.Failure.HeldForSite = true;
     }
-    const bool held = tracker.Failure.HeldForAccount;
+    const bool held = tracker.Failure.HeldForSite;
     FakeFrameLoop ui;
     CommandRegistry reg;
     smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
@@ -623,7 +632,7 @@ TEST_CASE("ticket.create from the palette toasts a create the unreachable tracke
     REQUIRE(toast != nullptr);
     CHECK(toast->Title == SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
     CHECK(toast->Type == (held ? ToastType::Warning : ToastType::Info));
-    CHECK((toast->Message.find("tracker site") != std::string::npos) == held);
+    CHECK((toast->Message.find("another site") != std::string::npos) == held);
 
     ui.FrameLoop = false; // the same outcome for a caller that waits
     const CommandResult inlineRun = reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui));

@@ -25,6 +25,24 @@ constexpr const char* kLabelSeparator = " \xC2\xB7 ";
 
 std::string LowerTrimmed(const std::string& s) { return ToLowerAsciiCopy(TrimCopyAsciiWhitespace(s)); }
 
+// The host[:port] of a link or base URL, or "" when it is not a plain one: a user part, an escape or a space could make
+// it read as another host than the one a request goes to.
+std::string PlainAuthority(const std::string& link) {
+    std::string::size_type begin = link.find("://");
+    begin = begin == std::string::npos || begin > link.find_first_of("/?#") ? 0 : begin + 3;
+    const std::string authority = link.substr(begin, link.find_first_of("/\\?#", begin) - begin);
+    const bool plain = std::none_of(authority.begin(), authority.end(),
+                                    [](unsigned char c) { return c <= ' ' || c == '@' || c == '%' || c == 0x7f; });
+    return plain ? authority : std::string();
+}
+
+// The GitHub address in the settings could be read as another host than the one a request goes to, such as
+// "https://known-host:x@other-host". Preferences flag such an address but still save it.
+bool GitHubAddressIsUnclear(const TrackerConfig& cfg) {
+    const std::string url = TrimCopyAsciiWhitespace(cfg.GitHubBaseUrl); // empty: github.com
+    return !url.empty() && (url.find('\\') != std::string::npos || PlainAuthority(url).empty());
+}
+
 std::string HostOr(const std::string& url, const char* fallback) {
     const std::string host = jira_backends::NormalizeJiraHost(url);
     return host.empty() ? std::string(fallback) : host;
@@ -162,6 +180,10 @@ bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
     return key == kind || ResolvePaneCacheKey(cfg, kind) == key;
 }
 
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
+    return CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key);
+}
+
 namespace {
 
 constexpr char kProjectFieldPrefix[] = "pv2."; // GitHubProjectsV2Pure.h: a field of the owner's project
@@ -204,11 +226,22 @@ std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string&
 
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& fieldId) {
     const std::string kind = CacheBackendKeyKind(key);
+    // GitHubClient refuses these (ConfigNamesOtherGitHubServer), so a replay would only spend its attempts.
+    if (kind == "GitHub" && key != kind && GitHubAddressIsUnclear(cfg)) {
+        return "Waiting: the GitHub address in the settings holds a login, a space or another character that does not "
+               "belong there. Correct it in Preferences to send this.";
+    }
     if (kind == "Jira" || ConfigNamesCacheKeySite(cfg, key) ||
         (kind == "GitHub" && GitHubSendsToSite(cfg, key, fieldId))) {
         return std::string();
     }
     return "Waiting: this was written for " + DescribeCacheBackendKey(key) + ", but the settings name another site.";
+}
+
+bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key) {
+    // "GitHub@<host>/<owner>/<repo>"; any other key names no server.
+    return CacheBackendKeyKind(key) == "GitHub" && std::count(key.begin(), key.end(), '/') >= 2 &&
+           !QueuedSiteHoldReason(cfg, key).empty();
 }
 
 std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
@@ -260,6 +293,33 @@ std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
 std::string CacheBackendKeyKind(const std::string& key) {
     const std::string::size_type sep = key.find_first_of("@:");
     return sep == std::string::npos ? key : key.substr(0, sep);
+}
+
+namespace {
+
+// The host users see: a hosted tracker's API and its web app differ only in the first label
+// ("api.linear.app" / "linear.app", "api.plane.so" / "app.plane.so").
+std::string WebHost(const std::string& host) {
+    const std::string label = host.substr(0, 4);
+    return label == "api." || label == "app." || label == "www." ? host.substr(4) : host;
+}
+
+} // namespace
+
+bool LinkIsOnAnotherSite(const std::string& link, const std::string& key) {
+    const std::string::size_type at = key.find('@');
+    if (at == std::string::npos) {
+        return false;
+    }
+    const std::string site = key.substr(at + 1, key.find_first_of("/#", at + 1) - at - 1);
+    if (site.empty()) {
+        return false;
+    }
+    const std::string linkHost = jira_backends::NormalizeJiraHost(PlainAuthority(link));
+    if (linkHost == site) {
+        return false;
+    }
+    return linkHost.empty() || CacheBackendKeyKind(key) == "Jira" || WebHost(linkHost) != WebHost(site);
 }
 
 std::string DescribeCacheBackendKey(const std::string& key) {

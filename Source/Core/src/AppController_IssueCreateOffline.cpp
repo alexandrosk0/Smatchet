@@ -2,6 +2,7 @@
 // services. Rules: Source/Core/src/Sync/AGENTS.md (Before you edit).
 #include "AppController.h"
 #include "AppControllerImpl.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
 #include "LaunchClaim.h"
@@ -72,27 +73,7 @@ IssueDraft AppController::BuildDraftFromLastTicket(const TrackerConfig& cfg) con
 
 RequiredFieldSet AppController::GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                                     const std::string& issueTypeName) const {
-    RequiredFieldSet result;
-    // DR6: guard the scan of AvailableIssueTypeMeta — SetFieldCatalog reassigns it on a
-    // background worker. The loop body only reads entry fields and never re-locks the guard,
-    // so holding it across the whole scan is deadlock-free.
-    const GridContextFieldCatalog& cat = fieldCatalog();
-    {
-        std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_);
-        for (const auto& entry : cat.AvailableIssueTypeMeta) {
-            const bool projectMatch = entry.ProjectKey.empty() || projectKey.empty() || entry.ProjectKey == projectKey;
-            if (!projectMatch) {
-                continue;
-            }
-            const bool idMatch = !issueTypeId.empty() && entry.IssueTypeId == issueTypeId;
-            const bool nameMatch = !issueTypeName.empty() && entry.IssueTypeName == issueTypeName;
-            if (idMatch || nameMatch) {
-                result.FieldIds = entry.RequiredFieldIds;
-                result.IsSubtask = entry.IsSubtask;
-                break;
-            }
-        }
-    }
+    RequiredFieldSet result = GetCreateMetaFieldSet(projectKey, issueTypeId, issueTypeName);
     // The pane's own tracker decides. With no tracker yet, keep asking for a type.
     const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&focusedContext().Backend);
     ITrackerIssueMutations* const mutations = backend ? backend->Mutations() : nullptr;
@@ -124,14 +105,26 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
     }
 }
 
-// A draft held back before anything was sent: the caller may save it to the offline queue, where it waits.
-IssueCreateResult NotSentResult(bool isUpdate) {
-    IssueCreateResult held;
-    held.Error = std::string(isUpdate ? "Not updated" : "Not created") +
-                 ": the tracker site or API key was changed before the issue was sent.";
-    held.ErrorTransient = true;
-    held.HeldForAccount = true;
-    return held;
+// Says whether the queued draft of `result` will wait for a change of the settings, because `cfg` names another site or
+// account than the draft's.
+void MarkWaitsForSettings(IssueCreateResult& result, const TrackerConfig& cfg, const std::string& key,
+                          const IssueDraft& draft) {
+    result.HeldForSite = !smatchet::cache_keys::DraftSiteHoldReason(cfg, key, draft).empty();
+    result.HeldForAccount = !result.HeldForSite && !smatchet::cache_keys::DraftHoldReason(cfg, key, draft).empty();
+}
+
+// Checks the settings before anything is sent. True when the draft must wait: `out` then says so, and the caller may
+// save the draft to the offline queue.
+bool HoldLiveDraft(const std::string& key, const IssueDraft& draft, IssueCreateResult& out) {
+    MarkWaitsForSettings(out, ConfigManager::Load(), key, draft);
+    if (!out.HeldForSite && !out.HeldForAccount) {
+        return false;
+    }
+    out.Error = std::string(IssueDraftHelpers::UpdatedIssueKey(draft).empty() ? "Not created" : "Not updated") +
+                (out.HeldForSite ? ": the settings name another tracker site than the one it was made for."
+                                 : ": the API key was changed before the issue was sent.");
+    out.ErrorTransient = true;
+    return true;
 }
 
 // Before the queue service exists: a staged file is not uploaded at all, because only the service opens its checked
@@ -147,6 +140,37 @@ IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations,
         }
     }
     return IssueCreatePipeline::Run(mutations, cache, backendKey, unstaged, required, catalog);
+}
+
+// Sends the draft, or holds it back when the settings name another site or account by now. Staged files go through
+// their checked copies, and the files the issue did not get are queued (OfflineQueueService::RunLiveCreate).
+IssueCreateResult SendLiveDraft(OfflineQueueService* queue, ITrackerIssueMutations& mutations, ISyncCache* cache,
+                                const std::string& backendKey, const IssueDraft& draft,
+                                const RequiredFieldSet& required, const std::vector<TrackerField>& catalog) {
+    IssueCreateResult result;
+    if (HoldLiveDraft(backendKey, draft, result)) {
+        return result;
+    }
+    result = queue != nullptr ? queue->RunLiveCreate(mutations, cache, backendKey, draft, required, catalog)
+                              : RunCreateWithoutStagedFiles(mutations, cache, backendKey, draft, required, catalog);
+    if (IsOfflineQueueableFailure(result)) {
+        // The client can refuse it for the settings too, when they changed after the check above.
+        MarkWaitsForSettings(result, ConfigManager::Load(), backendKey, draft);
+    }
+    return result;
+}
+
+// A task a quit destroys before its body runs settles the future as not started, so the caller can tell it from a
+// create that threw half way and may have reached the tracker (a broken promise).
+std::shared_ptr<smatchet::LaunchClaim>
+SettleIfNeverStarted(const std::shared_ptr<std::promise<IssueCreateResult>>& promise, const std::string& account) {
+    return std::make_shared<smatchet::LaunchClaim>([promise, account]() {
+        IssueCreateResult unrun;
+        unrun.NotStarted = true;
+        unrun.QueuedAccount = account;
+        unrun.Error = "the create was abandoned before it started (the app is shutting down).";
+        promise->set_value(std::move(unrun));
+    });
 }
 
 } // namespace
@@ -178,9 +202,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     // runs would otherwise free the backend under the `mutations` pointer below (ADR 0012). Its cache key comes from
     // the same latch, since a create can start off the UI thread: the new ticket, or the queued draft, belongs to the
     // site this backend was built for (#2871).
-    const LatchedBackend latched = focusedContext().LatchBackend();
-    const std::shared_ptr<ITrackerBackend>& backend = latched.Backend;
-    const std::string& cacheBackendKey = latched.CacheKey;
+    const PendingActionTarget target = LatchPendingActionTarget();
+    const std::shared_ptr<ITrackerBackend>& backend = target.Backend;
     if (!backend) {
         return refuse("Tracker backend is not initialized.");
     }
@@ -193,7 +216,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     IssueDraft draftCopy = draft;
     // The account at submit: the settings can change before a failed create is queued.
     draftCopy.QueuedAccount =
-        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, cacheBackendKey, draft.ProjectKey);
+        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, target.BackendKey, draft.ProjectKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
@@ -207,23 +230,15 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return refuse("Tracker backend does not support issue mutations.");
     }
 
-    const std::string account = draftCopy.QueuedAccount;
-    // A task a quit destroys before its body runs settles the future as not started, so the caller can tell it from a
-    // create that threw half way and may have reached the tracker (a broken promise).
-    const std::shared_ptr<smatchet::LaunchClaim> claim = std::make_shared<smatchet::LaunchClaim>([promise, account]() {
-        IssueCreateResult unrun;
-        unrun.NotStarted = true;
-        unrun.QueuedAccount = account;
-        unrun.Error = "the create was abandoned before it started (the app is shutting down).";
-        promise->set_value(std::move(unrun));
-    });
-    // `backend` is captured to keep the latched backend (and thus `mutations`) alive for the
+    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draftCopy.QueuedAccount);
+    // `target` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
-    LaunchBackgroundTask([this, claim, promise, backend, mutations, cacheOwner, cache, cacheBackendKey, draftCopy,
-                          catalogCopy, required, cancel, queueOnNetworkFailure]() {
+    LaunchBackgroundTask([this, claim, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy, required,
+                          cancel, queueOnNetworkFailure]() {
         if (!claim->TakeForRun()) {
             return;
         }
+        const std::string& cacheBackendKey = target.BackendKey;
         // Cooperative cancel (WS-A): if the owner abandoned this create (bulk-import
         // `.clear()` / window-close / shutdown) before the worker started, return a
         // benign cancelled result without the network round-trip — and crucially
@@ -234,15 +249,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             promise->set_value(std::move(cancelled));
             return;
         }
-        // Staged files go through their checked copies, and the files the issue did not get are queued
-        // (OfflineQueueService::RunLiveCreate).
-        const std::string hold =
-            smatchet::cache_keys::DraftHoldReason(ConfigManager::Load(), cacheBackendKey, draftCopy);
         IssueCreateResult result =
-            !hold.empty() ? NotSentResult(!IssueDraftHelpers::UpdatedIssueKey(draftCopy).empty())
-            : offlineQueue_
-                ? offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy)
-                : RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
+            SendLiveDraft(offlineQueue_.get(), *mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
         result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,
@@ -257,13 +265,17 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         // a cancel that landed while the create was in flight skips touching `this`
         // again, so a signalled shutdown drains fast (the result is still reported).
         if (result.Ok && !cancel.IsCancelled()) {
-            RefreshLocalData();
+            // In the pane the create was started from, wherever the focus is by now (#2982).
+            // An issue that was only updated is not new to it, and may be outside its view.
+            const bool isNew = IssueDraftHelpers::UpdatedIssueKey(draftCopy).empty();
+            ShowSavedTicketsInPane_(target,
+                                    isNew ? std::vector<std::string>{result.IssueKey} : std::vector<std::string>());
             requestDeferredLiveTrackerBackendSuccessNotify_();
             // Same hydration as the grid after Create: fetch server-truth fields and merge into SQLite. From the
             // tracker that created the issue: the focused pane may have moved to another one meanwhile.
             const std::string key = result.IssueKey;
             if (!key.empty()) {
-                PrefetchIssueTicketsFrom(backend, cacheBackendKey, {key});
+                PrefetchIssueTicketsFrom(target, {key}, isNew ? PrefetchPurpose::FillMissing : PrefetchPurpose::Reread);
             }
         }
         promise->set_value(std::move(result));
@@ -439,13 +451,19 @@ PendingActionTarget AppController::LatchPendingActionTarget() const {
     return LatchTargetFrom(focusedContext(), GetLastTrackerConnectivityState());
 }
 
+const GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    const auto it = gridContexts_.find(paneId);
+    return it != gridContexts_.end() ? it->second.get() : nullptr;
+}
+
+LatchedBackend AppController::LatchPaneBackend(const std::string& paneId) const {
+    const GridLiveContext* const pane = FindPaneContext_(paneId);
+    return pane != nullptr ? pane->LatchBackend() : LatchedBackend();
+}
+
 PendingActionTarget AppController::LatchPendingActionTargetForPane(const std::string& paneId) const {
-    const GridLiveContext* pane = nullptr;
-    {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        const auto it = gridContexts_.find(paneId);
-        pane = (it != gridContexts_.end()) ? it->second.get() : nullptr;
-    }
+    const GridLiveContext* const pane = FindPaneContext_(paneId);
     if (pane == nullptr) {
         PendingActionTarget none;
         none.PaneId = paneId;
@@ -512,7 +530,7 @@ PendingActionSubmitResult AppController::SubmitOrQueueWorklog(const PendingActio
         // Re-read the time-tracking fields the worklog changed, from the tracker that received it. Best
         // effort: the worklog is already sent, so a failed start must not turn the result into Failed.
         try {
-            PrefetchIssueTicketsFrom(target.Backend, target.BackendKey, {issueId});
+            PrefetchIssueTicketsFrom(target, {issueId}, PrefetchPurpose::Reread);
         } catch (const std::exception& ex) {
             LOG_WARN("AppController: could not re-read %s after its worklog: %s", issueId.c_str(), ex.what());
         }

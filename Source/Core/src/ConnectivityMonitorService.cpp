@@ -3,6 +3,7 @@
 #include "AppActivity.h"
 #include "CatalogOfflinePolicyPure.h"
 #include "ConnectivityProbeSchedule.h"
+#include "OfflineFirstPure.h"
 #include "IConnectivityDeps.h"
 
 #include <algorithm>
@@ -16,6 +17,7 @@
 #include "Config/ConfigManager.h" // TrackerConfig (by-value probe capture)
 #include "ITrackerBackend.h"
 #include "ITrackerConnectivity.h"
+#include "StringUtil.h"
 #include "TrackerHttpPure.h" // RedactHttpBodyForLog (cpr-free). This TU links into the headless
                              // TSan subset (SmatchetTsanTests) where cpr is gated OFF (app-only),
                              // so TrackerHttpUtils.h would drag <cpr/cpr.h> into that target.
@@ -69,8 +71,11 @@ bool ConnectivityMonitorService::IsConnectivityDegradedForProbeInterval(TrackerC
     // The flag travels with the warning from the seam that classified it (N12 slice 1) — the old
     // substring sniff over the PREFIX-composed message only worked because the heuristic happens
     // to be substring-based.
-    if (lastTicketSyncWarningTransient_) {
-        return true;
+    {
+        std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
+        if (lastTicketSyncWarningTransient_) {
+            return true;
+        }
     }
     // N12 item 13b: the catalog error's transport-ness travels from the flatten seam.
     if (!deps_.FocusedFieldCatalogError().empty() && deps_.FocusedFieldCatalogErrorTransient()) {
@@ -92,6 +97,7 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
     lastState_ = next;
     // A fresh result answers any request that arrived while this probe was in flight.
     probeRequested_ = false;
+    probeAsked_ = false;
     lastDiagnostic_ = r.Diagnostic;
 
     if (prev != next) {
@@ -108,11 +114,16 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
     const bool coldStartCatalogBanner = (prev == TrackerConnectivityState::Unknown && nowAuthenticatedReachable &&
                                          !deps_.FocusedFieldCatalogWarning().empty());
     if (nowAuthenticatedReachable && (wasConnectivityDegraded || coldStartCatalogBanner)) {
+        const bool endedProbedLoss = probeReportedLoss_ || coldStartCatalogBanner;
+        recoveryEndedProbedLoss_ = endedProbedLoss || (recoveryPending_ && recoveryEndedProbedLoss_);
         if (!recoveryPending_) {
             recoveryPending_ = true;
-            LOG_INFO("ConnectivityMonitor: Tracker authenticated reachability restored; UI recovery pending.");
+            LOG_INFO("ConnectivityMonitor: Tracker authenticated reachability restored; UI recovery pending "
+                     "(probed loss=%d).",
+                     recoveryEndedProbedLoss_ ? 1 : 0);
         }
     }
+    probeReportedLoss_ = !nowAuthenticatedReachable && next != TrackerConnectivityState::Unknown;
 
     if (prev == TrackerConnectivityState::AuthenticatedReachable &&
         (next == TrackerConnectivityState::TransportDown || next == TrackerConnectivityState::ServiceUnavailable)) {
@@ -121,8 +132,8 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
         if (diag.size() > kMaxDiagChars) {
             diag.resize(kMaxDiagChars);
         }
-        lastTicketSyncWarning_ = "Showing cached issues — lost connection to tracker: " + diag;
-        lastTicketSyncWarningTransient_ = true; // by construction: written only on TransportDown/ServiceUnavailable
+        // Transient by construction: written only on TransportDown/ServiceUnavailable.
+        SetLastTicketSyncWarning("Showing cached issues — lost connection to tracker: " + diag, true);
         LOG_WARN("ConnectivityMonitor: Tracker probe reports connectivity loss: %s", diag.c_str());
     }
 
@@ -175,8 +186,9 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
 
     // Unfocused with no input for a while: nobody is looking, so no scheduled probe goes out. The
     // deadline keeps elapsing, so the first active frame probes immediately. An explicit request
-    // (a live request just failed at the transport level) still goes through.
-    const bool idle = smatchet::activity::IsBackgroundIdle(now);
+    // (a live request just failed at the transport level) still goes through. While the tracker is down the
+    // backed-off probes go on: queued offline work is sent only once a probe finds it back (#2977).
+    const bool idle = smatchet::activity::IsBackgroundIdle(now) && !smatchet::offline::IsOfflineState(GetLastState());
     if (idle != pausedForIdle_) {
         pausedForIdle_ = idle;
         if (idle) {
@@ -184,6 +196,10 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
         } else {
             LOG_INFO("ConnectivityMonitor: app active again; resuming tracker probes.");
         }
+    }
+    if (probeAsked_.exchange(false)) {
+        nextProbeAt_ = now;
+        probeRequested_ = true;
     }
     if ((idle && !probeRequested_) || now < nextProbeAt_) {
         return;
@@ -233,9 +249,9 @@ void ConnectivityMonitorService::applyLiveTrackerReachabilityAfterSuccessfulBack
     nextProbeAt_ =
         smatchet::NextProbeAfterLiveSuccess(nextProbeAt_, std::chrono::steady_clock::now(), wasHealthy, probeInFlight_);
     consecutiveDegradedProbes_ = 0;
+    probeReportedLoss_ = false; // the tracker answered a request
     lastState_ = TrackerConnectivityState::AuthenticatedReachable;
-    lastTicketSyncWarning_.clear();
-    lastTicketSyncWarningTransient_ = false;
+    ClearLastTicketSyncWarning();
     // Clear the LIVE-focus catalog warning once: the adapter latches the focused catalog so the
     // check/clear/bump stay on the SAME context even if focus moves between deps calls (Pillar 3).
     if (!deps_.FocusedFieldCatalogWarning().empty()) {
@@ -319,9 +335,9 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
     TrackerConnectivityBannerForUi out;
     // LIVE-focus catalog reads through the deps adapter (the adapter latches the focused catalog so
     // both refs come from the SAME context — Pillar 3).
-    const std::string& ce = deps_.FocusedFieldCatalogError();
-    const std::string& cw = deps_.FocusedFieldCatalogWarning();
-    const std::string& tw = lastTicketSyncWarning_;
+    const std::string ce = deps_.FocusedFieldCatalogError();
+    const std::string cw = deps_.FocusedFieldCatalogWarning();
+    const std::string tw = LastTicketSyncWarning();
     const bool haveSession = sessionCatalogNote && !sessionCatalogNote->empty();
     const bool haveCw = !cw.empty();
     const bool haveTw = !tw.empty();
@@ -331,7 +347,8 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
         out.Message = TruncateTrackerBannerDetail(ce, 240);
         if (haveTw) {
             const std::string ts = TicketOfflineTechnicalSuffix(tw);
-            if (!ts.empty()) {
+            // The catalog and the issue search often fail for the same reason: say it once.
+            if (!ts.empty() && !EqualsIgnoreCaseAscii(ts, ce)) {
                 out.Message += " · Issues: ";
                 out.Message += TruncateTrackerBannerDetail(ts, 100);
             }
@@ -361,6 +378,11 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
     } else if (haveCw) {
         headline = snapshotCatalogOnly ? "Offline: field catalog is a local snapshot until a live refresh succeeds."
                                        : "Offline: field catalog is from cache (not refreshed from tracker).";
+    } else if (!lastTicketSyncWarningTransient_ && !smatchet::offline::IsOfflineState(lastState_) &&
+               tw.find("Showing cached issues") == 0u) {
+        // The tracker answered, but the refresh was refused or unusable: it is not offline.
+        out.RefreshRefused = true;
+        headline = "The refresh failed: the issue list is from cache.";
     } else {
         headline = "Offline: issue list is from cache (live refresh did not complete).";
     }
@@ -387,13 +409,24 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
     return out;
 }
 
+void ConnectivityMonitorService::ForgetTransientTicketSyncWarning() {
+    std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
+    if (lastTicketSyncWarningTransient_) {
+        lastTicketSyncWarning_.clear();
+        lastTicketSyncWarningTransient_ = false;
+    }
+}
+
 bool ConnectivityMonitorService::ConsumeTrackerConnectivityRecovery() {
     if (!recoveryPending_) {
         return false;
     }
     recoveryPending_ = false;
-    lastTicketSyncWarning_.clear();
-    lastTicketSyncWarningTransient_ = false;
+    if (recoveryEndedProbedLoss_) {
+        // The issues are synced again now. After any other recovery they are still the saved ones for a while, and the
+        // banner keeps saying so until a sync succeeds.
+        ClearLastTicketSyncWarning();
+    }
     deps_.ClearFocusedFieldCatalogWarning();
     const auto now = std::chrono::steady_clock::now();
     deps_.RestartReplayTimers(now);

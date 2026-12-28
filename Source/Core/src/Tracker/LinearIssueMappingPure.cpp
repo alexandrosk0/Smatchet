@@ -37,19 +37,6 @@ const nlohmann::json* JObj(const nlohmann::json& obj, const char* key) {
     return &(*it);
 }
 
-// A Linear actor's display string: prefer `displayName`, fall back to `name`.
-std::string PersonName(const nlohmann::json& node, const char* relationKey) {
-    const nlohmann::json* p = JObj(node, relationKey);
-    if (p == nullptr) {
-        return std::string();
-    }
-    const std::string display = JStr(*p, "displayName");
-    if (!display.empty()) {
-        return display;
-    }
-    return JStr(*p, "name");
-}
-
 // Comma-join `labels.nodes[].name` (blank names skipped).
 std::string JoinLabelNames(const nlohmann::json& node) {
     const nlohmann::json* labels = JObj(node, "labels");
@@ -76,42 +63,32 @@ std::string PriorityLabel(const nlohmann::json& node) {
     }
     nlohmann::json::const_iterator it = node.find("priority");
     if (it != node.end() && it->is_number_integer()) {
-        switch (it->get<int>()) {
-        case 0:
-            return "No priority";
-        case 1:
-            return "Urgent";
-        case 2:
-            return "High";
-        case 3:
-            return "Medium";
-        case 4:
-            return "Low";
-        default:
-            break;
-        }
-    }
-    return std::string();
-}
-
-// Cycle display: prefer `name`, else "Cycle <number>".
-std::string CycleLabel(const nlohmann::json& node) {
-    const nlohmann::json* cycle = JObj(node, "cycle");
-    if (cycle == nullptr) {
-        return std::string();
-    }
-    const std::string name = JStr(*cycle, "name");
-    if (!name.empty()) {
-        return name;
-    }
-    nlohmann::json::const_iterator num = cycle->find("number");
-    if (num != cycle->end() && num->is_number_integer()) {
-        return std::string("Cycle ") + std::to_string(num->get<long long>());
+        return LinearPriorityName(it->get<int>());
     }
     return std::string();
 }
 
 } // namespace
+
+std::string LinearPriorityName(int priority) {
+    static const char* const kNames[] = {"No priority", "Urgent", "High", "Medium", "Low"};
+    return priority >= 0 && priority <= 4 ? kNames[priority] : std::string();
+}
+
+std::string LinearPersonName(const nlohmann::json& person) {
+    const std::string display = JStr(person, "displayName");
+    return display.empty() ? JStr(person, "name") : display;
+}
+
+std::string LinearCycleName(const nlohmann::json& cycle) {
+    const std::string name = JStr(cycle, "name");
+    if (!name.empty() || !cycle.is_object()) {
+        return name;
+    }
+    const nlohmann::json::const_iterator number = cycle.find("number");
+    return number != cycle.end() && number->is_number_integer() ? "Cycle " + std::to_string(number->get<long long>())
+                                                                : std::string();
+}
 
 CachedTicket MapLinearIssueNodeToCachedTicket(const nlohmann::json& node) {
     CachedTicket ticket;
@@ -127,8 +104,8 @@ CachedTicket MapLinearIssueNodeToCachedTicket(const nlohmann::json& node) {
     const nlohmann::json* state = JObj(node, "state");
     ticket.fieldValues["status"] = (state != nullptr) ? JStr(*state, "name") : std::string();
 
-    ticket.fieldValues["assignee"] = PersonName(node, "assignee");
-    ticket.fieldValues["author"] = PersonName(node, "creator");
+    ticket.fieldValues["assignee"] = LinearPersonName(node.value("assignee", nlohmann::json()));
+    ticket.fieldValues["author"] = LinearPersonName(node.value("creator", nlohmann::json()));
     ticket.fieldValues["labels"] = JoinLabelNames(node);
 
     ticket.fieldValues["created"] = JStr(node, "createdAt");
@@ -142,7 +119,7 @@ CachedTicket MapLinearIssueNodeToCachedTicket(const nlohmann::json& node) {
     const nlohmann::json* team = JObj(node, "team");
     ticket.fieldValues["team"] = (team != nullptr) ? JStr(*team, "key") : std::string();
 
-    ticket.fieldValues["cycle"] = CycleLabel(node);
+    ticket.fieldValues["cycle"] = LinearCycleName(node.value("cycle", nlohmann::json()));
 
     // "KEY - Summary", the form ParentHierarchyPure reads.
     const nlohmann::json* parent = JObj(node, "parent");

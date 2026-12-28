@@ -151,7 +151,7 @@ class FieldEditPipelineService::BatchRun {
     bool MaySendTogether() const {
         const TrackerConfig cfg = ConfigManager::Load();
         return limits_.MaxRows != 0 && !Stopping() && !trackerUnavailable_ && signInError_.empty() &&
-               !SiteOrAccountChanged(cfg, target_, req_.Field.Id) &&
+               !TargetChanged(cfg, target_, req_.Field.Id) &&
                smatchet::offline::RouteWrite(target_.Connectivity, queueable_, cfg.ReadOnlyMode) ==
                    smatchet::offline::WriteRoute::NetworkFirst;
     }
@@ -269,10 +269,10 @@ class FieldEditPipelineService::BatchRun {
             Load(i);
             OpenAudit(i);
             // CommitOrQueueBound holds the row.
-            const bool otherAccount = SiteOrAccountChanged(ConfigManager::Load(), target_, req_.Field.Id);
-            if (!signInError_.empty() && !otherAccount) {
+            const bool otherTarget = TargetChanged(ConfigManager::Load(), target_, req_.Field.Id);
+            if (!signInError_.empty() && !otherTarget) {
                 out = FailedWith(signInError_);
-            } else if (Stopping() || (trackerUnavailable_ && queueable_ && !otherAccount)) {
+            } else if (Stopping() || (trackerUnavailable_ && queueable_ && !otherTarget)) {
                 out = svc_.QueueBound(req_, target_);
             } else {
                 RefreshConnectivity();

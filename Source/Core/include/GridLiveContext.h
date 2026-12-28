@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "CachedTicketTypes.h"
+#include "PaneSyncKickPolicy.h" // PaneSyncFailure, PaneSyncRequestMark
 #include "Sync/ChangeMonitorPaneState.h"
 #include "Sync/LocalRefreshGatePure.h"
 #include "TrackerFieldSchema.h"
@@ -83,6 +84,16 @@ struct GridContextFieldCatalog {
     std::string currentCatalogProjectKey_;
     // Per-project component options are not per-pane: ProjectComponentsCacheService keys them by
     // tracker and project, so panes on one tracker share them.
+
+    /// Copies of the error and warning texts, taken under the mutex: a catalog worker replaces both. Any thread.
+    std::string ErrorCopy() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return LastTrackerFieldCatalogError;
+    }
+    std::string WarningCopy() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return LastTrackerFieldCatalogWarning;
+    }
 
     /// The catalog field with this id, or null when the catalog has none. The handle shares the lifetime of
     /// the generation it was found in, so the field stays readable after a writer swaps the catalog. Costs one
@@ -167,6 +178,10 @@ struct GridLiveContext {
     /// Guards ActiveTickets + activeTicketsPublished_ (same contract as the old
     /// AppController::activeTicketsMutex_).
     mutable std::mutex activeTicketsMutex_;
+    /// The ids the running (or last) sync session put in ActiveTickets. A refresh from the cache keeps those rows even
+    /// when the recorded owned set, which only changes when a session ends, does not name them (#2987).
+    /// Guarded by activeTicketsMutex_.
+    std::unordered_set<std::string> syncAppliedIds_;
 
     /// THIS context's published active-tickets snapshot, materialised on first read. Mirrors
     /// AppController::GetActiveTicketsSnapshot() but without the focused-context re-resolve, so a
@@ -215,7 +230,8 @@ struct GridLiveContext {
     // the ADR-0012 graveyard) — EXCEPT the default pane's context, which is permanent
     // (offlineQueue_ holds a reference chain through its deps adapter).
     std::chrono::steady_clock::time_point lastVisibleAt{};
-    bool everVisible = false;
+    /// Written on the UI thread; a worker reads it to tell a default context no tab shows (CollectTicketIdsShown_).
+    std::atomic<bool> everVisible{false};
     /// Monotonic LRU recency stamp (multi-grid Slice 5a, plan item 21): assigned from
     /// AppController::paneVisibilityClock_ each frame the pane is visible (UI thread only, in
     /// EnsurePaneContextLive). Smaller == less recently visible == evicted first by the
@@ -236,13 +252,26 @@ struct GridLiveContext {
     /// retries instead of suppressing the re-sync forever (review MEDIUM-1).
     bool initialSyncKicked = false;
     /// Failure backoff for the initial-sync kick (issue #1081 sync-storm fix). Set to
-    /// now + 30 s by GridContextDepsAdapter::OnStreamingSyncSessionFinished(fetchOk=false)
+    /// now + 30 s by GridContextDepsAdapter::OnStreamingSyncSessionFinished for a failure that may pass
+    /// (kRefusedSyncRetry for a refusal)
     /// alongside the latch re-arm above; AppController::EnsurePaneLiveSyncStarted bails while
     /// now < syncRetryAfter (see PaneSyncKickPolicy.h). Without it a fast-failing backend
     /// re-kicked a full sync EVERY FRAME (re-arm each failed session + per-frame kick site).
     /// UI thread only — same single-thread discipline as initialSyncKicked. Same 30 s as the
     /// lookup backoff (smatchet::offline::kLookupRetryAfterSeconds).
     std::chrono::steady_clock::time_point syncRetryAfter{};
+    /// How the last finished session failed, and what the last request asked (UI thread only, same discipline). A
+    /// refused pane waits kRefusedSyncRetry unless its request changes (RefusedSyncRequestChanged, #3008).
+    smatchet::PaneSyncFailure lastSyncFailure = smatchet::PaneSyncFailure::None;
+    smatchet::PaneSyncRequestMark lastSyncRequest;
+    /// Makes the next visible frame kick the pane's sync, whatever the last one ended with (UI thread). lastSyncedJql
+    /// is cleared with the latch: a stale one would suppress the re-kick for a changed query.
+    void RearmFirstSync() {
+        initialSyncKicked = false;
+        lastSyncedJql.clear();
+        syncRetryAfter = std::chrono::steady_clock::time_point();
+        lastSyncFailure = smatchet::PaneSyncFailure::None;
+    }
     /// Sync-kick epoch (UI thread only, same discipline as initialSyncKicked). Advanced by
     /// AppController::ResyncPanesOffActiveJiraSite; EnsurePaneLiveSyncStarted captures it and the kick's
     /// main-thread apply drops a kick whose epoch was superseded (PaneSyncKickEpochCurrent), so a kick prepared for

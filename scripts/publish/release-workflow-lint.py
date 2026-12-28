@@ -12,8 +12,11 @@ telling the truth:
     * the gate jobs always run: no `if` (a step may have `if: always()`, nothing else), no
       `continue-on-error`, on the job or on a step;
     * the lines that do the gating are there word for word (PINNED_LINES): the gate call and
-      its mode selection, the two R2 script calls, `ctest`, `--draft` on every published build,
+      its mode selection, the two R2 script calls, `ctest`, the R3 upgrade matrix call with the
+      number of releases it covers, `--draft` on every published build,
       the tag and tested-files checks before the release is made public;
+    * the jobs in WHOLE_PINS are the reviewed ones to the letter (the commit proof with the R4
+      question about earlier releases, the capture, and the job that pushes the captured set);
     * every later job needs `prove-commit` and checks out the commit id it resolved;
     * every action is pinned by a full commit id, no expression is written into a `run:` script
       (values reach a script through `env:`), and no job has more than read access by default.
@@ -37,6 +40,7 @@ Exit:  0 clean · 1 findings (one per line) · 2 cannot read an input
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -48,8 +52,10 @@ except ImportError:  # pragma: no cover - reported, not worked around
     sys.stderr.write("release-workflow-lint: PyYAML is required (pip install pyyaml)\n")
     sys.exit(2)
 
-GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests")
-ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests")
+GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures")
+ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures")
+# After the release is public; it gates nothing in its own run.
+STORE_JOB = "store-fixtures"
 PROVEN_SHA = "${{ needs.prove-commit.outputs.sha }}"
 PR_ONLY_CANCEL = "${{ github.event_name == 'pull_request' }}"
 STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(")
@@ -100,6 +106,17 @@ PINNED_LINES = {
         "cmake --build --preset ninja-publish-ui-test-msvc",
         "bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe",
     ],
+    # R3. `--releases 3` is the reviewed size of the matrix and `--min-releases` its floor (a release list
+    # that comes back shorter fails); `--disposable-machine` is not a gate, it is
+    # the script's guard against a developer's profile, and without it the script refuses to run.
+    "verify-upgrade": [
+        "set -euo pipefail",
+        "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
+        'matrix_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
+        '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine --candidate-tag "$PARAM_TAG")',
+        'if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi',
+        'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
+    ],
     "publish": [
         "set -euo pipefail",
         'if [ "$tag_commit" != "$PARAM_SHA" ]; then',
@@ -110,6 +127,47 @@ PINNED_LINES = {
         'gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent',
     ],
 }
+
+# job -> digest_of() what was reviewed. For the jobs where any added line, key, variable or output can matter: the
+# one that decides whether a release may be built, the capture, whose uploads are public, and the one that pushes
+# with a write token. The lint prints the new value when one changes.
+WHOLE_PINS = {
+    "prove-commit": "f6aa458b91caf5b4f23ee2e48de8e4fb2582253516a680f94d623af17437512c",
+    "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
+    STORE_JOB: "279436fd06b1db9adf7e509dd03124c7cee3589b3f419e3d62e309fa621c2156",
+}
+
+# The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its
+# script that is not a comment. A matcher that only looks for the pinned lines accepts what is added around
+# them: a later `matrix_args+=(--releases 1)` (argparse takes the last value), an `env` that turns
+# PARAM_PUBLISH off, a shell given as a command line that ends with `exit 0`. Changing the step means
+# changing this, in the same reviewed diff.
+MATRIX_STEP_KEYS = ("name", "shell", "env", "run")
+MATRIX_STEP_SHELL = "bash"
+MATRIX_STEP_ENV = {
+    "GH_TOKEN": "${{ github.token }}",
+    "PARAM_TAG": "${{ needs.prove-commit.outputs.tag }}",
+    "PARAM_PUBLISH": "${{ needs.prove-commit.outputs.publish }}",
+}
+MATRIX_STEP_RUN = (
+    "set -euo pipefail",
+    "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
+    'installer="$(find out/release/assets -maxdepth 1 -type f -name \'*windows-setup.exe\' ! -name \'*arm64*\')"',
+    'matrix_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
+    '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine --candidate-tag "$PARAM_TAG")',
+    'if [[ "$PARAM_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+ ]]; then',
+    'matrix_args+=(--candidate-version "${PARAM_TAG#v}")',
+    "fi",
+    'if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi',
+    'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
+)
+
+# The variables a gate job may set for all of its steps, and the ones no gate step may set: with these bash
+# or python does something the script does not say (runs another file first, reads the script without
+# running it, finds another `python`).
+GATE_JOB_ENV = ("SMATCHET_NO_CCACHE",)
+INTERPRETER_VARIABLE = re.compile(r"^(BASH_ENV|ENV|SHELLOPTS|BASHOPTS|BASH_FUNC_.*|PATH|PYTHON[A-Z]+)$")
+
 # preset -> (kinds it must exist as, options that must be ON, options that must not be ON)
 TEST_PRESETS = {
     "ninja-publish-test-msvc": (("configurePresets", "buildPresets", "testPresets"),
@@ -126,6 +184,7 @@ WRITE_SCOPES_ALLOWED = {
     "prove-commit": {"actions"},
     "release": {"contents", "id-token", "attestations"},
     "publish": {"contents"},
+    STORE_JOB: {"contents"},
 }
 
 
@@ -173,12 +232,32 @@ def steps_of(job):
     return [step for step in (job.get("steps") or []) if isinstance(step, dict)]
 
 
+def digest_of(node):
+    """The SHA-256 of a job as GitHub reads it: every key and value, comments in a script included. An
+    action's commit id is left out, so a version update does not touch the pin; PINNED_ACTION checks its form."""
+    def plain(value):
+        if isinstance(value, dict):
+            return {str(key): str(item).split("@")[0] if key == "uses" else plain(item) for key, item in value.items()}
+        return [plain(item) for item in value] if isinstance(value, list) else value
+    text = json.dumps(plain(node), sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def lint_whole_pins(jobs, problems):
+    for name, wanted in WHOLE_PINS.items():
+        found = digest_of(jobs[name])
+        if found != wanted:
+            problems.append("release.yml: job `%s` is not the reviewed one. It is pinned whole; if the change is "
+                            "meant, set its entry in WHOLE_PINS of release-workflow-lint.py to %s in the same pull "
+                            "request" % (name, found))
+
+
 def lint_release(workflow, problems):
     jobs = workflow.get("jobs") or {}
-    for name in GATE_JOBS + ("publish",):
+    for name in GATE_JOBS + ("publish", STORE_JOB):
         if name not in jobs:
             problems.append("release.yml: job `%s` is missing" % name)
-    if any(name not in jobs for name in GATE_JOBS + ("publish",)):
+    if any(name not in jobs for name in GATE_JOBS + ("publish", STORE_JOB)):
         return
 
     tag_patterns = ((workflow.get("on", workflow.get(True)) or {}).get("push") or {}).get("tags") or []
@@ -224,6 +303,8 @@ def lint_release(workflow, problems):
     if not any("assets-match" in (step.get("run") or "") for step in steps_of(publish)):
         problems.append("release.yml: job `publish` no longer checks that the draft holds the tested files")
 
+    lint_whole_pins(jobs, problems)
+
     for name in ALWAYS_RUN_JOBS:
         job = jobs[name]
         if "if" in job:
@@ -248,6 +329,66 @@ def lint_release(workflow, problems):
                                 "It is part of a release gate: see PINNED_LINES in release-workflow-lint.py"
                                 % (name, line))
                 break
+    # The stand-in flag belongs to the workflow that tests the script with a published installer. Here the
+    # candidate is the build being released, and a published release's known defect is never its own.
+    if any("--candidate-is-published" in str(step.get("run") or "") for step in steps_of(jobs["verify-upgrade"])):
+        problems.append("release.yml: job `verify-upgrade` passes `--candidate-is-published`; the candidate of a "
+                        "release run is not a published release")
+    matrix_steps = [step for step in steps_of(jobs["verify-upgrade"]) if "upgrade-matrix.py" in str(step.get("run") or "")]
+    if len(matrix_steps) != 1:
+        problems.append("release.yml: job `verify-upgrade` must run upgrade-matrix.py in exactly one step, not %d"
+                        % len(matrix_steps))
+    for step in matrix_steps:
+        where = "release.yml: job `verify-upgrade`, step `%s`" % step.get("name", "?")
+        extra = sorted(set(step) - set(MATRIX_STEP_KEYS))
+        if extra:
+            problems.append("%s has %s; the step is pinned whole (MATRIX_STEP_KEYS in release-workflow-lint.py)"
+                            % (where, ", ".join("`%s`" % key for key in extra)))
+        if step.get("shell") != MATRIX_STEP_SHELL:
+            problems.append("%s must run with `shell: %s`" % (where, MATRIX_STEP_SHELL))
+        if step.get("env") != MATRIX_STEP_ENV:
+            problems.append("%s: its `env` is not the pinned one (MATRIX_STEP_ENV)" % where)
+        run = str(step.get("run") or "")
+        # bash ends a line at a newline only; a carriage return or a Unicode separator inside a comment
+        # would hide the rest of that line from bash and show it to a splitter that knows more line ends.
+        if any(char not in "\n\t" and (ord(char) < 32 or char in "\x7f\x85\u2028\u2029") for char in run):
+            problems.append("%s: its script holds a control or separator character" % where)
+        lines = [line.strip(" ") for line in run.split("\n")]
+        lines = [line for line in lines if line and not line.startswith("#")]
+        for line in lines:
+            if line not in MATRIX_STEP_RUN:
+                problems.append("%s has a line that is not pinned: `%s` (MATRIX_STEP_RUN)" % (where, line))
+        if [line for line in lines if line in MATRIX_STEP_RUN] != list(MATRIX_STEP_RUN):
+            problems.append("%s: its pinned lines are not each there once and in order (MATRIX_STEP_RUN)" % where)
+    # A step's exit status is the gate. `bash` and `pwsh` end with the script's status; a shell given as a
+    # command line (`bash -c "bash {0}; exit 0"`) need not, and a default shell would reach steps that name none.
+    # The same goes for what a step inherits. A variable can change what bash or python does with a pinned
+    # script (BASH_ENV, SHELLOPTS=noexec, an exported function named python, PYTHONPATH), and so can a
+    # default shell, directory or container: the workflow and the upgrade job set none of these.
+    for key in ("defaults", "env"):
+        if key in workflow:
+            problems.append("release.yml: the workflow sets `%s`; a gate step is given what it needs in the step" % key)
+    for key in ("defaults", "env", "container"):
+        if key in jobs["verify-upgrade"]:
+            problems.append("release.yml: job `verify-upgrade` sets `%s`; the step that runs the matrix is pinned "
+                            "whole and inherits nothing" % key)
+    for name in GATE_JOBS + ("publish",):
+        if "defaults" in jobs[name]:
+            problems.append("release.yml: job `%s` sets `defaults`" % name)
+        job_env = jobs[name].get("env", {})
+        if not isinstance(job_env, dict) or set(job_env) - set(GATE_JOB_ENV):
+            problems.append("release.yml: job `%s` sets an `env` beyond %s; every step of a gate job inherits it "
+                            "(GATE_JOB_ENV in release-workflow-lint.py)"
+                            % (name, ", ".join("`%s`" % key for key in GATE_JOB_ENV)))
+        for step in steps_of(jobs[name]):
+            step_env = step.get("env", {})
+            if not isinstance(step_env, dict) or any(INTERPRETER_VARIABLE.match(str(key)) for key in step_env):
+                problems.append("release.yml: job `%s`, step `%s` has an `env` that is not a plain list of names, or "
+                                "sets a variable bash or python acts on by itself" % (name, step.get("name", "?")))
+        for step in steps_of(jobs[name]):
+            if "shell" in step and step["shell"] not in ("bash", "pwsh"):
+                problems.append("release.yml: job `%s`, step `%s` has `shell: %s`; only `bash` and `pwsh` are known "
+                                "to end with the script's exit status" % (name, step.get("name", "?"), step["shell"]))
     for name in GATE_JOBS:
         job = jobs[name]
         if job.get("continue-on-error"):
@@ -260,10 +401,11 @@ def lint_release(workflow, problems):
             problems.append("release.yml: job `%s` does not need `prove-commit`" % name)
     if needs_of(jobs["prove-commit"]):
         problems.append("release.yml: job `prove-commit` must not wait for another job")
-    if "release" not in needs_of(jobs["verify-shipped"]):
-        problems.append("release.yml: job `verify-shipped` does not need `release` (it tests what that job built)")
+    for name in ("verify-shipped", "verify-upgrade", "capture-fixtures"):
+        if "release" not in needs_of(jobs[name]):
+            problems.append("release.yml: job `%s` does not need `release` (it tests what that job built)" % name)
 
-    for name in ("release", "verify-shipped", "verify-release-tests", "publish"):
+    for name in ("release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures", "publish"):
         checkouts = [step for step in steps_of(jobs[name]) if str(step.get("uses", "")).startswith("actions/checkout@")]
         if not checkouts:
             problems.append("release.yml: job `%s` has no checkout step" % name)
@@ -296,6 +438,9 @@ def lint_presets(presets, problems):
             if cache.get(option) == "ON":
                 problems.append("CMakePresets.json: `%s` sets %s=ON, which the build refuses in Release/LTO; "
                                 "the preset could never configure" % (name, option))
+
+
+MATRIX_WORK = re.compile(r"--work[=\s]+(\S+)")
 
 
 def lint_lanes(workflows, manifest, problems):
@@ -331,6 +476,17 @@ def lint_lanes(workflows, manifest, problems):
             if cancel not in (False, PR_ONLY_CANCEL):
                 problems.append("%s: `cancel-in-progress: %s` can cancel a run on develop or a dispatched run; "
                                 "only `%s` (or false) is allowed" % (file_name, cancel, PR_ONLY_CANCEL))
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            for step in steps_of(job):
+                script = str(step.get("run", ""))
+                if "upgrade-matrix.py" not in script:
+                    continue
+                for work in MATRIX_WORK.findall(script):
+                    if "installer" in work:
+                        problems.append("%s: job `%s` gives upgrade-matrix.py the work directory `%s`; it downloads "
+                                        "published installers there, and a step that looks for the built "
+                                        "installer under an installer directory could pick one of them"
+                                        % (file_name, job.get("name", job_id), work))
         if class_name != "required":
             continue
         entry = classes["required"][file_name] or {}

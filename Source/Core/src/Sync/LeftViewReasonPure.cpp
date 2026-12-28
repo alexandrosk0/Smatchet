@@ -135,6 +135,14 @@ bool QueryNamesField(const std::string& query, const std::string& fieldId, const
     if ((lowerId == "status" || lowerLabel == "status") && ContainsWord(lowerQuery, "statuscategory")) {
         return true;
     }
+    // GitHub's own search words: a state is `is:open`, a label `label:bug`.
+    if (lowerId == "status" && (ContainsWord(lowerQuery, "is:open") || ContainsWord(lowerQuery, "is:closed") ||
+                                ContainsWord(lowerQuery, "is:merged"))) {
+        return true;
+    }
+    if (lowerId == "labels" && ContainsWord(lowerQuery, "label")) {
+        return true;
+    }
     static const std::string kCustomPrefix = "customfield_";
     if (lowerId.compare(0, kCustomPrefix.size(), kCustomPrefix) == 0) {
         const std::string shortForm = "cf[" + lowerId.substr(kCustomPrefix.size()) + "]";

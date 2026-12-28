@@ -20,16 +20,30 @@
 namespace smatchet {
 namespace ui {
 
-/// What to tell the user about a queued write whose tracker site or API key was changed before it was sent.
-inline const char* WaitsForSettingsText() {
-    return SmatchetLocalization::T("offline.waits_for_key",
-                                   "Not sent: the tracker site or API key was changed after you saved this. It waits "
-                                   "in the offline queue until it is changed back.");
+/// Why a write waits until the settings name its site again.
+inline const char* WaitsForSiteText() {
+    return SmatchetLocalization::T("offline.waits_for_site",
+                                   "Not sent: the settings name another site than this issue's. It waits in the "
+                                   "offline queue until those settings are back.");
 }
 
-/// What to tell the user about a queued write: `untilReachable`, or that it waits for the settings.
+/// Why a queued write waits for a change of the settings and not for the tracker; null when it does not. The
+/// arguments are the two flags of its result (PendingActionSubmitResult, IssueCreateResult).
+inline const char* WaitsForSettingsText(bool heldForAccount, bool heldForSite) {
+    if (heldForSite) {
+        return WaitsForSiteText();
+    }
+    return heldForAccount
+               ? SmatchetLocalization::T("offline.waits_for_key",
+                                         "Not sent: the API key was changed after you saved this. It waits in the "
+                                         "offline queue until that key is back.")
+               : nullptr;
+}
+
+/// What to tell the user about a queued write: `untilReachable`, or that it waits for its API key or its site.
 inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
-    return result.HeldForAccount ? WaitsForSettingsText() : untilReachable;
+    const char* const waits = WaitsForSettingsText(result.HeldForAccount, result.HeldForSite);
+    return waits != nullptr ? waits : untilReachable;
 }
 
 /// Runs `submit()` (returns PendingActionSubmitResult) on a background task, then `apply(result)` on

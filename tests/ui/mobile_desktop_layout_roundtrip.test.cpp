@@ -22,11 +22,12 @@
 // those windows (while silently losing any custom placement) and never re-docks
 // non-canonical ones. So the assertion is that on the first frame each window is active
 // again after the edge, it is docked into the exact node it occupied before the flip.
-// Gated on pre-flip state so a host with no docked desktop windows (or no ini file
-// attached) skips instead of false-failing.
+// Gated on pre-flip state so a host with no docked desktop windows skips instead of
+// false-failing.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "ConfigManager.h"
 #include "SmatchetUiModeIds.h"
 #include "SmatchetUiSession.h"
 
@@ -35,6 +36,8 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <cstdio>
+#include <string>
 #include <vector>
 
 namespace {
@@ -82,11 +85,18 @@ void RegisterRoundTripKeepsDockingVariant(ImGuiTestEngine* engine) {
         const MobilePage origPage = g_ui.mobilePage;
         const bool origDrawerOpen = g_ui.mobileDrawerOpen;
         const bool origScripting = g_ui.showLuaAutomationWindow;
+        // The test engine detaches the layout file while a test runs, and the round-trip saves to it and reads it
+        // back, so give it one. Static: the app keeps the pointer.
+        static const std::string layoutFile = ConfigManager::GetUserDataDirectory() + "imgui_roundtrip_test.ini";
         auto restore = [&]() {
             g_ui.cfg.UiMode = origUiMode;
             g_ui.mobilePage = origPage;
             g_ui.mobileDrawerOpen = origDrawerOpen;
             g_ui.showLuaAutomationWindow = origScripting;
+            if (::ImGui::GetIO().IniFilename == layoutFile.c_str()) {
+                ::ImGui::GetIO().IniFilename = nullptr;
+            }
+            std::remove(layoutFile.c_str());
         };
 
         // Pin Desktop and let the layout settle so the snapshot sees a steady desktop tree.
@@ -95,11 +105,7 @@ void RegisterRoundTripKeepsDockingVariant(ImGuiTestEngine* engine) {
         for (int i = 0; i < 8; ++i) {
             ctx->Yield();
         }
-        if (::ImGui::GetIO().IniFilename == nullptr) {
-            ctx->LogInfo("SKIP: no desktop imgui.ini attached — nothing to round-trip");
-            restore();
-            return;
-        }
+        ::ImGui::GetIO().IniFilename = layoutFile.c_str();
         std::vector<DockedWindowRecord> docked = SnapshotDockedWindows();
         if (docked.empty()) {
             ctx->LogInfo("SKIP: no docked desktop window pre-flip — headless/non-default host layout");

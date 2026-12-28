@@ -7,7 +7,7 @@ A re-check of every finding in `docs/audits/INPUT_UX_AUDIT.md` against `origin/d
 
 - **#75 longer term** (the finding is done; this is its optional follow-up): the Assistant page still has its own Save/Discard row (`RenderAssistantSaveDiscard`, SmatchetPreferencesUi_Assistant.cpp); move it onto the shared staged path.
 
-Everything else that was listed here is done (§ 9 there). #102 has its own note, `2026-12-24-assistant-box-height-not-wired.md`.
+Everything else that was listed here is done (§ 9 there).
 
 Concrete next action:
 Move the Assistant page onto the staged path the other Preferences pages use, with a bucket-E case beside `AiPrefs/*`; then archive this entry.

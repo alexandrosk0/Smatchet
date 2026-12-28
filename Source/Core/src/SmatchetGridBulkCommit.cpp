@@ -34,7 +34,7 @@ bool CanLeadBulkRun(const PendingFieldEdit& edit) {
 // One look at the pane's tickets for the whole batch: a scan per row would cost rows times tickets in one frame.
 FieldEditBatchRequest BuildBatchRequest(AppController& app, const std::vector<PendingFieldEdit>& rows) {
     FieldEditBatchRequest batch;
-    batch.Field = rows.front().Field;
+    batch.Field = *rows.front().Field;
     batch.Values = rows.front().Values;
     batch.Target = rows.front().Target;
     std::unordered_map<std::string, const CachedTicket*> wanted;
@@ -128,7 +128,7 @@ std::vector<PendingFieldEdit> TakeBulkRun(const AppController& app, UiDrawSessio
         return run;
     }
     const PendingFieldEdit& front = d.queuedFieldEdits.front();
-    const std::size_t limit = app.FieldEditBulkChunkSize(front.Target, front.Field, front.Values);
+    const std::size_t limit = app.FieldEditBulkChunkSize(front.Target, *front.Field, front.Values);
     std::size_t count = 0;
     while (count < limit && count < d.queuedFieldEdits.size() &&
            d.queuedFieldEdits[count].BulkJobId == front.BulkJobId && d.queuedFieldEdits[count].Values == front.Values) {

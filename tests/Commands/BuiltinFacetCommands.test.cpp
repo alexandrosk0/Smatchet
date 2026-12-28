@@ -190,7 +190,7 @@ struct FakeSync : IAppSync {
     void RefreshLocalDataAsync() override { ++RefreshAsyncCalls; }
     TrackerIssueFetchPack FetchIssuesForActiveView(const TrackerConfig*, const ViewsStore*) override { return Pack; }
     TrackerConnectivityState GetLastTrackerConnectivityState() const override { return State; }
-    const std::string& GetLastTicketSyncWarning() const override { return SyncWarning; }
+    std::string GetLastTicketSyncWarning() const override { return SyncWarning; }
     std::string GetFieldCatalogError() const override { return CatalogError; }
     smatchet::sync::SyncSessionStats GetLastSyncSessionStats() const override { return Stats; }
 
@@ -293,6 +293,7 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionSubmitResult::Kind CommentOutcome = PendingActionSubmitResult::Kind::Sent;
     PendingActionSubmitResult::Kind WorklogOutcome = PendingActionSubmitResult::Kind::Sent;
     bool HeldForAccount = false; ///< a queued edit waits for its API key
+    bool HeldForSite = false;    ///< a queued write waits for its server
     std::int64_t QueuedId = 77;
     bool CreateOk = true;
     std::string LastEditIssue;
@@ -363,6 +364,7 @@ struct FakeMutations : IAppTicketMutations {
         }
         PendingActionSubmitResult r = Outcome(EditOutcome, "edit rejected");
         r.HeldForAccount = HeldForAccount;
+        r.HeldForSite = HeldForSite;
         for (const std::string& value : values) {
             r.AppliedDisplay += (r.AppliedDisplay.empty() ? "" : ", ") + value;
         }
@@ -390,7 +392,9 @@ struct FakeMutations : IAppTicketMutations {
     PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget& target, const std::string&,
                                                    const std::string&) override {
         CommentConnectivity.push_back(target.Connectivity);
-        return Outcome(CommentOutcome, "comment rejected");
+        PendingActionSubmitResult r = Outcome(CommentOutcome, "comment rejected");
+        r.HeldForSite = HeldForSite;
+        return r;
     }
     PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget&, const std::string&,
                                                    const std::string& timeSpent, const std::string&, const std::string&,
@@ -1482,6 +1486,11 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         REQUIRE(held.Ok);
         CHECK((*held.Data)["message"].get<std::string>().find("API key") != std::string::npos);
         mut.HeldForAccount = false;
+        mut.HeldForSite = true;
+        const CommandResult elsewhere = reg.Dispatch("ticket.set_field", args, yes);
+        REQUIRE(elsewhere.Ok);
+        CHECK((*elsewhere.Data)["message"].get<std::string>().find("another site") != std::string::npos);
+        mut.HeldForSite = false;
         mut.EditOutcome = PendingActionSubmitResult::Kind::Sent;
     }
     {
@@ -1505,6 +1514,13 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
         CHECK((*c.Data)["ok"] == true);
         CHECK((*c.Data)["queued"] == true);
         CHECK((*c.Data)["offlineId"] == 42);
+        CHECK_FALSE(c.Data->contains("message"));
+        mut.HeldForSite = true; // the tracker is reachable, but the settings name another server: say so
+        const CommandResult held = reg.Dispatch("ticket.add_comment", {{"id", "PROJ-1"}, {"body", "hi"}}, yes);
+        REQUIRE(held.Ok);
+        CHECK((*held.Data)["queued"] == true);
+        CHECK((*held.Data)["message"].get<std::string>().find("another site") != std::string::npos);
+        mut.HeldForSite = false;
         mut.WorklogOutcome = PendingActionSubmitResult::Kind::Queued;
         const CommandResult w = reg.Dispatch("ticket.add_worklog", {{"id", "PROJ-1"}, {"seconds", 60}}, yes);
         REQUIRE(w.Ok);
@@ -2071,7 +2087,7 @@ TEST_CASE("ticket.set_field_bulk — tickets that get one value go out together,
     CHECK((*r.Data)["failed"] == 0);
 }
 
-TEST_CASE("ticket.set_field_bulk — a queued row says when it waits for its API key") {
+TEST_CASE("ticket.set_field_bulk — a queued row says when it waits for its API key or server") {
     FakeMutations mut;
     CommandRegistry reg;
     smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
@@ -2079,13 +2095,18 @@ TEST_CASE("ticket.set_field_bulk — a queued row says when it waits for its API
     CommandContext ctx = AutomationCtx(/*confirmed*/ true);
     ctx.Threading = &threading;
     mut.EditOutcome = PendingActionSubmitResult::Kind::Queued;
-    mut.HeldForAccount = true;
-    const CommandResult r =
-        reg.Dispatch("ticket.set_field_bulk",
-                     {{"ids", nlohmann::json::array({"PROJ-1"})}, {"field", "status"}, {"value", "Done"}}, ctx);
-    REQUIRE(r.Ok);
-    CHECK((*r.Data)["rows"][0]["state"] == "queued");
-    CHECK((*r.Data)["rows"][0]["message"].get<std::string>().find("API key") != std::string::npos);
+    for (const bool site : {false, true}) {
+        CAPTURE(site);
+        mut.HeldForAccount = !site;
+        mut.HeldForSite = site;
+        const CommandResult r =
+            reg.Dispatch("ticket.set_field_bulk",
+                         {{"ids", nlohmann::json::array({"PROJ-1"})}, {"field", "status"}, {"value", "Done"}}, ctx);
+        REQUIRE(r.Ok);
+        CHECK((*r.Data)["rows"][0]["state"] == "queued");
+        const std::string message = (*r.Data)["rows"][0]["message"].get<std::string>();
+        CHECK(message.find(site ? "another site" : "API key") != std::string::npos);
+    }
 }
 
 TEST_CASE("ticket.set_field_bulk — add mode sends only neighbours with the same resulting set together") {

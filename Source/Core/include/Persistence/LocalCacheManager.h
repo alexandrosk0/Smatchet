@@ -142,6 +142,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
      *  row stands for (a local field edit or enrichment of the same remote copy); `SaveTicket` would drop the
      *  meta and force the next delta sync to refetch the ticket. Off-interface (not on ISyncCache). */
     void SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket);
+    /** Drops the tracker version recorded for a row and keeps the row: the next delta sync downloads the ticket even
+     *  when the tracker has not changed it. For a row that holds a value the tracker never got. Off-interface. */
+    void ForgetTicketVersion(const std::string& backendKey, const std::string& ticketId);
     std::vector<CachedTicket> GetTicketsByIds(const std::string& backendKey,
                                               const std::vector<std::string>& ids) override;
     void DeleteTickets(const std::string& backendKey, const std::vector<std::string>& ids) override;
@@ -165,7 +168,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::int64_t EnqueuePendingCreate(const std::string& backendKey, const std::string& payload) override;
     std::vector<PendingCreate> LoadPendingCreates() override;
     void UpdatePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override;
-    void DeletePendingCreate(std::int64_t id) override;
+    bool ClaimPendingCreate(std::int64_t id) override;
+    void ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override;
+    bool DeletePendingCreate(std::int64_t id) override;
+    bool DiscardPendingCreate(std::int64_t id) override;
     void ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                               const std::string& terminalError) override;
     /** Legacy-project sweep: replace the stored `payload` JSON for an active pending row. */
@@ -225,6 +231,25 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     CachePurgeResult PurgeCacheNamespace(const std::string& key, std::size_t chunkRows,
                                          const std::function<bool()>& shouldStop,
                                          const std::function<bool(const std::string&)>& isKeyLive);
+    // Retention of single rows (#3169): a row stays cached for 30 days after it was last saved or the tracker last
+    // listed it (`ticket_last_seen`), whether or not a view still returns it.
+    void MarkTicketsSeen(const std::string& backendKey, const std::vector<std::string>& ids,
+                         std::int64_t nowSec) override;
+    /// Removes rows the tracker says are deleted, in bounded transactions. A row that a live queue table still holds an
+    /// offline write for stays, without its tracker version and marked as last seen long ago, so the clean-up takes it
+    /// once the write has left the queue. Returns how many rows stayed for that reason.
+    std::size_t DeleteTicketsGoneFromTracker(const std::string& backendKey, const std::vector<std::string>& ids);
+    struct RowExpiryResult {
+        std::size_t TicketsDeleted = 0;
+        std::size_t ClocksStarted = 0; ///< rows that had no usable stamp and got `nowSec`
+        bool Interrupted = false;      ///< `shouldStop` ended the run
+    };
+    /// One bounded clean-up of namespace `backendKey`: gives every row without a usable stamp the stamp `nowSec`, then
+    /// deletes at most `maxTickets` rows last seen more than kCachedRowMaxAgeSec before `nowSec`, 500 per transaction.
+    /// The transaction that deletes a row also checks its stamp, its last sync, and that no live queue table holds an
+    /// offline write for it. `shouldStop` is asked before each transaction, outside the connection guard.
+    RowExpiryResult ExpireUnseenTickets(const std::string& backendKey, std::int64_t nowSec, std::size_t maxTickets,
+                                        const std::function<bool()>& shouldStop);
     /// Hands free pages back to the file in steps of 256 pages, each in its own hold of the connection guard, until
     /// none is left or `shouldStop` says so (asked between steps, outside the guard). A no-op on a file that was not
     /// created with incremental auto-vacuum (every file older than this feature) and on a memory database. Never a full
@@ -284,12 +309,12 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) override;
 
     /** Permanently remove a dead-letter row (user discard). */
-    void DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) override;
+    std::vector<std::int64_t> DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) override;
 
     std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override;
     std::vector<PendingFieldEditRecord> LoadPendingFieldEdits() override;
     void UpdatePendingFieldEdit(std::int64_t id, int attempts, const std::string& lastError) override;
-    void DeletePendingFieldEdit(std::int64_t id) override;
+    bool DeletePendingFieldEdit(std::int64_t id) override;
     /// Mark a pending field edit as having a 3-way merge conflict; stores the context JSON for the UI.
     void MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) override;
     /// Clear the conflict flag and replace the payload with the user-resolved version.
@@ -297,7 +322,7 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     void ArchivePendingFieldEdit(std::int64_t id, const std::string& terminalReason,
                                  const std::string& terminalError) override;
     std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() override;
-    void DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override;
+    std::vector<std::int64_t> DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) override;
 
     // ILookupCache (LocalCacheManager_Lookup.cpp): offline read-side lookups, worker threads only.
     bool UpsertLookup(const std::string& backendKey, const std::string& kind, const std::string& cacheKey,
@@ -373,9 +398,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                  Body&& body) -> decltype(body(std::declval<const ConnGuard&>(), std::declval<SQLite::Database&>()));
 
     /// DeletePending*: the live row, and its discarded copy when the user discarded it while it was being sent.
-    void DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
-    /// Runs `sql` (one dead_id parameter) for every id in one transaction.
-    void DeleteDeadRows_(const char* op, const char* sql, const std::vector<std::int64_t>& deadIds);
+    bool DeleteQueueRow_(const char* op, SyncQueue queue, std::int64_t id);
+    /// Runs `sql` (one dead_id parameter) for every id in one transaction; returns the ids that had a row.
+    std::vector<std::int64_t> DeleteDeadRows_(const char* op, const char* sql,
+                                              const std::vector<std::int64_t>& deadIds);
     /// ArchivePending* of a row that is not live: true when it had been discarded, its copy now being an ordinary dead
     /// letter with this reason and (when not empty) this error.
     static bool ArchiveDiscardedCopy_(const ConnGuard& guard, SQLite::Database& db, SyncQueue queue, std::int64_t id,
@@ -402,6 +428,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
                        TicketSyncMeta& out);
     void writeSyncMeta_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
                         const TicketSyncMeta& meta);
+    /// Stamps one cached ticket as seen at `nowSec`, unless its stamp is less than kRowSeenRefreshSec older. A no-op
+    /// for an id that is not cached. The caller owns the transaction.
+    void markTicketSeen_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId,
+                         std::int64_t nowSec);
     /// Delete one ticket's rows + meta inside the caller's transaction.
     void deleteTicketRows_(const ConnGuard& guard, const std::string& backendKey, const std::string& ticketId);
     /// Best effort, after a corrupt file was moved aside and replaced: copies the queue tables out of the quarantined
@@ -501,4 +531,6 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unique_ptr<SQLite::Statement> stmt_meta_write_;
     std::unique_ptr<SQLite::Statement> stmt_meta_delete_;
     std::unique_ptr<SQLite::Statement> stmt_delete_ticket_;
+    std::unique_ptr<SQLite::Statement> stmt_seen_mark_;
+    std::unique_ptr<SQLite::Statement> stmt_seen_delete_;
 };

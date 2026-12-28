@@ -144,6 +144,14 @@ void InitTicketsV2Schema(const LocalCacheManager::ConnGuard& /*guard*/, SQLite::
             "fields TEXT NOT NULL, "
             "synced_at INTEGER NOT NULL, "
             "PRIMARY KEY(backend_key, ticket_id))");
+    // When each cached ticket was last saved or listed by the tracker (#3169): a row no query returns any more is
+    // removed 30 days after that. Its own table for the same reason as ticket_sync_meta. A missing row means "not known
+    // yet": the clean-up starts its clock instead of deleting it, so a file from an older version loses nothing.
+    db.exec("CREATE TABLE IF NOT EXISTS ticket_last_seen ("
+            "backend_key TEXT NOT NULL, "
+            "ticket_id TEXT NOT NULL, "
+            "seen_at INTEGER NOT NULL, "
+            "PRIMARY KEY(backend_key, ticket_id))");
 }
 
 } // namespace
@@ -478,6 +486,9 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     // Multi-grid Slice 1c (ADR-0018 decision 4): additive backend namespace for queue rows.
     // Legacy rows land as '' and are backfilled once by RunOneTimePendingQueueBackendKeyStamp.
     AddColumnIfMissing(guard, db, "pending_creates", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    // Who claimed a row for a send, and when; an older file's rows read as never claimed (#2892).
+    AddColumnIfMissing(guard, db, "pending_creates", "claimed_by", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_creates", "claimed_at", "INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE TABLE IF NOT EXISTS pending_creates_dead ("
             "dead_id INTEGER PRIMARY KEY AUTOINCREMENT, "
             "original_id INTEGER NOT NULL, "
@@ -494,6 +505,9 @@ void LocalCacheManager::InitSchema(const ConnGuard& guard) {
     AddColumnIfMissing(guard, db, "pending_creates_dead", "archived_at", "INTEGER NOT NULL DEFAULT 0");
     // Multi-grid Slice 1c: backend-namespace twin on the dead-letter table.
     AddColumnIfMissing(guard, db, "pending_creates_dead", "backend_key", "TEXT NOT NULL DEFAULT ''");
+    // A create discarded while it is being sent keeps its claim, so that Undo cannot get it sent a second time.
+    AddColumnIfMissing(guard, db, "pending_creates_dead", "claimed_by", "TEXT NOT NULL DEFAULT ''");
+    AddColumnIfMissing(guard, db, "pending_creates_dead", "claimed_at", "INTEGER NOT NULL DEFAULT 0");
     db.exec("CREATE INDEX IF NOT EXISTS idx_pending_creates_dead_archived_at "
             "ON pending_creates_dead(archived_at DESC)");
     db.exec("CREATE TABLE IF NOT EXISTS cache_meta ("
@@ -594,7 +608,9 @@ SQLite::Statement& LocalCacheManager::stmt(const ConnGuard& guard, std::unique_p
         slot = std::make_unique<SQLite::Statement>(conn(guard), sql);
         return *slot;
     }
-    slot->reset();
+    // Not reset(): it throws the statement's previous failure again, and that one was already reported. The next,
+    // unrelated write would be lost with it, and a busy retry would spend two attempts.
+    (void)slot->tryReset();
     slot->clearBindings();
     return *slot;
 }

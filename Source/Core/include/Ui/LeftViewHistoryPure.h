@@ -23,7 +23,8 @@ inline bool LeftViewRowMatches(const LeftViewRecord& row, const std::string& dom
 }
 
 /// Label -> value for the details view, merged per field id with live values over saved ones. A field only one
-/// side carries still shows; a field with no value on either side is not listed. Ids without a catalog label show
+/// side carries still shows; a field the live read returned empty was cleared on the tracker, so its saved value is
+/// not shown either; a field with no value is not listed. Ids without a catalog label show
 /// as they are, and fields that share a label are told apart by their id in brackets. Sorted by label.
 inline std::vector<std::pair<std::string, std::string>>
 MergeDetailFields(const std::unordered_map<std::string, std::string>& saved,
@@ -36,7 +37,9 @@ MergeDetailFields(const std::unordered_map<std::string, std::string>& saved,
         }
     }
     for (const auto& entry : live) {
-        if (!entry.second.empty()) {
+        if (entry.second.empty()) {
+            byId.erase(entry.first);
+        } else {
             byId[entry.first] = entry.second;
         }
     }

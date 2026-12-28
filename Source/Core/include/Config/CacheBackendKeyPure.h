@@ -45,6 +45,10 @@ std::string ResolvePaneCacheKey(const TrackerConfig& cfg, const std::string& pan
 /// none to disagree with.
 bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key);
 
+/// Whether a read with `cfg` answers for the site `key` names. A Jira client reads the site it was built for whatever
+/// `cfg` says; the other clients read the site `cfg` names, which may have changed since the key was latched.
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key);
+
 /// Which Linear account a queued write was made for: the first 12 hex digits of the API key's SHA-256 (never the key),
 /// "none" without an API key. Stored with the write, because issue ENG-1 and a team's key can exist in two workspaces
 /// that share one cache key. Empty for every other tracker. Take it from the config the write was submitted with.
@@ -70,6 +74,11 @@ std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& 
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key,
                                  const std::string& fieldId = std::string());
 
+/// True when `key` names a GitHub server and `cfg` names another one. The repository may differ: an issue key holds its
+/// own. For a write made now, which GitHubClient would send to the server of `cfg`. Also true when the address in `cfg`
+/// is not plain (it holds a login, for example), so nothing is sent until it is corrected.
+bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key);
+
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured
 /// tracker (all Jira sites, Plane, GitHub, Linear) together with its legacy kind key, and the key each of `paneKeys`
 /// (the tracker kinds of the saved panes) resolves to. Deliberately over-inclusive and free of duplicates and empty
@@ -82,6 +91,11 @@ std::string CacheBackendKeyKind(const std::string& key);
 /// A label for showing a cache key to the user: "Jira · acme.atlassian.net", "Plane · host/workspace". The
 /// account hash is never shown. A bare kind returns the kind.
 std::string DescribeCacheBackendKey(const std::string& key);
+
+/// True when `link` (a pasted URL) points at another host than the site `key` names, so an issue key read from it is
+/// not an issue of that site; so is a link without a plain host. A key without a site (a bare kind, or empty) names
+/// none to disagree with.
+bool LinkIsOnAnotherSite(const std::string& link, const std::string& key);
 
 /// True when a queued row keyed `rowKey` matches none of the live contexts' keys: replay holds it, so it is
 /// never sent to another site. An empty key matches nothing (replay never sends such a row either).

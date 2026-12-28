@@ -152,8 +152,9 @@ void QueuedRowDiscards::Undo(std::uint64_t batch, std::function<void(const Queue
     Post_([this, batch, onDone]() { RunUndo_(batch, onDone); });
 }
 
-void QueuedRowDiscards::Commit(std::uint64_t batch, std::function<void(std::size_t)> onStillQueued) {
-    Post_([this, batch, onStillQueued]() { RunCommit_(batch, onStillQueued); });
+void QueuedRowDiscards::Commit(std::uint64_t batch, std::function<void(std::size_t)> onStillQueued,
+                               std::function<void()> onDeleted) {
+    Post_([this, batch, onStillQueued, onDeleted]() { RunCommit_(batch, onStillQueued, onDeleted); });
 }
 
 bool QueuedRowDiscards::IsHeld(SyncQueue queue, std::int64_t id) const {
@@ -251,7 +252,8 @@ void QueuedRowDiscards::RunUndo_(std::uint64_t id, const std::function<void(cons
     }
 }
 
-void QueuedRowDiscards::RunCommit_(std::uint64_t id, const std::function<void(std::size_t)>& onStillQueued) {
+void QueuedRowDiscards::RunCommit_(std::uint64_t id, const std::function<void(std::size_t)>& onStillQueued,
+                                   const std::function<void()>& onDeleted) {
     Batch batch;
     if (!Find_(id, batch)) {
         return;
@@ -264,6 +266,7 @@ void QueuedRowDiscards::RunCommit_(std::uint64_t id, const std::function<void(st
         return;
     }
     std::size_t stillQueued = 0;
+    std::size_t deleted = 0;
     for (const QueuedRowRef& row : batch.Rows) {
         const bool conflicted = batch.Conflicts.count(row) != 0;
         try {
@@ -274,6 +277,7 @@ void QueuedRowDiscards::RunCommit_(std::uint64_t id, const std::function<void(st
             } else if (!cache->DeleteDiscardedRow(row.Queue, row.Id)) {
                 continue; // sent, or kept as a real failure: nothing was deleted
             }
+            ++deleted;
             AuditDelete(row, std::string());
         } catch (const std::exception& ex) {
             // The row turns up in the failed list, or among the conflicts, where it can be deleted again.
@@ -281,6 +285,14 @@ void QueuedRowDiscards::RunCommit_(std::uint64_t id, const std::function<void(st
                       ex.what());
             AuditDelete(row, ex.what());
             stillQueued += conflicted ? 1 : 0;
+        }
+    }
+    if (onDeleted && deleted != 0 && deleted == batch.Rows.size()) {
+        try {
+            onDeleted();
+        } catch (const std::exception& ex) { // the batch must still be released
+            LOG_ERROR("QueuedRowDiscards: the follow-up of batch %llu failed: %s", static_cast<unsigned long long>(id),
+                      ex.what());
         }
     }
     Release_(id, cache);

@@ -1,5 +1,6 @@
 #include "GitHubActivityFeed.h"
 
+#include "ActivityFeedFinish.h"
 #include "GitHubClient.h"
 #include "GitHubIssueSearch.h"
 #include "TunableLimits.h"
@@ -8,8 +9,9 @@
 #include "TrackerHttpUtils.h"
 #include "Json/BoundedJsonParse.h"
 
-#include <algorithm>
+#include <functional>
 #include <string>
+#include <utility>
 #include <vector>
 
 // The pure mapping half (EntriesFromEventsJson / PageEndsBeforeWindow) lives in
@@ -37,6 +39,31 @@ TrackerError UnreadableList(const char* what, const std::string& reason) {
     return TrackerErrorParse(std::string("GitHub ") + what + ": the answer cannot be read: " + reason);
 }
 
+/// True when GitHub keeps a list to itself: 403 for a token without read:org, 404 for an owner that is a person. The
+/// window then has nothing to show. A used-up request limit is a 403 too, but says nothing about the list.
+bool IsWithheld(const TrackerError& error) {
+    return (error.HttpStatus == 403 || error.HttpStatus == 404) && error.Kind != TrackerErrorKind::RateLimited;
+}
+
+/// The teams of `org`; an empty list when GitHub withholds them. Any other failure is an error.
+Result<nlohmann::json, TrackerError> FetchOrgTeams(const std::string& baseUrl, const std::string& org,
+                                                   const cpr::Header& headers, const std::function<bool()>& cancelled) {
+    using TeamsResult = Result<nlohmann::json, TrackerError>;
+    TeamsResult teams = TrackerGetJson("GitHubClient", baseUrl + "/orgs/" + org + "/teams?per_page=100", headers,
+                                       "org teams", cpr::Parameters(), cancelled);
+    if (cancelled()) {
+        return TeamsResult::Err(TrackerErrorCancelled());
+    }
+    if (!teams) {
+        LOG_WARN("GitHubClient: %s org=%s", teams.error().Detail.c_str(), TruncateForLog(org, 60).c_str());
+        return IsWithheld(teams.error()) ? TeamsResult::Ok(nlohmann::json::array()) : std::move(teams);
+    }
+    if (!teams.value().is_array()) {
+        return TeamsResult::Err(UnreadableList("org teams", "expected array."));
+    }
+    return teams;
+}
+
 } // namespace
 
 // SMATCHET_DEVIATION(rule=duplication; reason=same ITrackerActivity signature and opening guards as JiraClient, an independent client; owner=tracker; revisit=never)
@@ -46,6 +73,7 @@ GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
                                 TrackerActivityProgress& progress) {
     using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
     std::vector<TrackerActivityEntry> outEntries;
+    const CancelCallback cancelled = ActivityCancelProbe();
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return FeedResult::Err(TrackerErrorAuth("GitHub PAT is not configured."));
@@ -60,21 +88,21 @@ GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
         return FeedResult::Err(TrackerErrorInvalidRequest(
             "GitHub activity requires an owner/repo scope (set Owner + Repo in Preferences)."));
     }
-    activityCancel_.store(false);
 
     const cpr::Header headers = smatchet::github::BuildGitHubHeaders(auth.Pat);
     const std::string eventsBase = auth.BaseUrl + "/repos/" + owner + "/" + repo + "/issues/events";
 
     const int kMaxPages = smatchet::limits::Get().GitHubActivityMaxPages; // bounded scan, not a full sync
     for (int page = 1; page <= kMaxPages; ++page) {
-        if (activityCancel_.load()) {
-            break; // window closed — return what we have
+        if (cancelled()) {
+            break;
         }
         const std::string pageUrl = eventsBase + "?per_page=100&page=" + std::to_string(page);
-        const auto fetched = TrackerGetJsonOrLogError("GitHubClient", pageUrl, headers, "issue-events fetch",
-                                                      "account=" + TruncateForLog(accountId, 40));
+        const auto fetched =
+            TrackerGetJsonOrLogError("GitHubClient", pageUrl, headers, "issue-events fetch",
+                                     "account=" + TruncateForLog(accountId, 40), cpr::Parameters(), cancelled);
         if (!fetched) {
-            return FeedResult::Err(fetched.error());
+            return FeedResult::Err(cancelled() ? TrackerErrorCancelled() : fetched.error());
         }
         const nlohmann::json& events = fetched.value();
         if (!events.is_array()) {
@@ -95,17 +123,14 @@ GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
         }
     }
 
-    std::stable_sort(outEntries.begin(), outEntries.end(),
-                     [](const TrackerActivityEntry& a, const TrackerActivityEntry& b) {
-                         return a.Timestamp > b.Timestamp; // newest first
-                     });
-    return FeedResult::Ok(std::move(outEntries));
+    return smatchet::activityfeed::Finish(std::move(outEntries), cancelled());
 }
 
 Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames(const TrackerConfig& cfg,
                                                                                  const std::string& accountId) {
     using GroupsResult = Result<std::vector<std::string>, TrackerError>;
     std::vector<std::string> outGroupNames;
+    const CancelCallback cancelled = ActivityCancelProbe();
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return GroupsResult::Err(TrackerErrorAuth("GitHub PAT is not configured."));
@@ -116,30 +141,16 @@ Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames
     }
 
     const cpr::Header headers = smatchet::github::BuildGitHubHeaders(auth.Pat);
-    const std::string teamsUrl = auth.BaseUrl + "/orgs/" + org + "/teams?per_page=100";
-    auto resp = TrackerGetLogged("GitHubClient", teamsUrl, headers);
-    if (resp.status_code != 200) {
-        // Token-scope-gated degrade (plan user-info-window.md item 18): a PAT without
-        // read:org gets 403 (404 when the owner is a user, not an org) — groups are
-        // simply unavailable, not an error state for the window.
-        LOG_WARN("GitHubClient: org teams unavailable: HTTP %s org=%s (PAT may lack read:org)",
-                 std::to_string(resp.status_code).c_str(), TruncateForLog(org, 60).c_str());
-        return GroupsResult::Ok(std::move(outGroupNames));
+    const Result<nlohmann::json, TrackerError> teams = FetchOrgTeams(auth.BaseUrl, org, headers, cancelled);
+    if (!teams) {
+        return GroupsResult::Err(teams.error());
     }
 
     try {
-        std::string parseErr;
-        const auto teams = smatchet::json_safe::ParseBounded(resp.text, parseErr);
-        if (!parseErr.empty()) {
-            return GroupsResult::Err(UnreadableList("org teams", parseErr));
-        }
-        if (!teams.is_array()) {
-            return GroupsResult::Err(UnreadableList("org teams", "expected array."));
-        }
         const int kMaxTeamChecks =
             smatchet::limits::Get().GitHubActivityMaxTeamChecks; // one membership probe per team — sanity bound
         int checked = 0;
-        for (const auto& team : teams) {
+        for (const auto& team : teams.value()) {
             if (checked >= kMaxTeamChecks) {
                 break;
             }
@@ -156,9 +167,16 @@ Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames
             }
             const std::string membershipUrl =
                 auth.BaseUrl + "/orgs/" + org + "/teams/" + slug + "/memberships/" + UrlEncode(accountId);
-            auto membership = TrackerGetLogged("GitHubClient", membershipUrl, headers);
-            if (membership.status_code == 200) { // 404 = not a member — skip silently
+            const cpr::Response membership = TrackerGetLogged("GitHubClient", membershipUrl, headers, cancelled);
+            if (cancelled()) {
+                return GroupsResult::Err(TrackerErrorCancelled());
+            }
+            if (membership.status_code == 200) {
                 outGroupNames.push_back(name);
+            } else if (membership.status_code != 404) { // 404: not a member
+                // A lost or refused answer is not "not a member", and the next team would only wait as long again.
+                return GroupsResult::Err(ClassifyRejectedTrackerResponse(
+                    membership, DescribeRejectedResponse("team membership", membership)));
             }
         }
     } catch (const std::exception& ex) {
@@ -171,6 +189,7 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
                                                                                const std::string& groupName) {
     using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outMembers;
+    const CancelCallback cancelled = ActivityCancelProbe();
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return MembersResult::Err(TrackerErrorAuth("GitHub PAT is not configured."));
@@ -185,23 +204,13 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
     // The members endpoint is slug-addressed; the roster cache hands back the display
     // name FetchUserGroupNames returned — resolve it to a slug via the team list.
     std::string slug;
-    auto teamsResp = TrackerGetLogged("GitHubClient", auth.BaseUrl + "/orgs/" + org + "/teams?per_page=100", headers);
-    if (teamsResp.status_code != 200) {
-        LOG_WARN("GitHubClient: org teams unavailable: HTTP %s org=%s (PAT may lack read:org)",
-                 std::to_string(teamsResp.status_code).c_str(), TruncateForLog(org, 60).c_str());
-        return MembersResult::Ok(std::move(outMembers));
+    const Result<nlohmann::json, TrackerError> teams = FetchOrgTeams(auth.BaseUrl, org, headers, cancelled);
+    if (!teams) {
+        return MembersResult::Err(teams.error());
     }
     try {
-        std::string parseErr;
-        const auto teams = smatchet::json_safe::ParseBounded(teamsResp.text, parseErr);
-        if (!parseErr.empty()) {
-            return MembersResult::Err(UnreadableList("org teams", parseErr));
-        }
-        if (!teams.is_array()) {
-            return MembersResult::Err(UnreadableList("org teams", "expected array."));
-        }
         const std::string wanted = ToLowerAsciiCopy(groupName);
-        for (const auto& team : teams) {
+        for (const auto& team : teams.value()) {
             if (!team.is_object()) {
                 continue;
             }
@@ -222,11 +231,15 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
     }
 
     const std::string membersUrl = auth.BaseUrl + "/orgs/" + org + "/teams/" + slug + "/members?per_page=100";
-    auto resp = TrackerGetLogged("GitHubClient", membersUrl, headers);
+    const cpr::Response resp = TrackerGetLogged("GitHubClient", membersUrl, headers, cancelled);
+    if (cancelled()) {
+        return MembersResult::Err(TrackerErrorCancelled());
+    }
     if (resp.status_code != 200) {
         LOG_WARN("GitHubClient: team members unavailable: HTTP %s team=%s", std::to_string(resp.status_code).c_str(),
                  TruncateForLog(slug, 60).c_str());
-        return MembersResult::Ok(std::move(outMembers));
+        TrackerError error = ClassifyRejectedTrackerResponse(resp, DescribeRejectedResponse("team members", resp));
+        return IsWithheld(error) ? MembersResult::Ok(std::move(outMembers)) : MembersResult::Err(std::move(error));
     }
     try {
         std::string parseErr;
@@ -252,4 +265,9 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
     return MembersResult::Ok(std::move(outMembers));
 }
 
-void GitHubClient::ClearUserActivity() { activityCancel_.store(true); }
+void GitHubClient::ClearUserActivity() { activityCancels_.fetch_add(1); }
+
+ITrackerIssueReader::CancelCallback GitHubClient::ActivityCancelProbe() const {
+    const unsigned before = activityCancels_.load();
+    return [this, before]() { return activityCancels_.load() != before; };
+}

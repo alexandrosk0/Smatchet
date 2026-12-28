@@ -316,11 +316,18 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
 }
 
 AppController::StartupCacheOpenOutcome
-AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request) noexcept {
+AppController::OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexcept {
     /* PILLAR2_WORKER_ONLY */ // est-latency: 50-25000 ms (open, busy wait, migrations, legacy sweeps)
     StartupCacheOpenOutcome outcome;
     outcome.OpenedPath = request.TargetPath;
     try {
+        if (request.ReadConfigOnWorker) {
+            const TrackerConfig cfg = ConfigManager::Load();
+            request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
+            if (request.ActiveTrackerType.empty()) {
+                request.ActiveTrackerType = cfg.TrackerType;
+            }
+        }
         const std::string openPath =
             ImportLegacyCacheForOpen_(request.TargetPath, request.LegacyCandidates, cacheRecreateAbort_, outcome);
         if (cacheRecreateAbort_.load()) {
@@ -495,13 +502,35 @@ void AppController::LaunchStartupCacheOpen_(StartupCacheOpenRequest request) {
     }
 }
 
+namespace {
+
+void WarnUnscopedPlaneViews(ITrackerBackend* backend,
+                            const std::vector<std::pair<std::string, std::string>>& viewQueries) {
+    if (backend == nullptr) {
+        return;
+    }
+    for (std::size_t i = 0; i < viewQueries.size(); ++i) {
+        if (backend->Connectivity().ExtractProjectFromQuery(viewQueries[i].second).empty()) {
+            LOG_WARN("Plane view '%s' has no project scope; pick a project in the view editor",
+                     viewQueries[i].first.c_str());
+        }
+    }
+}
+
+} // namespace
+
 void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen) {
     // UI thread, and no SQLite or file I/O: the worker did all of it.
     if (outcome.Aborted || shuttingDown_.load()) {
         LOG_TRACE("cache.open: publish skipped (%s)", outcome.Aborted ? "aborted" : "shutting down");
         return;
     }
-    std::atomic_store(&Cache, outcome.OpenedCache);
+    // A retry that failed again brings an empty memory-only cache. The session already runs on one, which holds the
+    // rows on screen, so that one stays and nothing is read again (#3147).
+    const bool keepSessionCache = isReopen && !outcome.Opened && std::atomic_load(&Cache) != nullptr;
+    if (!keepSessionCache) {
+        std::atomic_store(&Cache, outcome.OpenedCache);
+    }
     smatchet::persistence::LocalCacheStatus status = GetLocalCacheStatus();
     status.Path = outcome.OpenedPath;
     status.State = outcome.SessionOnly ? smatchet::persistence::LocalCacheState::SessionOnly
@@ -527,15 +556,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
                       outcome.LegacyDropped);
         offlineQueue_->legacyPendingStartupBanner_ = buf;
     }
-    ITrackerBackend* const backend = focusedContext().Backend.get();
-    if (backend != nullptr) {
-        for (std::size_t i = 0; i < outcome.PlaneViewsToCheck.size(); ++i) {
-            if (backend->Connectivity().ExtractProjectFromQuery(outcome.PlaneViewsToCheck[i].second).empty()) {
-                LOG_WARN("Plane view '%s' has no project scope; pick a project in the view editor",
-                         outcome.PlaneViewsToCheck[i].first.c_str());
-            }
-        }
-    }
+    WarnUnscopedPlaneViews(focusedContext().Backend.get(), outcome.PlaneViewsToCheck);
 
     // The queue views and every pane's rows come from the cache that is now there.
     if (offlineQueue_) {
@@ -544,7 +565,7 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
     if (pendingActions_) {
         pendingActions_->RequestSnapshotRefresh();
     }
-    if (leftViewHistory_) {
+    if (leftViewHistory_ && !keepSessionCache) {
         if (isReopen) {
             leftViewHistory_->ResetForCacheRecreate(); // the rows on screen came from the memory-only cache
         } else {
@@ -555,11 +576,16 @@ void AppController::FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, boo
         MarkAllPaneOwnedDirty_(); // the reopened file gets the owned id sets the panes hold now (RP-4, X6)
     }
     // The owned id sets saved before the restart (RP-4, X3): one restore on a worker; the refresh workers below wait
-    // for it before they read a pane's rows, and stale deletes wait for it too (StaleDeleteRetentionReady). Once it
-    // has settled this posts the persist drain instead, for the marks that waited for a cache.
+    // for it before they read a pane's rows, and the clean-up of old rows waits for it too (ExpireOldCachedRows_). Once
+    // it has settled this posts the persist drain instead, for the marks that waited for a cache.
     LaunchPaneOwnedRestore_();
-    RefreshLocalDataAsync();
-    RereadOtherPanesFromCache_();
+    if (isReopen && outcome.Opened) {
+        // The file holds older copies of the rows on screen, or none of them: they stay until each pane's sync lands.
+        KeepPaneRowsAndResyncAfterReopen_();
+    } else if (!keepSessionCache) {
+        RefreshLocalDataAsync();
+        RereadOtherPanesFromCache_();
+    }
     // The saved user roster is read once per launch by the UI, on its first draw, which is before this open published
     // the cache: an offline start would show no roster for the whole session. Seed it now (a live roster is never
     // overridden).
@@ -607,10 +633,11 @@ VoidResult AppController::StartReopenLocalCache() {
     request.TargetPath = localCacheDbPath_;
     request.LegacyCandidates = legacyCacheCandidates_;
     request.FocusedCacheKey = focusedContext().CacheBackendKeyCopy();
-    request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
     ITrackerBackend* const backend = focusedContext().Backend.get();
-    request.ActiveTrackerType =
-        backend != nullptr ? backend->Connectivity().GetTrackerType() : ConfigManager::Load().TrackerType;
+    if (backend != nullptr) {
+        request.ActiveTrackerType = backend->Connectivity().GetTrackerType();
+    }
+    request.ReadConfigOnWorker = true; // a button handler: a config read can wait on a save (#2986)
     LaunchStartupCacheOpen_(std::move(request));
     return VoidOk();
 }
@@ -794,8 +821,8 @@ bool AppController::EnsureLocalCacheForUiTest() {
             std::atomic_store(&Cache, std::make_shared<LocalCacheManager>(":memory:"));
             LOG_INFO("EnsureLocalCacheForUiTest: opened throwaway in-memory LocalCacheManager");
             // The throwaway cache holds no saved owned-id sets. Once the state has left Opening the restore settles
-            // on it and stale deletes can run. If the 30 s open-wait above timed out the state still reads Opening:
-            // the restore does not settle on this cache, stale deletes stay held, and FinishStartupCacheOpen_
+            // on it and old rows can age out. If the 30 s open-wait above timed out the state still reads Opening:
+            // the restore does not settle on this cache, old rows stay, and FinishStartupCacheOpen_
             // launches the restore again once the open lands.
             const bool stillOpening = IsLocalCacheOpening();
             LOG_TRACE("EnsureLocalCacheForUiTest: launching the pane-owned restore on the throwaway cache "
@@ -916,6 +943,55 @@ void AppController::Impl::StartStagedAttachmentSweep() {
     }
 }
 
+bool AppController::ExpireOldCachedRows_(LocalCacheManager& cache, const std::string& backendKey, std::int64_t nowSec,
+                                         const std::set<std::string>& existingPanes, bool siteHasPane,
+                                         std::size_t& rowBudget, const std::function<bool()>& shouldStop) {
+    // Worker. The sets saved before the restart come first: without them a row a pane still holds looks unused.
+    EnsurePaneOwnedIdsRestored_();
+    std::vector<std::string> held;
+    const bool recorded =
+        PaneOwnedIdsKnown_() && paneOwnedTicketIds_.CollectHeldByAnyPane(backendKey, held, existingPanes);
+    const bool nobodyHolds = PaneOwnedIdsKnown_() && !existingPanes.empty() && !siteHasPane;
+    if (!recorded && !nobodyHolds) {
+        // Not read yet, or no pane of the site has recorded a set: one may be showing any of these rows.
+        LOG_TRACE("cache.retention: rows of '%s' not aged: what the panes hold is unknown", backendKey.c_str());
+        return true;
+    }
+    // What a pane shows is in use, however long the tracker has been out of reach (Pillar 6).
+    // The rows on screen count too: a pane whose answers are always partial records no set.
+    const std::vector<std::string> shown = CollectTicketIdsShown_(backendKey, nullptr, existingPanes);
+    held.insert(held.end(), shown.begin(), shown.end());
+    cache.MarkTicketsSeen(backendKey, held, nowSec);
+    const LocalCacheManager::RowExpiryResult r = cache.ExpireUnseenTickets(backendKey, nowSec, rowBudget, shouldStop);
+    rowBudget -= (std::min)(rowBudget, r.TicketsDeleted);
+    LOG_TRACE("cache.retention: rows of '%s': held=%zu clocks_started=%zu removed=%zu", backendKey.c_str(), held.size(),
+              r.ClocksStarted, r.TicketsDeleted);
+    if (r.TicketsDeleted > 0) {
+        LOG_INFO("AppController: cache retention removed %zu issue(s) of '%s' that no view returned for 30 days",
+                 r.TicketsDeleted, backendKey.c_str());
+    }
+    return !r.Interrupted;
+}
+
+bool AppController::ExpireOldCachedRowsOfSites_(LocalCacheManager& cache, const std::vector<std::string>& backendKeys,
+                                                const TrackerConfig& cfg, const PersistentPanesFile& panes,
+                                                std::int64_t nowSec, const std::function<bool()>& shouldStop) {
+    const std::set<std::string> existingPanes = existingPaneIds_(panes);
+    std::set<std::string> paneSites;
+    for (const GridPaneDescriptor& pane : panes.Panes) {
+        paneSites.insert(smatchet::cache_keys::ResolvePaneCacheKey(cfg, pane.BackendKey));
+    }
+    const bool someSiteUnknown = paneSites.count(std::string()) != 0u; // a saved tab that names no tracker
+    std::size_t rowBudget = smatchet::persistence::kExpiredRowsPerSweep;
+    for (const std::string& key : backendKeys) {
+        const bool siteHasPane = someSiteUnknown || paneSites.count(key) != 0u;
+        if (!ExpireOldCachedRows_(cache, key, nowSec, existingPanes, siteHasPane, rowBudget, shouldStop)) {
+            return false;
+        }
+    }
+    return true;
+}
+
 void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCacheManager>& weakCache) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: ~50 ms scan, then ~5 ms per 500-ticket purge chunk
     struct ClearOnExit {
@@ -1003,6 +1079,13 @@ void AppController::RunCacheRetentionSweepOnWorker_(const std::weak_ptr<LocalCac
                 interrupted = true; // resumes at the next sweep: the stamp is still there
             }
         }
+        std::vector<std::string> staying;
+        for (const persistence::CacheNamespaceStat& stat : stats) {
+            if (std::find(toPurge.begin(), toPurge.end(), stat.BackendKey) == toPurge.end()) {
+                staying.push_back(stat.BackendKey);
+            }
+        }
+        interrupted = interrupted || !ExpireOldCachedRowsOfSites_(*cache, staying, cfg, panes, nowSec, shouldStop);
         if (!interrupted) {
             // Free pages: whatever the purges left now, or an earlier sweep's vacuum that was cut short. Free them a
             // few at a time; two pragmas and nothing more when there are none, and a no-op on a file made before the

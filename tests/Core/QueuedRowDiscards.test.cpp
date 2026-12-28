@@ -6,6 +6,7 @@
 
 #include "../support/FakeOfflineQueueDeps.h"
 #include "../support/FakeSyncCache.h"
+#include "../support/FakeTrackerClient.h"
 #include "../support/OfflineQueueTestEnv.h"
 #include "PendingActionPolicyPure.h"
 #include "PendingActionTypes.h"
@@ -61,6 +62,7 @@ struct Rig {
     std::vector<std::function<void()>> held;
     std::size_t notDiscarded = 0;
     std::size_t stillQueued = 0;
+    std::size_t deletedBatches = 0;
     QueuedRowUndoResult undone;
 
     Rig() {
@@ -97,7 +99,7 @@ struct Rig {
         discards->Undo(batch, [this](const QueuedRowUndoResult& r) { undone = r; });
     }
     void Commit(std::uint64_t batch) {
-        discards->Commit(batch, [this](std::size_t n) { stillQueued += n; });
+        discards->Commit(batch, [this](std::size_t n) { stillQueued += n; }, [this]() { ++deletedBatches; });
     }
     std::int64_t QueueEdit(const std::string& summary) {
         std::string err;
@@ -238,6 +240,8 @@ TEST_CASE("QueuedRowDiscards: a create discarded while its files are copied is n
 TEST_CASE("QueuedRowDiscards: an edit discarded while its conflict check asks the tracker is not sent") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     Rig rig;
+    SUBCASE("before the worker has moved the row") { rig.hold = true; }
+    SUBCASE("after it") {}
     std::string err;
     const std::int64_t id = rig.queue.QueueFieldEditOffline("ABC-1", "summary", "{\"summary\":\"new\"}", err,
                                                             std::string(), std::string("old"), true);
@@ -250,7 +254,8 @@ TEST_CASE("QueuedRowDiscards: an edit discarded while its conflict check asks th
     rig.deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
     rig.queue.RestartReplayTimersNow(std::chrono::steady_clock::now());
     rig.queue.TickOfflineFieldEdits();
-    CHECK_FALSE(rig.cache->HasPendingRow(SyncQueue::FieldEdits, id)); // the check did run
+    CHECK(rig.deps.BackendImpl->FetchIssuesForKeysCallCount() == 1); // the check did run
+    CHECK(rig.cache->HasPendingRow(SyncQueue::FieldEdits, id) == rig.hold);
     CHECK(rig.deps.BackendImpl->UpdateIssueFieldsCalls().empty());
 }
 
@@ -278,6 +283,143 @@ TEST_CASE("QueuedRowDiscards: a create that may have landed is kept as a failure
     CHECK(rig.cache->LoadPendingCreates().empty());
     REQUIRE(rig.queue.Snapshot()->DeadCreates.size() == 1);
     CHECK(rig.queue.Snapshot()->DeadCreates[0].TerminalReason == "ambiguous_create");
+}
+
+namespace {
+
+// A tracker that runs a hook while a create is out, before it answers.
+class HookedCreates : public smatchet_tests::FakeTrackerClient {
+  public:
+    std::function<void()> OnSend;
+    Result<std::string, TrackerError> CreateIssue(const nlohmann::json& fields) override {
+        if (OnSend) {
+            OnSend();
+        }
+        return FakeTrackerClient::CreateIssue(fields);
+    }
+};
+
+// A cache whose claim waits long enough for the user to act.
+class SlowClaimCache : public smatchet_tests::FakeSyncCache {
+  public:
+    std::function<void()> OnClaim;
+    bool ClaimPendingCreate(std::int64_t id) override {
+        if (OnClaim) {
+            OnClaim();
+        }
+        return FakeSyncCache::ClaimPendingCreate(id);
+    }
+};
+
+void ReplayCreates(Rig& rig) {
+    rig.queue.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    rig.queue.TickOfflineCreates();
+}
+
+std::shared_ptr<HookedCreates> UseHookedCreates(Rig& rig) {
+    const std::shared_ptr<HookedCreates> tracker = std::make_shared<HookedCreates>();
+    tracker->SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});
+    rig.deps.BackendImpl = tracker;
+    return tracker;
+}
+
+} // namespace
+
+TEST_CASE("QueuedRowDiscards: a create discarded while it is claimed is not sent, and Undo sends it once (#2892)" *
+          doctest::test_suite("[high-risk]")) {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    Rig rig;
+    auto owned = std::make_unique<SlowClaimCache>();
+    SlowClaimCache* const cache = owned.get();
+    rig.deps.CacheImpl = std::move(owned);
+    rig.cache = std::shared_ptr<ISyncCache>(cache, [](ISyncCache*) {});
+    const std::shared_ptr<HookedCreates> tracker = UseHookedCreates(rig);
+    tracker->EnqueueCreateIssueSuccess("ABC-10");
+    const std::int64_t id = rig.queue.QueueCreateOffline(Draft("drop"));
+    REQUIRE(id > 0);
+    std::uint64_t batch = 0;
+    SUBCASE("before the discard reached the database") { rig.hold = true; }
+    SUBCASE("after it") {}
+    cache->OnClaim = [&]() { batch = rig.Discard({Ref(SyncQueue::Creates, id)}); };
+    ReplayCreates(rig);
+    cache->OnClaim = nullptr;
+    REQUIRE(batch != 0);
+    CHECK(tracker->CreateIssueCallCount() == 0);
+
+    rig.RunHeld();
+    rig.Undo(batch);
+    CHECK(rig.undone.Restored == 1);
+    REQUIRE(cache->LoadPendingCreates().size() == 1);
+    CHECK(cache->LoadPendingCreates()[0].ClaimedAtEpochSec == 0);
+    CHECK(cache->LoadPendingCreates()[0].Attempts == 0);
+    ReplayCreates(rig);
+    CHECK(tracker->CreateIssueCallCount() == 1);
+    CHECK(cache->LoadPendingCreates().empty());
+    CHECK(cache->LoadDeadPendingCreates().empty());
+}
+
+TEST_CASE("QueuedRowDiscards: a create discarded while it is being sent is never sent twice (#2892)" *
+          doctest::test_suite("[high-risk]")) {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<HookedCreates> tracker = UseHookedCreates(rig);
+    const std::int64_t id = rig.queue.QueueCreateOffline(Draft("drop"));
+    REQUIRE(id > 0);
+    std::uint64_t batch = 0;
+    SUBCASE("it landed, and the Undo came later") {
+        tracker->EnqueueCreateIssueSuccess("ABC-10");
+        tracker->OnSend = [&]() { batch = rig.Discard({Ref(SyncQueue::Creates, id)}); };
+        ReplayCreates(rig);
+        rig.Undo(batch);
+        CHECK(rig.undone.Gone == 1);
+    }
+    SUBCASE("it landed, and the Undo came first") {
+        tracker->EnqueueCreateIssueSuccess("ABC-10");
+        tracker->OnSend = [&]() {
+            batch = rig.Discard({Ref(SyncQueue::Creates, id)});
+            rig.Undo(batch);
+            REQUIRE(rig.undone.Restored == 1);
+            CHECK_FALSE(rig.cache->ClaimPendingCreate(id)); // no second Smatchet can take it now
+        };
+        ReplayCreates(rig);
+    }
+    SUBCASE("the app died during the send, and the user retried the row from the failed list") {
+        rig.cache->ClaimPendingCreate(id);
+        REQUIRE(rig.Discard({Ref(SyncQueue::Creates, id)}) != 0);
+        REQUIRE(rig.queue.RestoreDeadPendingCreates({id}).Restored == 1);
+        ReplayCreates(rig);
+        CHECK(tracker->CreateIssueCallCount() == 0);
+        CHECK(rig.cache->LoadPendingCreates().empty());
+        REQUIRE(rig.cache->LoadDeadPendingCreates().size() == 1);
+        CHECK(rig.cache->LoadDeadPendingCreates()[0].TerminalReason == "ambiguous_create");
+        return;
+    }
+    CHECK(rig.cache->LoadPendingCreates().empty());
+    CHECK(rig.cache->LoadDeadPendingCreates().empty());
+    ReplayCreates(rig);
+    CHECK(tracker->CreateIssueCallCount() == 1);
+}
+
+TEST_CASE("QueuedRowDiscards: a create whose send was refused during its discard is sent again after Undo (#2892)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<HookedCreates> tracker = UseHookedCreates(rig);
+    const std::int64_t id = rig.queue.QueueCreateOffline(Draft("drop"));
+    REQUIRE(id > 0);
+    tracker->EnqueueCreateIssueFailure("HTTP 422: summary is too short");
+    std::uint64_t batch = 0;
+    tracker->OnSend = [&]() { batch = rig.Discard({Ref(SyncQueue::Creates, id)}); };
+    ReplayCreates(rig);
+    tracker->OnSend = nullptr;
+    rig.Undo(batch);
+    CHECK(rig.undone.Restored == 1);
+    REQUIRE(rig.cache->LoadPendingCreates().size() == 1);
+    CHECK(rig.cache->LoadPendingCreates()[0].Attempts == 1); // the refused send is counted
+    tracker->EnqueueCreateIssueSuccess("ABC-10");
+    ReplayCreates(rig);
+    CHECK(tracker->CreateIssueCallCount() == 2);
+    CHECK(rig.cache->LoadPendingCreates().empty());
+    CHECK(rig.cache->LoadDeadPendingCreates().empty());
 }
 
 TEST_CASE("QueuedRowDiscards: a failed row is hidden while the Undo is up, then deleted") {
@@ -368,10 +510,12 @@ TEST_CASE("QueuedRowDiscards: a conflicted edit keeps its conflict through Undo,
     rig.deps.CacheImpl->DeletePendingFieldEditThrows = true;
     rig.Commit(batch);
     CHECK(rig.stillQueued == 1); // said so, and shown again
+    CHECK(rig.deletedBatches == 0);
     REQUIRE(rig.queue.Snapshot()->PendingEdits.size() == 1);
     CHECK(rig.queue.Snapshot()->PendingEdits[0].Id == conflicted);
     rig.deps.CacheImpl->DeletePendingFieldEditThrows = false;
     rig.Commit(rig.Discard({Ref(SyncQueue::FieldEdits, conflicted)}));
+    CHECK(rig.deletedBatches == 1);
     CHECK(rig.cache->LoadPendingFieldEdits().empty());
     CHECK(rig.cache->LoadDeadPendingFieldEdits().empty());
 }
@@ -402,6 +546,7 @@ TEST_CASE("QueuedRowDiscards: a batch never touches a cache that replaced its ow
     rig.actions.PublishSnapshot(*fresh);
     CHECK(rig.actions.Snapshot()->Pending.empty()); // the new row has the held id
     rig.Commit(batch);
+    CHECK(rig.deletedBatches == 0);
     CHECK(fresh->LoadPendingActions().size() == 1);
     CHECK_FALSE(rig.discards->IsHeld(SyncQueue::Actions, id));
     CHECK(rig.actions.Snapshot()->Pending.size() == 1); // shown and sent again
@@ -418,8 +563,72 @@ TEST_CASE("QueuedRowDiscards: a create that stayed queued never deletes the edit
     CHECK(rig.notDiscarded == 1);
     CHECK_FALSE(rig.discards->IsHeld(SyncQueue::Creates, create));
     rig.Commit(batch);
+    CHECK(rig.deletedBatches == 0);
     CHECK(rig.cache->HasPendingRow(SyncQueue::Creates, create));
     CHECK(rig.cache->HasPendingRow(SyncQueue::FieldEdits, edit));
+}
+
+// The row is open as a draft and is discarded in the queue panel. Once the draft reached the tracker, Undo must not
+// queue the issue again.
+TEST_CASE("QueuedRowDiscards: Undo does not bring back a create whose draft was filed meanwhile (#3256)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    Rig rig;
+    REQUIRE(rig.queue.QueueCreateOffline(Draft("Printer")) > 0);
+    const PendingCreate row = rig.queue.GetPendingCreates().at(0);
+    IssueDraft opened = Draft("Printer, 2nd floor");
+    opened.ReplacesPending = rig.queue.HoldPendingCreate(row);
+    REQUIRE(opened.ReplacesPending);
+    const auto file = [&](const std::string& site) {
+        rig.queue.RunLiveCreate(*rig.deps.BackendImpl, rig.cache.get(), site, opened, RequiredFieldSet(),
+                                std::vector<TrackerField>());
+    };
+    const std::uint64_t batch = rig.Discard({Ref(SyncQueue::Creates, row.Id)});
+    REQUIRE(rig.cache->LoadPendingCreates().empty());
+
+    SUBCASE("created") {
+        rig.deps.BackendImpl->EnqueueCreateIssueSuccess("ABC-7");
+        file(row.BackendKey);
+        rig.Undo(batch);
+        CHECK(rig.undone.Gone == 1);
+        CHECK(rig.cache->LoadPendingCreates().empty());
+        CHECK(rig.cache->LoadDeadPendingCreates().empty());
+    }
+    SUBCASE("created, with the Undo landing between the two reads that look for the row") {
+        struct UndoBetweenReads : smatchet_tests::FakeSyncCache {
+            std::vector<DeadPendingCreate> LoadDeadPendingCreates() override {
+                const std::vector<DeadPendingCreate> before = smatchet_tests::FakeSyncCache::LoadDeadPendingCreates();
+                for (const DeadPendingCreate& row : before) {
+                    UndoDiscardedRow(SyncQueue::Creates, row.OriginalId);
+                }
+                return smatchet_tests::FakeSyncCache::LoadDeadPendingCreates();
+            }
+        } cache;
+        IssueDraft draft = Draft("Printer");
+        REQUIRE(cache.EnqueuePendingCreate(row.BackendKey, row.Payload) > 0);
+        const PendingCreate queued = cache.LoadPendingCreates().at(0);
+        draft.ReplacesPending = rig.queue.HoldPendingCreate(queued);
+        REQUIRE(draft.ReplacesPending);
+        REQUIRE(cache.DiscardPendingRow(SyncQueue::Creates, queued.Id));
+        rig.deps.BackendImpl->EnqueueCreateIssueSuccess("ABC-7");
+        rig.queue.RunLiveCreate(*rig.deps.BackendImpl, &cache, row.BackendKey, draft, RequiredFieldSet(),
+                                std::vector<TrackerField>());
+        CHECK(cache.LoadPendingCreates().empty());
+    }
+    SUBCASE("maybe created: it waits in the failed list") {
+        rig.deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorServer("HTTP 500: internal error", 500));
+        file(row.BackendKey);
+        rig.Undo(batch);
+        CHECK(rig.undone.Gone == 1);
+        CHECK(rig.cache->LoadPendingCreates().empty());
+        CHECK(rig.queue.GetDeadPendingCreates().size() == 1);
+    }
+    SUBCASE("created on another site: Undo brings the row back for its own") {
+        rig.deps.BackendImpl->EnqueueCreateIssueSuccess("OTHER-1");
+        file("Jira@another-site.example");
+        rig.Undo(batch);
+        CHECK(rig.undone.Restored == 1);
+        CHECK(rig.cache->LoadPendingCreates().size() == 1);
+    }
 }
 
 TEST_CASE("QueuedRowDiscards: a comment waits for a file whose discard can still be undone") {

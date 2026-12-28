@@ -94,11 +94,10 @@
 //      branches become reachable.
 //      EMPTY path: host window live ⇒ the panel's total==0 early-return branch ticked
 //      under the engine's assert trap.
-//      POPULATED path (opportunistic): enqueue one synthetic create via
+//      POPULATED path (needs SMATCHET_UITEST_WITH_LOCAL_CACHE=1): enqueue one synthetic create via
 //      AppController::QueueCreateOffline (a pure local-SQLite write — no backend) so
-//      total>0 forces the panel body (header + toolbar + table) to render. When
-//      QueueCreateOffline returns 0 (OfflineQueueService not constructed) the test
-//      stays on the empty-path coverage instead of failing. The synthetic row is
+//      total>0 forces the panel body (header + toolbar + table) to render. Without that
+//      setting a QueueCreateOffline that returns 0 is a skip. The synthetic row is
 //      removed via DeletePendingCreates so it never leaks.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -107,6 +106,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetLocalizedImGui.h" // InsertDictatedText
 #include "DraftStore.h"             // the Quick Create and draft-row drafts (audit #51)
+#include "FakeNetworkSwitch.h"      // keeps the queued create from being sent before the panel draws it (case 8)
 #include "IssueDraft.h"             // synthetic offline-create enqueue (case 8)
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"             // TicketGridColumn — the draft-row keys host table (case 7b)
@@ -710,6 +710,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsBefore + 1);
         ClosePopupsAbove(popupsBefore);
         ctx->Yield(2);
+        DeactivateFieldForTest(ctx); // the question gave the caret back to its field
 
         // Ctrl+Enter without a project: nothing is sent, the draft stays, the row says why.
         IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, ""));
@@ -736,6 +737,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsOther + 1);
         ClosePopupsAbove(popupsOther);
         ctx->Yield(2);
+        DeactivateFieldForTest(ctx); // the question gave the caret back to its field
 
         // Nothing typed + Esc: the draft closes without a question.
         IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
@@ -957,7 +959,9 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(KeptDraftText("newissue.row", scope.c_str()).c_str(), "");
 
         // Queued because the settings changed: a warning says so, and the row closes like a sent one.
-        for (const bool held : {false, true}) {
+        const char* const reasons[] = {nullptr, smatchet::ui::WaitsForSettingsText(true, false),
+                                       smatchet::ui::WaitsForSettingsText(false, true)};
+        for (const char* const reason : reasons) {
             if (!OpenDraftWithNewIssueButton(ctx)) {
                 s_drawDraftRowHost = false;
                 return;
@@ -965,16 +969,17 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
             SmatchetToastManager::Instance().ClearHistory();
             IssueCreateResult queued;
             queued.QueuedOfflineId = 7;
-            queued.HeldForAccount = held;
+            queued.HeldForAccount = reason == reasons[1];
+            queued.HeldForSite = reason == reasons[2];
             g_ui.newIssueCreateFuture = ReadyCreateResult(queued);
             g_ui.newIssueCreateInFlight = true;
             ctx->Yield(2);
             IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
             const auto& toasts = SmatchetToastManager::Instance().History();
-            const bool warned = std::any_of(toasts.begin(), toasts.end(), [](const ToastHistoryEntry& toast) {
-                return toast.Type == ToastType::Warning && toast.Message == smatchet::ui::WaitsForSettingsText();
+            const bool warned = std::any_of(toasts.begin(), toasts.end(), [reason](const ToastHistoryEntry& toast) {
+                return toast.Type == ToastType::Warning && (reason == nullptr || toast.Message == reason);
             });
-            IM_CHECK_EQ_NO_RET(warned, held);
+            IM_CHECK_EQ_NO_RET(warned, reason != nullptr);
         }
 
         // A create that may have gone through, finishing after a view change closed the row.
@@ -1092,6 +1097,69 @@ void EraseQuickCreateDraftForTest() {
 
 std::string QuickCreateDescriptionText() {
     return g_ui.quickCreateDescBuf.empty() ? std::string() : std::string(g_ui.quickCreateDescBuf.data());
+}
+
+// #3300: both discard questions answer the keyboard as every other one does. Opens the question with Esc, answers it
+// with `key`, and checks that it is gone.
+void AskAndAnswerDiscard(ImGuiTestContext* ctx, ImGuiKey key) {
+    const int before = GImGui->OpenPopupStack.Size;
+    ctx->KeyPress(ImGuiKey_Escape); // asks
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before + 1);
+    ctx->KeyPress(key);
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before);
+}
+
+void RegisterRowDiscardQuestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_DiscardQuestionEnterAndEsc");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet() || SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        s_drawDraftRowHost = true;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
+            ctx->KeyChars("Row text");
+            ctx->Yield(2);
+            AskAndAnswerDiscard(ctx, key);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Row text");
+            IM_CHECK_NO_RET(KeptDraftText("newissue.row", RowDraftScope().c_str()).find("Row text") !=
+                            std::string::npos);
+            DeactivateFieldForTest(ctx); // or ImGui hands its copy of the text to the next row's field
+        }
+        ClearNewIssueDraftForTest();
+        s_drawDraftRowHost = false;
+        ctx->Yield(2);
+    };
+}
+
+void RegisterQuickCreateDiscardQuestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_DiscardQuestionEnterAndEsc");
+    t->GuiFunc = ClearActiveIdGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            EraseQuickCreateDraftForTest();
+            IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+            ctx->KeyChars("Popup text");
+            ctx->Yield(2);
+            AskAndAnswerDiscard(ctx, key);
+            IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+            IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Popup text");
+            IM_CHECK_STR_EQ_NO_RET(KeptDraftText("quickcreate.summary", "popup").c_str(), "Popup text");
+            DeactivateFieldForTest(ctx);
+            g_ui.showQuickCreateIssue = false;
+            ctx->Yield(2);
+        }
+        EraseQuickCreateDraftForTest();
+    };
 }
 
 // Audit #51: what is typed in Quick Create survives closing the window. It comes back at the next open
@@ -1516,7 +1584,7 @@ void OtherWindowGuiFunc(ImGuiTestContext* /*ctx*/) {
 }
 
 // A popup that belongs to another window is open: Esc in quick-create still closes quick-create. Only the popups
-// quick-create opened itself (a dropdown, the discard question) hold the Esc back for the frame that closes them.
+// quick-create opened itself (a dropdown) hold the Esc back for the frame that closes them.
 void RegisterQuickCreateEscIgnoresOtherWindowsPopups(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_EscIgnoresOtherWindowsPopups");
     t->GuiFunc = OtherWindowGuiFunc;
@@ -1608,15 +1676,13 @@ void RegisterNewIssueDraftRowRenderSmoke(ImGuiTestEngine* engine) {
 //   a) EMPTY (always): the host window being live proves the panel's empty-guard
 //      branch (FetchOfflineQueueData → total==0 → return false) ticked under the
 //      engine's in-frame assert trap. This is the HARD assertion.
-//   b) POPULATED (opportunistic): we enqueue one synthetic create via
+//   b) POPULATED: we enqueue one synthetic create via
 //      AppController::QueueCreateOffline (a pure local-SQLite write — no backend) so
 //      total>0 forces the panel BODY (header + toolbar + table) to render. The
 //      OfflineQueueService is only constructed when the local cache is live, which
-//      the minimal UiTestScenario boot does not always provide — so when
-//      QueueCreateOffline returns 0 we log it and stay on the empty-path coverage
-//      rather than failing (the test self-upgrades the day the harness gains a live
-//      cache; see the tooling backlog entry). When it succeeds we clean up the row
-//      via DeletePendingCreates so it never leaks into a later test.
+//      test-ui-data-dependent-windows.sh asks for with SMATCHET_UITEST_WITH_LOCAL_CACHE=1.
+//      Without it a QueueCreateOffline that returns 0 is a skip; with it, a failure.
+//      The row is removed again via DeletePendingCreates so it never leaks into a later test.
 void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
     ImGuiTest* t =
         IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "OfflineQueuePanel_RendersInlineInActiveProject");
@@ -1653,7 +1719,10 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
             return;
         }
 
-        // Populated-path coverage (opportunistic — needs a live local cache).
+        // Populated-path coverage (needs a live local cache). The network goes down first: with it up the queued issue
+        // is created at once, and its row is gone before the panel draws it.
+        const smatchet_tests::ScopedFakeNetworkReset networkReset;
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
         IssueDraft draft;
         draft.ProjectKey = "SMAT";
         draft.IssueTypeName = "Task";
@@ -1674,9 +1743,8 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(queuedId > 0);
                 return;
             }
-            ctx->LogInfo("OfflineQueue populated path SKIPPED: QueueCreateOffline returned %lld "
-                         "(OfflineQueueService not constructed — no live local cache under this harness). "
-                         "Empty-guard path covered above.",
+            ctx->LogInfo("SKIP: the panel with rows needs SMATCHET_UITEST_WITH_LOCAL_CACHE=1: QueueCreateOffline "
+                         "returned %lld. Only the empty panel was drawn.",
                          static_cast<long long>(queuedId));
             return;
         }
@@ -1693,11 +1761,9 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
         });
         IM_CHECK_NO_RET(stillVisible);
         if (stillVisible) {
-            // The panel wraps its toolbar in PushID("unifiedOfflineQueues"); address
-            // the Copy button through that scope. Best-effort (logged, not asserted) —
-            // the host-window-live + non-empty-queue pair is the hard past-guard proof.
-            const bool copyBtnPresent = ctx->ItemExists("unifiedOfflineQueues/Copy selected##unifiedoff");
-            ctx->LogInfo("OfflineQueue toolbar Copy button reachable: %d", copyBtnPresent ? 1 : 0);
+            // The toolbar is drawn only while the queue has a row, a few frames later because a worker publishes the
+            // queue: finding its Copy button proves that the panel drew past its empty guard.
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Copy selected##unifiedoff"); }));
         }
 
         // Restore: delete the synthetic row so it never leaks into a later test.
@@ -1724,6 +1790,8 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterQuickCreateEscKeys(engine);
     RegisterQuickCreateCreateNamesItsKey(engine);
     RegisterQuickCreateSaysWhatIsMissing(engine);
+    RegisterRowDiscardQuestionKeys(engine);
+    RegisterQuickCreateDiscardQuestionKeys(engine);
     RegisterQuickCreateDraftKept(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterQuickCreateKeepsDictatedText(engine);

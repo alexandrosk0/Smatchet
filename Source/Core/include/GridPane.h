@@ -101,6 +101,10 @@ struct GridPane {
     /// viewId/backendKey still track the live context — only the label is pinned.
     bool titleOverridden = false;
 
+    /// False while the loaded views bucket belongs to another tracker than this pane. View ids are unique only within
+    /// one tracker's bucket, so an id match says nothing then. Set by SmatchetUI::resolvePaneView on every draw.
+    bool viewBucketIsOwn = true;
+
     SpreadsheetState gridState; ///< Active issue, cell edit state, rectangular selection.
     /// Grid-header search box: words/keys filter the loaded rows as typed, a structured query
     /// commits on Enter (GridSearchInputClassifier routes it; see GridSearchFiltersRows).
@@ -164,6 +168,18 @@ struct GridPane {
     std::vector<std::string> facetChipText;
     std::string facetOtherText;
     std::string facetOtherLabel; ///< that chip's button label, with its "###" id
+    /// Where the focus goes after a chip was removed, so that the next Delete does not reach the grid's cells (#2913):
+    /// the chip that takes its place, or the "+ Filter" button when none is left. The grid gets no Delete meanwhile.
+    struct FacetRemoval {
+        int WaitUntilFrame = -1;     ///< until this ImGui frame the query without the chip is awaited; -1 = no wait
+        int ChipIndex = -1;          ///< the removed chip
+        std::size_t ChipsBefore = 0; ///< chips drawn when it was removed
+        bool OnAddButton = false;    ///< the focus went to "+ Filter", which keeps Delete until the user moves on
+        std::string ViewId;          ///< the view and the active cell at that moment: others mean the user moved on
+        std::string ActiveIssueId;
+        std::string ActiveFieldId;
+    };
+    FacetRemoval facetRemoval;
     /// Frames left to open this pane's "+ Filter" menu (the grid.search.add_filter command); consumed by the chip row.
     int gridFacetMenuFramesLeft = 0;
     /// Set by grid.sort.edit: the ImGui frame it ran in, so the header opens its Sort By popup (GridKeyRequestLive);
@@ -184,6 +200,11 @@ struct GridPane {
     std::uint64_t cachedSortCatalogRevision = 0;
     bool cachedSortValid = false;
     bool forceApplySortSpecs = false;
+    /// The view and query the open new-issue draft belongs to; a change closes the draft. The view's columns are not
+    /// part of it (moving a column keeps the draft).
+    std::string draftContextViewId;
+    std::string draftContextQuery;
+    bool draftContextKnown = false;
     std::chrono::steady_clock::time_point lastGridSortAt{};
 
     // View-switch / grid-context-change bookkeeping (formerly UiDrawSession fields).
@@ -226,6 +247,9 @@ struct GridPane {
     std::uint64_t cachedColumnsViewsRevision = 0;
     std::string cachedColumnsViewId;
     bool cachedColumnsValid = false;
+    /// Whether that build read the pane's own catalog, or the focused tracker's while its own was still loading. The
+    /// two count their revisions apart, so the revision alone does not tell them apart.
+    bool cachedColumnsFromOwnCatalog = false;
     /// Column KEY SEQUENCE this pane's ImGui table was last drawn with — compared against the
     /// current frame's columns[] right after BeginTable so a change resets the table's
     /// DisplayOrder to identity (the double-permutation fix; see

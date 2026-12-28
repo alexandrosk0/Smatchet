@@ -6,6 +6,7 @@
 // include it without pulling the reader interface in.
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
 #include <unordered_set>
 #include <vector>
@@ -40,6 +41,9 @@ struct ChangeMonitorPaneState {
     /// complete reload replaces it.
     std::unordered_set<std::string> ViewListed;
     bool ViewListedKnown = false;
+    /// The refresh gate's number taken when the latest probe was issued: a ticket edited here after it keeps the edit
+    /// when that probe lands (LocalRefreshGate::EditedSince).
+    std::uint64_t LastProbeEditMark = 0;
     /// The query and view that listing answered, so a probe that ran another query is not taken for a departure.
     std::string ViewListedQuery;
     std::string ViewListedViewId;

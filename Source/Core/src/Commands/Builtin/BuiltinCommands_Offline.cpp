@@ -61,6 +61,8 @@ std::string ReplayRefusal(const std::string& reason, const std::string& message)
         text("held-rows", "cmdpalette.replay_held",
              "The queued changes belong to another tracker or account, or wait for your review in the Offline Queue "
              "panel."),
+        text("tracker-offline", "cmdpalette.replay_offline",
+             "The tracker cannot be reached. The changes are sent once it answers."),
         text("cache-unavailable", "cmdpalette.replay_no_cache", "The local database is not open."),
     };
     for (const std::string& candidate : candidates) {
@@ -217,8 +219,8 @@ void RegisterOfflineCommands(CommandRegistry& reg, IAppOfflineQueue& app) {
             });
         c.Description = "Returns {triggered, pendingCreates, pendingFieldEdits, pendingActions}. The replay runs in "
                         "the background. When nothing starts, triggered is false and `reason` (cache-unavailable, "
-                        "no-tracker, read-only, token-withheld, nothing-queued, held-rows, no-frame-loop) and "
-                        "`message` say why.";
+                        "no-tracker, read-only, token-withheld, nothing-queued, held-rows, no-frame-loop, "
+                        "tracker-offline) and `message` say why.";
         c.Destructive = true;
         c.Idempotent = false;
         c.DryRunSupported = true;

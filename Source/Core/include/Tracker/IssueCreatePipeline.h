@@ -66,9 +66,10 @@ struct IssueCreateResult {
     std::int64_t QueuedOfflineId = 0;
     /// The create's task was destroyed before its body ran (the app is quitting): nothing was sent or queued.
     bool NotStarted = false;
-    /// The tracker site or API key was changed before the draft was sent: nothing was sent, and a queued draft waits
-    /// until they are changed back.
+    /// The draft was not sent and, once queued, waits for a change of the settings and not for the tracker: until they
+    /// hold the API key it was made with (HeldForAccount), or name its tracker site (HeldForSite).
     bool HeldForAccount = false;
+    bool HeldForSite = false;
     /// The account the draft was submitted with (IssueDraft::QueuedAccount), for a caller that queues it afterwards.
     std::string QueuedAccount;
     /// On a failed live create: keeps the draft's staged copies from being deleted by the replay of another row that

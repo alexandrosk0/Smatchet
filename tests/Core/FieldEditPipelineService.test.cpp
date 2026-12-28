@@ -334,6 +334,87 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue adds an assignee without remo
     }
 }
 
+TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name another place (#3444)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const auto useGitHub = [](const char* url, const char* repo) {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "GitHub";
+        cfg.GitHubBaseUrl = url;
+        cfg.GitHubOwner = "octo";
+        cfg.GitHubRepo = repo;
+        ConfigManager::Save(cfg);
+    };
+    const char* const kMade = "https://git.example.com/api/v3";
+    const char* const kOther = "https://api.github.com";
+    useGitHub(kMade, "one");
+    Rig rig;
+    rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    FieldEditCommitRequest edit = MakeCommit(MakeTextField("summary"), {"x"}, kOnline);
+    const auto checkHeld = [&rig](const FieldEditCommitOutcome& held, int sends) {
+        CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK(held.HeldForSite);
+        CHECK_FALSE(held.HeldForAccount);
+        CHECK_FALSE(held.QueuedAfterTransportFailure); // the tracker is not down: no probe
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == sends);
+        REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
+        CHECK(rig.fieldDeps.Enqueued[0].BackendKey == rig.fieldDeps.BackendKeyImpl);
+    };
+
+    SUBCASE("another repository of the same server: sent, because the key names the repository") {
+        useGitHub(kMade, "two");
+        CHECK(rig.svc.CommitOrQueue(edit).Kind == FieldEditCommitKind::SavedOnline);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+    SUBCASE("another server: kept for the one it was made for") {
+        useGitHub(kOther, "one");
+        checkHeld(rig.svc.CommitOrQueue(edit), 0);
+    }
+    SUBCASE("another server while offline: it waits for the server, not only for the connection") {
+        useGitHub(kOther, "one");
+        edit.Target.Connectivity = kOffline;
+        checkHeld(rig.svc.CommitOrQueue(edit), 0);
+    }
+    SUBCASE("another server, and a field the queue cannot hold: refused with the reason") {
+        useGitHub(kOther, "one");
+        edit.Field.Family = TrackerFieldFamily::Unknown;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(edit);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK_FALSE(refused.HeldForSite);
+        CHECK(refused.Error.find("another site") != std::string::npos);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+    SUBCASE("the client finds another server and refuses: the reason is the server, not the connection") {
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) { useGitHub(kOther, "one"); });
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorTransportNotSent("nothing was sent"));
+        checkHeld(rig.svc.CommitOrQueue(edit), 1);
+    }
+    SUBCASE("a send that may have arrived, then another server: queued, but never called unsent") {
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) { useGitHub(kOther, "one"); });
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("timed out"));
+        const FieldEditCommitOutcome queued = rig.svc.CommitOrQueue(edit);
+        CHECK(queued.Kind == FieldEditCommitKind::QueuedOffline);
+        CHECK_FALSE(queued.HeldForSite);
+        CHECK(queued.QueuedAfterTransportFailure);
+        CHECK(rig.fieldDeps.Enqueued.size() == 1);
+    }
+    SUBCASE("another server between a refused send and its retry: the retry is not sent") {
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsFailure("HTTP 400 Bad Request");
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) {
+            if (rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1) { // the read after the refusal
+                useGitHub(kOther, "one");
+            }
+        });
+        checkHeld(rig.svc.CommitOrQueue(edit), 1);
+        CHECK(ConfigManager::Load().GitHubBaseUrl == kOther);
+    }
+}
+
 TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it was made with (#2922)" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
@@ -433,7 +514,7 @@ TEST_CASE("FieldEditPipelineService: a GitHub host that changes between a refuse
     });
     const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline));
     CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
-    CHECK(held.HeldForAccount);
+    CHECK(held.HeldForSite);
     CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
     REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
     CHECK(rig.fieldDeps.Enqueued.front().BackendKey == rig.fieldDeps.BackendKeyImpl);
@@ -454,7 +535,7 @@ TEST_CASE("FieldEditPipelineService: a GitHub Projects field waits when the owne
           FieldEditCommitKind::SavedOnline);
     const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("pv2.sprint"), {"x"}, kOnline));
     CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
-    CHECK(held.HeldForAccount);
+    CHECK(held.HeldForSite);
     CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
 }
 
@@ -1275,6 +1356,131 @@ TEST_CASE("QueueUnsentFieldEdits with nothing unsent queues nothing") {
     CHECK(summary.Queued == 0);
     CHECK(summary.NotQueued == 0);
     CHECK(rig.fieldDeps.Enqueued.empty());
+}
+
+namespace {
+
+// Answers BuildFieldPayload with the one-field payload the test names, as the Jira and Plane builders shape it.
+class DocumentPayloadClient : public FakeTrackerClient {
+  public:
+    nlohmann::json Payload;
+    Result<nlohmann::json, TrackerError> BuildFieldPayload(const TrackerField&,
+                                                           const std::vector<std::string>&) override {
+        return Result<nlohmann::json, TrackerError>::Ok(Payload);
+    }
+};
+
+} // namespace
+
+// #2978: the editor, the tooltip and the next edit's conflict base all prefer the rich value, so it must follow a save.
+TEST_CASE("FieldEditPipelineService replaces the cached rich value with the document that was sent" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    CachedTicket& row = rig.fieldDeps.ActiveTicketsImpl.front();
+    row.fieldValues["description"] = "old";
+    row.fieldRichValues["description"] = R"({"type":"doc","text":"old"})";
+    row.fieldRichValues["environment"] = "untouched";
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"description", true}});
+    const nlohmann::json sentDoc = {{"type", "doc"}, {"text", "new"}};
+
+    FieldEditCommitRequest req = MakeCommit(MakeTextField("description"), {"new"}, kOnline);
+    req.Target = rig.fieldDeps.FocusedTarget();
+    req.Target.Backend = client;
+    const auto commit = [&](TrackerConnectivityState connectivity) {
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome o = rig.svc.CommitOrQueue(req);
+        REQUIRE(o.Kind != FieldEditCommitKind::Failed);
+        REQUIRE(rig.svc.ApplyFieldEditResult(req.Target, "ABC-1", o.Apply).has_value());
+        REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
+        return rig.fieldDeps.UpdatedTickets.front();
+    };
+
+    SUBCASE("a Jira document saved online") {
+        client->Payload["description"] = sentDoc;
+        const CachedTicket saved = commit(kOnline);
+        CHECK(saved.GetFieldRichValue("description") == sentDoc.dump());
+        CHECK(saved.GetFieldValue("description") == "new");
+        CHECK(saved.GetFieldRichValue("environment") == "untouched");
+
+        FieldEditCommitRequest next;
+        next.Field = MakeTextField("description");
+        FieldEditPipelineService::CaptureTicketSnapshots(saved, true, next);
+        CHECK(next.OriginalRichValue == sentDoc.dump());
+    }
+    SUBCASE("a Jira document queued offline") {
+        client->Payload["description"] = sentDoc;
+        CHECK(commit(kOffline).GetFieldRichValue("description") == sentDoc.dump());
+    }
+    SUBCASE("Plane HTML") {
+        client->Payload["description_html"] = "<p>new</p>";
+        CHECK(commit(kOnline).GetFieldRichValue("description") == "<p>new</p>");
+    }
+    SUBCASE("a cleared document leaves no old text behind") {
+        client->Payload["description"] = nullptr;
+        CHECK(commit(kOnline).fieldRichValues.count("description") == 0);
+    }
+    SUBCASE("cleared Plane HTML leaves no old text behind") {
+        client->Payload["description_html"] = "";
+        CHECK(commit(kOffline).fieldRichValues.count("description") == 0);
+    }
+}
+
+// #2971: only the issue key of a pasted link is sent, and the same key can exist on the installed site.
+TEST_CASE("FieldEditPipelineService refuses a parent link to another site, online and offline") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"parent", true}});
+    client->Payload["parent"]["key"] = "PROJ-7";
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest req =
+            MakeCommit(MakeTextField("parent"), {" https://other.atlassian.net/browse/PROJ-7 "}, connectivity);
+        req.Target = rig.fieldDeps.FocusedTarget();
+        req.Target.Backend = client;
+        req.Target.BackendKey = "Jira@acme.atlassian.net#0123abcd";
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(req);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("another site") != std::string::npos);
+
+        req.Values = {"", "https://other.atlassian.net/browse/PROJ-7"}; // the first value that is not blank is sent
+        CHECK(rig.svc.CommitOrQueue(req).Kind == FieldEditCommitKind::Failed);
+
+        req.Values = {"https://acme.atlassian.net/browse/PROJ-7"};
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+        req.Values = {"PROJ-7"};
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+    }
+}
+
+TEST_CASE("FieldEditPipelineService refuses an edit that keeps only a part of a label with a comma in its name") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"labels", true}});
+    client->Payload["labelIds"] = nlohmann::json::array({"id-1"});
+    TrackerField labels = MakeTextField("labels");
+    for (const char* name : {"bug, urgent", "urgent"}) {
+        TrackerFieldOption option;
+        option.Value = name;
+        labels.AllowedValueOptions.push_back(option);
+    }
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest req = MakeCommit(labels, {"urgent"}, connectivity);
+        req.OriginalValue = "bug, urgent";
+        req.Target = rig.fieldDeps.FocusedTarget();
+        req.Target.Backend = client;
+        req.Target.BackendKey = "Linear@api.linear.app#0123abcd";
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(req);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("bug, urgent") != std::string::npos);
+
+        req.OriginalValue = "urgent"; // the issue never held the comma label
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+    }
 }
 
 TEST_CASE("FieldEditPipelineService::CommitOrQueue logs the value the edit replaced, not its older conflict base") {

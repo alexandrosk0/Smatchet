@@ -45,17 +45,212 @@ _lint() { run python3 "$LINT" --root "$T"; }
 }
 
 @test "publish no longer waiting for the shipped-package tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests]" "needs: [prove-commit, release, verify-release-tests]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade, capture-fixtures]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-shipped`'* ]]
 }
 
 @test "publish no longer waiting for prove-commit or the Release/LTO tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests]" "needs: [release, verify-shipped]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [release, verify-shipped]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`prove-commit`'*'`verify-release-tests`'* ]]
+}
+
+@test "publish no longer waiting for the upgrade matrix is refused (R3)" {
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, capture-fixtures]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `verify-upgrade`'* ]]
+}
+
+@test "an upgrade matrix that can be skipped, or whose failure is ignored, is refused (R3)" {
+    _swap "$RELEASE" "    name: Upgrade from the published releases" "    name: Upgrade from the published releases
+    if: \${{ needs.prove-commit.outputs.publish == 'true' }}"
+    _swap "$RELEASE" "      - name: Upgrade from each published release, then downgrade once" "      - name: Upgrade from each published release, then downgrade once
+        continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-upgrade` has an `if`'* ]]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has `continue-on-error`'* ]]
+}
+
+@test "an upgrade matrix replaced by a no-op, or whose verdict is thrown away, is refused (R3)" {
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}" || true'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `python scripts/publish/upgrade-matrix.py'* ]]
+}
+
+@test "an upgrade matrix shrunk to fewer releases is refused (R3)" {
+    _swap "$RELEASE" '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine' '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 1 --disposable-machine'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `matrix_args=(run --candidate-installer'* ]]
+}
+
+@test "an upgrade matrix that treats the release candidate as a published release is refused (R3)" {
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          matrix_args+=(--candidate-is-published)
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` passes `--candidate-is-published`'* ]]
+}
+
+@test "an upgrade matrix whose arguments are changed after the pinned line is refused (R3)" {
+    # argparse takes the last value, so this would shrink the matrix to one release with every pinned line in place.
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          matrix_args+=(--releases 1 --min-releases 1)
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has a line that is not pinned: `matrix_args+=(--releases 1 --min-releases 1)`'* ]]
+}
+
+@test "an upgrade matrix step with a changed environment, an added key or a second run of the script is refused (R3)" {
+    # PARAM_PUBLISH decides --expect-latest; a constant here would drop it on a publishing run.
+    _swap "$RELEASE" '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test' '          PARAM_PUBLISH: "false"
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"
+          # The installer under test'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once`: its `env` is not the pinned one'* ]]
+    [[ "$output" == *'has `working-directory`; the step is pinned whole'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order'* ]]
+}
+
+@test "an upgrade matrix step with a condition of its own is refused (R3)" {
+    _swap "$RELEASE" '      - name: Upgrade from each published release, then downgrade once
+        shell: bash' '      - name: Upgrade from each published release, then downgrade once
+        if: github.event_name != '"'"'workflow_dispatch'"'"'
+        shell: bash'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has an `if`'* ]]
+    [[ "$output" == *'has `if`; the step is pinned whole'* ]]
+}
+
+@test "an upgrade matrix step whose shell could hide its exit status is refused (R3)" {
+    # The step's own `shell: bash` is the last one before the line that runs the matrix.
+    python3 -c '
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at = text.index("upgrade-matrix.py", text.index("  verify-upgrade:"))
+old = "        shell: bash\n"
+shell = text.rindex(old, 0, at)
+text = text[:shell] + "        shell: bash -c \"bash {0}; exit 0\"\n" + text[shell + len(old):]
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+' "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade`, step `'*'must run with `shell: bash`'* ]]
+    [[ "$output" == *'only `bash` and `pwsh` are known to end with the script'* ]]
+}
+
+@test "defaults for the whole release workflow are refused (R3)" {
+    printf '\ndefaults:\n  run:\n    shell: bash -c "bash {0}; exit 0"\n' >> "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'the workflow sets `defaults`'* ]]
+}
+
+@test "defaults or an environment for the whole upgrade job are refused (R3)" {
+    _swap "$RELEASE" "  verify-upgrade:
+" "  verify-upgrade:
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHELLOPTS: noexec
+"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` sets `defaults`'* ]]
+    # With noexec bash reads the pinned script, runs none of it and ends with 0.
+    [[ "$output" == *'job `verify-upgrade` sets `env`; the step that runs the matrix is pinned whole and inherits nothing'* ]]
+}
+
+@test "a gate job or step that sets a variable bash acts on by itself is refused (R3)" {
+    # noexec: bash reads every script of the job, runs none of it and ends with 0.
+    _swap "$RELEASE" "  verify-shipped:
+" "  verify-shipped:
+    env:
+      SHELLOPTS: noexec
+"
+    _swap "$RELEASE" '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test' '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          BASH_ENV: ./first.sh
+        run: |
+          set -euo pipefail
+          # The installer under test'
+    printf '\nenv:\n  PYTHONPATH: .\n' >> "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-shipped` sets an `env` beyond `SMATCHET_NO_CCACHE`'* ]]
+    [[ "$output" == *'job `verify-upgrade`, step `Upgrade from each published release, then downgrade once` has an `env` that is not a plain list of names, or sets a variable bash or python acts on by itself'* ]]
+    [[ "$output" == *'the workflow sets `env`'* ]]
+}
+
+@test "an upgrade job in a container is refused (R3)" {
+    _swap "$RELEASE" "  verify-upgrade:
+" "  verify-upgrade:
+    container: example.invalid/any:latest
+"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` sets `container`'* ]]
+}
+
+@test "an upgrade matrix step whose run line hides behind a carriage return in a comment is refused (R3)" {
+    # The step's script rewritten as a quoted scalar: bash reads "# the matrix:<CR>python ..." as one comment.
+    python3 -c '
+import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at = text.index("upgrade-matrix.py", text.index("  verify-upgrade:"))
+start = text.rindex("        run: |\n", 0, at)
+body = start + len("        run: |\n")
+end = body
+while text.startswith("          ", end) or text.startswith("\n", end):
+    end = text.index("\n", end) + 1
+script = "".join(line.strip() + "\n" for line in text[body:end].splitlines())
+script = script.replace("python scripts/publish/upgrade-matrix.py", "# the matrix:\rpython scripts/publish/upgrade-matrix.py")
+text = text[:start] + "        run: " + json.dumps(script) + "\n" + text[end:]
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+' "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'its script holds a control or separator character'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order'* ]]
+}
+
+@test "an upgrade matrix that no longer insists on the latest release on a publishing run is refused (R3)" {
+    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi' '          if false; then matrix_args+=(--expect-latest); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi`'* ]]
+}
+
+@test "an upgrade matrix run on another installer than the one built, or without the build, is refused (R3)" {
+    _swap "$RELEASE" "          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          installer=" "          installer="
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "    name: Upgrade from the published releases
+    needs: [prove-commit, release]" "    name: Upgrade from the published releases
+    needs: [prove-commit]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` does not need `release`'* ]]
 }
 
 @test "publish running after a failed gate (always()) is refused" {
@@ -164,9 +359,9 @@ _lint() { run python3 "$LINT" --root "$T"; }
 
 @test "write-all permissions on a job is a finding, not a crash" {
     _swap "$RELEASE" "    name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]" "    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "    name: Make the release public
     permissions: write-all
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]"
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]"
     run python3 - "$RELEASE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -282,6 +477,13 @@ PY
     [[ "$output" == *'build-and-test.yml: `cancel-in-progress: True` can cancel a run on develop'* ]]
 }
 
+@test "an upgrade matrix that downloads published installers into an installer directory is refused (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/x64-installer/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gives upgrade-matrix.py the work directory `out/x64-installer/upgrade-matrix`'* ]]
+}
+
 @test "a new workflow nobody classified is refused" {
     printf 'name: New lane\non:\n  push:\n    branches: [develop]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n' \
         > "$T/.github/workflows/new-lane.yml"
@@ -385,4 +587,156 @@ PY
     _lint
     [ "$status" -ne 0 ]
     [[ "$output" == *"duplicate key"* ]]
+}
+
+@test "publish no longer waiting for the release's fixture set is refused (R4)" {
+    _swap "$RELEASE" "verify-release-tests, verify-upgrade, capture-fixtures]" "verify-release-tests, verify-upgrade]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `capture-fixtures`'* ]]
+}
+
+# _swap_refused <old> <new> <where>: that edit of release.yml is refused as not the reviewed <where>.
+_swap_refused() {
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "$1" "$2"
+    _lint
+    [ "$status" -eq 1 ] || { echo "accepted: $2"; return 1; }
+    [[ "$output" == *"$3 is not the reviewed one"* ]] || { echo "$output"; return 1; }
+}
+
+@test "the question about earlier fixture sets and the commit proof cannot be told that nothing is published (R4)" {
+    local job='job `prove-commit`'
+    local ask='          python3 scripts/publish/capture-release-fixtures.py published --root'
+    _swap_refused "$ask" "          exit 0
+$ask" "$job"
+    _swap_refused "$ask" "          echo '[]' > \"\$RUNNER_TEMP/releases.json\"
+$ask" "$job"
+    _swap_refused '--except "$PARAM_TAG"' '--except v0.7.0' "$job"
+    _swap_refused '          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          PARAM_ALLOW_UNPROVEN' '          PARAM_PUBLISH: "false"
+          PARAM_ALLOW_UNPROVEN' "$job"
+    _swap_refused "- name: Refuse while an earlier release has no fixture set" "- name: Something else" "$job"
+    # The later jobs publish, and this one is told that nothing is published.
+    _swap_refused '      publish: ${{ steps.params.outputs.publish }}
+      sign:' "      publish: 'true'
+      sign:" "$job"
+    # A step before the two that changes what their commands mean.
+    _swap_refused "      - name: Resolve the commit under release" '      - run: echo "BASH_ENV=/tmp/x" >> "$GITHUB_ENV"
+      - name: Resolve the commit under release' "$job"
+}
+
+@test "the capture takes the release's own files and uploads no refused data (R4)" {
+    local job='job `capture-fixtures`'
+    _swap_refused 'capture-built-release.sh --assets out/release/assets' 'capture-built-release.sh --assets out/other' "$job"
+    _swap_refused '--scratch /c/smatchet-fixture' '--scratch /c/smatchet-fixture --no-checksums' "$job"
+    _swap_refused 'C:\smatchet-fixture\work-*\diagnostics.json' 'C:\smatchet-fixture\work-*\' "$job"
+    _swap_refused '          path: C:\smatchet-fixture\out' '          path: C:\smatchet-fixture' "$job"
+}
+
+@test "the job that pushes the set waits for publish and pushes to the set's branch only (R4)" {
+    local job='job `store-fixtures`'
+    local push='            git push origin "HEAD:refs/heads/${branch}"'
+    _swap_refused "needs: [prove-commit, capture-fixtures, publish]" "needs: [prove-commit, capture-fixtures]" "$job"
+    _swap_refused "$push" "            branch=\"\$DEFAULT_BRANCH\"
+$push" "$job"
+    _swap_refused "$push" "$push
+            git -c a.b=c push origin HEAD:develop" "$job"
+    _swap_refused "    name: Push the fixture set to a branch" "    name: Push the fixture set to a branch
+    continue-on-error: true" "$job"
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "  store-fixtures:" "  something-else:"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `store-fixtures` is missing'* ]]
+}
+
+@test "a new version of an action does not touch the pins" {
+    python3 - "$RELEASE" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text, count = re.subn(r"(uses: actions/(?:checkout|download-artifact|upload-artifact)@)[0-9a-f]{40}", r"\g<1>" + "a" * 40, text)
+assert count > 10
+open(sys.argv[1], "w", encoding="utf-8").write(text)
+PY
+    _lint
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+# The script of the step that stores the set, as release.yml has it.
+_store_script() {
+    python3 - "$REPO_ROOT/.github/workflows/release.yml" > "$BATS_TEST_TMPDIR/store.sh" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["store-fixtures"]["steps"]
+print(next(s["run"] for s in steps if "git push" in str(s.get("run"))))
+PY
+}
+
+# A bare `origin` whose develop holds the script and the committed sets, a clone of it in $CLONE,
+# and in $CLONE/captured the set to store: v0.7.0, taken out of the store it is added to.
+_store_repo() {
+    ORIGIN="$BATS_TEST_TMPDIR/origin.git"
+    CLONE="$BATS_TEST_TMPDIR/clone"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git init -q --bare "$ORIGIN"
+    git init -q -b develop "$CLONE"
+    git -C "$CLONE" remote add origin "$ORIGIN"
+    mkdir -p "$CLONE/scripts/publish" "$CLONE/tests/fixtures/releases" "$BATS_TEST_TMPDIR/captured"
+    cp "$REPO_ROOT/scripts/publish/capture-release-fixtures.py" "$CLONE/scripts/publish/"
+    cp "$REPO_ROOT/.gitattributes" "$REPO_ROOT/.gitignore" "$CLONE/"
+    cp -R "$REPO_ROOT/tests/fixtures/releases/v0.6.9" "$CLONE/tests/fixtures/releases/"
+    printf '{"schema": 1, "sets": ["v0.6.9"]}\n' > "$CLONE/tests/fixtures/releases/index.json"
+    cp -R "$REPO_ROOT/tests/fixtures/releases/v0.7.0" "$BATS_TEST_TMPDIR/captured/"
+    git -C "$CLONE" add -A
+    git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    git -C "$CLONE" push -q origin develop
+}
+
+_store() {
+    git -C "$CLONE" checkout -q --detach origin/develop
+    (cd "$CLONE" && env RUNNER_TEMP="$BATS_TEST_TMPDIR" GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary.md" \
+        GITHUB_SERVER_URL=https://github.example GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+        PARAM_TAG=v0.7.0 DEFAULT_BRANCH=develop bash "$BATS_TEST_TMPDIR/store.sh")
+}
+
+@test "store-fixtures: pushes the set byte for byte to its own branch, says where, and leaves develop alone (R4)" {
+    _store_script
+    _store_repo
+    before="$(git -C "$ORIGIN" rev-parse develop)"
+    run _store
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(git -C "$ORIGIN" rev-parse develop)" = "$before" ]
+    [ "$(git -C "$ORIGIN" rev-parse release-fixtures/v0.7.0^)" = "$before" ]
+    mkdir "$BATS_TEST_TMPDIR/stored"
+    git -C "$ORIGIN" archive release-fixtures/v0.7.0 tests/fixtures/releases | tar -x -C "$BATS_TEST_TMPDIR/stored"
+    diff -r "$BATS_TEST_TMPDIR/captured/v0.7.0" "$BATS_TEST_TMPDIR/stored/tests/fixtures/releases/v0.7.0"
+    grep -q '"v0.6.9", "v0.7.0"' "$BATS_TEST_TMPDIR/stored/tests/fixtures/releases/index.json"
+    grep -q 'https://github.example/o/r/compare/develop...release-fixtures/v0.7.0' "$BATS_TEST_TMPDIR/summary.md"
+}
+
+@test "store-fixtures: a re-run accepts the branch it already pushed and refuses one with other files (R4)" {
+    _store_script
+    _store_repo
+    _store
+    first="$(git -C "$ORIGIN" rev-parse release-fixtures/v0.7.0)"
+    run _store
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(git -C "$ORIGIN" rev-parse release-fixtures/v0.7.0)" = "$first" ]
+
+    git -C "$CLONE" checkout -q --detach "$first"
+    echo x >> "$CLONE/tests/fixtures/releases/v0.7.0/imgui.ini"
+    git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -q -am other
+    git -C "$CLONE" push -q origin HEAD:refs/heads/release-fixtures/v0.7.0
+    run _store
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"holds other files"* ]]
+
+    # The same set, and a change next to it that a reader of the pull request might miss.
+    git -C "$CLONE" checkout -q --detach "$first"
+    echo x >> "$CLONE/.gitignore"
+    git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -q -am sneaky
+    git -C "$CLONE" push -q --force origin HEAD:refs/heads/release-fixtures/v0.7.0
+    run _store
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"changes something besides it"* ]]
 }
