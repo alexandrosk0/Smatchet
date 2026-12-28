@@ -12,6 +12,8 @@
 
 #include <nlohmann/json.hpp>
 
+#include <limits>
+
 using nlohmann::json;
 using smatchet::cli::CoerceCliArgValue;
 
@@ -148,6 +150,16 @@ TEST_CASE("ScenarioFramesFromJson reads + clamps, falling back on bad input") {
     CHECK(ScenarioFramesFromJson(json("not-a-number"), 600) == 600);
     CHECK(ScenarioFramesFromJson(json(true), 600) == 600);
     CHECK(ScenarioFramesFromJson(json(2147483647LL), 600) <= 2000000);
+}
+
+TEST_CASE("ScenarioFramesFromJson: a number beyond a 64-bit integer is clamped like any large one") {
+    using smatchet::cli::ScenarioFramesFromJson;
+    CHECK(ScenarioFramesFromJson(json(300.9), 600) == 300);
+    CHECK(ScenarioFramesFromJson(json(1.0e300), 600) == 2000000);
+    CHECK(ScenarioFramesFromJson(json(-1.0e300), 600) == 0);
+    CHECK(ScenarioFramesFromJson(json((std::numeric_limits<double>::infinity)()), 600) == 2000000);
+    CHECK(ScenarioFramesFromJson(json(std::numeric_limits<double>::quiet_NaN()), 600) == 600);
+    CHECK(ScenarioFramesFromJson(json((std::numeric_limits<unsigned long long>::max)()), 600) == 2000000);
 }
 
 TEST_CASE("ScenarioWaitMs: explicit --timeout wins over the frames-derived budget") {

@@ -15,6 +15,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <limits>
 #include <memory>
 #include <string>
 
@@ -109,6 +110,24 @@ TEST_CASE("theme-switch-roundtrip: the scenario's themes are never saved and the
     CHECK(g_ui.cfg.Theme == ThemeId::NortonCommander);
     g_ui.cfg.Theme = ThemeId::SmatchetDark; // the user picks another theme: the hook must be gone
     CHECK(SavedImage().Theme == ThemeId::SmatchetDark);
+}
+
+TEST_CASE("theme-switch-roundtrip: warm-ups whose sum is beyond int do not end the run at its first frame") {
+    smatchet_tests::TestEnvGuard env;
+    const SessionFields fields;
+    AppController app;
+    const int most = (std::numeric_limits<int>::max)();
+    std::unique_ptr<smatchet::cmd::IScenario> scenario = MakeThemeSwitchRoundtripScenario();
+    nlohmann::json args = nlohmann::json::object();
+    args["screenshotPath"] = "pinned-config.png";
+    args["warmupA"] = most;
+    args["warmupB"] = most;
+    args["warmupReturn"] = 1;
+    std::string error;
+    scenario->OnStart(app, args, error);
+    REQUIRE(error.empty());
+    CHECK_FALSE(scenario->IsDone(0));
+    scenario->OnCancel(app);
 }
 
 TEST_CASE("screenshot scenarios: the update-check suppression is lifted after the run") {
