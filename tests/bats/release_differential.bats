@@ -147,7 +147,7 @@ _fault() {
     [[ "$output" == *"1 listing step(s)"* ]]
 }
 
-@test "compare: surface — a command only the candidate lists, a changed parameter, a Lua binding gone" {
+@test "compare: surface, a command only the candidate lists, a changed parameter, a Lua binding gone" {
     _records
     _edit new 'r["surface"]["commands"]["view.export"] = {"destructive": False}
 r["surface"]["commands"]["ticket.create"]["destructive"] = False
@@ -157,7 +157,7 @@ del r["surface"]["lua_main"]["smatchet.get_ticket"]'
         "surface / lua_main / smatchet.get_ticket: function -> <absent>" "3 not approved"
 }
 
-@test "compare: answers — a changed value, a key gone, a type changed from number to text" {
+@test "compare: answers, a changed value, a key gone, a type changed from number to text" {
     _records
     _edit new 'd = r["steps"][0]["answer"]["data"]
 d["items"][1]["summary"] = "TWO"
@@ -169,14 +169,14 @@ r["steps"][4]["answer"]["exit_code"] = "0"'
         'answers / reads / exit / exit_code: 0 -> 0'
 }
 
-@test "compare: answers — the same items in another order is a difference" {
+@test "compare: answers, the same items in another order is a difference" {
     _records
     _edit new 'r["steps"][0]["answer"]["data"]["items"].reverse()'
     _compare
     _fails "answers / reads / app.version#1 / data / items / <order>"
 }
 
-@test "compare: requests — a write with another body, a write added, a write in another place" {
+@test "compare: requests, a write with another body, a write added, a write in another place" {
     _records
     _edit new 'r["requests"]["writes"][1]["body"]["fields"]["labels"] = ["x"]'
     _compare
@@ -192,7 +192,7 @@ r["steps"][4]["answer"]["exit_code"] = "0"'
     _fails "requests / writes / writes / 0 / body / fields / summary: one -> two"
 }
 
-@test "compare: requests — a header of a write changed, and credentials no longer sent" {
+@test "compare: requests, a header of a write changed, and credentials no longer sent" {
     _records
     _edit new 'r["requests"]["writes"][1]["headers"]["content-type"] = "text/plain"
 r["requests"]["writes"][1]["headers"]["authorization"] = "<other>"'
@@ -201,7 +201,7 @@ r["requests"]["writes"][1]["headers"]["authorization"] = "<other>"'
         "requests / writes / writes / 0 / headers / authorization: <fixture credentials> -> <other>"
 }
 
-@test "compare: requests — a read only one build sends is a difference; a read sent twice and not once is counted, not hidden" {
+@test "compare: requests, a read only one build sends is a difference; a read sent twice and not once is counted, not hidden" {
     _records
     _edit new 'r["requests"]["writes"].append(dict(r["requests"]["writes"][0], path="/rest/api/3/myself", query={}))'
     _compare
@@ -213,14 +213,14 @@ r["requests"]["writes"][1]["headers"]["authorization"] = "<other>"'
     [[ "$output" == *"1 read request(s) sent a different number of times"* ]]
 }
 
-@test "compare: requests — a read sent many times more often is a difference" {
+@test "compare: requests, a read sent many times more often is a difference" {
     _records
     _edit new 'r["requests"]["writes"].extend([r["requests"]["writes"][0]] * 10)'
     _compare
     _fails "requests / writes / read-counts / " ": 2 -> 12"
 }
 
-@test "compare: database — a value changed, a row gone, a row added, the schema and the format number changed" {
+@test "compare: database, a value changed, a row gone, a row added, the schema and the format number changed" {
     _records
     _edit new 't = r["database"]["writes"]
 t["tables"]["tickets_v2"]["rows"][0]["summary"] = "ONE"
@@ -237,7 +237,7 @@ t["location"] = "install-dir"'
         "database / writes / user_version: 1 -> 2" "database / writes / location: user-data -> install-dir"
 }
 
-@test "compare: database — a row filed under another tracker key is the same row with one changed column" {
+@test "compare: database, a row filed under another tracker key is the same row with one changed column" {
     _records
     _edit new 'for row in r["database"]["writes"]["tables"]["tickets_v2"]["rows"]: row["backend_key"] = "Jira@127.0.0.1"'
     _compare
@@ -245,7 +245,7 @@ t["location"] = "install-dir"'
     [[ "$output" != *"<absent>"* ]]
 }
 
-@test "compare: database — a queued payload is compared member by member" {
+@test "compare: database, a queued payload is compared member by member" {
     _records
     _edit new 'row = r["database"]["writes"]["tables"]["pending_creates"]["rows"][0]
 row["payload"] = json.dumps({"summary": "queued", "labels": ["a", "b"]})'
@@ -253,7 +253,7 @@ row["payload"] = json.dumps({"summary": "queued", "labels": ["a", "b"]})'
     _fails "database / writes / rows / pending_creates / 1 / payload / labels / b: <absent> -> b"
 }
 
-@test "compare: files — a setting changed, a file added, a layout key changed" {
+@test "compare: files, a setting changed, a file added, a layout key changed" {
     _records
     _edit new 'f = r["files"]["writes"]
 f["json"]["smatchet_config.json"]["theme"] = "light"
@@ -387,7 +387,7 @@ d["startedAt"] = d["startedAt"].replace(".000Z", "Z")'
     _fails "answers / reads / app.version#1 / data / version: <version> -> 0.7.0"
 }
 
-@test "rule secret-setting: a secret stored in clear, a key gone, a value emptied — and no value is ever printed" {
+@test "rule secret-setting: a secret stored in clear, a key gone, a value emptied; and no value is ever printed" {
     _records
     _edit new 'c = r["files"]["writes"]["json"]["smatchet_config.json"]
 c["token_enc"] = "c2VjcmV0LXZhbHVlLW5ldmVyLXByaW50ZWQ="
@@ -399,7 +399,8 @@ c["plane_api_key_enc"] = ""'
         "files / writes / json / smatchet_config.json / github_pat: <absent> -> <secret>" \
         "files / writes / json / smatchet_config.json / plane_api_key_enc: <encrypted> ->"
     [[ "$output" != *"never-printed"* && "$output" != *"c2VjcmV0"* && "$output" != *"AQAAANCMnd8"* ]]
-    ! grep -rqE "never-printed|c2VjcmV0|AQAAANCMnd8" "$W/report"
+    run grep -rlE "never-printed|c2VjcmV0|AQAAANCMnd8" "$W/report"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
 @test "rule volatile-column: the tick columns are left out, the error column and the payload are not" {
@@ -539,7 +540,7 @@ for row in r["database"]["writes"]["tables"]["tickets_v2"]["rows"]: row["backend
     _fails "cannot stand for a stream or the segment after it"
 }
 
-@test "approved: a malformed file is refused — unknown key, no reason, no reference, equal values, a repeat, a key twice" {
+@test "approved: a malformed file is refused; unknown key, no reason, no reference, equal values, a repeat, a key twice" {
     _one_difference
     _approve "[${ENTRY/\"kind\"/\"note\": \"x\", \"kind\"}]"
     _compare
@@ -768,7 +769,8 @@ PY
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     [ ! -e "$LOCALAPPDATA/Smatchet" ]
     # No secret in anything the run kept, the tracker log included.
-    ! grep -rqE "AQAAANCMnd8|differential-run-fixture-token|runner-credential" "$W/work"
+    run grep -rlE "AQAAANCMnd8|differential-run-fixture-token|runner-credential" "$W/work"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
     # Nothing of a build's own profile is left in the directory a workflow uploads.
     [ ! -e "$W/work/screenshot-profile" ]
 }
@@ -964,7 +966,8 @@ PY
     _fault secret-in-clear "files / setup / json / smatchet_config.json / token: <absent> -> <secret>" \
         "files / setup / json / smatchet_config.json / token_enc: <encrypted> -> <absent>"
     [[ "$output" != *"differential-run-fixture-token"* ]]
-    ! grep -rq "differential-run-fixture-token" "$W/work"
+    run grep -rl "differential-run-fixture-token" "$W/work"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
 }
 
 @test "run fault: a time that does not come from the run" {
