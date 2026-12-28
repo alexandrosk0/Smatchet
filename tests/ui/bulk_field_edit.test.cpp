@@ -3206,12 +3206,25 @@ static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
 
 namespace {
 
+// The item labelled `label` in the open menu. The test engine reads a "/" as the end of a path part and leaves it out,
+// so one in the label, as in every GitHub key, is escaped.
+std::string FocusedItemRef(const std::string& label) {
+    std::string ref = "//$FOCUSED/";
+    for (const char c : label) {
+        if (c == '/') {
+            ref += '\\';
+        }
+        ref += c;
+    }
+    return ref;
+}
+
 std::string WatchItemRef(const std::string& issueId) {
-    return "//$FOCUSED/" + SmatchetLocalization::Format("grid.watch.menu", "Watch %s", issueId.c_str());
+    return FocusedItemRef(SmatchetLocalization::Format("grid.watch.menu", "Watch %s", issueId.c_str()));
 }
 
 std::string WatchQueuedItemRef(const std::string& issueId) {
-    return "//$FOCUSED/" + SmatchetLocalization::Format("grid.watch.menu_queued", "Watch %s (queued)", issueId.c_str());
+    return FocusedItemRef(SmatchetLocalization::Format("grid.watch.menu_queued", "Watch %s (queued)", issueId.c_str()));
 }
 
 // Waits for the toast titled `titleKey` whose text names `words`.
