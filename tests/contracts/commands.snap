@@ -78,7 +78,7 @@ argument ticket.add_comment body => type=string required=yes
 argument ticket.add_comment id => type=string required=yes
 argument ticket.add_worklog comment => type=string required=no
 argument ticket.add_worklog id => type=string required=yes
-argument ticket.add_worklog seconds => type=int required=yes min=1
+argument ticket.add_worklog seconds => type=int required=yes min=1 max=2147483647
 argument ticket.add_worklog started => type=string required=no
 argument ticket.create issueType => type=string required=no
 argument ticket.create offline => type=bool required=no default=false

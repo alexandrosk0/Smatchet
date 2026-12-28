@@ -64,6 +64,7 @@ const char* const kPlaneKey = "r6-secret-plane-key";
 const char* const kPlaneProjectUuid = "11111111-aaaa-bbbb-cccc-000000000001";
 const char* const kPlaneIssueUuid = "22222222-aaaa-bbbb-cccc-000000000002";
 const char* const kLinearIssueUuid = "33333333-aaaa-bbbb-cccc-000000000003";
+const char* const kLinearUserUuid = "44444444-aaaa-bbbb-cccc-000000000004";
 
 // What the driver passes to every operation. The values are arbitrary but fixed: they appear in paths and
 // queries of the snapshot.
@@ -74,6 +75,7 @@ struct Inputs {
     std::string ParentKey;
     std::string ProjectKey;
     std::string AccountId;
+    std::string GroupName;
     std::string AttachmentPath;
     TrackerField Field;
     std::vector<std::string> FieldValues;
@@ -91,6 +93,10 @@ struct BackendProfile {
     std::string IssueKey;
     std::string ParentKey;
     std::string ProjectKey;
+    /// A person and a group in the shape the backend accepts. A client refuses another shape before it sends
+    /// anything (Linear takes a user UUID and "Name (KEY)"), and the operation would be recorded as silent.
+    std::string AccountId = "account-1";
+    std::string GroupName = "developers";
 };
 
 // One virtual of a role interface. Returns false when the backend does not implement the role.
@@ -301,7 +307,7 @@ void AppendCollaborationAndActivityOperations(std::vector<Operation>& ops) {
         (void)a.FetchUserActivity(in.Config, in.AccountId, "2026-01-01", "2026-01-31", in.ProjectKey, progress);
     }));
     ops.push_back(ActivityOp("FetchGroupMembers",
-                             [](A& a, const Inputs& in) { (void)a.FetchGroupMembers(in.Config, "developers"); }));
+                             [](A& a, const Inputs& in) { (void)a.FetchGroupMembers(in.Config, in.GroupName); }));
     ops.push_back(ActivityOp("FetchUserGroupNames",
                              [](A& a, const Inputs& in) { (void)a.FetchUserGroupNames(in.Config, in.AccountId); }));
     ops.push_back(ActivityOp("ClearUserActivity", [](A& a, const Inputs&) { a.ClearUserActivity(); }));
@@ -331,7 +337,8 @@ Inputs BuildInputs(const BackendProfile& profile, const smatchet_tests::TestEnvG
     in.IssueKey = profile.IssueKey;
     in.ParentKey = profile.ParentKey;
     in.ProjectKey = profile.ProjectKey;
-    in.AccountId = "account-1";
+    in.AccountId = profile.AccountId;
+    in.GroupName = profile.GroupName;
     in.AttachmentPath = env.DirWithSep() + "contract-attachment.txt";
     std::ofstream attachment(in.AttachmentPath, std::ios::binary | std::ios::trunc);
     attachment << "contract snapshot attachment\n";
@@ -539,6 +546,8 @@ std::vector<BackendProfile> Profiles() {
     profiles[2].IssueKey = "ENG-7";
     profiles[2].ParentKey = "ENG-1";
     profiles[2].ProjectKey = "ENG";
+    profiles[2].AccountId = kLinearUserUuid;
+    profiles[2].GroupName = "Engineering (ENG)";
 
     profiles[3].Name = "plane";
     profiles[3].TrackerType = "Plane";

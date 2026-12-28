@@ -123,6 +123,7 @@ key limits.jql_suggest_max_users => int = 50
 key limits.learned_workflow_max_age_days => int = 180
 key limits.left_view_history_max_rows => int = 1000
 key limits.left_view_reason_max_keys => int = 100
+key limits.linear_activity_max_pages => int = 10
 key limits.linear_max_pages => int = 20
 key limits.log_buffer_max_entries => int = 1000
 key limits.log_lines_drawn_max => int = 8000
