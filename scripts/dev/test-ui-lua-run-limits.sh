@@ -47,8 +47,15 @@ if [ ! -f "$FIXTURE" ]; then
     echo "FAIL: fixture $FIXTURE not found (the per-ticket case would skip)" >&2
     exit 2
 fi
+# Started from an empty folder: on Windows the repository's scripts folder is also "Scripts", and the build's Scripts
+# folder links to it, so from the repository root the working-directory case has nothing to tell apart and skips.
+EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")"
+FIXTURE="$(cd "$(dirname "$FIXTURE")" && pwd)/$(basename "$FIXTURE")"
+mkdir -p "$UI_TEST_HOME/cwd"
+pushd "$UI_TEST_HOME/cwd" >/dev/null
 SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
     --mcp-port="$TEST_PORT" --timeout="$CLI_TIMEOUT_MS"
+popd >/dev/null
 RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
