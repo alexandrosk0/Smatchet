@@ -902,3 +902,7 @@ PY
     [[ "$output" == *'release-differential.yml'* ]]
 }
 
+@test "a step before the comparison, which could rewrite the script or the approved file, is refused (R5)" {
+    _swap_refused "      - name: Compare the candidate with the newest published release" "      - run: cp other.json scripts/publish/differential-approved.json
+      - name: Compare the candidate with the newest published release" 'job `verify-differential`'
+}

@@ -146,6 +146,8 @@ WHOLE_PINS = {
     "prove-commit": "f6aa458b91caf5b4f23ee2e48de8e4fb2582253516a680f94d623af17437512c",
     "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
     STORE_JOB: "279436fd06b1db9adf7e509dd03124c7cee3589b3f419e3d62e309fa621c2156",
+    # A step before the comparison could rewrite the script or the approved-changes file it reads.
+    "verify-differential": "829679c58e8ff888cf926fba281d621a7044287ea04e15872492fc51db403c68",
 }
 
 # The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its

@@ -248,8 +248,8 @@
         "cli"
       ],
       "from": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4",
-      "kind": "intended",
-      "ref": "#1966",
+      "kind": "regression",
+      "ref": "#3350",
       "to": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0xBC881222",
       "where": [
         "files",
@@ -259,7 +259,7 @@
         "[Docking][Data]",
         "DockNode      ID #2"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom dock node's selected tab is Scripting where it was Preferences."
     },
     {
       "also_in": [
@@ -1041,7 +1041,7 @@
     {
       "from": "0x0000000A,7",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "0x0000000A,8",
       "where": [
         "files",
@@ -1051,12 +1051,12 @@
         "[Window][AnnotateAnalysisModal]",
         "DockId"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "<absent>",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "0x0000000A,4",
       "where": [
         "files",
@@ -1066,12 +1066,12 @@
         "[Window][MCP Server]",
         "DockId"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "584,144",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "0,248",
       "where": [
         "files",
@@ -1081,12 +1081,12 @@
         "[Window][MCP Server]",
         "Pos"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "420,440",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "1028,477",
       "where": [
         "files",
@@ -1096,12 +1096,12 @@
         "[Window][MCP Server]",
         "Size"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "0x0000000A,4",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "0x0000000A,5",
       "where": [
         "files",
@@ -1111,12 +1111,12 @@
         "[Window][Performance]",
         "DockId"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "0x0000000A,5",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "0x0000000A,6",
       "where": [
         "files",
@@ -1126,12 +1126,12 @@
         "[Window][Plan Docs]",
         "DockId"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "0x0000000A,6",
       "kind": "intended",
-      "ref": "#1966",
+      "ref": "#1984",
       "to": "0x0000000A,7",
       "where": [
         "files",
@@ -1141,12 +1141,12 @@
         "[Window][Scripting]",
         "DockId"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
     },
     {
       "from": "0x0000000A,3",
-      "kind": "intended",
-      "ref": "#1966",
+      "kind": "regression",
+      "ref": "#3350",
       "to": "0x0000000A,1",
       "where": [
         "files",
@@ -1156,12 +1156,12 @@
         "[Window][Scripting]",
         "DockId"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session."
     },
     {
       "from": "0,559",
-      "kind": "intended",
-      "ref": "#1966",
+      "kind": "regression",
+      "ref": "#3350",
       "to": "0,219",
       "where": [
         "files",
@@ -1171,12 +1171,12 @@
         "[Window][Scripting]",
         "Pos"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session."
     },
     {
       "from": "1920,450",
-      "kind": "intended",
-      "ref": "#1966",
+      "kind": "regression",
+      "ref": "#3350",
       "to": "1028,477",
       "where": [
         "files",
@@ -1186,12 +1186,12 @@
         "[Window][Scripting]",
         "Size"
       ],
-      "why": "Per-window Expand / Minimize: the MCP Server and Scripting windows go through the dockable path, so the saved layout docks MCP Server and the tabs after it move by one."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session."
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 75057,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         16,
         126,
@@ -1203,12 +1203,12 @@
         "code-syntax-coloring",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: cause not separated: the scenario's capture was reworked (#1952) and the Scripting window may be part of the picture. Held as a regression until someone looks at the difference picture of the run; nobody has."
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 205397,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         4,
         1,
@@ -1220,7 +1220,7 @@
         "command-palette-fuzzy",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture. v0.6.9 draws this scenario in more than one way from run to run (the report's notes say which captures were compared), so the other measured difference is listed too.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is part of what is drawn behind the palette. The palette capture itself was reworked (#1952) and the Preferences redesign (#1941) changes the same area; the causes cannot be told apart in one picture, so the whole difference is held as a regression until someone looks. v0.6.9 draws this scenario in more than one way from run to run, so both measurements are listed. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which differ from the v0.6.9 ones by a similar amount; the difference picture of the run itself was not opened.",
       "other_draws": [
         {
           "region": [
@@ -1234,9 +1234,9 @@
       ]
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 270919,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         0,
         248,
@@ -1248,12 +1248,12 @@
         "dock-gap-sentinel",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom panel shows the Scripting window with a red Lua Errors list where v0.6.9 shows Preferences. The Preferences redesign (#1941) changes the same panel and cannot be told apart in one picture. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 3697,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         125,
         248,
@@ -1265,12 +1265,12 @@
         "user-info-desktop-separate",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 155112,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         0,
         95,
@@ -1282,7 +1282,7 @@
         "user-info-desktop-unified",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture. v0.6.9 draws this scenario in more than one way from run to run (the report's notes say which captures were compared), so the other measured difference is listed too.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (the 3697-pixel measurement). v0.6.9 draws this scenario in more than one way from run to run (a wrong docked tab selected, fixed by #1962), and the larger measurement is against that other draw. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened.",
       "other_draws": [
         {
           "region": [
@@ -1296,9 +1296,9 @@
       ]
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 3697,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         125,
         248,
@@ -1310,12 +1310,12 @@
         "user-info-narrow-separate",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
     },
     {
-      "kind": "intended",
+      "kind": "regression",
       "pixels": 3697,
-      "ref": "#1966",
+      "ref": "#3350",
       "region": [
         125,
         248,
@@ -1327,7 +1327,7 @@
         "user-info-narrow-unified",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
     },
     {
       "from": true,

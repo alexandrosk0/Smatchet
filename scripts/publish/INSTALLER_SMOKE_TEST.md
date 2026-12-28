@@ -81,8 +81,10 @@ a test for what it replaces and a test for what it must not hide
 Images are compared build against build, never against a stored golden: a pixel counts as
 different above 4 steps in any channel. Each build draws a scenario twice. Pixels that differ
 between the OLD build's own two captures are left out; pixels that flicker in the candidate alone
-count as a difference; a build whose own captures disagree in more than 0.5 % of the picture
-fails the run.
+count as a difference; a candidate whose own captures disagree in more than 0.5 % of the picture
+fails the run for that scenario, and the other scenarios and streams are still compared. An OLD
+build whose two captures disagree that much is drawn up to twice more, and the first two captures
+that agree are compared; the report names them.
 
 ### The approved-changes file
 
@@ -116,6 +118,16 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 
 ### What it does not cover
 
+- **An old build that draws a scenario in more than one way.** The pair that agrees is compared,
+  and it may be the old build's wrong draw: a candidate that always draws what the old build drew
+  wrongly some of the time shows no difference, only the note. `other_draws` in an image entry
+  is not tied to that note either. Releases from v0.7.0 on draw the scenarios the same way each
+  time.
+- **The draft run in the installer lane** compares with the `baseline` of
+  `differential-approved.json` and does not check that it is the newest release; the deciding
+  run in `release.yml` does (`--expect-latest`).
+- **A request body the stand-in could not read to its end** is recorded without the body and is
+  not yet a failure of its own.
 - **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
   GitHub, Linear and Plane clients are not compared.
 - **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a

@@ -25,10 +25,11 @@ each a function with its own tests, including a case it must not hide:
                      value), unless that would make two rows of one build the same row
   spawn-chatter      the port and the log path in two `[spawn]` lines of a `cmd --spawn` run's
                      stderr; every line stays
-  build-identity     the commit, the commit's short form and the build time that the build's
-                     own `app.version` reports -> <build ...>, wherever those exact values
-                     stand; the branch it reports is NOT replaced (a release built from another
-                     ref is a difference), and a build that reports none has nothing replaced
+  build-identity     the commit (40 hex digits), the short form of that same commit and the
+                     build time (the compiler's format) that the build's own `app.version`
+                     reports -> <build ...>, wherever those exact values stand; anything else
+                     it reports there ("unknown", a cut commit) stays and differs; the branch
+                     is NOT replaced; two builds that report one commit fail the run
   run-identity-name  a process id, a clock time or a memory address inside a NAME (a file the
                      build wrote, a key of the Lua surface): Smatchet-<pid>.log,
                      perf-snapshot-<time>.json, sol.gc@<address>; how many there were stays
@@ -220,27 +221,43 @@ def run_clock_number(number, context):
     return number
 
 
-BUILD_IDENTITY_KEYS = (("git", "sha", "<build commit>"), ("git", "shaShort", "<build commit, short>"),
-                       ("build", "dateTime", "<build time>"))
-MIN_IDENTITY_LENGTH = 7  # a shorter value is too common a text to replace wherever it stands
+_FULL_COMMIT = re.compile(r"^[0-9a-f]{40}$")
+_SHORT_COMMIT = re.compile(r"^[0-9a-f]{7,39}$")
+_BUILD_TIME = re.compile(r"^[A-Z][a-z]{2} [ 0-9]\d \d{4} \d{2}:\d{2}:\d{2}$")  # the compiler's __DATE__ __TIME__
 
 
 def build_identity(record):
-    """build-identity, what to replace: the values this build's own `app.version` answer gives for its
-    commit and build time. Longest first, so the short commit never eats the start of the long one. The
-    branch is left alone: which ref a release was built from is something a reviewer must see."""
+    """build-identity, what to replace: what this build's own `app.version` answer gives as its commit (40 hex
+    digits), the short form of that same commit, and its build time in the compiler's own format. Anything
+    else it reports there ("unknown", a cut commit, a short form of another commit, other text) is left as it
+    is and shows as a difference. Longest first, so the short commit never eats the start of the long one.
+    The branch is left alone: which ref a release was built from is something a reviewer must see."""
     for step in record.get("steps") or []:
         answer = step.get("answer") if isinstance(step, dict) else None
         data = answer.get("data") if isinstance(answer, dict) and step.get("command") == "app.version" else None
         if not isinstance(data, dict):
             continue
+        git = data.get("git") if isinstance(data.get("git"), dict) else {}
+        build = data.get("build") if isinstance(data.get("build"), dict) else {}
         found = []
-        for group, key, name in BUILD_IDENTITY_KEYS:
-            value = data.get(group, {}).get(key) if isinstance(data.get(group), dict) else None
-            if isinstance(value, str) and len(value.strip()) >= MIN_IDENTITY_LENGTH:
-                found.append((value, name))
+        commit = git.get("sha")
+        if isinstance(commit, str) and _FULL_COMMIT.match(commit):
+            found.append((commit, "<build commit>"))
+            short = git.get("shaShort")
+            if isinstance(short, str) and _SHORT_COMMIT.match(short) and commit.startswith(short):
+                found.append((short, "<build commit, short>"))
+        stamp = build.get("dateTime")
+        if isinstance(stamp, str) and _BUILD_TIME.match(stamp):
+            found.append((stamp, "<build time>"))
         return sorted(found, key=lambda item: -len(item[0]))
     return []
+
+
+def same_build(old_context, new_context):
+    """Two builds that report one commit are one build: there is nothing to compare."""
+    commits = [dict((name, value) for value, name in context.identity).get("<build commit>")
+               for context in (old_context, new_context)]
+    return commits[0] is not None and commits[0] == commits[1]
 
 
 def build_identity_text(text, context):
@@ -263,19 +280,23 @@ def run_identity_names(mapping, patterns):
     there were (`Smatchet-<pid>.log x15`): a build that stops writing a log, or writes one more, differs."""
     if not isinstance(mapping, dict):
         return mapping
-    out, counts = {}, {}
+    out, merged = {}, {}
     for key in sorted(mapping):
         name = key
         for pattern, replacement in patterns:
             name = pattern.sub(replacement, name)
         if name == key:
             out[key] = mapping[key]
-            continue
-        counts[name] = counts.get(name, 0) + 1
-        out.setdefault(name, mapping[key])
-    for name, count in counts.items():
-        if count > 1:
-            out["%s x%d" % (name, count)] = out.pop(name)
+        else:
+            merged.setdefault(name, []).append(mapping[key])
+    for name, values in merged.items():
+        distinct = []
+        for value in values:
+            if not any(same(value, earlier) for earlier in distinct):
+                distinct.append(value)
+        # One value when they all agree; every distinct one when they do not (a finaliser that became a function).
+        value = distinct[0] if len(distinct) == 1 else sorted(distinct, key=canonical)
+        out[name if len(values) == 1 else "%s x%d" % (name, len(values))] = value
     return out
 
 
@@ -949,6 +970,9 @@ def compare(old, new, picture_dir=None):
     notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [], "timing_steps": [],
              "read_requests_counted_differently": 0, "images": {}, "failures": []}
     out = []
+    if same_build(*contexts):
+        notes["failures"].append("both builds report the commit %s: the candidate is the old build, and comparing a "
+                                 "build with itself proves nothing" % contexts[0].identity[0][0])
     _compare_surface(old, new, out)
     _compare_answers(old, new, contexts, out, notes)
     _compare_requests(old, new, contexts, out, notes)

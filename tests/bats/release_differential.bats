@@ -414,6 +414,36 @@ d["origin"] = "synced from main at 2222222222222222"'
     _fails "answers / reads / app.version#1 / data / origin: synced from develop at 1111111111111111 -> synced from main at 2222222222222222"
 }
 
+@test "rule build-identity: unknown, a cut commit, a short form of another commit and another time format stay" {
+    _records
+    _edit old 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397", "shaShort": "84799bf62cea"}
+d["build"] = {"dateTime": "Aug  5 2026 18:24:23"}'
+    _edit new 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "unknown", "shaShort": "unknown"}
+d["build"] = {"dateTime": "2026-08-18 16:22"}
+d["state"] = "unknown"'
+    _compare
+    _fails "data / git / sha: <build commit> -> unknown" "data / git / shaShort: <build commit, short> -> unknown" \
+        "data / build / dateTime: <build time> -> 2026-08-18 16:22" "data / state: <absent> -> unknown"
+    _edit new 'd = r["steps"][0]["answer"]["data"]
+d["git"] = {"sha": "dd8c2a3e20f973cdace8c637efd80bc60d7b0f0e", "shaShort": "84799bf62cea"}
+d["build"] = {"dateTime": "Aug 18 2026 16:22:48"}; del d["state"]'
+    _compare
+    _fails "1 difference(s)" "data / git / shaShort: <build commit, short> -> 84799bf62cea"
+    _edit new 'r["steps"][0]["answer"]["data"]["git"] = {"sha": "dd8c2a3e", "shaShort": "dd8c2a3e"}'
+    _compare
+    _fails "data / git / sha: <build commit> -> dd8c2a3e"
+}
+
+@test "rule build-identity: two builds that report one commit are one build, and the run fails" {
+    _records
+    _edit old 'r["steps"][0]["answer"]["data"]["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397"}'
+    _edit new 'r["steps"][0]["answer"]["data"]["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397"}'
+    _compare
+    _fails "both builds report the commit 84799bf62ceaf92f65e086ded99738fe71b3c397" "COULD NOT BE DRIVEN"
+}
+
 @test "rule run-identity-name: a process id, a clock time and an address in a name are not differences" {
     _records
     _edit old 'n = r["files"]["writes"]["names"]
@@ -447,6 +477,22 @@ r["surface"]["lua_main"]["handle@7654321"] = "userdata"'
         "surface / lua_main / handle@1234567: userdata -> <absent>"
 }
 
+@test "rule run-identity-name: only the digits are replaced, and merged names keep every distinct value" {
+    _records
+    _edit old 'n = r["files"]["writes"]["names"]
+n["Smatchet-1532.log"] = True; n["perf/perf-snapshot-20261228-202514.json"] = True
+r["surface"]["lua_main"]["sol.gc@1"] = "userdata"; r["surface"]["lua_main"]["sol.gc@2"] = "userdata"'
+    _edit new 'n = r["files"]["writes"]["names"]
+n["Smatchet-12abc.log"] = True; n["perf/perf-snapshot-notes.json"] = True
+r["surface"]["lua_main"]["sol.gc@3"] = "userdata"; r["surface"]["lua_main"]["sol.gc@4"] = "function"'
+    _compare
+    _fails "files / writes / names / Smatchet-<pid>.log: true -> <absent>" \
+        "files / writes / names / Smatchet-12abc.log: <absent> -> true" \
+        "files / writes / names / perf/perf-snapshot-<time>.json: true -> <absent>" \
+        "files / writes / names / perf/perf-snapshot-notes.json: <absent> -> true" \
+        "surface / lua_main / sol.gc@<address> x2"
+}
+
 @test "compare: surface, a file the installer no longer ships is a difference" {
     _records
     _edit old 'r["surface"]["installed"] = {"Smatchet.exe": True, "Scripts/SmatchetHooks.lua": True}'
@@ -467,6 +513,11 @@ s["answer"]["data"]["wall_clock_ms"] = 0.1223; s["answer"]["data"]["edits"] = 1'
     _edit new 's = r["steps"][0]; s["answer"]["data"]["wall_clock_ms"] = "slow"; s["answer"]["data"]["edits"] = 2'
     _compare
     _fails "app.version#1 / data / wall_clock_ms: <number> -> slow" "app.version#1 / data / edits: 1 -> 2"
+    # A flag under a duration's name is not a duration: it is compared as it is.
+    _edit old 'r["steps"][0]["answer"]["data"]["wall_clock_ms"] = True'
+    _edit new 's = r["steps"][0]; s["answer"]["data"]["wall_clock_ms"] = False; s["answer"]["data"]["edits"] = 1'
+    _compare
+    _fails "app.version#1 / data / wall_clock_ms: true -> false"
 }
 
 @test "rule secret-setting: a secret stored in clear, a key gone, a value emptied; and no value is ever printed" {
@@ -811,6 +862,13 @@ _dot() {
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [0, 0, 79, 59]}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _fails "must list up to four {region, pixels} objects"
+    # The listed draw is held to the same measure: the right corner with ten times the pixels is another change.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 40}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 2, 79, 59], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
     _approve '[{"where": ["answers", "reads", "app.version#1", "data", "note"], "from": "a", "to": "b", "other_draws": [], "kind": "intended", "why": "not an image entry", "ref": "#77"}]'
     _compare
     _fails "must have exactly the keys"
