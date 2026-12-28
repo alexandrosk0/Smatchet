@@ -22,7 +22,7 @@ PR 1 and PR 2 change no request that the snapshots of #3408 record: none of its 
 
 ## Interface contracts
 
-- `TrackerIssueFetchSummary` gains `bool NamesItsIssues = false`, `std::vector<std::string> NamedKeys` and `bool NamedAnswerComplete = false` (`include/ITrackerIssueReader.h`). Written by three clients through `PublishNamedIssues`, read by `TicketSyncService`. Jira never sets them.
+- `TrackerIssueFetchSummary` gains `bool NamesItsIssues = false` and `bool NamedAnswerComplete = false` (`include/ITrackerIssueReader.h`). Written by three clients through `PublishNamedIssues`, read by `TicketSyncService`, which takes the keys from `ReadNamedView`. Jira never sets them. `SyncSessionStats` keeps its fields.
 - `ReadNamedView`, `PlaceId` and the workspace check of a Linear `url`: pure functions, used by the clients, the gesture, the editor note and the facet chips.
 - The translators and their results do not change.
 - `FetchIssuesForKeysViaRestApi` gains a last parameter, `std::vector<std::string>* outMoved = nullptr`. Null keeps today's error on a redirect.
@@ -60,21 +60,23 @@ Each slice builds and passes tests alone, so each one that adds a source or a te
 
 **S0a — characterization.** Owner Tracker and Sync tests. The rows above.
 
-**S1 — named views and the sync.** Owner Sync, with the shared Tracker units. *Security review.*
-- Files: `include/ITrackerIssueReader.h`, new `include/Tracker/NamedIssueView.h` and `src/Tracker/NamedIssueView.cpp` (`ReadNamedView`, `PublishNamedIssues`), new `TrackerWebAddressPure.{h,cpp}` with `PlaceId`, `GitHubWebHost`, `NormalizePlaneWebBase` and `LinearWorkspaceSlug` (the two existing functions move here), `src/Sync/TicketSyncService.cpp`, `QueryFacetClausesPure`, the editor note, `src/Sync/AGENTS.md`, `src/Tracker/AGENTS.md`.
-- `HttpsAuthorityPure` (S5) comes first if `PlaceId` needs the strict grammar; then S5 moves to PR 1 as a pure move.
-- Tests: new `NamedIssueView.test.cpp` (every malformed form of design C1, three trackers), `TrackerWebAddressPure.test.cpp`, `TicketSyncService.test.cpp`, `QueryFacetClausesPure.test.cpp`.
-- Sync cases, each after a switch from an ordinary view, with an unrelated cached row and a following monitor cycle that reports nothing: complete; one unanswered; no row, twice, over 60 s apart; failed; refused. The unrelated row survives all of them.
+**S1 — named views, the sync and the pane's rows.** Owner Sync, with the shared Tracker units. *Security review.*
+- Files: `include/ITrackerIssueReader.h`, new `include/Tracker/NamedIssueView.h` and `src/Tracker/NamedIssueView.cpp` (`ReadNamedView`, `PublishNamedIssues`), new `TrackerWebAddressPure.{h,cpp}` with `PlaceId`, `GitHubWebHost`, `NormalizePlaneWebBase` and `LinearWorkspaceSlug` (the two existing functions move here), `src/Sync/TicketSyncService.cpp`, `ReadPaneRosterFromCache_` (`src/AppController_CatalogAndFieldEdit.cpp`), the view switch (`SmatchetGridUiSupport.cpp`), `src/Sync/AGENTS.md`, `src/Tracker/AGENTS.md`.
+- `AppController_CatalogAndFieldEdit.cpp` is also changed by #3443: start S1 after it has merged.
+- S1 to S4 call the existing `jira_links::ParseHttpsAuthority`; S5 moves it later. S1 adds no text to `SmatchetLocalization.cpp`; notes and chips are in S7.
+- Tests: new `NamedIssueView.test.cpp` (every malformed form of design C1, three trackers, `place` in quotes, an unclosed quote), `TrackerWebAddressPure.test.cpp`, `TicketSyncService.test.cpp`, the pane-roster cases.
+- Sync cases, each after a switch from an ordinary view, with an unrelated cached row and a following monitor cycle that reports nothing: complete; one unanswered; no row, twice, over 60 s apart; failed; worker exception; refused; malformed. The unrelated row survives all of them.
+- Offline case: ordinary, named, ordinary view in one pane with every read failing, then a restart, then a complete sync of a second pane. All rows of the ordinary view are still there; the named view showed exactly its cached issues.
 
 **S2 — Linear.** Owner Tracker. *Security review.*
-- Files: `LinearIssueSearch.cpp` (guard in `FetchIssuesViaGraphQl` and `FetchWholeViewViaGraphQl`), `LinearClient.{h,cpp}`, the workspace filter for seeded and restored rows (`AppController_PaneContexts.cpp`).
-- Tests: `LinearIssueSearchHttp`, `LinearRefresh`, pane-seed cases.
+- Files: `LinearIssueSearch.cpp` (guard in `FetchIssuesViaGraphQl` and `FetchWholeViewViaGraphQl`), `LinearClient.{h,cpp}`.
+- Tests: `LinearIssueSearchHttp`, `LinearRefresh`; rows cached from another workspace at a start, a refresh and a newer cached copy, online and offline.
 - Invariants: place, team included, checked before any request; every row has a `url` in the workspace; `KeyClauses` and `KeepWantedRows` reused.
 
 **S3 — GitHub.** Owner Tracker. *Security review.*
 - Files: `GitHubIssueSearch.{h,cpp}`, `GitHubClient.{h,cpp}`, `GitHubBrowseUrls.cpp`, new `GitHubNamedIssues.cpp` (`GitHubClient.cpp` has 1,531 lines and `GitHubIssueSearch.cpp` 1,129).
 - Tests: `GitHubIssueSearchHttp`, `GitHubClientHttp`, `GitHubRefresh`.
-- Invariants: the place is built from the address the request will use, after the check of `WriteAuth`; a row's id equals an asked key; a redirect is unanswered, never gone; the remembered spelling equals the configured repository without case and sits under a mutex; board values are added as in `FetchIssuesForKeysCancellable`.
+- Invariants: the place is built from the address the request will use, after the check of `WriteAuth`; a row's id equals an asked key; a redirect is unanswered, never gone; the joint read compares ids without case; board values are added as in `FetchIssuesForKeysCancellable`.
 
 **S4 — Plane.** Owner Tracker. *Security review.*
 - Files: `PlaneClient.h`, `PlaneIssueSearch.cpp` (branch and out-parameter; it has 1,143 lines), new `PlaneNamedIssues.cpp`, `PlaneFieldCatalog.cpp`.
@@ -95,10 +97,10 @@ Each slice builds and passes tests alone, so each one that adds a source or a te
 - Fuzz properties: caps; key shape; no byte of a rejected link in any output; keys and query within the limit; the order of links does not change the query; with no place, `ParseLinkText` sees the original bytes; the Jira result equals that of the text with each claimed link replaced by an ordinary web link; every query the planner writes is `Named` for `ReadNamedView`.
 
 **S7 — gesture, view and pane.** Owner Ui. *Security review.*
-- Files: `include/Ui/LinkGestureSession.h`, `include/Ui/SmatchetUI.h`, `SmatchetLinkGestureUi.cpp`, new `SmatchetLinkGestureTrackers.cpp`, `SmatchetViewsDashboardUi_LinkView.cpp`, `SmatchetGridPaneWindows.cpp`, `SmatchetLocalization.cpp`.
+- Files: `include/Ui/LinkGestureSession.h`, `include/Ui/SmatchetUI.h`, `SmatchetLinkGestureUi.cpp`, new `SmatchetLinkGestureTrackers.cpp`, `SmatchetViewsDashboardUi_LinkView.cpp`, `SmatchetGridPaneWindows.cpp`, `SmatchetLocalization.cpp`, and for the notes and locked chips `QueryFacetClausesPure`, `SmatchetGridFacetChipsUi.cpp`, `GridSearchBoxPure.h`, `SmatchetViewsDashboardUi_actions.cpp`.
 - Symbols fixed to Jira today: `kJiraBackend` (`SmatchetLinkGestureUi.cpp:427` and `StepAwaitPane`), `kJiraBucket`, `"Jira"` in `SeedLinkGesturePane`, `LinkToastTitle`, `ToastTitle`, `ReportAnswer`, the `AuthRejected` branch.
 - Invariants: places read again at Commit and at AwaitPane, where a mismatch closes the pane; a failed tracker plan never opens a Jira dialog; the refused-place text is the error's own; the Jira path keeps its stages, dialogs and texts; no new `AppController.h` include; no blocking call.
-- Tests: `LinkGestureSession.test.cpp`, `ViewsAddOrFindInBucket.test.cpp`.
+- Tests: `LinkGestureSession.test.cpp` (complete but short, incomplete, refused), `ViewsAddOrFindInBucket.test.cpp`, `QueryFacetClausesPure.test.cpp`.
 
 **S8 — UI tests, docs, QA.** Owner Ui.
 - Files: `src/Tracker/TrackerFixtureBackendBase.cpp` and the GitHub, Linear and Plane fixture backends (honour a named view, record requests), `tests/support/ScriptedTrackerBackendFactory.h` (one fixture per tracker in one run; a tracker without one gets an empty fake, never a real client), new `tests/ui/tracker_link_gesture.test.cpp`, new `scripts/dev/test-ui-tracker-link-gesture.sh` (sentinel scan as in the Jira driver), fixtures, `scripts/dev/perf-scenario-map.json`, `docs/guides/keyboard-shortcuts.md`, `docs/CONTEXT.md`, `QA.md`.
@@ -110,7 +112,7 @@ Each slice builds and passes tests alone, so each one that adds a source or a te
 
 ### Locks
 
-`att-w3-s7b-comments` holds `SmatchetLocalization.cpp`, `docs/guides/keyboard-shortcuts.md`, `tests/ui/CMakeLists.txt`, `tests/ui/ui_tests_registry.cpp` and `AppController.h`. S7 and S8 need the first four. PR 1, S5 and S6 do not touch any of them. Check with `locks-show.sh` before S7.
+No plan lock is held on origin at the time of writing. Check with `locks-show.sh` before S1 and S7.
 
 ### After implementation
 
@@ -147,7 +149,7 @@ Request cost: a named view of 20 pull requests costs about 21 requests per monit
 
 ## Risks / non-goals
 
-Design § Risks and the residual in C4. Non-goals are the specification's list, plus: routing `key = …` through the read by key, remembering the site of a Jira view (DEF-03), and focusing an already open pane (IDEA-08).
+Design § Risks. Non-goals are the specification's list, plus: routing `key = …` through the read by key, remembering the site of a Jira view (DEF-03), and focusing an already open pane (IDEA-08).
 
 ## Verification
 
@@ -175,14 +177,14 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 - **Build gate:** `cmake --build --preset ninja-iter-msvc --target SmatchetStandalone SmatchetCore_DX12`, plus the Linux test build.
 - **Lint:** `bash agent-layer/agents/scripts/project/test-lint-rules.sh --diff origin/develop`.
 - **Docs:** `scripts/dev/test-docs.sh`.
-- **Reviews:** `code-review` per commit, `security-review` on S2 to S7 and S9.
+- **Reviews:** `code-review` per commit, `security-review` on S1 to S7 and S9.
 - **Stress-test:** `grill-with-docs` before sign-off.
 
 ### Probes, answered from the code
 
 1. #3408 records no query with a list or a place (checked at its head `16fc93554`).
 2. Rows of the previous view do remain today; S1 adds the step that drops them.
-3. A list counts as "more conditions" in the chips; S1 locks the chips for a named view.
+3. A list counts as "more conditions" in the chips; S7 locks the chips for a named view.
 4. No fixture run serves several trackers; S8 adds that.
 
 ## QA (live accounts only)

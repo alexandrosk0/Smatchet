@@ -13,9 +13,10 @@ Implements `1-specification.md`. Builds on the Jira link gesture ([closed/02](..
 | Component | Change |
 |---|---|
 | `Tracker/` pure units | New: `HttpsAuthorityPure`, `TrackerWebAddressPure`, `TrackerLinkGesturePure`, `NamedIssueView.h`. `JiraLinkGesturePure.cpp` loses the moved helpers |
-| `Tracker/` GitHub, Linear and Plane clients, two translators | Behaviour, no new virtual |
+| `Tracker/` GitHub, Linear and Plane clients | Behaviour, no new virtual. The translators stay as they are |
 | `ITrackerIssueReader.h` | Two fields on `TrackerIssueFetchSummary` |
 | `Sync/TicketSyncService.cpp` | Walks skipped, own roster step, no stale marks |
+| `AppController::ReadPaneRosterFromCache_` | A named view reads its named keys only |
 | `QueryFacetClausesPure`, facet chips | Locked for a named view |
 | `Ui/` gesture, link view, pane windows | Generalised by backend key, one new companion file |
 | `SmatchetLocalization.cpp`, keyboard guide, glossary | Texts |
@@ -51,34 +52,50 @@ Implements `1-specification.md`. Builds on the Jira link gesture ([closed/02](..
 
 | Hop | Today | Change |
 |---|---|---|
-| Recognition | none | `ReadNamedView(backend, query)` answers `NotNamed`, `Named` (keys, place) or `Malformed`. It runs before the translators, which stay as they are |
+| Recognition | none | `ReadNamedView(backend, query)` answers `NotNamed`, `Named` (keys, place) or `Malformed`, before the translators. `Malformed`: `place` with an operator outside quotes (Plane: a `place` member), or an unclosed quote in a text that contains the word. `summary ~ "place"` is `NotNamed` |
+| Search and list functions | build a filter from the query | All three clients: an error for a `Named` or `Malformed` query, so a missed branch can never read a whole repository or team |
 | `FetchIssues`, `FetchIssuesStreamed` | search or list | `Named`: check the place, then `ReadNamedIssues`. `Malformed` or another place: refused unsent |
 | `FetchIssuesChangedSince` | `updated >= …` | Place check, then the named issues. **Ok with the answered rows** when only some are unanswered; an error only when nothing was answered. The contract allows a heavier answer |
-| `FetchIssueKeysForView` | keys-only walk | Place check, then the query's own keys, **with no request**. Refused: an error, which skips the cycle |
+| `FetchIssueKeysForView` | keys-only walk | An error, with no request: the list is fixed, nothing can leave it |
 | `FetchMissingParentsIntoQueue`, `FetchChildrenIntoQueue` | always run after a full fetch (`RunFullFetch`) | Skipped when `summary.NamesItsIssues` |
 | `BuildQueryBrowseUrl` | GitHub: search page | One key: its page. Several: empty, so the button is off (`SmatchetViewsDashboardUi.cpp:379`) |
-| Editor validation | `IgnoredClauseNote` runs the translator | `Named`: silent. `Malformed`: says that the view lists fixed issues and must keep its form |
+| Notes on a query | The Views editor runs only `ValidateQuery` (`SmatchetViewsDashboardUi_actions.cpp:80-88`); chips and the search box use `IgnoredClauseNote` | `Named`: silent. `Malformed`: all three say that the view lists fixed issues and must keep its form |
 | Facet chips | each judges its own clause | All locked for a named view, with that note. Otherwise a chip would add a clause and the view would be refused |
 | Project pill, `ExtractProjectFromQuery` | reads `project_id`, a leading `owner/repo`, or the team | Plane keeps working. GitHub and Linear answer empty, and callers fall back to the settings |
 | Commands and MCP | pass the query through | None |
 
-Why `FetchIssueKeysForView` needs no request: membership of this view is its text. An issue can be deleted, but it cannot leave the view. The monitor compares that list with the pane's rows by exact text (`MembershipDiffPure.h`). Linear and Plane keys are already in row-id form. GitHub's row ids carry GitHub's own spelling of the repository, so the client remembers the spelling of its last named read, only if it equals the configured repository without regard to case, and answers in it. The joint read is asked in it too, because it compares exactly (`GitHubIssueHierarchy.cpp:322-363`) and would otherwise read every issue twice. Before the first read `FetchIssueKeysForView` returns an error, which only skips the cycle.
+**The monitor** then does what a links view needs with no change of its own: `RunChangeProbeCycle` still merges changed rows, and `ComputeMembershipRemovals` gives no removal verdict when the key list fails (`ChangeMonitorRosterProbe.h`). So it never reports a named issue as having left and never deletes a cached row for this pane. An issue that is deleted goes at the next refresh.
 
-### What a sync of a named view does to rows
+**GitHub's spelling of the repository** can differ from the one in Preferences. The joint read compares exactly (`GitHubIssueHierarchy.cpp:322-363`) and would read every issue twice, so it compares without case.
 
-`ReadNamedIssues` returns rows plus the keys that got **no answer**. The query is known before the read, so the sync knows the named keys whatever happens.
+### Which rows a pane with a named view shows
 
-| Situation | Pane | Cache |
+**One rule for cached rows, in one place.** `ReadPaneRosterFromCache_` already serves every start and every local refresh. For a pane whose view is `Named` it returns only cached rows that pass all of these, and never the whole namespace:
+
+1. the place in the query is the current `PlaceId`;
+2. the row's id is a named key, without regard to case;
+3. on Linear, the row's stored `url` is in that workspace.
+
+A view switch reads the cache again when the view it leaves or the one it opens is named. Today it only starts a sync (`SmatchetGridUiSupport.cpp:968-987`).
+
+**The sync** calls `ReadNamedView` on its own tracker and query, so it knows the keys also when the read failed, was refused or threw. `ReadNamedIssues` returns rows plus the keys that got no answer.
+
+| Situation | Rows in the pane | Recorded ids of the pane |
 |---|---|---|
-| Always, also on failure or refusal | Rows and owned ids that are not named keys are dropped (compared without case) | **Never touched** |
-| Rows came back and every key was answered | Named keys without a row are dropped too | Untouched |
-| Some keys unanswered, or no row at all | Named rows stay, with a warning | Untouched |
-| The read failed | Named rows stay, `FetchError` with its kind | Untouched |
-| Refused place or malformed | The pane is emptied and the error's text says why | Untouched |
+| View opened | The cached named rows, by the rule above | Unchanged |
+| Rows came back, every key answered | The rows returned | The rows returned |
+| Some keys unanswered | The rows returned, and cached named rows of the unanswered keys, with a warning | All of these |
+| No row at all | Cached named rows stay, with a warning | Unchanged |
+| The read failed | Cached named rows stay, `FetchError` with its kind | Unchanged |
+| Refused place or malformed | None; the error's text says why | Unchanged |
+| Superseded or cancelled | Discarded, as today | Unchanged |
 
-- **A named view never marks a cached row stale.** A list of keys says nothing about other rows, and "no such issue" is also what a token without access gets. `FullSyncCompleted` stays false for the cache step (`PublishWorkerResult`); the pane step uses its own fields. A deleted issue leaves the cache when an ordinary view of the tracker syncs, as today.
+- **Recorded ids change only after an answer.** They protect cached rows from another pane's complete sync (`AppController_PaneContexts.cpp:1182-1225`) and seed a restart. Going offline from an ordinary view to a links view and back therefore loses nothing: the ordinary view is read from the cache by the untouched set.
+- **A named view never marks a cached row stale.** A list of keys says nothing about other rows, and "no such issue" is also what a token without access gets. `FullSyncCompleted` stays false. A deleted issue leaves the cache when an ordinary view of the tracker syncs, as today.
 - **No row at all is never a complete answer**: a wrong token looks the same.
-- The first line needs a step of its own. Today the roster converges only after a complete, non-empty sync (`TicketSyncService.cpp`, `ConvergeActiveTicketsToSessionKeepSet`), so rows of the previous view would stay in the pane and the monitor would report each of them as having left.
+- **Always a full fetch.** These trackers have no other mode for it, and in the others a cached copy that looks newer replaces the fetched row (`TicketSyncService.cpp`, `QueueBatch`). A test pins the mode, so another workspace's cached `ENG-7` can never win.
+- Rows appear in the order of the query.
+- `SyncSessionStats::Completed` is true for a named view when every key was answered. It feeds the message (C7) and keeps `sync.stats` truthful. No stale step reads it.
 - "No such issue" is GitHub 404 or 410, Linear returning no row, and Plane 404 for the key. Unanswered is a GitHub 301, 307 or 308 and a Plane project that answers 403. Plane's present call gives Ok without the key for both (`PlaneIssueSearch.cpp:759-770`) and an error when all projects are refused, so it gets an out-parameter for refused keys.
 
 ### Limit
@@ -104,13 +121,13 @@ Not opened. The message names the **Team Key** setting. Preferences already requ
 
 ## C4. A view reopened after the settings changed place
 
-Before any request the client builds the place it is about to send to and compares it with the one in the query. On a difference it returns `InvalidRequest` with `RequestNotSent`; the text says that the view belongs to another repository, workspace or team and names Preferences > Tracker. An empty setting is a difference.
+Before any request the client builds the place it is about to send to and compares it with the one in the query. (Linear's web address is always `linear.app`, whatever its API address, so there the answer's `url` is the proof.) `PlaceId` keeps the case of a path prefix and gives no place for a configured name with a slash or an unexpected byte. On a difference it returns `InvalidRequest` with `RequestNotSent`; the text says that the view belongs to another repository, workspace or team and names Preferences > Tracker. An empty setting is a difference.
 
 - **GitHub:** the place comes from the address that the request will really use. With an empty `GitHubBaseUrl` the client pairs the live token with the address it was built with (`GitHubClientHelpers.cpp:354-375`), so the settings alone do not say where a request goes. A named view also passes the server check that writes use (`WriteAuth`), so the token never reaches another server.
 - **Linear:** the team is part of the place, because the read by key does not look at the configured team (`LinearClient.cpp:325-329`), and with a team id set the cache key ignores the team key (`CacheBackendKeyPure.cpp:86-96`).
 - **Plane:** the place has the port and the path prefix. Cache keys, and so `CheckSite`, drop both.
 - **The Linear workspace address is typed by hand** and could disagree with the API key. Every returned row must have a `url` that the strict grammar accepts, on `linear.app`, in the workspace of the place. A missing or odd `url` fails the read and no row is shown.
-- **Cached Linear rows of another workspace.** The cache key names the team, not the workspace. A cached row is put into a named pane, by the gesture or at a restart, only when its stored `url` is in the workspace of the place.
+- **Cached Linear rows of another workspace** are kept out by the rule in C1, at every start and refresh. The cache key names the team, not the workspace, so nothing else would.
 - DEF-03 (the same gap for Jira) stays as it is. Ordinary Linear views keep today's behaviour with such rows; that is noted in `Spawned.md`.
 
 ## C5. Structure
@@ -182,7 +199,7 @@ enum class NamedViewKind : unsigned char { NotNamed, Named, Malformed };
 struct NamedView { NamedViewKind Kind = NamedViewKind::NotNamed; std::vector<std::string> Keys; std::string Place; };
 NamedView ReadNamedView(const std::string& backendKind, const std::string& query); // pure
 struct NamedIssueRead { std::vector<CachedTicket> Rows; std::vector<std::string> Unanswered; };
-/// Emits the rows and fills the summary: counts, warning, NamesItsIssues, NamedKeys, NamedAnswerComplete.
+/// Emits the rows and fills the summary: counts, warning, NamesItsIssues, NamedAnswerComplete.
 /// FullSyncCompleted stays false.
 void PublishNamedIssues(Result<NamedIssueRead, TrackerError> read, const ITrackerIssueReader::BatchCallback& onBatch,
                         TrackerIssueFetchSummary& summary);
@@ -193,10 +210,10 @@ void PublishNamedIssues(Result<NamedIssueRead, TrackerError> read, const ITracke
 1. No tracker but Jira is configured: `ReadTrackerLinks` is not called and `ParseLinkText` gets the original text. The Jira result is the same by construction.
 2. Otherwise the tracker links are read first. **Every recognised tracker link is claimed, in or out of its place**, and also one whose place has a gap: overwritten, same length, with a harmless address (`https://x/xxx…`) before `ParseLinkText`. Word boundaries, the URL cap and "bare keys only" then behave as if it were any other web link. The claimed count is taken off "not Jira links" in the message.
 3. **Why claim first:** some tracker addresses are read as Jira links today, because `/browse/KEY`, `/issue/…` with certain title words, and `?selectedIssue=KEY` match on any host (`KeyFromUrl`, `KeyOnJiraRoute`). Unclaimed, a Plane link to another workspace would open the dialog for an unknown Jira site.
-   - **Exception:** on a host that is also a configured Jira site (Plane or a GitHub server), only an in-place link is claimed.
+   - **Exception:** on a host that is also a configured Jira site (Plane or a GitHub server), only an in-place link is claimed. "Host" here is the authority with its port. A link left to the Jira reader is not also counted as outside. If the Plane workspace is named like Jira's context path, Plane wins; accepted.
    - **The rule to test:** the Jira result equals that of the same text with each claimed link replaced by an ordinary web link. So a text whose first link is a Plane link can now lead to another Jira site than before. That is the result the user would get without the Plane link.
    - A tracker plan that fails later never falls back to a Jira plan.
-4. Jira "opens" when `PlanGesture` over its links alone answers `OpenOnActive` or `SwitchToKnown`. Jira "is first" when the same plan over the text before the first in-place tracker link also does. `JiraLink` needs no offset for this.
+4. Jira "opens" when `PlanGesture` over its links alone answers `OpenOnActive` or `SwitchToKnown`. Jira "is first" when the same plan over the masked text before the first in-place tracker link also does. `JiraLink` needs no offset for this.
 5. The focused pane's tracker wins if it opens something, else the first. If nothing opens but a link was outside its place, one warning says so. A Jira consent dialog still appears when it is the only thing left.
 6. Bare keys never compete with a link that opens.
 
@@ -205,7 +222,7 @@ void PublishNamedIssues(Result<NamedIssueRead, TrackerError> read, const ITracke
 `linkgesture::Session` gains one value that both paths fill, and the later stages read it instead of `kJiraBackend`:
 
 ```cpp
-struct OpenedView { std::string BackendKey, ViewId, Query, Label, PlaceId; std::vector<std::string> Keys; };
+struct OpenedView { std::string BackendKey, ViewId, Query, Label, PlaceId, ApiAddress; std::vector<std::string> Keys; };
 ```
 
 | Hop | Today | Change |
@@ -230,7 +247,7 @@ Comparison is exact on the authority, port included, and ignores case on the nam
 - A link on `github.com` or `app.plane.so`, while that tracker is configured for another server, counts as outside its place. Any other unknown host is an ordinary web link.
 - An address with a login part, `http`, or a form the strict grammar refuses gives no place, so nothing opens on it.
 
-`BuildPlaces` treats an empty `GitHubBaseUrl` as github.com and ignores case and a trailing slash in the configured addresses. A link that touches a non-ASCII byte is not opened: such a byte ends a web address for the scanner, so the number before it may be cut short.
+`BuildPlaces` treats an empty `GitHubBaseUrl` as github.com and ignores case and a trailing slash in the configured addresses. A link followed directly by a non-ASCII byte is claimed and counted, but not opened, because the number before it may be cut short. The message says so ("could not be read as an issue link"); curly quotes around a link are the likely case.
 
 The settings are read at the start, at Commit and at AwaitPane, and a different place or API address ends the gesture with a message. At AwaitPane the pane exists already, so it is closed. Between these reads the client's check decides (C4).
 
@@ -254,10 +271,10 @@ The text is written by whoever sent the message. What must hold: it can only pic
 
 ## C7. Offline
 
-- The pane is seeded with the named keys, so cached rows show at once with the existing freshness cue. Linear rows pass the workspace filter of C4 first.
+- The pane is filled by the rule in C1, so cached rows show at once with the existing freshness cue, also in a pane that showed another view.
 - A transient failure shows no count, as for Jira today (`ServiceLinkWatch`).
 - For the three trackers the count comes from the answer, not from the pane: `SyncSessionStats::BodiesFetched` against the keys asked for. With no parent walk, the two match. Rows seeded from the cache cannot hide a missing issue.
-- `NamedAnswerComplete == false` changes the wording from "returned 3 of 5" to "3 of 5 could be read". An unanswered key is never called missing.
+- `Completed == false` changes the wording from "returned 3 of 5" to "3 of 5 could be read". An unanswered key is never called missing.
 
 ## C8. Contracts
 
