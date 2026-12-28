@@ -1347,8 +1347,26 @@ runs:
                                  | select(contains("<!-- actionable-inline:"))
                                  | split("Architecture context</summary>")[1:][]
                                  | scan("<!-- actionable-architecture-row:start -->") ] | length);
+                  # Text outside code fences: .out. A fence opens at any indent, in a
+                  # quote or a list, and closes only on a bare line of its own kind and
+                  # prefix. After one that never closes, or holds another fence line of
+                  # its kind (nested?), nothing is known to be prose: .buf.
+                  def unfence: reduce split("\n")[] as $l ({o: null, out: [], buf: []};
+                      ($l | capture("^(?<p>[ \t>]*(([-*+]|[0-9]+[.)])[ \t]+)*)(?<f>`{3,}|~{3,})(?<i>.*)$") // null) as $f
+                      | if .o == null then
+                          if $f == null or (($f.f[0:1] == "`") and ($f.i | contains("`"))) then .out += [$l]
+                          else .o = $f | .buf = [$l] end
+                        else
+                          .buf += [$l]
+                          | if .nested or $f == null or $f.f[0:1] != .o.f[0:1]
+                               or ($f.f | length) < (.o.f | length) then .
+                            elif $f.p == .o.p and ($f.i | test("^\\s*$")) then .o = null | .buf = []
+                            else .nested = true end
+                        end)
+                    | { out: (.out | join("\n")), buf: (.buf | join("\n")) };
+                  def unpre: [ split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else empty end) ] | join("\n");
                   [ $v1[] | . as $rev | .body
-                    | gsub("(^|\n)```[^\n]*\n([^\n]*\n)*?```"; "\n") as $prose
+                    | unfence as $u | ($u.out + "\n" + $u.buf) as $prose
                     | [ split("<summary>")[1:][] | split("</summary>")[0]
                         | select(contains("review-finding-badges"))
                         | { kind: (split("</sub>")[0]
@@ -1362,7 +1380,11 @@ runs:
                       f: [ scan("(?:#finding-([0-9a-f]+)\"[^\n]*?)?<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=\"[^\"]*/blob/[0-9a-f]+/([^\"#]+)#L([0-9]+)(-L([0-9]+))?\")?")
                            | { h: .[1], id: .[0], k: (if .[3] == null then null else "\(.[3])#\(.[6] // .[4])" end) } ],
                       a: rows,
-                      seen: ($prose | rows + ([ scan("<!-- actionable-inline:([0-9a-f]+) -->") | .[0] ] | unique | length)),
+                      # Markers in place of the missing one hide a finding, so only a
+                      # row at the start of a line outside code counts here.
+                      seen: ($u.out | unpre
+                             | ([ scan("(?:^|\n)(?:<li>)?<!-- actionable-architecture-row:start -->") ] | length)
+                               + ([ scan("(?:^|\n)<li>[^\n]*?<!-- actionable-inline:([0-9a-f]+) -->") | .[0] ] | unique | length)),
                       b: ([ $badges[] | select(.kind == "marked") | .n ] | add // 0),
                       bare: ([ $badges[] | select(.kind == "bare") | .n ] | add // 0),
                       d: ([ split("\n")[]
@@ -1448,12 +1470,24 @@ runs:
               fi
               if [ "$v1_declared" -gt 0 ]; then
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
-                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review does not count; save it again:"
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
                 fi
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_arch" -gt 0 ]; then
-                  post success "CodeRabbit (v1 layout): ${v1_declared} actionable finding(s) settled: every thread resolved, ${v1_arch} architecture finding(s) answered"; exit 0
+                  # This pass rests on a comment, which can be edited or deleted while
+                  # this run evaluates: posted last, it would replace the failure of the
+                  # run that change started. So read everything again after posting. A
+                  # change later than that read starts a run that posts after this one.
+                  [ "${answers_reread:-}" != true ] || exit 0
+                  post success "CodeRabbit (v1 layout): ${v1_declared} actionable finding(s) settled: every thread resolved, ${v1_arch} architecture finding(s) answered"
+                  answers_reread=true
+                  local reread
+                  for reread in 1 2 3; do
+                    decide
+                    [ "$reread" = 3 ] || sleep 5
+                  done
+                  post pending "the answers to the architecture findings could not be read again; re-run this gate"; exit 0
                 fi
                 if [ "$v1_unmatched" -eq 0 ]; then
                   post success "CodeRabbit (v1 layout): ${v1_declared} actionable finding(s), every CodeRabbit thread on this commit resolved"; exit 0

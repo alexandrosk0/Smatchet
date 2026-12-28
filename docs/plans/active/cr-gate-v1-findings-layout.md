@@ -251,8 +251,16 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   but holds an unknown heading or section title, a severity marker or a link to a
   finding.
 
-Limits: only the newest 100 PR comments are read, and deleting an answer re-runs
-nothing. A marker of another kind quoted in the review's fix prompt keeps the head
+- A pass that rests on an answer is read again after it is posted, so a run that
+  began before an answer was edited away or deleted cannot leave its pass standing.
+- Only a marker at the start of a line and outside code stands for a finding with a
+  thread or an answer. A quoted one, in any kind of fence, never hides a finding.
+
+Limits: only the newest 100 PR comments are read. Editing or deleting an answer
+starts a run, and until that run posts, the old pass stands. An edit of one answer
+renews every answer in the same comment
+(`docs/self-improvement/categories/tooling/2026-12-28-cr-arch-answers-share-one-edit-time.md`).
+A marker of another kind quoted in the review's fix prompt keeps the head
 pending until a push or the waiver.
 
 ## Deviations from plan

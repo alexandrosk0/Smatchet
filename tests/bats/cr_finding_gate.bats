@@ -2780,14 +2780,16 @@ resolve_pr() {
       "$(grep -nF 'case "$(oss_ask_state)" in' "$BATS_TEST_TMPDIR/oss-arm.txt" | cut -d: -f1)" ]
 }
 
-@test "shape 5: the carry-forward's window-exhausted PENDING is the only other one, ASCII, names the next step, within 140 chars" {
-    [ "$(grep -cE '^ *post pending "' "$ACTION")" -eq 2 ]
-    d="$(sed -n 's/^ *post pending "\(merge-only head: .*\)"$/\1/p' "$ACTION")"
-    [ -n "$d" ]
-    [ "${#d}" -le 140 ]
-    run env LC_ALL=C grep -q '[^ -~]' <<< "$d"
-    [ "$status" -eq 1 ]
-    printf '%s' "$d" | grep -qF 're-run'
+@test "shape 5: the carry-forward's window-exhausted PENDING and the unread answers' one are the only others, ASCII, name the next step, within 140 chars" {
+    [ "$(grep -cE '^ *post pending "' "$ACTION")" -eq 3 ]
+    for d in "$(sed -n 's/^ *post pending "\(merge-only head: .*\)"$/\1/p' "$ACTION")" \
+             "$(sed -n 's/^ *post pending "\(the answers to the [^"]*\)"; exit 0$/\1/p' "$ACTION")"; do
+        [ -n "$d" ]
+        [ "${#d}" -le 140 ]
+        run env LC_ALL=C grep -q '[^ -~]' <<< "$d"
+        [ "$status" -eq 1 ]
+        grep -qF 're-run' <<< "$d"
+    done
 }
 
 @test "shape 5: the carry-forward description fits GitHub's 140-char limit" {
@@ -3486,6 +3488,40 @@ QUOTES
            printf "$sum" 1 ''
            printf '\n```\nQuoted <!-- actionable-architecture-row:start --> text\n```\n'; } | v1_file)
     [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
+    # However it is quoted, also as a whole row.
+    local q row='<li><!-- actionable-architecture-row:start -->' n=0
+    while IFS= read -r q; do
+        [ -n "$q" ] || continue
+        echo "case: $q"
+        b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
+               # shellcheck disable=SC2059
+               printf "$sum" 1 ''
+               printf '\n%b\n' "${q//ROW/$row}"; } | v1_file)
+        [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
+        n=$((n + 1))
+    done <<'QUOTES'
+~~~\nROW\n~~~
+~~~text\n```\n~~~~\n```\nROW\n```
+  ```\nROW\n  ```
+  ```\n  ROW\n  ```
+> ```\n> ROW\n> ```
+- ```\nROW\n  ```
+1. ~~~\nROW\n~~~
+````\n```\nx\n```\nROW\n````
+```\nx\n```text\nROW\n```\n```
+```\nx\n  ```\nROW\n```
+```\nx\n```text\ny\n```\nROW\n```
+````\n```\nROW\n````
+```\nopen\n```\n```\nROW
+<pre>\nROW\n</pre>
+<pre>\nROW
+    ROW
+`ROW`
+Quoted ROW text
+QUOTES
+    [ "$n" -eq 18 ]
+    b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n~~~\n<!-- actionable-architecture-row:start -->\n~~~\n' "${sum/\%s<\/summary>*/1</summary>\n</details>}" | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$(pr_comment 'cr-arch-disposition: 7#1 answered')")")" = "$(v1_unthreaded_fail 2)" ]
     # Two findings, one marker written twice.
     b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
            # shellcheck disable=SC2059
@@ -3534,6 +3570,46 @@ QUOTES
     [ "$SECONDS" -lt 10 ]
 }
 
+# recheck_run <payload>... - run the gate's decide() on successive reads (the last one
+# repeats; "-" is a failed read) and print every verdict it posts.
+recheck_run() {
+    ( set -uo pipefail
+      # shellcheck disable=SC2034
+      SHA=HEAD OWNER=o REPO=r PR=1 q=x any_fetch_ok=false head_moved=false mcf_retry=false
+      reads="$BATS_TEST_TMPDIR/reads"; : > "$reads"
+      payloads=("$@")
+      gh() {
+          [ "$1 $2" = "api graphql" ] || return 1
+          local i; i=$(wc -l < "$reads"); echo >> "$reads"
+          [ "$i" -lt "${#payloads[@]}" ] || i=$(( ${#payloads[@]} - 1 ))
+          [ "${payloads[$i]}" != - ] || return 1
+          cat "${payloads[$i]}"
+      }
+      sleep() { :; }
+      post() { echo "$1: $2"; }
+      # shellcheck disable=SC1091
+      source "$BATS_TEST_TMPDIR/decide.fn"
+      decide; echo retry )
+}
+
+@test "v1 change-stack: a pass that rests on an answer is read again after it is posted" {
+    setup_decide
+    local all gone out
+    all="$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7 "$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')")"
+    gone="$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7 "$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b')")"
+    # Still there: posted once.
+    [ "$(recheck_run "$all" | grep -E '^[a-z]+:')" = "$(cs_settled 3 3)" ]
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/reads")" -eq 2 ]
+    # Edited away after the first read: this run may have overwritten the red of the
+    # run that edit started, so it posts the red itself.
+    [ "$(recheck_run "$all" "$gone" | grep -E '^[a-z]+:')" = "$(cs_settled 3 3)"$'\n'"$(cs_unanswered 1)" ]
+    # A failed second read is tried again, and never leaves the pass standing.
+    [ "$(recheck_run "$all" - "$gone" | grep -E '^[a-z]+:')" = "$(cs_settled 3 3)"$'\n'"$(cs_unanswered 1)" ]
+    out="$(recheck_run "$all" - | grep -E '^[a-z]+:')"
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/reads")" -eq 4 ]
+    [[ "$(tail -n 1 <<<"$out")" == "pending: "*"re-run this gate" ]]
+}
+
 @test "v1 change-stack: the query asks for what the matching reads, and an answer re-runs the gate" {
     local q
     q="$(sed -n "/^        q='query(/,/^        }'/p" "$ACTION")"
@@ -3544,6 +3620,8 @@ QUOTES
     grep -qF 'nodes{ author{login} authorAssociation body createdAt lastEditedAt }' <<<"$q"
     grep -qF "contains(github.event.comment.body, 'cr-arch-disposition:')" "$WF"
     grep -qF "contains(github.event.changes.body.from, 'cr-arch-disposition:')" "$WF"
+    # Deleting the answer re-runs it as well.
+    [ "$(sed -n '/^  issue_comment:/{n;p;}' "$WF")" = '    types: [created, edited, deleted]' ]
 }
 
 @test "the v1 guards are present in the action, not just here" {

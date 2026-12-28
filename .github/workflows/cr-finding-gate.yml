@@ -46,7 +46,7 @@ on:
   pull_request_review:
   pull_request_review_comment:
   issue_comment:
-    types: [created, edited]
+    types: [created, edited, deleted]
 
 permissions:
   contents: read
@@ -114,7 +114,7 @@ jobs:
     #       OSS manual-trigger (process 2026-08-30); re-running lets decide()
     #       see human_asked and wait instead of sitting on the terminal failure, OR
     #   (c) the body answers an architecture finding (`cr-arch-disposition:`), which
-    #       decide() reads from the PR conversation, or did before an edit.
+    #       decide() reads from the PR conversation, or did before an edit or its deletion.
     # Base-branch is re-checked after PR resolution below.
     if: >-
       github.event.pull_request.base.ref == 'develop' ||
