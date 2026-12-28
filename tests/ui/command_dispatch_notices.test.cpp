@@ -4,7 +4,7 @@
 //   A. Failure_IsShownOnce          a command that fails raises one notice with its reason, however often it is
 //   pressed. B. Destructive_AsksFirst        a destructive command runs only after Run; Cancel, the default, runs
 //   nothing. C. Shortcut_OpensSettings       a shortcut on ui.settings / ui.toolbar_customize does what the button
-//   does.
+//   does. D. MenuExit_AsksTheAppToQuit   a click on File > Exit closes the app, without a second question.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -33,6 +33,8 @@
 
 // Ui/SmatchetUI.cpp: rebuilds the live key dispatch cache from g_ui.cfg.
 extern "C" void SmatchetUiTestMarkKeybindingsDirty();
+// AppController_HostIntegration.cpp: while on, a quit request is counted instead of carried out.
+extern "C" int SmatchetUiTestHoldQuitRequests(bool on);
 
 namespace {
 
@@ -235,6 +237,17 @@ void CheckUiShortcuts(ImGuiTestContext* ctx, AppController&) {
     IM_CHECK_NO_RET(WaitForWindow(ctx, editor, false));
 }
 
+// #3470: Exit was refused for want of a confirmation, and only the debug log said so.
+void CheckMenuExit(ImGuiTestContext* ctx, AppController&) {
+    IM_CHECK(WaitForWindow(ctx, "##MainMenuBar", true));
+    SmatchetUiTestHoldQuitRequests(true);
+    ctx->SetRef("##MainMenuBar");
+    ctx->MenuClick("File/Exit");
+    ctx->Yield(3);
+    IM_CHECK_EQ_NO_RET(SmatchetUiTestHoldQuitRequests(false), 1);
+    IM_CHECK_NO_RET(!WindowIsLive(kConfirmTitle)); // the click is the answer
+}
+
 using CheckFn = void (*)(ImGuiTestContext*, AppController&);
 
 template <CheckFn Check> void RunWithApp(ImGuiTestContext* ctx) {
@@ -255,6 +268,7 @@ extern "C" void SmatchetRegisterCommandDispatchNoticesTests(ImGuiTestEngine* eng
     IM_REGISTER_TEST(engine, "CommandDispatch", "Destructive_AsksFirst")->TestFunc = RunWithApp<CheckDestructive>;
     IM_REGISTER_TEST(engine, "CommandDispatch", "Destructive_SaysHowItEnded")->TestFunc = RunWithApp<CheckEndings>;
     IM_REGISTER_TEST(engine, "CommandDispatch", "Shortcut_OpensSettings")->TestFunc = RunWithApp<CheckUiShortcuts>;
+    IM_REGISTER_TEST(engine, "CommandDispatch", "MenuExit_AsksTheAppToQuit")->TestFunc = RunWithApp<CheckMenuExit>;
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

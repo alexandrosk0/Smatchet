@@ -110,14 +110,18 @@ static constexpr const char* kSelectAllHint = "Ctrl+A";
 // command's effect is still deferred: RunOnUiThreadAsCommandResult re-posts the body
 // to the main-thread dispatcher, so the config mutation + Save land on the next drain
 // rather than inline here. Source mirrors the recently-used-views menu dispatch below.
-static void DispatchMenuCommandWithArgs(MainMenuDrawCtx& ctx, const char* commandId, const nlohmann::json& args) {
+// `clickConfirms`: the click on this item is the user's answer for a destructive command. Without it such a command is
+// refused, so an item sets it only when nothing more has to be asked.
+static void DispatchMenuCommandWithArgs(MainMenuDrawCtx& ctx, const char* commandId, const nlohmann::json& args,
+                                        bool clickConfirms = false) {
     smatchet::cmd::CommandContext cmdCtx;
     cmdCtx.ScenarioHost = &ctx.app;
     cmdCtx.Threading = &ctx.app;
     cmdCtx.Source = smatchet::cmd::CommandSource::Palette;
+    cmdCtx.ConfirmedDestructive = clickConfirms;
     const smatchet::cmd::CommandResult r = ctx.app.Commands().Dispatch(commandId, args, cmdCtx);
     if (!r.Ok) {
-        LOG_DEBUG("SmatchetUI: menu command dispatch failed: %s", commandId);
+        LOG_WARN("SmatchetUI: menu command %s did not run: %s", commandId, r.Error.Message.c_str());
     }
 }
 
@@ -345,7 +349,8 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
         // The embedded overlay has its own Close button and must not take the engine down with it.
         ImGui::Separator();
         if (ImGui::MenuItem("Exit", kExitHint)) {
-            DispatchMenuCommand(ctx, "app.quit"); // the registry command the CLI and MCP run
+            // The registry command the CLI and MCP run. Like the window's close button, it asks nothing more.
+            DispatchMenuCommandWithArgs(ctx, "app.quit", nlohmann::json::object(), /*clickConfirms=*/true);
         }
 #endif
         ImGui::EndMenu();
