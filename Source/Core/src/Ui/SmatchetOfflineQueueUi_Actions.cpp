@@ -14,6 +14,7 @@
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -188,6 +189,15 @@ void DrawRowActions(IAppPendingActions& app, const ActionRowView& v) {
     }
 }
 
+/// The header, up to ten rows and the horizontal scrollbar. Without a height of its own a scrolling table gets what is
+/// left of the pane, which is nothing when the rows above it fill a small one.
+float TableHeight(std::size_t rowCount) {
+    const ImGuiStyle& style = ImGui::GetStyle();
+    const float lineHeight = ImGui::GetTextLineHeight() + style.CellPadding.y * 2.0f;
+    const std::size_t lines = (std::min)(rowCount, std::size_t(10)) + 1u;
+    return static_cast<float>(lines) * lineHeight + style.ScrollbarSize + 2.0f;
+}
+
 void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::int64_t nowMs) {
     ImGui::TableNextColumn();
     ImGui::TextUnformatted(v.Kind.c_str());
@@ -280,7 +290,8 @@ void Draw(IAppPendingActions& app) {
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("pendingActionsTbl", columnCount,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
-                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings)) {
+                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoSavedSettings,
+                          ImVec2(0.0f, TableHeight(s_views.size())))) {
         for (const ColumnSpec& column : kColumns) {
             ImGui::TableSetupColumn(column.Name,
                                     column.Width > 0.0f ? ImGuiTableColumnFlags_WidthFixed

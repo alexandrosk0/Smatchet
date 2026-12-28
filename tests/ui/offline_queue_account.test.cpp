@@ -27,6 +27,7 @@
 #include <algorithm>
 #include <cstdint>
 #include <cstdlib>
+#include <cstring>
 #include <functional>
 #include <memory>
 #include <string>
@@ -65,6 +66,38 @@ bool EnvSet(const char* name) {
 bool WindowIsLive(const char* title) {
     const ImGuiWindow* const window = ImGui::FindWindowByName(title);
     return window != nullptr && window->Active;
+}
+
+/// Brings the buttons of the comments' table into view. They are its last column, which a narrow window (a 1024-pixel
+/// CI desktop) cuts off, and a cell that is cut off is no item the engine can find.
+bool ScrollToActionButtons(ImGuiTestContext* ctx) {
+    ctx->Yield(2);                                       // a row queued just now is drawn first
+    ctx->ScrollToX("//Smatchet - Active Project", 0.0f); // an earlier click may have moved the pane sideways
+    ctx->ScrollToBottom("//Smatchet - Active Project");
+    ctx->Yield(2); // a table outside the pane is not drawn
+    for (ImGuiWindow* const window : GImGui->Windows) {
+        if (window->WasActive && std::strstr(window->Name, "pendingActionsTbl") != nullptr) {
+            ImGui::SetScrollX(window, window->ScrollMax.x);
+            ctx->Yield(2);
+            return ctx->ItemExists("**/Discard");
+        }
+    }
+    return false;
+}
+
+/// Opens the menu of the row `ref`. Not ItemClick: it aims at the middle of the row, which spans the scrolled-out
+/// columns too, and in a narrow window that point is past the table's right edge.
+void OpenRowMenu(ImGuiTestContext* ctx, const char* ref) {
+    ctx->ScrollToItemY(ref);
+    const ImGuiTestItemInfo row = ctx->ItemInfo(ref);
+    IM_CHECK(row.ID != 0 && row.Window != nullptr);
+    ImRect visible = row.RectClipped;
+    visible.ClipWith(row.Window->InnerClipRect);
+    ctx->MouseMoveToPos(visible.GetCenter());
+    ctx->Yield();
+    IM_CHECK_NO_RET(GImGui->HoveredId == row.ID);
+    ctx->MouseClick(ImGuiMouseButton_Right);
+    ctx->Yield(2);
 }
 
 bool DialogIsOpen() { return !account_ui::QuestionForTest().Subject.empty(); }
@@ -351,6 +384,7 @@ void RegisterCommentAndCreate(ImGuiTestEngine* engine) {
             LinearQueue::OlderKey(), "comment_add", "ENG-9",
             smatchet::pendingaction::BuildCommentActionPayload("a queued comment", 1), PendingActionState::kPending);
         queue.Show([&] { return queue.Hold(SyncQueue::Actions, comment) == QueuedHold::UnknownAccount; });
+        IM_CHECK_NO_RET(ScrollToActionButtons(ctx));
         if (queue.Ask()) {
             IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Subject.c_str(), "ENG-9");
             IM_CHECK_STR_EQ_NO_RET(account_ui::QuestionForTest().Value.c_str(), "a queued comment");
@@ -409,7 +443,7 @@ void RegisterNeverHalfShown(ImGuiTestEngine* engine) {
             LinearQueue::OlderKey(), "comment_add", "ENG-9",
             smatchet::pendingaction::BuildCommentActionPayload("a comment", 1), PendingActionState::kAmbiguous);
         queue.Show([&] { return queue.ListsAction(comment); });
-        ctx->Yield(2);
+        IM_CHECK_NO_RET(ScrollToActionButtons(ctx));
         IM_CHECK_NO_RET(queue.Hold(SyncQueue::Actions, comment) == QueuedHold::None);
         IM_CHECK_NO_RET(!ctx->ItemExists("**/Send...##held"));
 
@@ -443,8 +477,7 @@ void RegisterUpdateByMenu(ImGuiTestEngine* engine) {
             queue.Cache().EnqueuePendingCreate(LinearQueue::OlderKey(), IssueDraftHelpers::ToJson(draft));
         queue.Show([&] { return queue.Hold(SyncQueue::Creates, id) == QueuedHold::UnknownAccount; });
         ctx->Yield(2);
-        ctx->ItemClick("**/Held", ImGuiMouseButton_Right);
-        ctx->Yield(2);
+        OpenRowMenu(ctx, "**/Held");
         ctx->SetRef("//$FOCUSED");
         ctx->ItemClick("###sendheld");
         const bool open = YieldUntil(ctx, [] { return DialogIsOpen() && WindowIsLive(kDialog); }, 60);

@@ -329,6 +329,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # mutex and iterate lock-free while a writer swaps generations. Header-only (GridLiveContext.h).
         Core/AppControllerFieldCatalogLock.test.cpp
         Core/TicketSyncService.test.cpp
+        # Panes that ask for one Linear account at the same time, and syncs that wait for the answer.
+        Core/TrackerAccountService.test.cpp
+        Core/HeldRowSend.test.cpp
         Core/JiraBackendInstancesPure.test.cpp
         Core/CacheBackendKeyPure.test.cpp
         # TestEnvGuard extras persist. Same lane as ConfigSaveConcurrency already
@@ -554,6 +557,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/QueuedRowDiscards.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/PendingActionPolicyPure.cpp"
+        # HeldRowSend.cpp asks for the team a held Linear create would go to (ResolveCreateTarget).
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMutationPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/AnnotateContextCommentPure.cpp"
         # OfflineQueueService link closure: the audit pair (BackendAuditTrail +

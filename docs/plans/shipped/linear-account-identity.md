@@ -326,6 +326,7 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 6 (Fixes #3421): the cache key of a Linear pane names its workspace, `#k<key hash>` while it is not known. The client, the field catalog, the pane resync, undo, bulk revert, the change monitor and the cache retention follow that key. A pane keeps the rows of the same workspace across the change of key, and keeps everything while Linear cannot be reached. Each sync moves the queued writes that are proven to belong to the workspace.
 - Row 7: `ClassifyQueuedWrite` decides every queued write, and `HoldsLiveWrite` a write whose settings changed while it waited. New: a live create is checked right before it is sent. The team-id exceptions and `QueuedCreateAccountMark` / `QueuedCreateHoldReason` are gone. The three "waits in the offline queue" texts no longer promise that only the old key helps.
 - Row 8: `HeldRowSend` offers and applies "Send with the current key" on one queued row; `SmatchetOfflineQueueUi_Account.cpp` draws the button, the row menu item, the confirmation and the reasons, and the notice above the grid.
+- After the first CI run of the pull request: the table "Other queued changes" has a height of its own; before, a small pane left it 4 pixels, so queued comments and their "Send..." could not be seen. The UI cases scroll to what a 1024-pixel desktop cuts off. The thread sanitizer target links `LinearMutationPure.cpp` and also runs `TrackerAccountService.test.cpp` and `HeldRowSend.test.cpp`.
 
 ## Deviations from plan
 
