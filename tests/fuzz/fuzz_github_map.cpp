@@ -14,6 +14,7 @@
 // mappers throw nlohmann::json::exception on malformed structural shapes by
 // contract, so those are caught; the crash classes we hunt (OOB / UB / bad
 // alloc from an unexpected shape) surface via ASan+UBSan regardless of the catch.
+#include "GitHubHistoryPure.h"
 #include "GitHubIssueSearchMapping.h"
 
 #include "Json/BoundedJsonParse.h"
@@ -39,6 +40,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         (void)MapGraphQlNodeToRestShape(j);
         (void)MapGraphQlPullRequestNodeToRestPrShape(j);
         (void)MapGraphQlNodesToTickets(j, "owner", "repo", /*includePullRequests=*/true);
+        (void)FieldChangesFromGitHubTimeline(j, "owner/repo#1");
     } catch (const std::exception&) {
         // Contractual throw on an unexpected shape — not a crash.
     }

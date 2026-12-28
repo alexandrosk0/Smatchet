@@ -1,0 +1,12 @@
+{
+    "focused_pane_id": "main",
+    "panes": [
+        {
+            "backend_key": "Linear",
+            "id": "main",
+            "title": "Release fixture view",
+            "view_id": "release_fixture_view"
+        }
+    ],
+    "version": 1
+}

@@ -17,6 +17,7 @@
 //
 // docs/plans/shipped/log-a-bug-github.md.
 
+struct IssueCreateResult;
 class IAppMeta; // narrow AppController facet — the service reads only the app version
 
 namespace smatchet {
@@ -125,11 +126,16 @@ bool RepoResponseSaysPrivate(long statusCode, const std::string& responseBody);
 /// failed) yields a local-only note that still names no path.
 std::string BuildCrashDumpMarkdown(const std::string& dumpName, const std::string& url);
 
-// ---- heavy (BugReportService.cpp — NOT linked into the doctest rig) ----
+// ---- heavy (BugReportService.cpp — linked into SmatchetCommandsTests only) ----
 
 /// Gather runtime context: app version, build tag, OS/arch, active tracker, UTC,
 /// the recent log tail (trimmed), and recent audit events (redacted).
 ContextBundle GatherContext(const IAppMeta& app, const BugReportOptions& opts);
+
+/// Create the report's issue in `target`'s repository, with `target`'s own server and token, never the tracker's
+/// (#3451). `target` is taken as resolved: its address is not checked here. Blocks on HTTP.
+IssueCreateResult CreateBugReportIssue(const ResolvedBugTarget& target, const std::string& title,
+                                       const std::string& body);
 
 /// Blocking submit — construct a dedicated GitHubClient against the dev repo and
 /// run IssueCreatePipeline. Worker-thread only (blocks on HTTP). Uploads the

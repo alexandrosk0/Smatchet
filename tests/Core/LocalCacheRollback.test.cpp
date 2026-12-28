@@ -255,6 +255,30 @@ TEST_CASE("rollback: an older build does not send what the newer one took over (
     CHECK(Access::QueryInt(cache, kDead) == 0);
 }
 
+TEST_CASE("rollback: a create that was being sent keeps its claim when its row moves to the newer database") {
+    const char* const claimed = "SELECT COUNT(*) FROM pending_creates WHERE claimed_at <> 0 AND claimed_by <> ''";
+    Upgrade up;
+    {
+        LocalCacheManager used(up.Old); // a build that knows claims stopped during the send
+        REQUIRE(used.ClaimPendingCreate(1));
+    }
+    SUBCASE("an import") { up.Import(); }
+    SUBCASE("a take-over the user asked for") {
+        LocalCacheManager cache(up.New);
+        REQUIRE(cache.TakeOverOlderQueues({up.Old}, "").Rows == 3);
+    }
+    SUBCASE("an import, then a repair") {
+        up.Import();
+        LocalCacheManager::OpenOptions repair;
+        repair.QuarantineExistingFile = true;
+        LocalCacheManager cache(up.New, repair);
+    }
+    LocalCacheManager cache(up.New);
+    CHECK(Waiting(cache) == Texts{"one", "two", "PROJ-1"});
+    CHECK(Access::QueryInt(cache, claimed) == 1);
+    CHECK_FALSE(cache.ClaimPendingCreate(cache.LoadPendingCreates().front().Id)); // so it is never sent as a new one
+}
+
 TEST_CASE("rollback: stopped after the copy was published, before the older file was told") {
     Upgrade up;
     up.Import(); // the process ends here: the new file was never opened

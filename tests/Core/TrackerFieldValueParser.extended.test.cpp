@@ -763,6 +763,34 @@ TEST_CASE("ParseChangelog truncates over-long values to 200 chars + ellipsis") {
     CHECK(out.find(std::string(201, 'x')) == std::string::npos);
 }
 
+// #2890: half a character is invalid UTF-8, and a strict JSON dump of the cached history throws on it.
+TEST_CASE("ParseChangelog never cuts a value inside a multi-byte character") {
+    const std::string umlaut = "\xC3\xBC";
+    std::string longVal(199, 'x');
+    longVal += umlaut + "tail"; // byte 200 is the second byte of the character
+    nlohmann::json item;
+    item["field"] = "description";
+    item["fromString"] = longVal;
+    item["toString"] = longVal;
+    nlohmann::json history = nlohmann::json::object();
+    history["items"] = nlohmann::json::array({item});
+
+    const std::string out = ParseChangelog(nlohmann::json::array({history}));
+    CHECK(out.find(std::string(199, 'x') + "...") != std::string::npos);
+    CHECK_NOTHROW(nlohmann::json(out).dump());
+
+    // The raw fallback (nothing formattable) cuts at 16000 bytes; try every alignment of the character.
+    for (int pad = 0; pad < 2; ++pad) {
+        std::string body(static_cast<std::size_t>(pad), 'x');
+        for (int i = 0; i < 9000; ++i) {
+            body += umlaut;
+        }
+        const std::string raw = ParseChangelog(nlohmann::json::array({nlohmann::json{{"other", body}}}));
+        CHECK(raw.size() > 15000);
+        CHECK_NOTHROW(nlohmann::json(raw).dump());
+    }
+}
+
 TEST_CASE("ParseChangelog caps at 60 entries and appends truncated marker") {
     nlohmann::json hist = nlohmann::json::array();
     for (int i = 0; i < 80; ++i) {

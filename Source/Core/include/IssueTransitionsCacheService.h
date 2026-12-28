@@ -83,12 +83,13 @@ class IssueTransitionsCacheService {
         std::string IssueId;
         /// The from-status the query named when this was fetched (empty for an incomplete query).
         std::string FromStatusKey;
-        /// The fetched targets include the from-status itself (no global or looped transition): the issue had
-        /// moved on, so these belong to another status. Kept to stop a refetch loop, never served as live.
+        /// The fetched targets include the from-status itself (no global or looped transition): the
+        /// issue had moved on, so these belong to another status. Kept to stop a refetch loop, never
+        /// served as live.
         bool ServerElsewhere = false;
         std::vector<TrackerFieldOption> Options;
     };
-    /// What RememberLearned did with a fetched set.
+    /// What a fetched set does to the remembered workflow.
     enum class LearnOutcome { Remembered, Erased, ServerElsewhere, Skipped };
 
     static std::string LiveKey(const std::string& backendKey, const std::string& issueId);
@@ -102,9 +103,22 @@ class IssueTransitionsCacheService {
     /// those not refreshed for `learned_workflow_max_age_days` (counted in `aged`; a row of unknown age is kept).
     static StoredLearned DecodeStoredLearned(const std::string& backendKey, const std::vector<LookupCacheRow>& rows,
                                              std::size_t& aged);
-    LearnOutcome RememberLearned(const std::string& backendKey, const TransitionsQuery& q,
-                                 const std::vector<TrackerFieldOption>& options,
-                                 const std::shared_ptr<ILookupCache>& store);
+    static const char* LearnOutcomeName(LearnOutcome outcome);
+    /// True when a status, by id or by display name, is the one the query names.
+    static bool IsFromStatus(const TransitionsQuery& q, const std::string& id, const std::string& name);
+    /// What a fetched set says about the query's from-status, judged from the set alone; `remember` gets its targets.
+    static LearnOutcome ClassifyLearnable(const TransitionsQuery& q, const std::vector<TrackerFieldOption>& options,
+                                          std::vector<TrackerFieldOption>& remember);
+    /// Before `learned` changes what is remembered: ask the tracker for the issue's status. A one-way workflow does not
+    /// list the old status, so the set alone cannot tell that the issue had moved on (#3017). `learned` when it
+    /// had not, Skipped otherwise. No request when the set is already remembered.
+    LearnOutcome ConfirmFromStatus(ITrackerBackend& backend, const TrackerConfig& cfg, const std::string& backendKey,
+                                   const TransitionsQuery& q, const std::vector<TrackerFieldOption>& remember,
+                                   LearnOutcome learned) const;
+    /// Stores (Remembered) or drops (Erased) the query's edge in memory and in `store`; nothing for the others.
+    void RememberLearned(const std::string& backendKey, const TransitionsQuery& q,
+                         const std::vector<TrackerFieldOption>& remember, LearnOutcome learned,
+                         const std::shared_ptr<ILookupCache>& store);
 
     IEditMetaDeps& deps_;
     using LiveCache = smatchet::offline::KeyedLookupCache<LiveTransitions>;

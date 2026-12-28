@@ -37,11 +37,16 @@ constexpr const char* kIsPullRequestSentinel = "_smatchet_is_pr";
 /// summary edit so a PR title edit never compounds the prefix on round-trip.
 constexpr const char* kPullRequestSummaryPrefix = "[PR] ";
 
+/// The `parent` field of a row: "owner/repo#N - Title", or the key alone without a title. Empty when `key` is no issue
+/// key.
+std::string ParentFieldValue(const std::string& key, const std::string& title);
+
 /// Entry point used by `FetchIssuesViaRestApi` + the doctest rig.
 /// `ownerHint` / `repoHint` are used when the issue payload doesn't carry
 /// `repository_url` (single-issue endpoint shape).
 /// github-commit-tracker-rows — also stamps `github.kind` = "issue" |
 /// "pull_request" so the grid + commit-key router can tell row kinds apart.
+/// An issue's `parent` has the title too when the payload carries it, which a REST answer does not.
 CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue, const std::string& ownerHint,
                                                      const std::string& repoHint);
 
@@ -55,6 +60,9 @@ CachedTicket MapIssueOrPullRequestJsonToCachedTicket(const nlohmann::json& issue
 /// docs/plans/shipped/github-commit-tracker-rows.md § Row contract.
 CachedTicket MapCommitJsonToCachedTicket(const nlohmann::json& commit, const std::string& owner,
                                          const std::string& repo);
+
+/// True for a commit row, which is no issue: nobody can watch it or comment on it.
+bool IsCommitRow(const CachedTicket& ticket);
 
 /// Enrich a ticket already mapped from a list/search response with the
 /// 4 PR-only fields (pr.head, pr.base, pr.mergeable, pr.draft) extracted from

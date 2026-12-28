@@ -55,7 +55,7 @@ TEST_CASE("GitHubCommitsForUser — unusable-source guards fail fast without HTT
     }
     SUBCASE("empty author") {
         CHECK_FALSE(Vcs::GitHubCommitsForUser(cfg, "", 5, rows, error));
-        CHECK(error == "empty git author");
+        CHECK(error == "No GitHub user (email unknown).");
     }
     CHECK(rows.empty());
     CHECK(fx.RequestCount("/repos/o/r/commits") == 0);

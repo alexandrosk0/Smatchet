@@ -1,0 +1,195 @@
+name: All checks green sweep
+
+# Gives finished PRs their `All checks green (block-on-any-red)` verdict while runners
+# are short. all-checks-green.yml evaluates a head when one of its workflows ends, but
+# GitHub gives such a job (event workflow_run) a runner long after the ones a push or a
+# manual start creates: over 30 hours in
+# December 2026 the medians were 27-160 minutes against 6-24.
+# So this workflow is started like a manual run, by itself:
+#   - a push to develop, or the hourly schedule, starts it;
+#   - `next` starts the following run if this one had to wait for a runner, and stops
+#     if it did not: then the evaluations of all-checks-green.yml start soon as well.
+# One run judges every open PR head that has no workflow run left to finish and whose
+# verdict is missing, pending or out of date (`--list-stuck`), with the script and the
+# rules all-checks-green.yml uses. Nothing here waits or sleeps on a runner; the time
+# between two runs is the time the next one spends in the queue.
+#
+# Security: the triggers all use develop's version of this file and of the script, never a
+# PR's, and no PR code is checked out. `next` holds actions: write (it has to start a
+# workflow), has no checkout, and reads only the times of this workflow's own runs; `sweep`, which does read
+# labels and descriptions, cannot start anything. A manual run from another branch
+# does nothing. Never add a pull_request* or workflow_run trigger here.
+#
+# Two evaluations of one head can overlap, because an evaluation of all-checks-green.yml
+# that waits for a runner holds its commit's concurrency group and would block this one.
+# The script allows for that: a green is withheld or taken back if anyone else has written
+# the verdict, or any check has changed, since it began to read. Two greens at once can therefore end as pending,
+# which the next run here or the hourly schedule of all-checks-green.yml clears.
+# Tests: tests/bats/all_checks_green_sweep.bats.
+
+on:
+  push:
+    branches: [develop]
+  schedule:
+    - cron: "7 * * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+# One run at a time. The run that waits for a runner holds the group and is never
+# replaced; only one waiting behind it can be, by a newer one that does the same work.
+concurrency:
+  group: all-checks-green-sweep-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  next:
+    name: Start the next sweep while runners are short (advisory)
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write  # start this workflow again; nothing else
+    steps:
+      # A push or the schedule always starts one more run: the push brings the load with it,
+      # so only a later run can tell whether runners are short.
+      # The wait counts from the end of the run before, which this one may have waited for.
+      # A wait that cannot be read ends the chain; the next push or schedule starts it again.
+      # Runs of other events are left out: a fork's branch may be called develop, and its pull
+      # request may change this file's triggers.
+      # The minimum also bounds the API calls: about 12 sweeps an hour, and two for each push.
+      - name: Start the next run if this one waited for a runner
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          RUN_ID: ${{ github.run_id }}
+          EVENT: ${{ github.event_name }}
+          MIN_WAIT_SECONDS: "300"
+        run: |
+          set -euo pipefail
+          read_time() {  # <endpoint> <jq filter> - a time in seconds, up to 3 attempts
+            local attempt t
+            for attempt in 1 2 3; do
+              if t="$(timeout 15 gh api "$1" --jq "$2")" && [[ "$t" =~ ^[0-9]+$ ]]; then echo "$t"; return 0; fi
+              echo "reading $1: attempt $attempt of 3 failed" >&2
+            done
+            return 1
+          }
+          if [ "$EVENT" = workflow_dispatch ]; then
+            started="$(read_time "repos/$REPO/actions/runs/$RUN_ID" '.run_started_at | fromdate')"
+            before="$(read_time "repos/$REPO/actions/workflows/all-checks-green-sweep.yml/runs?status=completed&branch=develop&per_page=100" \
+              '[.workflow_runs[] | select(.conclusion != "cancelled" and (.event | IN("push", "schedule", "workflow_dispatch"))) | .updated_at | fromdate] | max // 0')"
+            waited=$(( $(date +%s) - (started > before ? started : before) ))
+            echo "waited $waited s for a runner"
+            if [ "$waited" -lt "$MIN_WAIT_SECONDS" ]; then
+              echo "runners are free: the next push or schedule starts the next sweep"
+              exit 0
+            fi
+          fi
+          for attempt in 1 2 3; do
+            if timeout 30 gh api -X POST "repos/$REPO/actions/workflows/all-checks-green-sweep.yml/dispatches" -f ref=develop; then
+              echo "started the next sweep"
+              exit 0
+            fi
+            echo "attempt $attempt of 3 failed" >&2
+          done
+          echo "::error::the next sweep could not be started; the next push or schedule starts one"
+          exit 1
+
+  sweep:
+    name: Evaluate every finished PR head (advisory)
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read       # checkout of the gate script
+      actions: read        # GET actions/runs?head_sha=
+      checks: read         # GET a head's check runs
+      statuses: write      # GET commits/{sha}/status, publish the aggregate
+      pull-requests: read  # GET open PRs: head SHA, labels, body
+    steps:
+      # No `ref:`: develop, see `if:` above. Cone mode keeps the root-level files
+      # (project.config.json supplies the required-context set).
+      - name: Checkout (agent layer + project.config.json only)
+        timeout-minutes: 4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          submodules: recursive
+          sparse-checkout: agent-layer
+
+      # The token's hourly calls are shared with every other workflow here, so the sweep leaves
+      # some over. The heads come in random order: those past the time limit differ each time.
+      # `9>&1 | cat`: see all-checks-green.yml. A head stays in $OPEN until it is judged.
+      - name: Evaluate each finished head once and publish its verdict
+        env:
+          AGENT_LAYER_ROOT: agent-layer
+          PROJECT_ROOT: .
+          GH_TOKEN: ${{ github.token }}
+          ACG_REPO: ${{ github.repository }}
+          ACG_SELF: All checks green (block-on-any-red)
+          ACG_SELF_WORKFLOW: .github/workflows/all-checks-green.yml
+          ACG_DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          PC_CONFIG_FILE: ${{ github.workspace }}/project.config.json
+          OPEN: ${{ runner.temp }}/open-evaluations
+          MIN_CALLS_LEFT: "500"
+        run: |
+          set -euo pipefail
+          enough_calls() {  # reading the limit does not count against it
+            local left
+            if ! left="$(timeout 15 gh api rate_limit --jq .resources.core.remaining)"; then
+              echo "::warning::the number of API calls left cannot be read"
+              return 1
+            fi
+            echo "API calls left this hour: $left"
+            [[ "$left" =~ ^[0-9]+$ ]] && [ "$left" -ge "$MIN_CALLS_LEFT" ]
+          }
+          if ! enough_calls; then
+            echo "::notice::not enough API calls left; nothing evaluated"
+            exit 0
+          fi
+          gate="$AGENT_LAYER_ROOT/agents/scripts/core/all-checks-green.sh"
+          heads="$(timeout 100 bash "$gate" --list-stuck)"
+          echo "finished heads without a current verdict: $heads"
+          failed=0
+          SECONDS=0
+          for sha in $(jq -r '.[]' <<<"$heads"); do
+            if [ "$SECONDS" -ge 180 ] || ! enough_calls; then
+              echo "::notice::out of time or of API calls; the next sweep judges the rest"
+              break
+            fi
+            echo "$sha" >> "$OPEN"
+            if ACG_SHA="$sha" timeout -k 10 100 bash "$gate" 9>&1 | cat; then
+              sed -i '$d' "$OPEN"
+            else
+              failed=1
+            fi
+          done
+          exit "$failed"
+
+      # A head whose evaluation was cut off, cancelled or ended in error: an earlier green, or
+      # one it did not get to check again, must not stand. Uses nothing from the checkout.
+      - name: Not evaluated - put those heads back to pending
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          SELF: All checks green (block-on-any-red)
+          DETAILS_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+          OPEN: ${{ runner.temp }}/open-evaluations
+        run: |
+          set -euo pipefail
+          [ -s "$OPEN" ] || exit 0
+          failed=0
+          while IFS= read -r sha; do
+            for attempt in 1 2 3; do
+              if timeout 15 gh api -X POST "repos/$REPO/statuses/$sha" \
+                -f context="$SELF" -f state=pending -f target_url="$DETAILS_URL" \
+                -f description='Evaluation failed, was cancelled or ran out of time. The next sweep tries again' \
+                --jq '"published pending: status \(.id)"' < /dev/null; then continue 2; fi
+              echo "attempt $attempt of 3 failed" >&2
+            done
+            echo "::error::pending could not be published on $sha; its earlier verdict may be out of date"
+            failed=1
+          done < "$OPEN"
+          exit "$failed"

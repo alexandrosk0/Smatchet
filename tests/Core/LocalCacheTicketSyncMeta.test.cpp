@@ -113,6 +113,27 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
         CHECK(after.GetFieldValue("priority") == "High");
     }
 
+    TEST_CASE("SaveTicketKeepingSyncMeta does not bring back the document of a field the edit cleared") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        CachedTicket wide = Row("A-1", "T1");
+        wide.fieldValues["description"] = "text";
+        wide.fieldRichValues["description"] = "<p>text</p>";
+        wide.fieldValues["environment"] = "lab";
+        wide.fieldRichValues["environment"] = "<p>lab</p>";
+        cache.SaveTicketsWithSyncMeta("K", {wide}, {Meta("T1", {"description", "environment", "summary", "updated"})});
+
+        CachedTicket cleared = Row("A-1", "T1");
+        cleared.fieldValues["description"] = ""; // the pane shows this field and not `environment`
+        cache.SaveTicketKeepingSyncMeta("K", cleared);
+        CachedTicket got;
+        REQUIRE(cache.TryGetTicket("K", "A-1", got));
+        CHECK(got.GetFieldValue("description").empty());
+        CHECK(got.fieldRichValues.count("description") == 0u);
+        CHECK(got.GetFieldValue("environment") == "lab");
+        CHECK(got.fieldRichValues.count("environment") == 1u);
+    }
+
     TEST_CASE("SaveTicketKeepingSyncMeta drops meta that names another version than the saved row (#3069)") {
         SqliteMemFixture fx;
         LocalCacheManager& cache = fx.Ref();

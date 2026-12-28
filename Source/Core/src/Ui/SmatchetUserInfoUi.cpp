@@ -4,6 +4,7 @@
 #include "Ui/SmatchetUserInfoUi.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "P4Annotate.h"
@@ -13,6 +14,7 @@
 #include "Ui/P4ClPreview.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLayoutBreakpoints.h"
+#include "Ui/UserInfoTargetPure.h"
 #include "Vcs/GitHubCommits.h"
 
 #include "imgui.h"
@@ -121,6 +123,8 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     displayName_ = d.userInfoDisplayName;
     email_ = d.userInfoEmail;
     accountId_ = d.userInfoAccountId;
+    gitAuthor_ = smatchet::ui::GitAuthorOf(
+        email_, accountId_, smatchet::cache_keys::CacheBackendKeyKind(app.PaneCacheBackendKey(paneId_)) == "GitHub");
     ++generation_;
     vcsInterrupted_ = false;
     activityInterrupted_ = false;
@@ -192,9 +196,7 @@ void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
     const int dayWindow = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
     const std::string cutoff = IsoDateUtcDaysAgo(dayWindow);
     const std::string email = email_;
-    // GitHub's ?author= accepts an email or a login — fall back to the account
-    // id (the login on GitHub panes) when the tracker has no email.
-    const std::string gitAuthor = email_.empty() ? accountId_ : email_;
+    const std::string gitAuthor = gitAuthor_;
     const AnnotateAnalysisConfig annotateCfg = annotateCfg_;
     const TrackerConfig cfg = d.cfg;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();

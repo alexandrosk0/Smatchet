@@ -282,6 +282,9 @@ bool RebindPanesToRestoredView(Panes& panes, const std::string& focusedPaneId, c
 /// ::SyncWithCurrentView (SmatchetGridUiSupport.h) for changed tickets only.
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory);
 
+/// Every pane that shows `view` of the loaded tracker applies its sort rules on its next draw.
+void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view);
+
 /// Loads the Views editor's draft and its text buffers from a saved view, dropping any edit in progress.
 void LoadBuffersFromView(UiDrawSession& d, const ViewDefinition& view);
 

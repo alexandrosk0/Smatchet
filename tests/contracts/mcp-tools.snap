@@ -1,0 +1,315 @@
+# Smatchet contract snapshot: mcp-tools
+# Profile: SmatchetCommandsTests on the posix-core-check preset (MCP, AI, Whisper and Lua off); builtin + view.* + pane.* commands; tools/list entries from mcp::pure::AppendRegistryToolEntries + run_lua
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+tool app.about.open => visible-to=every-client inputSchema={"type":"object"}
+tool app.bug_report.open => visible-to=every-client inputSchema={"type":"object"}
+tool app.check_updates => visible-to=every-client inputSchema={"type":"object"}
+tool app.dock_debug.toggle => visible-to=every-client inputSchema={"type":"object"}
+tool app.fullscreen.toggle => visible-to=every-client inputSchema={"type":"object"}
+tool app.quit => visible-to=every-client inputSchema={"type":"object"}
+tool app.set_readonly => visible-to=every-client inputSchema={"type":"object"}
+tool app.shortcuts.open => visible-to=every-client inputSchema={"type":"object"}
+tool app.version => visible-to=every-client inputSchema={"type":"object"}
+tool attach.download_preview => visible-to=every-client inputSchema={"type":"object"}
+tool attach.open => visible-to=every-client inputSchema={"type":"object"}
+tool automation.list-globals => visible-to=every-client inputSchema={"type":"object"}
+tool automation.reload-hooks => visible-to=every-client inputSchema={"type":"object"}
+tool automation.run-flat => visible-to=every-client inputSchema={"type":"object"}
+tool automation.run-script => visible-to=every-client inputSchema={"type":"object"}
+tool bug.report => visible-to=every-client inputSchema={"type":"object"}
+tool cache.recreate => visible-to=every-client inputSchema={"type":"object"}
+tool commands.help => visible-to=every-client inputSchema={"type":"object"}
+tool commands.list => visible-to=every-client inputSchema={"type":"object"}
+tool commands.recents => visible-to=every-client inputSchema={"type":"object"}
+tool commands.search => visible-to=every-client inputSchema={"type":"object"}
+tool config.get => visible-to=every-client inputSchema={"type":"object"}
+tool config.path => visible-to=every-client inputSchema={"type":"object"}
+tool config.reload => visible-to=every-client inputSchema={"type":"object"}
+tool config.set => visible-to=every-client inputSchema={"type":"object"}
+tool debug.crash => visible-to=command-line-instance inputSchema={"type":"object"}
+tool debug.dock.dump => visible-to=every-client inputSchema={"type":"object"}
+tool debug.dock.reset => visible-to=every-client inputSchema={"type":"object"}
+tool debug.dump_self => visible-to=every-client inputSchema={"type":"object"}
+tool debug.grid.edit-burst => visible-to=every-client inputSchema={"type":"object"}
+tool debug.log => visible-to=every-client inputSchema={"type":"object"}
+tool debug.log_tail => visible-to=every-client inputSchema={"type":"object"}
+tool debug.lua_eval => visible-to=command-line-instance+lua-allowed inputSchema={"type":"object"}
+tool debug.lua_log_test => visible-to=command-line-instance+lua-allowed inputSchema={"type":"object"}
+tool debug.mcp_status => visible-to=every-client inputSchema={"type":"object"}
+tool debug.thread_dump => visible-to=every-client inputSchema={"type":"object"}
+tool debug.window.resize => visible-to=every-client inputSchema={"type":"object"}
+tool debug.window.screenshot => visible-to=every-client inputSchema={"type":"object"}
+tool fields.get => visible-to=every-client inputSchema={"type":"object"}
+tool fields.icon_for => visible-to=every-client inputSchema={"type":"object"}
+tool fields.list_available => visible-to=every-client inputSchema={"type":"object"}
+tool fields.refresh_catalog => visible-to=every-client inputSchema={"type":"object"}
+tool grid.clear_selection => visible-to=every-client inputSchema={"type":"object"}
+tool grid.column.move_left => visible-to=every-client inputSchema={"type":"object"}
+tool grid.column.move_right => visible-to=every-client inputSchema={"type":"object"}
+tool grid.column.narrow => visible-to=every-client inputSchema={"type":"object"}
+tool grid.column.widen => visible-to=every-client inputSchema={"type":"object"}
+tool grid.search.add_filter => visible-to=every-client inputSchema={"type":"object"}
+tool grid.search.focus => visible-to=every-client inputSchema={"type":"object"}
+tool grid.sort.edit => visible-to=every-client inputSchema={"type":"object"}
+tool issue.new_draft => visible-to=every-client inputSchema={"type":"object"}
+tool issue.quick_create.open => visible-to=every-client inputSchema={"type":"object"}
+tool left_view.list => visible-to=every-client inputSchema={"type":"object"}
+tool lua.approve-script => visible-to=command-line-instance inputSchema={"type":"object"}
+tool lua.list-script-approvals => visible-to=every-client inputSchema={"type":"object"}
+tool lua.revoke-script => visible-to=every-client inputSchema={"type":"object"}
+tool offline.list_pending => visible-to=every-client inputSchema={"type":"object"}
+tool offline.prune_dead => visible-to=every-client inputSchema={"type":"object"}
+tool offline.replay_now => visible-to=every-client inputSchema={"type":"object"}
+tool pane.close => visible-to=every-client inputSchema={"type":"object"}
+tool pane.duplicate => visible-to=every-client inputSchema={"type":"object"}
+tool pane.focus => visible-to=every-client inputSchema={"type":"object"}
+tool pane.list => visible-to=every-client inputSchema={"type":"object"}
+tool pane.new => visible-to=every-client inputSchema={"type":"object"}
+tool pane.next => visible-to=every-client inputSchema={"type":"object"}
+tool pane.prev => visible-to=every-client inputSchema={"type":"object"}
+tool pane.rename => visible-to=every-client inputSchema={"type":"object"}
+tool pane.reopen => visible-to=every-client inputSchema={"type":"object"}
+tool pane.split => visible-to=every-client inputSchema={"type":"object"}
+tool perf.dump => visible-to=every-client inputSchema={"type":"object"}
+tool perf.frame_count => visible-to=every-client inputSchema={"type":"object"}
+tool perf.memory => visible-to=every-client inputSchema={"type":"object"}
+tool perf.reset => visible-to=every-client inputSchema={"type":"object"}
+tool perf.snapshot => visible-to=every-client inputSchema={"type":"object"}
+tool perf.toggle_panel => visible-to=every-client inputSchema={"type":"object"}
+tool preferences.search.focus => visible-to=every-client inputSchema={"type":"object"}
+tool run_lua => visible-to=lua-allowed inputSchema={"type":"object"}
+tool scenario.cancel => visible-to=every-client inputSchema={"type":"object"}
+tool scenario.list => visible-to=every-client inputSchema={"type":"object"}
+tool scenario.run => visible-to=every-client inputSchema={"type":"object"}
+tool sync.fetch_active_view => visible-to=every-client inputSchema={"type":"object"}
+tool sync.full => visible-to=every-client inputSchema={"type":"object"}
+tool sync.incremental => visible-to=every-client inputSchema={"type":"object"}
+tool sync.refresh_local => visible-to=every-client inputSchema={"type":"object"}
+tool sync.stats => visible-to=every-client inputSchema={"type":"object"}
+tool sync.tracker_status => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.add_comment => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.add_worklog => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.create => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.revert_bulk => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.set_field => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.set_field_bulk => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.set_fields => visible-to=every-client inputSchema={"type":"object"}
+tool ticket.transition => visible-to=every-client inputSchema={"type":"object"}
+tool tickets.exists => visible-to=every-client inputSchema={"type":"object"}
+tool tickets.get => visible-to=every-client inputSchema={"type":"object"}
+tool tickets.list_active => visible-to=every-client inputSchema={"type":"object"}
+tool tickets.monitor => visible-to=every-client inputSchema={"type":"object"}
+tool tickets.search_active => visible-to=every-client inputSchema={"type":"object"}
+tool ui.list.move_down => visible-to=every-client inputSchema={"type":"object"}
+tool ui.list.move_up => visible-to=every-client inputSchema={"type":"object"}
+tool ui.list.remove => visible-to=every-client inputSchema={"type":"object"}
+tool ui.mode => visible-to=every-client inputSchema={"type":"object"}
+tool ui.open_view => visible-to=every-client inputSchema={"type":"object"}
+tool ui.splitter.grow => visible-to=every-client inputSchema={"type":"object"}
+tool ui.splitter.shrink => visible-to=every-client inputSchema={"type":"object"}
+tool ui.table.column_grow => visible-to=every-client inputSchema={"type":"object"}
+tool ui.table.column_shrink => visible-to=every-client inputSchema={"type":"object"}
+tool ui.zoom.in => visible-to=every-client inputSchema={"type":"object"}
+tool ui.zoom.out => visible-to=every-client inputSchema={"type":"object"}
+tool ui.zoom.reset => visible-to=every-client inputSchema={"type":"object"}
+tool ui_test.run => visible-to=every-client inputSchema={"type":"object"}
+tool users.search => visible-to=every-client inputSchema={"type":"object"}
+tool users.votes => visible-to=every-client inputSchema={"type":"object"}
+tool users.watchers => visible-to=every-client inputSchema={"type":"object"}
+tool view.activate => visible-to=every-client inputSchema={"type":"object"}
+tool view.create => visible-to=every-client inputSchema={"type":"object"}
+tool view.current => visible-to=every-client inputSchema={"type":"object"}
+tool view.dashboard.apply => visible-to=every-client inputSchema={"type":"object"}
+tool view.dashboard.new_view => visible-to=every-client inputSchema={"type":"object"}
+tool view.delete => visible-to=every-client inputSchema={"type":"object"}
+tool view.get => visible-to=every-client inputSchema={"type":"object"}
+tool view.list => visible-to=every-client inputSchema={"type":"object"}
+tool view.next => visible-to=every-client inputSchema={"type":"object"}
+tool view.panel.bottom => visible-to=every-client inputSchema={"type":"object"}
+tool view.panel.grow => visible-to=every-client inputSchema={"type":"object"}
+tool view.panel.shrink => visible-to=every-client inputSchema={"type":"object"}
+tool view.previous => visible-to=every-client inputSchema={"type":"object"}
+tool view.refresh_active => visible-to=every-client inputSchema={"type":"object"}
+tool view.save_active => visible-to=every-client inputSchema={"type":"object"}
+tool view.save_as_new => visible-to=every-client inputSchema={"type":"object"}
+tool view.set_column_order => visible-to=every-client inputSchema={"type":"object"}
+tool view.set_column_width => visible-to=every-client inputSchema={"type":"object"}
+tool view.sidebar.primary => visible-to=every-client inputSchema={"type":"object"}
+tool view.sidebar.secondary => visible-to=every-client inputSchema={"type":"object"}
+tool view.switcher => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.backend_audit => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.bulk_export => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.bulk_import => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.left_view_history => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.log => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.notifications => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.performance => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.plan_doc_viewer => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.preferences => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.source_annotate => visible-to=every-client inputSchema={"type":"object"}
+tool view.toggle.views_dashboard => visible-to=every-client inputSchema={"type":"object"}
+tool view.update => visible-to=every-client inputSchema={"type":"object"}
+tool-argument app.set_readonly on => required=yes schema={"type":"boolean"}
+tool-argument attach.download_preview filename => required=yes schema={"type":"string"}
+tool-argument attach.download_preview mimeType => required=no schema={"type":"string"}
+tool-argument attach.download_preview url => required=yes schema={"type":"string"}
+tool-argument attach.open filename => required=yes schema={"type":"string"}
+tool-argument attach.open mimeType => required=no schema={"type":"string"}
+tool-argument attach.open url => required=yes schema={"type":"string"}
+tool-argument automation.run-flat script => required=yes schema={"type":"string"}
+tool-argument automation.run-script ids => required=no schema={"type":"object"}
+tool-argument automation.run-script process_all => required=no schema={"type":"boolean"}
+tool-argument automation.run-script script => required=yes schema={"type":"string"}
+tool-argument bug.report description => required=no schema={"type":"string"}
+tool-argument bug.report screenshot => required=no schema={"default":true,"type":"boolean"}
+tool-argument commands.help name => required=yes schema={"type":"string"}
+tool-argument commands.list category => required=no schema={"type":"string"}
+tool-argument commands.list full => required=no schema={"default":false,"type":"boolean"}
+tool-argument commands.list limit => required=no schema={"default":500,"type":"integer"}
+tool-argument commands.list offset => required=no schema={"default":0,"type":"integer"}
+tool-argument commands.recents limit => required=no schema={"default":16,"type":"integer"}
+tool-argument commands.search limit => required=no schema={"default":10,"type":"integer"}
+tool-argument commands.search query => required=yes schema={"type":"string"}
+tool-argument config.get key => required=no schema={"type":"string"}
+tool-argument config.set key => required=yes schema={"type":"string"}
+tool-argument config.set value => required=yes schema={"type":"string"}
+tool-argument debug.crash kind => required=no schema={"type":"string"}
+tool-argument debug.grid.edit-burst count => required=no schema={"default":200,"type":"integer"}
+tool-argument debug.grid.edit-burst field => required=no schema={"type":"string"}
+tool-argument debug.grid.edit-burst issue => required=no schema={"type":"string"}
+tool-argument debug.grid.edit-burst value => required=no schema={"type":"string"}
+tool-argument debug.log level => required=no enum=restricted schema={"default":"info","type":"string"}
+tool-argument debug.log message => required=yes schema={"type":"string"}
+tool-argument debug.log_tail contains => required=no schema={"type":"string"}
+tool-argument debug.log_tail lines => required=no schema={"default":100,"type":"integer"}
+tool-argument debug.log_tail minLevel => required=no enum=restricted schema={"default":"trace","type":"string"}
+tool-argument debug.lua_eval code => required=yes schema={"type":"string"}
+tool-argument debug.lua_log_test code => required=yes schema={"type":"string"}
+tool-argument debug.window.resize height => required=yes schema={"default":0,"type":"integer"}
+tool-argument debug.window.resize width => required=yes schema={"default":0,"type":"integer"}
+tool-argument debug.window.screenshot path => required=yes schema={"type":"string"}
+tool-argument fields.get id => required=yes schema={"type":"string"}
+tool-argument fields.icon_for field => required=yes schema={"type":"string"}
+tool-argument fields.icon_for value => required=yes schema={"type":"string"}
+tool-argument fields.list_available limit => required=no schema={"default":50,"type":"integer"}
+tool-argument fields.list_available offset => required=no schema={"default":0,"type":"integer"}
+tool-argument grid.column.move_left column => required=no schema={"default":"","type":"string"}
+tool-argument grid.column.move_right column => required=no schema={"default":"","type":"string"}
+tool-argument grid.column.narrow column => required=no schema={"default":"","type":"string"}
+tool-argument grid.column.widen column => required=no schema={"default":"","type":"string"}
+tool-argument lua.approve-script script => required=yes schema={"type":"string"}
+tool-argument lua.revoke-script script => required=yes schema={"type":"string"}
+tool-argument offline.list_pending limit => required=no schema={"default":50,"type":"integer"}
+tool-argument offline.list_pending offset => required=no schema={"default":0,"type":"integer"}
+tool-argument pane.close id => required=no schema={"type":"string"}
+tool-argument pane.focus id => required=no schema={"type":"string"}
+tool-argument pane.focus index => required=no schema={"type":"integer"}
+tool-argument pane.focus last => required=no schema={"type":"boolean"}
+tool-argument pane.new backend => required=no enum=restricted schema={"type":"string"}
+tool-argument pane.new view => required=no schema={"type":"string"}
+tool-argument pane.rename id => required=no schema={"type":"string"}
+tool-argument pane.rename title => required=yes schema={"type":"string"}
+tool-argument pane.split direction => required=no enum=restricted schema={"type":"string"}
+tool-argument perf.dump outPath => required=no schema={"type":"string"}
+tool-argument perf.toggle_panel open => required=no schema={"type":"boolean"}
+tool-argument run_lua args => required=no schema={"type":"object"}
+tool-argument run_lua code => required=no schema={"type":"string"}
+tool-argument run_lua mode => required=yes enum=restricted schema={"type":"string"}
+tool-argument run_lua script => required=no schema={"type":"string"}
+tool-argument scenario.run frames => required=no schema={"default":600,"type":"integer"}
+tool-argument scenario.run name => required=yes schema={"type":"string"}
+tool-argument scenario.run outPath => required=no schema={"type":"string"}
+tool-argument ticket.add_comment body => required=yes schema={"type":"string"}
+tool-argument ticket.add_comment id => required=yes schema={"type":"string"}
+tool-argument ticket.add_worklog comment => required=no schema={"type":"string"}
+tool-argument ticket.add_worklog id => required=yes schema={"type":"string"}
+tool-argument ticket.add_worklog seconds => required=yes schema={"type":"integer"}
+tool-argument ticket.add_worklog started => required=no schema={"type":"string"}
+tool-argument ticket.create issueType => required=no schema={"type":"string"}
+tool-argument ticket.create offline => required=no schema={"default":false,"type":"boolean"}
+tool-argument ticket.create projectKey => required=yes schema={"type":"string"}
+tool-argument ticket.create summary => required=yes schema={"type":"string"}
+tool-argument ticket.revert_bulk jobId => required=yes schema={"type":"integer"}
+tool-argument ticket.set_field field => required=yes schema={"type":"string"}
+tool-argument ticket.set_field id => required=yes schema={"type":"string"}
+tool-argument ticket.set_field value => required=yes schema={"type":"string"}
+tool-argument ticket.set_field_bulk field => required=yes schema={"type":"string"}
+tool-argument ticket.set_field_bulk ids => required=yes schema={"type":"object"}
+tool-argument ticket.set_field_bulk mode => required=no enum=restricted schema={"default":"replace","type":"string"}
+tool-argument ticket.set_field_bulk value => required=no schema={"type":"string"}
+tool-argument ticket.set_field_bulk values => required=no schema={"type":"object"}
+tool-argument ticket.set_fields fields => required=yes schema={"type":"object"}
+tool-argument ticket.set_fields id => required=yes schema={"type":"string"}
+tool-argument ticket.transition id => required=yes schema={"type":"string"}
+tool-argument ticket.transition toStatus => required=yes schema={"type":"string"}
+tool-argument tickets.exists id => required=yes schema={"type":"string"}
+tool-argument tickets.get id => required=yes schema={"type":"string"}
+tool-argument tickets.list_active limit => required=no schema={"default":50,"type":"integer"}
+tool-argument tickets.list_active offset => required=no schema={"default":0,"type":"integer"}
+tool-argument tickets.monitor action => required=no schema={"type":"string"}
+tool-argument tickets.search_active limit => required=no schema={"default":50,"type":"integer"}
+tool-argument tickets.search_active offset => required=no schema={"default":0,"type":"integer"}
+tool-argument tickets.search_active query => required=yes schema={"type":"string"}
+tool-argument ui.mode mode => required=no schema={"type":"string"}
+tool-argument ui_test.run all => required=no schema={"default":false,"type":"boolean"}
+tool-argument ui_test.run name => required=no schema={"type":"string"}
+tool-argument ui_test.run outLog => required=no schema={"type":"string"}
+tool-argument ui_test.run outPath => required=no schema={"type":"string"}
+tool-argument users.search limit => required=no schema={"default":20,"type":"integer"}
+tool-argument users.search query => required=yes schema={"type":"string"}
+tool-argument users.votes ticketId => required=yes schema={"type":"string"}
+tool-argument users.watchers ticketId => required=yes schema={"type":"string"}
+tool-argument view.activate id => required=yes schema={"type":"string"}
+tool-argument view.create columns => required=no schema={"type":"object"}
+tool-argument view.create fields => required=no schema={"type":"object"}
+tool-argument view.create jql => required=no schema={"type":"string"}
+tool-argument view.create name => required=yes schema={"type":"string"}
+tool-argument view.create triggerSync => required=no schema={"default":false,"type":"boolean"}
+tool-argument view.delete id => required=yes schema={"type":"string"}
+tool-argument view.get id => required=yes schema={"type":"string"}
+tool-argument view.list limit => required=no schema={"default":50,"type":"integer"}
+tool-argument view.list offset => required=no schema={"default":0,"type":"integer"}
+tool-argument view.panel.grow panel => required=no enum=restricted schema={"default":"focused","type":"string"}
+tool-argument view.panel.shrink panel => required=no enum=restricted schema={"default":"focused","type":"string"}
+tool-argument view.refresh_active full => required=no schema={"default":false,"type":"boolean"}
+tool-argument view.set_column_order id => required=no schema={"type":"string"}
+tool-argument view.set_column_order order => required=yes schema={"type":"object"}
+tool-argument view.set_column_width id => required=no schema={"type":"string"}
+tool-argument view.set_column_width key => required=yes schema={"type":"string"}
+tool-argument view.set_column_width width => required=yes schema={"type":"number"}
+tool-argument view.update columns => required=no schema={"type":"object"}
+tool-argument view.update fields => required=no schema={"type":"object"}
+tool-argument view.update jql => required=no schema={"type":"string"}
+tool-argument view.update name => required=no schema={"type":"string"}
+tool-enum debug.log level debug => allowed
+tool-enum debug.log level error => allowed
+tool-enum debug.log level info => allowed
+tool-enum debug.log level trace => allowed
+tool-enum debug.log level warn => allowed
+tool-enum debug.log_tail minLevel debug => allowed
+tool-enum debug.log_tail minLevel error => allowed
+tool-enum debug.log_tail minLevel info => allowed
+tool-enum debug.log_tail minLevel trace => allowed
+tool-enum debug.log_tail minLevel warn => allowed
+tool-enum pane.new backend GitHub => allowed
+tool-enum pane.new backend Jira => allowed
+tool-enum pane.new backend Linear => allowed
+tool-enum pane.new backend Plane => allowed
+tool-enum pane.split direction down => allowed
+tool-enum pane.split direction left => allowed
+tool-enum pane.split direction right => allowed
+tool-enum pane.split direction up => allowed
+tool-enum run_lua mode script => allowed
+tool-enum run_lua mode snippet => allowed
+tool-enum ticket.set_field_bulk mode add => allowed
+tool-enum ticket.set_field_bulk mode remove => allowed
+tool-enum ticket.set_field_bulk mode replace => allowed
+tool-enum view.panel.grow panel bottom => allowed
+tool-enum view.panel.grow panel focused => allowed
+tool-enum view.panel.grow panel primary => allowed
+tool-enum view.panel.grow panel secondary => allowed
+tool-enum view.panel.shrink panel bottom => allowed
+tool-enum view.panel.shrink panel focused => allowed
+tool-enum view.panel.shrink panel primary => allowed
+tool-enum view.panel.shrink panel secondary => allowed

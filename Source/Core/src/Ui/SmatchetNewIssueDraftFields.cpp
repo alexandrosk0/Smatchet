@@ -35,24 +35,9 @@ void MaybeRefetchCatalogForProjectChange(AppController& app, UiDrawSession& d, c
 }
 
 std::unordered_set<std::string> BuildDraftRequiredFieldIds(AppController& app, const UiDrawSession& d) {
-    std::unordered_set<std::string> requiredIds;
-    for (const auto& meta : app.GetTrackerIssueTypeCreateMeta()) {
-        const bool projectMatch = meta.ProjectKey.empty() || d.newIssueDraft.ProjectKey.empty() ||
-                                  meta.ProjectKey == d.newIssueDraft.ProjectKey;
-        if (!projectMatch) {
-            continue;
-        }
-        const bool idMatch = !d.newIssueDraft.IssueTypeId.empty() && meta.IssueTypeId == d.newIssueDraft.IssueTypeId;
-        const bool nameMatch =
-            !d.newIssueDraft.IssueTypeName.empty() && meta.IssueTypeName == d.newIssueDraft.IssueTypeName;
-        if (idMatch || nameMatch) {
-            for (const auto& id : meta.RequiredFieldIds) {
-                requiredIds.insert(id);
-            }
-            break;
-        }
-    }
-    return requiredIds;
+    return app
+        .GetCreateMetaFieldSet(d.newIssueDraft.ProjectKey, d.newIssueDraft.IssueTypeId, d.newIssueDraft.IssueTypeName)
+        .FieldIds;
 }
 
 bool DrawDraftOptionCombo(const AppController& app, UiDrawSession& d, const TrackerField* field,

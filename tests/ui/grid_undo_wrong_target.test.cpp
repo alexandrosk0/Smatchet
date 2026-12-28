@@ -21,6 +21,8 @@
 #include "Ui/BulkFieldEditPure.h"
 #include "UiTestWriteScope.h"
 
+#include "imgui.h"
+#include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
@@ -198,6 +200,31 @@ static void RegisterUndoAfterSiteSwitch(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(
             YieldUntil(ctx, 900, [&] { return EditQueueIdle() && SummaryInPane(*app, paneId, cell) == before; }));
         SmatchetToastManager::Instance().DismissAllLive();
+
+        // Round 4, the cell menu: it names what Undo would undo, so opening it on the other site must already have
+        // dropped the entry of this one (#3247).
+        const std::uint64_t fourth = SaveSingleEdit(ctx, *app, paneId, summary, cell, "Fourth round");
+        IM_CHECK(fourth != 0);
+        SmatchetToastManager::Instance().DismissAllLive();
+        IM_CHECK(ShowSite(ctx, *app, paneId, otherDomain));
+        IM_CHECK_NO_RET(g_ui.gridUndo.Contains(fourth));
+        g_ui.requestActiveProjectFocus = true;
+        ctx->Yield(5);
+        ImGuiTestItemList items;
+        ctx->GatherItems(&items, "//Smatchet - Active Project", 99);
+        bool opened = false;
+        for (const ImGuiTestItemInfo& item : items) {
+            if (!opened && cell == item.DebugLabel) {
+                ctx->MouseMoveToPos(ImVec2(item.RectFull.Max.x + 60.0f, item.RectFull.GetCenter().y)); // summary cell
+                ctx->MouseClick(ImGuiMouseButton_Right);
+                ctx->Yield(3);
+                opened = ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+            }
+        }
+        IM_CHECK_NO_RET(opened);
+        IM_CHECK_NO_RET(!g_ui.gridUndo.Contains(fourth));
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(2);
     };
 }
 

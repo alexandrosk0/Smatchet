@@ -2,34 +2,25 @@
 // SmatchetUI::selectDockedTab (Source/Core/src/Ui/SmatchetUI_Layout.cpp).
 //
 // Bug (fixed): User Info shares its dock node with Preferences. The focus
-// paths raised it with ImGui::SetNextWindowFocus(), which cannot activate a
-// DOCKED tab — upstream leaves FocusWindow()'s "select in dock node" lines
-// commented out (ocornut/imgui#2304), and DockNodeUpdateTabBar only mirrors
-// nav focus when g.NavWindow->RootWindow IS the node's own window, never true
-// for a window docked into a host node. The tab bar kept whatever selection it
-// made on the frame it was CREATED, so a window could come up behind its
-// sibling and stay there — which is how the bucket-C user-info-* captures
+// paths raised it with ImGui::SetNextWindowFocus(), which does not select a
+// docked tab itself (ocornut/imgui#2304). DockNodeUpdateTabBar copies the nav
+// focus to the tab bar on a later frame, but on the frame the tab bar is
+// CREATED the node's own saved selection wins, so a window could come up behind
+// its sibling — which is how the bucket-C user-info-* captures
 // intermittently photographed the Preferences pane.
 //
 // Fix: selectDockedTab writes window->DockNode->TabBar->NextSelectedTabId
 // directly and then calls ImGui::FocusWindow (the tab-bar chrome renders in the
 // ImGuiCol_TabDimmed* palette unless a window inside the node holds nav focus).
 //
-// Drift warning — this test pins two upstream-fragile assumptions:
-//   1. SetNextWindowFocus alone does NOT switch a docked tab. If upstream ever
-//      restores imgui#2304's commented-out lines, variant 1's "control" half
-//      starts passing on its own and selectDockedTab becomes redundant.
-//   2. The window->DockNode->TabBar->NextSelectedTabId chain is imgui_internal
-//      API with no stability guarantee.
-// Either way the failure is loud here rather than silent in a masked
-// bucket-C golden diff.
+// Drift warning — the window->DockNode->TabBar->NextSelectedTabId chain is
+// imgui_internal API with no stability guarantee. A break is loud here rather
+// than silent in a masked bucket-C golden diff.
 //
 // Two variants:
 //   1. DockedSibling_SelectDockedTabRaisesTab (PRIMARY) — docks two throwaway
 //      windows into one private node, lets the tab bar settle on the sibling,
-//      asserts SetNextWindowFocus leaves the selection alone, then asserts
-//      selectDockedTab moves it. Skips (LogInfo, no failure) if the host never
-//      realizes a tab bar — the reset_layout_docking Mesa-headless convention.
+//      then asserts selectDockedTab moves it.
 //   2. NotDocked_SelectDockedTabIsNoOp (DETERMINISTIC) — a floating window and
 //      an unknown name must both take the early-return path without crashing
 //      and without disturbing the caller's window. No host dependency.
@@ -38,7 +29,7 @@
 //      (SmatchetWindowExpand::BeginWindowWithToggle) raises its window from
 //      behind a docked sibling when its focus latch is set, and clears the latch
 //      (#2274: the latch used to reach only SetNextWindowFocus / SetWindowFocus,
-//      so the tab stayed behind). Same skip convention as variant 1.
+//      so the tab stayed behind).
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -66,7 +57,6 @@ const char* kTabB = "SmatchetTest DockedTabFocus B";
 // every locale — the lookup inside the function resolves to these windows.
 struct FocusState {
     bool visible = false;
-    bool requestFocusA = false;
 };
 
 FocusState g_focusState;
@@ -74,10 +64,6 @@ FocusState g_focusState;
 void DrawTwoWindows(FocusState& s) {
     if (!s.visible) {
         return;
-    }
-    if (s.requestFocusA) {
-        // The "control" half of variant 1: the pre-fix call shape.
-        ImGui::SetNextWindowFocus();
     }
     if (ImGui::Begin(kTabA, nullptr, ImGuiWindowFlags_NoSavedSettings)) {
         ImGui::TextUnformatted("(pane A)");
@@ -99,7 +85,7 @@ ImGuiTabBar* TabBarOf(const char* name) {
 }
 
 // ---------------------------------------------------------------------------
-// Variant 1 (PRIMARY): selectDockedTab raises a docked sibling; focus alone does not.
+// Variant 1 (PRIMARY): selectDockedTab raises a docked sibling.
 // ---------------------------------------------------------------------------
 void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DockedTabFocus", "DockedSibling_SelectDockedTabRaisesTab");
@@ -110,13 +96,16 @@ void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
     t->TestFunc = [](ImGuiTestContext* ctx) {
         FocusState* s = static_cast<FocusState*>(ctx->Test->UserData);
         s->visible = true;
-        s->requestFocusA = false;
 
         if ((ImGui::GetIO().ConfigFlags & ImGuiConfigFlags_DockingEnable) == 0) {
             ctx->LogInfo("SKIP: docking disabled in this host configuration");
             s->visible = false;
             return;
         }
+
+        // The windows save no settings, so a dock id given before their first Begin would be lost.
+        ctx->Yield();
+        IM_CHECK(ImGui::FindWindowByName(kTabA) != nullptr && ImGui::FindWindowByName(kTabB) != nullptr);
 
         // Build a private node and dock both windows into it, B last so the tab
         // bar settles on B — the "sibling in front" state the bug produced.
@@ -127,21 +116,26 @@ void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
         ImGui::DockBuilderDockWindow(kTabA, nodeId);
         ImGui::DockBuilderDockWindow(kTabB, nodeId);
         ImGui::DockBuilderFinish(nodeId);
+        // Runs on every exit, a failed IM_CHECK's early return included, so the rest of the suite finds neither the
+        // node nor the windows.
+        struct Cleanup {
+            ImGuiID Node;
+            FocusState* State;
+            ~Cleanup() {
+                ImGui::DockBuilderRemoveNode(Node);
+                State->visible = false;
+            }
+        } cleanup{nodeId, s};
 
         // Poll rather than a fixed frame count: a slow Mesa settle must not read
-        // as the bug. The tab bar is created by DockNodeUpdateTabBar once the
-        // node has a host window, which headless hosts may never provide.
+        // as the bug. DockNodeUpdateTabBar creates the tab bar once the node has a
+        // host window.
         ImGuiTabBar* bar = nullptr;
         for (int i = 0; i < 60 && bar == nullptr; ++i) {
             ctx->Yield();
             bar = TabBarOf(kTabA);
         }
-        if (bar == nullptr) {
-            ctx->LogInfo("SKIP: dock node never realized a tab bar — headless host");
-            ImGui::DockBuilderRemoveNode(nodeId);
-            s->visible = false;
-            return;
-        }
+        IM_CHECK(bar != nullptr);
 
         ImGuiWindow* wa = ImGui::FindWindowByName(kTabA);
         ImGuiWindow* wb = ImGui::FindWindowByName(kTabB);
@@ -152,16 +146,6 @@ void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
         bar->NextSelectedTabId = wb->TabId;
         ctx->Yield();
         ctx->Yield();
-        IM_CHECK_EQ(bar->VisibleTabId, wb->TabId);
-
-        // Control: SetNextWindowFocus on A does NOT switch the docked tab.
-        // This is imgui#2304 — the precise reason selectDockedTab exists.
-        s->requestFocusA = true;
-        ctx->Yield();
-        ctx->Yield();
-        s->requestFocusA = false;
-        bar = TabBarOf(kTabA);
-        IM_CHECK(bar != nullptr);
         IM_CHECK_EQ(bar->VisibleTabId, wb->TabId);
 
         // The fix: selectDockedTab writes the selection directly.
@@ -175,11 +159,6 @@ void RegisterDockedSiblingVariant(ImGuiTestEngine* engine) {
         bar = TabBarOf(kTabA);
         IM_CHECK(bar != nullptr);
         IM_CHECK_EQ(bar->VisibleTabId, wa->TabId);
-
-        // Leave no private node behind for the rest of the suite.
-        ImGui::DockBuilderRemoveNode(nodeId);
-        s->visible = false;
-        ctx->Yield();
     };
 }
 
@@ -297,10 +276,7 @@ void RegisterToggleHelperVariant(ImGuiTestEngine* engine) {
             ctx->Yield();
             bar = TabBarOf(kToggleA);
         }
-        if (bar == nullptr) {
-            ctx->LogInfo("SKIP: dock node never realized a tab bar — headless host");
-            return;
-        }
+        IM_CHECK(bar != nullptr);
 
         ImGuiWindow* wa = ImGui::FindWindowByName(kToggleA);
         ImGuiWindow* wb = ImGui::FindWindowByName(kToggleB);

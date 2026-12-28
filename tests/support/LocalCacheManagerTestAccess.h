@@ -35,6 +35,10 @@ struct LocalCacheManagerTestAccess {
         source.Reason = reason;
         WithGuard(mgr, [&](const LocalCacheManager::ConnGuard& guard) { mgr.SettleOneOwedQueue_(guard, source); });
     }
+    /// Runs the format-version stamp as the open does, on the manager's own connection.
+    static void StampFormatVersion(LocalCacheManager& mgr) {
+        WithGuard(mgr, [&](const LocalCacheManager::ConnGuard& guard) { mgr.StampFormatVersion_(guard); });
+    }
     /// The classification a write path with its own catch uses: raises the latch for a corruption code only.
     static void NoteIfCorruption(LocalCacheManager& mgr, int code) {
         const SQLite::Exception ex("injected test error", code);

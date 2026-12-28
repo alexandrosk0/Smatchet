@@ -25,13 +25,15 @@
 
 #include "CachedTicketTypes.h"
 #include "ISyncCache.h"
-#include "IssueDraft.h"             // IssueDraftHelpers::ScrubFreshCreatePayload (shared with production restore)
+#include "IssueDraft.h" // IssueDraftHelpers::ScrubFreshCreatePayload (shared with production restore)
+#include "OfflineQueueReplayPolicy.h"
 #include "Sync/RemoteVersionPure.h" // IsIncomingRowStale: the same stale-row guard as LocalCacheManager
 #include "TimeNowPure.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <functional>
 #include <map>
 #include <mutex>
@@ -217,10 +219,61 @@ class FakeSyncCache : public ISyncCache {
             row->LastError = lastError;
         }
     }
-    void DeletePendingCreate(std::int64_t id) override {
+    bool ClaimPendingCreate(std::int64_t id) override {
         std::lock_guard<std::mutex> lk(m_);
-        EraseById(creates_, id);
+        PendingCreate* row = FindCreate(id);
+        if (!row || row->ClaimedAtEpochSec != 0) {
+            return false;
+        }
+        row->ClaimedAtEpochSec = NowEpochSec();
+        row->ClaimIsOwn = true;
+        return true;
+    }
+    void ReleasePendingCreate(std::int64_t id, int attempts, const std::string& lastError) override {
+        std::lock_guard<std::mutex> lk(m_);
+        PendingCreate* row = FindCreate(id);
+        if (row) {
+            row->Attempts = attempts;
+            row->LastError = lastError;
+            row->ClaimedAtEpochSec = 0;
+            row->ClaimIsOwn = false;
+        }
+        DeadPendingCreate* discarded = FindDiscarded(deadCreates_, id);
+        if (discarded) {
+            discarded->Attempts = attempts;
+            discarded->LastError = lastError;
+            parkedClaims_.erase(discarded->DeadId);
+        }
+    }
+    /// Test hook: a claim another process (or an earlier run) made `ageSec` seconds ago.
+    void SetForeignCreateClaim(std::int64_t id, std::int64_t ageSec) {
+        std::lock_guard<std::mutex> lk(m_);
+        PendingCreate* row = FindCreate(id);
+        if (row) {
+            row->ClaimedAtEpochSec = NowEpochSec() - ageSec;
+            row->ClaimIsOwn = false;
+        }
+    }
+    bool DeletePendingCreate(std::int64_t id) override {
+        std::lock_guard<std::mutex> lk(m_);
+        const bool removed = EraseById(creates_, id);
         EraseDiscarded(deadCreates_, id);
+        return removed;
+    }
+    bool DiscardPendingCreate(std::int64_t id) override {
+        std::lock_guard<std::mutex> lk(m_);
+        const PendingCreate* row = FindCreate(id);
+        if (!row) {
+            return false;
+        }
+        IssueDraft draft;
+        std::string parseErr;
+        const std::size_t files =
+            IssueDraftHelpers::FromJson(row->Payload, draft, parseErr) ? draft.StagedAttachments.size() : 0u;
+        if (OfflineQueueReplayPolicy::CreateClaimMayStillRun(NowEpochSec(), row->ClaimedAtEpochSec, files)) {
+            return false;
+        }
+        return EraseById(creates_, id);
     }
     void ArchivePendingCreate(std::int64_t id, const std::string& terminalReason,
                               const std::string& terminalError) override {
@@ -292,18 +345,23 @@ class FakeSyncCache : public ISyncCache {
         row.BackendKey = dead.BackendKey;
         row.Attempts = 0;
         row.CreatedAtEpochSec = NowEpochSec();
+        if (dead.TerminalReason == kDiscardedByUserReason) { // its send may still land
+            row.ClaimedAtEpochSec = parkedClaims_[dead.DeadId].first;
+            row.ClaimIsOwn = parkedClaims_[dead.DeadId].second;
+        }
         creates_.push_back(row);
         deadCreates_.erase(deadCreates_.begin() + idx);
         return true;
     }
-    void DeleteDeadPendingCreate(std::int64_t deadId) override {
+    bool DeleteDeadPendingCreate(std::int64_t deadId) override {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = 0; i < deadCreates_.size(); ++i) {
             if (deadCreates_[i].DeadId == deadId) {
                 deadCreates_.erase(deadCreates_.begin() + i);
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     // --- Pending field edits --------------------------------------------------------------
@@ -331,13 +389,14 @@ class FakeSyncCache : public ISyncCache {
             row->LastError = lastError;
         }
     }
-    void DeletePendingFieldEdit(std::int64_t id) override {
+    bool DeletePendingFieldEdit(std::int64_t id) override {
         if (DeletePendingFieldEditThrows) {
             throw std::runtime_error("injected delete failure");
         }
         std::lock_guard<std::mutex> lk(m_);
-        EraseById(edits_, id);
+        const bool removed = EraseById(edits_, id);
         EraseDiscarded(deadEdits_, id);
+        return removed;
     }
     void MarkFieldEditConflict(std::int64_t id, const std::string& contextJson) override {
         std::lock_guard<std::mutex> lk(m_);
@@ -440,15 +499,16 @@ class FakeSyncCache : public ISyncCache {
         deadEdits_.erase(deadEdits_.begin() + idx);
         return true;
     }
-    void DeleteDeadPendingFieldEdit(std::int64_t deadId) override {
+    bool DeleteDeadPendingFieldEdit(std::int64_t deadId) override {
         std::lock_guard<std::mutex> lk(m_);
         for (size_t i = 0; i < deadEdits_.size(); ++i) {
             if (deadEdits_[i].DeadId == deadId) {
                 parkedBases_.erase(deadId);
                 deadEdits_.erase(deadEdits_.begin() + i);
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     // --- Pending actions (comments / worklogs / watch) ----------------------------------
@@ -615,9 +675,17 @@ class FakeSyncCache : public ISyncCache {
             return false;
         }
         switch (queue) {
-        case SyncQueue::Creates:
+        case SyncQueue::Creates: {
+            PendingCreate live;
+            {
+                std::lock_guard<std::mutex> lk(m_);
+                live = *FindCreate(id);
+            }
             ArchivePendingCreate(id, kDiscardedByUserReason, std::string());
+            std::lock_guard<std::mutex> lk(m_);
+            parkedClaims_[FindDiscarded(deadCreates_, id)->DeadId] = {live.ClaimedAtEpochSec, live.ClaimIsOwn};
             return true;
+        }
         case SyncQueue::FieldEdits: {
             {
                 std::lock_guard<std::mutex> lk(m_);
@@ -649,6 +717,8 @@ class FakeSyncCache : public ISyncCache {
             row.Attempts = dead->Attempts;
             row.LastError = dead->LastError;
             row.CreatedAtEpochSec = dead->CreatedAtEpochSec;
+            row.ClaimedAtEpochSec = parkedClaims_[dead->DeadId].first;
+            row.ClaimIsOwn = parkedClaims_[dead->DeadId].second;
             InsertById(creates_, row);
             return EraseDiscarded(deadCreates_, id);
         }
@@ -828,13 +898,14 @@ class FakeSyncCache : public ISyncCache {
         }
         return nullptr;
     }
-    template <typename Row> static void EraseById(std::vector<Row>& rows, std::int64_t id) {
+    template <typename Row> static bool EraseById(std::vector<Row>& rows, std::int64_t id) {
         for (size_t i = 0; i < rows.size(); ++i) {
             if (rows[i].Id == id) {
                 rows.erase(rows.begin() + i);
-                return;
+                return true;
             }
         }
+        return false;
     }
 
     mutable std::mutex m_;
@@ -850,6 +921,7 @@ class FakeSyncCache : public ISyncCache {
     std::vector<DeadPendingCreate> deadCreates_;
     std::vector<DeadPendingFieldEdit> deadEdits_;
     std::map<std::int64_t, ParkedBases> parkedBases_;
+    std::map<std::int64_t, std::pair<std::int64_t, bool>> parkedClaims_; ///< a discarded create's claim, by dead id
     std::set<std::string> metaFlags_;
     std::int64_t nextCreateId_ = 1;
     std::int64_t nextEditId_ = 1;

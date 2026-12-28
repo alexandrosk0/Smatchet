@@ -48,6 +48,10 @@ std::vector<std::string> AppController::ListApprovedLuaScriptPaths() const {
     return luaScriptLibrary().ListApprovedLuaScriptPaths();
 }
 
+void AppController::NoteLuaScriptVersionInEditor(const std::string& scriptName, const std::string& sha256) {
+    luaScriptLibrary().NoteVersionInEditor(scriptName, sha256);
+}
+
 void AppController::SeedLuaScriptConsentIfNeeded() { luaScriptLibrary().SeedLuaScriptConsentIfNeeded(); }
 
 std::vector<std::string> AppController::PendingLuaScriptApprovals() const {
@@ -154,8 +158,7 @@ void AppController::ApproveAndRunLuaSetupScriptAsync(const std::string& scriptNa
                     heldBackSince = std::find(pendingLuaApprovals_.begin(), pendingLuaApprovals_.end(), scriptName) !=
                                     pendingLuaApprovals_.end();
                 }
-                const bool newerWaits =
-                    heldBackSince && luaScriptLibrary().HeldBackVersion(scriptName) != approvedVersion;
+                const bool newerWaits = heldBackSince && !luaScriptLibrary().IsHeldBack(scriptName, approvedVersion);
                 guard->ran = true;
                 RunApprovedLuaSetupScript(scriptName, resolved, bytes, revokeSnapshot);
                 if (newerWaits) {
