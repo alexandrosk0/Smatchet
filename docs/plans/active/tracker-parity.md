@@ -2,8 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13c (#3440) merged, S13a part 3 (#3439) in review (§ Implementation log).
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13a part 3 (#3439) and S13c (#3437) in review, S9 (#3442) built (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13c (#3440) merged, S13a part 3 (#3439) merged, S9 (#3442) in review (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -452,7 +451,7 @@ Commits:
 - **S9**: GitHub's list of watchers is refused with a message of its own, because GitHub only tells a user about their own subscription.
 - **S9**: the GitHub subscription is not sent again after a lost reply within one call. The offline queue may send it again later. It sets a state, and setting it again changes nothing.
 - **S9**, not checked against live accounts: which permission a GitHub token needs for `updateSubscription`. A refusal is shown to the user.
-- **S9**: a watch or comment made in a GitHub pane waits in the offline queue while the settings name another GitHub server. Live field edits have the same fault and are #3444. `GitHubClient` sends to the server of the settings, so it could reach an issue with the same key there. Another repository on the same server does not matter, because the key names it. Linear and Plane refuse such a write themselves.
+- **S9**: a watch or comment made in a GitHub pane waits in the offline queue while the settings name another GitHub server. `GitHubClient` sends to the server of the settings, so it could reach an issue with the same key there. Another repository on the same server does not matter, because the key names it. Linear and Plane refuse such a write themselves. Live field edits have the same fault and are #3444.
 - **S9** also carries two corrections found while S13c was in review. A gap in Plane's older list of projects keeps the cached issues also when the list names some of the parents. The test of a cancelled read (`tests/Core/TrackerHttpFaults.test.cpp`, #2919) no longer frees what its server thread still waits on.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 
