@@ -260,6 +260,17 @@ PY
     [ ! -e "$APPDATA/Microsoft/Windows/Start Menu/Programs/Smatchet.lnk" ]
 }
 
+@test "an uninstaller still running when the wait for it runs out fails, and no row installs over it" {
+    _fails_with uninstall-never-ends "v0.7.0 -> candidate: the uninstaller ended -- its second phase was still running when the wait for it ran out"
+    # The next row must not install while it runs: it stops at its first check.
+    [[ "$output" == *"the machine is clean before the row -- a previous install left: an uninstaller that is still running"* ]]
+    [[ "$output" != *"[upgrade from v0.6.9] ok: v0.6.9 installs"* ]]
+}
+
+@test "an uninstaller that removes everything and exits with an error code fails" {
+    _fails_with uninstall-exits-nonzero "v0.7.0 -> candidate: the uninstaller exits with code 0 -- it exited with code 3"
+}
+
 @test "an uninstaller that stays registered fails" {
     _fails_with uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
 }
@@ -411,6 +422,18 @@ PY
 @test "a candidate that saves a setting back at its default as its replay session quits fails" {
     _fails_with settings-reset-at-replay-quit "candidate: after the replay session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
     [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
+}
+
+@test "a candidate that drops its cached tickets as its last session quits fails: the cache is read" {
+    _fails_with tickets-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
+    [[ "$output" == *"FAIL: candidate again: the last quit left every listed ticket in the cache, with its summary and status"* ]]
+    # Every file is still there and nothing is queued: only the tickets are gone.
+    [[ "$output" != *"FAIL: candidate: the last quit left no row queued"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+}
+
+@test "a candidate that keeps the ticket ids and drops what it cached of them as its last session quits fails" {
+    _fails_with ticket-fields-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
 }
 
 @test "a candidate that saves a setting back at its default as its last session quits fails: the settings file is read" {

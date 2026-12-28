@@ -241,6 +241,8 @@ class Machine:
         self.exe = os.path.join(self.install_dir, "Smatchet.exe")
         self.uninstaller = os.path.join(self.install_dir, "unins000.exe")
         self.shortcut = os.path.join(roaming, "Microsoft", "Windows", "Start Menu", "Programs", "Smatchet.lnk")
+        self.uninstaller_still_running = False  # set by uninstall(): its second phase outlived the wait
+        self.uninstaller_exit_code = None  # set by uninstall(): what the registered uninstaller returned
 
     def uninstall_entry(self):
         """The per-user uninstall registration, or None. Off Windows (the bats cases) a JSON file stands in."""
@@ -273,16 +275,25 @@ class Machine:
 
     def uninstall(self):
         """Runs the registered uninstaller and waits until it is done. Returns False when none is registered."""
+        self.uninstaller_still_running, self.uninstaller_exit_code = False, None
         entry = self.uninstall_entry()
         if not entry or not entry.get("UninstallString", "").strip():
             return False
-        subprocess.run([entry["UninstallString"].strip().strip('"')] + list(SILENT), stdin=subprocess.DEVNULL,
-                       env=clean_environment(), timeout=INSTALL_TIMEOUT_S, check=False)
+        result = subprocess.run([entry["UninstallString"].strip().strip('"')] + list(SILENT),
+                                stdin=subprocess.DEVNULL, env=clean_environment(), timeout=INSTALL_TIMEOUT_S,
+                                check=False)
+        self.uninstaller_exit_code = result.returncode
         # Inno's uninstaller hands over to a temporary copy of itself and returns at once. The key goes first
         # and unins000.exe last, so both are waited for: a following install must not lose its uninstaller.
         deadline = time.time() + max(5.0, 120 * SETTLE)
-        while time.time() < deadline and (self.uninstall_entry() is not None or _second_phase_running()):
+        while True:
+            registered, running = self.uninstall_entry() is not None, _second_phase_running()
+            if not (registered or running) or time.time() >= deadline:
+                break
             time.sleep(1)
+        # Still running at the deadline: said, not assumed done. A following install would race it. The loop's
+        # own last answer is used, so one process list that could not be read is asked again, not believed.
+        self.uninstaller_still_running = running
         return True
 
     def wipe(self):
@@ -307,16 +318,30 @@ class Machine:
             pass  # not there; or it cannot be removed, and the next wipe reports it again
         if self.uninstall_entry() is not None:
             leftovers.append("the uninstall registration")
+        if not _second_phase_ended():
+            leftovers.append("an uninstaller that is still running (or a process list that cannot be read)")
         return leftovers
 
     def installed_files(self):
         return set(_tree(self.install_dir))
 
 
+def _second_phase_ended(tries=10):
+    """True once no temporary uninstaller runs. Asked up to `tries` times: one unreadable process list counts
+    as "still running" (below), and must not by itself stop the rows that follow."""
+    for attempt in range(tries):
+        if not _second_phase_running():
+            return True
+        if attempt + 1 < tries:
+            time.sleep(SETTLE)
+    return False
+
+
 def _second_phase_running():
-    """True while Inno's temporary uninstaller copy runs (it carries /SECONDPHASE= on its command line)."""
+    """True while Inno's temporary uninstaller copy runs (it carries /SECONDPHASE= on its command line). Off
+    Windows the stand-in uninstaller says so with a file beside its stand-in registry."""
     if os.name != "nt":
-        return False
+        return os.path.exists(os.environ.get("UPGRADE_MATRIX_REGISTRY_FILE", "") + ".second-phase")
     query = ("@(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and "
              "$_.CommandLine -like '*/SECONDPHASE=*' }).Count")
     try:
@@ -931,7 +956,7 @@ def _check_kept_since_quit(row, label, kept, state):
 def second_start(row, machine, label, backend, renderer, kept):
     """The build starts once more, tracker in reach. A create that was delivered must stay delivered: none is
     listed as queued, and none is sent again. (A row put back at shutdown would become a duplicate issue on
-    the user's next start.) `kept`: what this build listed in its session before."""
+    the user's next start.) `kept`: what this build listed in its session before. Returns the tickets it lists."""
     mark = backend.mark()
     with session(row, machine, label + " second start", renderer) as current:
         wait_synced(current, backend, at_least=True)  # not "exactly": a wrong resend adds issues, and is counted below
@@ -946,6 +971,7 @@ def second_start(row, machine, label, backend, renderer, kept):
     row.check("%s: a second start sends no create again" % label, not again,
               "%d create request(s) received: %s" % (len(again), _short(again)))
     _check_no_other_writes(row, label + ": a second start", backend.other_writes_since(mark))
+    return state["tickets"]
 
 
 LAYOUT_FILES = ("smatchet_views.json", "smatchet_panes.json")
@@ -953,6 +979,36 @@ SETTINGS_FILE = "smatchet_config.json"
 # A build encrypts each secret again whenever it saves its settings (ConfigManager_Secrets.cpp), so these
 # values differ from save to save with nothing lost. Every other saved setting must stay as it was.
 ENCRYPTED_SETTING = re.compile(r"_enc$")
+
+
+def cached_tickets(row, cache_path):
+    """ticket id -> its cached summary and status, as the cache database at `cache_path` holds them right now
+    (tickets_v2 and ticket_field_values_v2, LocalCacheManager_Tickets.cpp). Empty without the file or the
+    tables: a cache that cannot show a ticket holds none."""
+    if not os.path.isfile(cache_path):
+        return {}
+    scratch = os.path.join(row.work, "db-read")
+    if os.path.exists(scratch):
+        shutil.rmtree(scratch)
+    found = {DB_NAME: ("matrix", cache_path)}
+    if os.path.isfile(cache_path + "-wal"):
+        found[DB_NAME + "-wal"] = ("matrix", cache_path + "-wal")
+    connection = sqlite3.connect(capture.copy_database_for_reading(found, scratch))
+    try:
+        tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+        if "tickets_v2" not in tables:
+            return {}
+        tickets = {str(ticket_id): {"summary": None, "status": None}
+                   for (ticket_id,) in connection.execute("SELECT id FROM tickets_v2")}
+        if "ticket_field_values_v2" in tables:
+            for ticket_id, key, value in connection.execute(
+                    "SELECT f.ticket_id, f.field_key, f.field_value FROM ticket_field_values_v2 f JOIN tickets_v2 t "
+                    "ON t.backend_key = f.backend_key AND t.id = f.ticket_id "
+                    "WHERE f.field_key IN ('summary', 'status')"):
+                tickets[str(ticket_id)][key] = value
+        return tickets
+    finally:
+        connection.close()
 
 
 def saved_layout_files(machine):
@@ -979,10 +1035,11 @@ def _saved_settings(raw):
     return {key: value for key, value in settings.items() if not ENCRYPTED_SETTING.search(key)}
 
 
-def check_last_quit(row, machine, label, saved_before, cache_path):
+def check_last_quit(row, machine, label, saved_before, cache_path, listed):
     """The last session of a row has no session after it to show what its quit saved, so the disk is read
     instead. In that session nothing was changed and nothing was queued: the view and pane files must be the
-    bytes they were before it started, every saved setting but the encrypted secrets must have its value, and the build's cache database (`cache_path`; an older build's own file
+    bytes they were before it started, every saved setting but the encrypted secrets must have its value, the
+    cache must hold the tickets the session listed, and the build's cache database (`cache_path`; an older build's own file
     may still lie beside it) must hold no queued row: a delivered create put back at this quit would be sent
     again on the user's next start."""
     saved_after = saved_layout_files(machine)
@@ -1007,6 +1064,11 @@ def check_last_quit(row, machine, label, saved_before, cache_path):
         else:
             row.equal("%s: the last quit left every saved setting as it was" % label, settings_before, settings_after,
                       what="the last session's")
+    # The tickets a build can show with the tracker out of reach are its cache. `listed`: what the last
+    # session listed, with the tracker in reach. The quit must leave exactly those on disk.
+    row.check("%s: the last session listed tickets" % label, bool(listed), "it listed none")
+    row.equal("%s: the last quit left every listed ticket in the cache, with its summary and status" % label,
+              listed, cached_tickets(row, cache_path), what="the last session's")
     disk = snapshot_disk(row, machine, label)
     caches = [database for database in disk["databases"] if database["path"] == cache_path]
     queued = sorted(str(key) for database in caches for key in pending_identity(database))
@@ -1054,6 +1116,10 @@ def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
     install_before = _tree(machine.install_dir)
     own_before = {name: digest for name, digest in install_before.items() if name not in installer_files}
     row.require("%s: the uninstaller runs" % label, machine.uninstall(), "no uninstaller is registered")
+    row.check("%s: the uninstaller exits with code 0" % label, machine.uninstaller_exit_code == 0,
+              "it exited with code %s" % machine.uninstaller_exit_code)
+    row.check("%s: the uninstaller ended" % label, not machine.uninstaller_still_running,
+              "its second phase was still running when the wait for it ran out")
     row.check("%s: the uninstall registration is gone" % label, machine.uninstall_entry() is None, "it is still there")
     row.check("%s: Smatchet.exe and unins000.exe are gone" % label,
               not os.path.exists(machine.exe) and not os.path.exists(machine.uninstaller), "still on disk")
@@ -1122,8 +1188,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replayed = replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
         saved = saved_layout_files(machine)
-        second_start(row, machine, "candidate", backend, options.renderer, replayed)
-        check_last_quit(row, machine, "candidate", saved, queue_database(after_disk)["path"])
+        listed = second_start(row, machine, "candidate", backend, options.renderer, replayed)
+        check_last_quit(row, machine, "candidate", saved, queue_database(after_disk)["path"], listed)
         if hooks:  # three sessions of the candidate have run since the upgrade
             row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
@@ -1220,8 +1286,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
         replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after)
         saved = saved_layout_files(machine)
-        second_start(row, machine, "candidate again", backend, options.renderer, replayed)
-        check_last_quit(row, machine, "candidate again", saved, queue_before["path"])
+        listed = second_start(row, machine, "candidate again", backend, options.renderer, replayed)
+        check_last_quit(row, machine, "candidate again", saved, queue_before["path"], listed)
         if hooks and hooks_hash:  # three sessions of the candidate have run since it was installed again
             row.check("%s: the candidate left Scripts/SmatchetHooks.lua as it found it" % label,
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,

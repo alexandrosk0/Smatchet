@@ -12,7 +12,7 @@ Release gate R3 ([plan](../../../plans/shipped/release-gate-r3-upgrade-matrix.md
 
 The matrix does not write a drafts file by hand (that would test the test's idea of the format, not a build's). It reads each build's command list and fails a row when a build offers a `draft.*` command, with "this build can create drafts; add them to the data set", so the gap cannot stay open unnoticed once the command exists.
 
-The same limit holds for queued field edits, comments and transitions: the published builds queue only ticket creations from a command.
+The same limit holds for queued field edits, comments and transitions: the published builds queue only ticket creations from a command. (`ticket.set_field` exists in 0.6.9 and 0.7.0, but there it sends the edit straight to the tracker (`app.SubmitFieldEdit`, `Commands/Builtin/BuiltinCommands_TicketMutations.cpp:60` at both tags) and fails when the tracker is out of reach. In those builds only the grid queues an edit (`SmatchetGridFieldEditPipeline.cpp:50`), so no command can put one in an old build's queue.)
 
 ## Concrete next action
 

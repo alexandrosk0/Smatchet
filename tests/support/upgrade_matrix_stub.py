@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -132,6 +132,8 @@ def uninstall():
             os.remove(path)
         except OSError:
             pass
+    if FAULT == "uninstall-never-ends":  # everything is removed, and the second phase is still there
+        write(REGISTRY + ".second-phase", "running\n")
     if FAULT == "uninstall-deletes-scripts":
         shutil.rmtree(os.path.join(INSTALL_DIR, "Scripts"), ignore_errors=True)
     if FAULT == "uninstall-deletes-user-data":
@@ -146,7 +148,7 @@ def uninstall():
             os.rmdir(directory)
         except OSError:
             pass
-    return 0
+    return 3 if FAULT == "uninstall-exits-nonzero" else 0  # all removed, and it says it failed
 
 
 # --------------------------------------------------------------------------- the app
@@ -204,14 +206,17 @@ class App:
             imported = True
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
-            "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, summary TEXT, "
-            "status TEXT, PRIMARY KEY(backend_key, id));"
+            "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "
+            "PRIMARY KEY(backend_key, id));"
+            "CREATE TABLE IF NOT EXISTS ticket_field_values_v2 (backend_key TEXT NOT NULL, ticket_id TEXT NOT NULL, "
+            "field_key TEXT NOT NULL, field_value TEXT, PRIMARY KEY(backend_key, ticket_id, field_key));"
             "CREATE TABLE IF NOT EXISTS pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, "
             "backend_key TEXT NOT NULL, attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at TEXT);"
             "CREATE TABLE IF NOT EXISTS pending_creates_dead (dead_id INTEGER PRIMARY KEY AUTOINCREMENT, original_id "
             "INTEGER, payload TEXT, backend_key TEXT, terminal_reason TEXT);")
         if self.current and self.key != "Jira":
             self.db.execute("UPDATE tickets_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
+            self.db.execute("UPDATE ticket_field_values_v2 SET backend_key = ? WHERE backend_key = 'Jira'", (self.key,))
             only_first = " AND id = (SELECT MIN(id) FROM pending_creates)" if FAULT == "split-keys" else ""
             self.db.execute("UPDATE pending_creates SET backend_key = ? WHERE backend_key = 'Jira'" + only_first,
                             (self.key,))
@@ -320,9 +325,12 @@ class App:
         if self.started_offline is None:
             self.started_offline = False
         self.db.execute("DELETE FROM tickets_v2 WHERE backend_key = ?", (self.key,))
+        self.db.execute("DELETE FROM ticket_field_values_v2 WHERE backend_key = ?", (self.key,))
         for issue in found["issues"]:
-            self.db.execute("INSERT INTO tickets_v2 VALUES (?, ?, ?, ?)",
-                            (self.key, issue["key"], issue["fields"]["summary"], issue["fields"]["status"]["name"]))
+            self.db.execute("INSERT INTO tickets_v2 VALUES (?, ?)", (self.key, issue["key"]))
+            for field, value in (("summary", issue["fields"]["summary"]), ("status", issue["fields"]["status"]["name"])):
+                self.db.execute("INSERT INTO ticket_field_values_v2 VALUES (?, ?, ?, ?)",
+                                (self.key, issue["key"], field, value))
         self.db.commit()
         return True
 
@@ -367,8 +375,10 @@ class App:
     def tickets(self):
         self.opened()
         self.sync()
-        rows = self.db.execute("SELECT id, summary, status FROM tickets_v2 WHERE backend_key = ? ORDER BY id",
-                               (self.key,)).fetchall()
+        field = ("(SELECT field_value FROM ticket_field_values_v2 f WHERE f.backend_key = t.backend_key "
+                 "AND f.ticket_id = t.id AND f.field_key = '%s')")
+        rows = self.db.execute("SELECT id, %s, %s FROM tickets_v2 t WHERE backend_key = ? ORDER BY id"
+                               % (field % "summary", field % "status"), (self.key,)).fetchall()
         return {"items": [{"id": r[0], "summary": r[1], "status": r[2]} for r in rows]}
 
     def pending(self):
@@ -452,7 +462,8 @@ class App:
         if name == "app.quit":
             # The session after the replay: the queued creates are tickets by now and this session sent nothing.
             settled = self.current and not getattr(self, "delivered", None) and self.db.execute(
-                "SELECT COUNT(*) FROM tickets_v2 WHERE summary LIKE 'Upgrade matrix queued create%'").fetchone()[0]
+                "SELECT COUNT(*) FROM ticket_field_values_v2 WHERE field_key = 'summary' AND field_value LIKE "
+                "'Upgrade matrix queued create%'").fetchone()[0]
             # A build that writes its views file empty as it goes: every file stays, the next start lists none.
             if self.current and self.config.get("domain") and (
                     FAULT == "views-emptied-at-offline-quit" and self.started_offline
@@ -475,6 +486,12 @@ class App:
                         or FAULT == "settings-reset-at-last-quit" and settled):
                     saved["log_min_level"] = "info"
                 write(self.config_path, json.dumps(saved, indent=1))
+            if settled and FAULT == "tickets-dropped-at-last-quit":  # the cache file stays, its tickets do not
+                self.db.execute("DELETE FROM tickets_v2")
+                self.db.commit()
+            if settled and FAULT == "ticket-fields-dropped-at-last-quit":  # the ids stay; nothing to show for them
+                self.db.execute("DELETE FROM ticket_field_values_v2")
+                self.db.commit()
             if settled and FAULT == "views-emptied-at-last-quit":
                 write(os.path.join(USER_DATA, "smatchet_views.json"), "[]")
             if settled and FAULT == "requeue-at-last-quit":
