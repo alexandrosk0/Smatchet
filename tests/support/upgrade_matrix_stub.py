@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "old-edits-online", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -448,18 +448,29 @@ class App:
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
         if name == "app.quit":
+            # The session after the replay: the queued creates are tickets by now and this session sent nothing.
+            settled = self.current and not getattr(self, "delivered", None) and self.db.execute(
+                "SELECT COUNT(*) FROM tickets_v2 WHERE summary LIKE 'Upgrade matrix queued create%'").fetchone()[0]
             # A build that writes its views file empty as it goes: every file stays, the next start lists none.
             if self.current and self.config.get("domain") and (
                     FAULT == "views-emptied-at-offline-quit" and self.started_offline
                     or FAULT == "views-emptied-at-replay-quit" and getattr(self, "delivered", None)):
                 write(os.path.join(USER_DATA, "smatchet_views.json"), "[]")
-            if self.current and FAULT == "panes-rebound-at-offline-quit" and self.started_offline \
-                    and len(self.panes["panes"]) > 1:
+            if self.current and len(self.panes["panes"]) > 1 and (
+                    FAULT == "panes-rebound-at-offline-quit" and self.started_offline
+                    or FAULT == "panes-rebound-at-last-quit" and settled):
                 # Saves every pane on the first pane's view, and the focus on the first pane, as it goes.
                 first = self.panes["panes"][0]
                 rebound = [dict(pane, viewId=first["viewId"], title=first["title"]) for pane in self.panes["panes"]]
                 write(os.path.join(USER_DATA, "smatchet_panes.json"),
                       json.dumps({"focused": first["id"], "panes": rebound}, indent=1))
+            if settled and FAULT == "views-emptied-at-last-quit":
+                write(os.path.join(USER_DATA, "smatchet_views.json"), "[]")
+            if settled and FAULT == "requeue-at-last-quit":
+                self.db.execute("INSERT INTO pending_creates (payload, backend_key) VALUES (?, ?)",
+                                (json.dumps({"issueTypeName": "Task", "projectKey": "UPG",
+                                             "fields": {"summary": "Upgrade matrix queued create one"}}), self.key))
+                self.db.commit()
             if self.current and FAULT == "requeue-at-quit":  # puts the delivered rows back as the build goes
                 for payload in getattr(self, "delivered", []):
                     self.db.execute("INSERT INTO pending_creates (payload, backend_key) VALUES (?, ?)", (payload, self.key))

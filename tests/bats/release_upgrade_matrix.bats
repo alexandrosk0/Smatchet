@@ -250,6 +250,11 @@ PY
 
 @test "an uninstaller that leaves the Start Menu shortcut fails" {
     _fails_with uninstall-leaves-shortcut "the Start Menu shortcut is gone -- "
+    [[ "$output" == *"the machine is clean before the row -- a previous install left: "*"Smatchet.lnk"* ]]
+    # The clean-up after the last row has no row to judge its uninstall: a shortcut it leaves is residue, and
+    # the run fails on it. It is then removed.
+    [[ "$output" == *"could not clean up after the last row: "*"Smatchet.lnk"* ]]
+    [ ! -e "$APPDATA/Microsoft/Windows/Start Menu/Programs/Smatchet.lnk" ]
 }
 
 @test "an uninstaller that stays registered fails" {
@@ -392,6 +397,24 @@ PY
 @test "a candidate that empties the saved views as its replay session quits fails" {
     _fails_with views-emptied-at-replay-quit "candidate: after the replay session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
     [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
+}
+
+@test "a candidate that empties the saved views as its last session quits fails: the disk is read, no session follows" {
+    _fails_with views-emptied-at-last-quit "candidate: the last quit left smatchet_views.json as it was -- "
+    [[ "$output" == *"FAIL: candidate again: the last quit left smatchet_views.json as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: the last quit left smatchet_panes.json as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+}
+
+@test "a candidate that saves every pane on one view as its last session quits fails" {
+    _fails_with panes-rebound-at-last-quit "candidate: the last quit left smatchet_panes.json as it was -- "
+    [[ "$output" != *"FAIL: candidate: the last quit left smatchet_views.json as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+}
+
+@test "a candidate that puts a delivered create back in the queue as its last session quits fails" {
+    _fails_with requeue-at-last-quit "candidate: the last quit left no row queued -- 1 row(s) in the cache: "
+    [[ "$output" != *"FAIL: candidate: after a second start no create is queued"* ]]
 }
 
 @test "a release that writes to the tracker in its online session after a downgrade fails" {

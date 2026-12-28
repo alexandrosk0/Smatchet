@@ -282,7 +282,10 @@ class Machine:
         return True
 
     def wipe(self):
-        """Removes any installed Smatchet through its own uninstaller, then both directories."""
+        """Removes any installed Smatchet through its own uninstaller, then both directories and the shortcut.
+        Returns what is left: a directory that could not be removed, a registration, or a Start Menu shortcut
+        the uninstaller left behind (an uninstaller removes the directories only in part, by design, and its
+        shortcut always). The shortcut is then removed, so one bad uninstall fails one row and not the rest."""
         try:
             self.uninstall()
         except OSError:
@@ -293,7 +296,11 @@ class Machine:
                 if not os.path.exists(directory):
                     break
                 time.sleep(1)
-        leftovers = [path for path in (self.install_dir, self.user_data) if os.path.exists(path)]
+        leftovers = [path for path in (self.install_dir, self.user_data, self.shortcut) if os.path.lexists(path)]
+        try:
+            os.remove(self.shortcut)
+        except OSError:
+            pass  # not there; or it cannot be removed, and the next wipe reports it again
         if self.uninstall_entry() is not None:
             leftovers.append("the uninstall registration")
         return leftovers
@@ -935,6 +942,45 @@ def second_start(row, machine, label, backend, renderer, kept):
     _check_no_other_writes(row, label + ": a second start", backend.other_writes_since(mark))
 
 
+LAYOUT_FILES = ("smatchet_views.json", "smatchet_panes.json")
+
+
+def saved_layout_files(machine):
+    """The bytes of the files a build saves its views and panes in, as they are on disk right now."""
+    saved = {}
+    for name in LAYOUT_FILES:
+        try:
+            with open(os.path.join(machine.user_data, name), "rb") as handle:
+                saved[name] = handle.read()
+        except OSError:
+            saved[name] = None
+    return saved
+
+
+def check_last_quit(row, machine, label, saved_before, cache_path):
+    """The last session of a row has no session after it to show what its quit saved, so the disk is read
+    instead. In that session nothing was changed and nothing was queued: the view and pane files must be the
+    bytes they were before it started, and the build's cache database (`cache_path`; an older build's own file
+    may still lie beside it) must hold no queued row: a delivered create put back at this quit would be sent
+    again on the user's next start."""
+    saved_after = saved_layout_files(machine)
+    for name in LAYOUT_FILES:
+        before, after = saved_before[name], saved_after[name]
+        if before is not None and before != after:  # kept for the report's artifact: the detail below is short
+            with open(os.path.join(row.work, "%s-before-the-last-session-%s" % (re.sub(r"\W+", "-", label), name)),
+                      "wb") as handle:
+                handle.write(before)
+        row.check("%s: the last quit left %s as it was" % (label, name), before is not None and before == after,
+                  "no such file before the session" if before is None else "gone" if after is None else
+                  "%d bytes before, %d after; it now starts %s" % (len(before), len(after), _short(
+                      after.decode("utf-8", errors="replace"))))
+    disk = snapshot_disk(row, machine, label)
+    caches = [database for database in disk["databases"] if database["path"] == cache_path]
+    queued = sorted(str(key) for database in caches for key in pending_identity(database))
+    row.check("%s: the last quit left no row queued" % label, bool(caches) and not queued,
+              "%d row(s) in the cache: %s" % (len(queued), _short(queued)) if caches else "%s is gone" % cache_path)
+
+
 def _check_no_other_writes(row, label, writes):
     """The queue holds creates and nothing else, so nothing else may be written: an edit, a delete or a refused
     create against the stand-in would be a change to the user's tracker against the real one."""
@@ -1006,7 +1052,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
     old_version = old_tag.lstrip("v")
     backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
-        row.require("the machine is clean before the row", not machine.wipe(), "could not remove a previous install")
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, old_installer, old_tag, old_version)
         installer_files = machine.installed_files()
         logged_scripts = (set(name for name in installer_files if LUA_SCRIPT.match(name))
@@ -1041,7 +1088,9 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replayed = replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
+        saved = saved_layout_files(machine)
         second_start(row, machine, "candidate", backend, options.renderer, replayed)
+        check_last_quit(row, machine, "candidate", saved, queue_database(after_disk)["path"])
         if hooks:  # three sessions of the candidate have run since the upgrade
             row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
@@ -1059,7 +1108,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
     old_version = old_tag.lstrip("v")
     backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
-        row.require("the machine is clean before the row", not machine.wipe(), "could not remove a previous install")
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
         setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
@@ -1127,7 +1177,9 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
         replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after)
+        saved = saved_layout_files(machine)
         second_start(row, machine, "candidate again", backend, options.renderer, replayed)
+        check_last_quit(row, machine, "candidate again", saved, queue_before["path"])
         row.finished = True
     finally:
         backend.close()
