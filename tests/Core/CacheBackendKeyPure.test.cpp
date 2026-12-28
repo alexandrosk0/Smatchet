@@ -361,6 +361,49 @@ TEST_CASE("Jira site switch: a catalog request or kick key for another Jira site
     CHECK_FALSE(IsOffActiveJiraSite("Plane", siteA)); // another tracker's request is never superseded
 }
 
+TEST_CASE("ConfigNamesOtherGitHubServer: only the server counts, not the repository") {
+    using smatchet::cache_keys::ConfigNamesOtherGitHubServer;
+    TrackerConfig cfg;
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://git.example.com:8443/api/v3";
+    cfg.GitHubOwner = "Octo";
+    cfg.GitHubRepo = "One";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    cfg.GitHubOwner = "other";
+    cfg.GitHubRepo.clear();
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    cfg.TrackerType = "Jira"; // another pane's tracker is active
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    // The host after a login part is where a request goes.
+    for (const char* const login : {"https://git.example.com:x@evil.example/api/v3",
+                                    "https://git.example.com:@evil.example", "https://git.example.com@evil.example",
+                                    "git.example.com:x@evil.example", "https://git.example.com:1\\@evil.example",
+                                    "https://git.example.com%40evil.example", "https://git.example .com"}) {
+        CAPTURE(login);
+        cfg.GitHubBaseUrl = login;
+        CHECK(ConfigNamesOtherGitHubServer(cfg, key));
+        // The client refuses it, so a queued write waits as well, even under the key this very address gives.
+        TrackerConfig same = cfg;
+        same.GitHubOwner = "octo";
+        same.GitHubRepo = "one";
+        const std::string own = smatchet::cache_keys::ResolvePaneCacheKey(same, "GitHub");
+        REQUIRE(own != "GitHub");
+        CHECK(ConfigNamesOtherGitHubServer(same, own));
+        CHECK(smatchet::cache_keys::QueuedSiteHoldReason(same, own).find("address") != std::string::npos);
+        CHECK(smatchet::cache_keys::QueuedSiteHoldReason(same, "GitHub").empty()); // the client sends these
+    }
+    cfg.GitHubBaseUrl = " https://git.example.com/api/v3/@x "; // no login part
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    cfg.GitHubBaseUrl.clear(); // github.com
+    CHECK(ConfigNamesOtherGitHubServer(cfg, key));
+    for (const char* const siteless : {"", "GitHub", "GitHub@", "GitHub@host", "Plane@git.example.com/one",
+                                       "Linear@api.linear.app/eng", "Jira@a.example.com#0123456789ab"}) {
+        CAPTURE(siteless);
+        CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, siteless));
+    }
+}
+
 TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds the API key") {
     using smatchet::cache_keys::QueuedAccountMark;
     using smatchet::cache_keys::QueuedCreateAccountMark;

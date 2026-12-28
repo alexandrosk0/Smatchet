@@ -28,9 +28,10 @@ counts below differ from it, the audit is newer.
 | Unit (doctest, pure C++14) | **156** | [`tests/Core`](../../tests/Core) | ctest (`ninja-test-msvc`) | **required** — `Windows + MSVC` |
 | Lua sandbox/timeout/bindings | 4 | [`tests/Lua`](../../tests/Lua) | ctest | **required** |
 | MCP dispatch/envelope/schema | 4 | [`tests/Plugins/Mcp`](../../tests/Plugins/Mcp) | ctest | **required** |
+| Contract snapshots (release gate R6) | 8 files | [`tests/contracts`](../../tests/contracts/README.md) | `SmatchetCommandsTests` (Linux, `Mobile — POSIX core compile gate (Linux clang)`) + `SmatchetLuaTests` (ctest) | **blocks** on any difference; regenerated only by `scripts/dev/update-contract-snapshots.sh` |
 | LuaConsole plugin | 1 | [`tests/Plugins/LuaConsole`](../../tests/Plugins/LuaConsole) | ctest | **required** |
 | Bucket-A CLI probe (`test-*.sh`) | 39 | [`scripts/dev`](../../scripts/dev) | `test-all.sh` | partial — non-UI subset in `Windows + MSVC` |
-| Bucket-E ImGui Test Engine | **58** (2026-08-29) | [`tests/ui`](../../tests/ui) | `ninja-ui-test-msvc` | **blocks** on broken harness AND on per-test failures (`status=fail` fails lane-integrity since 2026-08-29, PR #2161; 4 llvmpipe-only tests self-skip via `tests/ui/ui_test_skip.h`) |
+| Bucket-E ImGui Test Engine | **58** (2026-08-29) | [`tests/ui`](../../tests/ui) | `ninja-ui-test-msvc` | **blocks** on broken harness AND on per-test failures (`status=fail` fails lane-integrity since 2026-08-29, PR #2161) |
 | Bucket-C screenshot diff | **goldens** | [`tests/golden`](../../tests/golden) | Mesa headless | **blocks** on broken harness; golden-diff verdict advisory (step-level mask) |
 | Bucket-D sanitizer (ASan/UBSan/TSan) | — | CI presets | ASan/UBSan/TSan | ASan+UBSan **required** (Slice C); TSan paths-scoped PR + nightly |
 | bats (agentic tooling) | 34 | [`tests/bats`](../../tests/bats) | bats | pre-push + `Shell lint` |
@@ -61,7 +62,7 @@ infrastructure**, never "manual forever."
 | **B** Scenario + `perf.snapshot` | "frame ≤ N ms" / "cache hit 100%" | `IScenario` drives N frames, asserts rows | perf-fast subset required |
 | **C** Screenshot diff | "cell renders red" / "icon visible" | PNG sentinel-colour scan vs golden | lane blocks on broken harness; golden-diff verdict advisory (step mask) |
 | **D** Sanitizer build | "no UAF on shutdown" / "no leak" | run scenario under ASan (`ninja-msvc-asan`) or ASan + UBSan (`ninja-clang-asan`, clang-cl from LLVM 22 — [BUILD.md § Stack facts](../../BUILD.md#stack-facts)); exit code = assertion | required (Slice C) |
-| **E** ImGui Test Engine | "drag column" / "type → autocomplete" | drives real ImGui widget tree | lane blocks on broken harness and on per-test failures (llvmpipe-only tests self-skip) |
+| **E** ImGui Test Engine | "drag column" / "type → autocomplete" | drives real ImGui widget tree | lane blocks on broken harness and on per-test failures |
 
 ### 2.1 Bucket-E traps — docked Preferences + modals
 
@@ -97,8 +98,10 @@ an orphaned `--spawn` child cannot wedge the run;
 A case that cannot run logs `SKIP: <reason>` and returns, and the engine counts it as
 passed. The result therefore carries a `skipped` count, and under a driver
 (`SMATCHET_UITEST_FAIL_HOLLOW_RUN=1`, exported by the preamble) a run in which every case
-skipped **fails**; skips under headless software GL are exempt. To check what the app writes
-at exit, use the quit-then-relaunch shape of
+skipped **fails**. Over all lanes, the job "Every UI test runs in a lane"
+([`ui-test-coverage.py`](../../scripts/ci/ui-test-coverage.py)) fails when a test skipped in each of
+them; [`not-run-in-ci.txt`](../../tests/ui/not-run-in-ci.txt) lists the exceptions with their reasons.
+To check what the app writes at exit, use the quit-then-relaunch shape of
 [`test-ui-window-relaunch.sh`](../../scripts/dev/test-ui-window-relaunch.sh): two launches on
 one profile.
 
@@ -193,7 +196,7 @@ advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:
 | Check | Trigger | What still doesn't block | Risk |
 |---|---|---|---|
 | **Bucket-C screenshot diff** | PR (`needs: windows-msvc`) | per-scenario golden-diff step mask (goldens are per-developer, 0/7 CI-native) — lane-integrity + zero-pass teeth DO block | visual regression verdict advisory until CI-native goldens |
-| **Bucket-E UI tests** | PR | nothing per-test since 2026-08-29 (PR #2161): lane-integrity fails on sentinel `status=fail`; the run step's `continue-on-error` masks only the unreliable exe exit code (4 llvmpipe-only tests self-skip) | — |
+| **Bucket-E UI tests** | PR | nothing per-test since 2026-08-29 (PR #2161): lane-integrity fails on sentinel `status=fail`; the run step's `continue-on-error` masks only the unreliable exe exit code | — |
 | **Mobile texture-guard smoke (advisory)** | PR | whole check (name-exempt; until 2026-12-22 its command lacked the `cmd` token and never ran the scenario) | no mobile texture gating until green runs of the corrected command + re-graduation |
 | **TSan (Linux)** | PR (paths-scoped) + nightly cron | not branch-`required` (path-filter deadlock) — but a red run still blocks the poller | data-race gating poller-level only |
 | **Sanitizer-nightly / perf-full / tsan nightly** | cron | backstop, not PR-gating | regressions surface next day |
@@ -213,7 +216,7 @@ state was superseded when the allow-list was retired; the underlying
 llvmpipe; see `bucket-mesa-exe-boot` in
 [`applied.md`](../self-improvement/categories/applied.md)). Bucket-E's per-test
 verdicts now BLOCK (2026-08-29, PR #2161 — lane-integrity fails on sentinel
-`status=fail`; the 4 llvmpipe-only tests self-skip). What remains advisory is
+`status=fail`). What remains advisory is
 one documented **step-level mask**: bucket-C's per-scenario golden diff (goldens
 per-developer, not CI-native — every verdict + golden age still reports to the
 job summary). **Documented escape:** PR #1180 shipped red bucket-C/E under a
@@ -257,7 +260,7 @@ one-glance summary.
 3. **No fuzz / property tests.** Parsers eat untrusted input (tracker JSON, AI
    SSE/NDJSON, p4 annotate, callstacks, markdown/ADF, WAV, image dims) — all
    example-tested only. Direct miss against the "Never crash" pillar.
-   (`grep fuzz` hits only `FuzzyMatch`.) — **[partial]** `tests/fuzz/` now covers image-dims, cpp-lex, callstack, markdown/ADF, AI SSE/NDJSON (E2a/E2b) and the tracker-response *consuming* layer — GitHub/Plane/Linear JSON→`CachedTicket` mappers (E2c); MCP-dispatch + config/locale-override + p4-annotate + WAV parsers still unbacklogged (E2d note: `test/2026-07-05-fuzz-surfaces-next-batch.md`).
+   (`grep fuzz` hits only `FuzzyMatch`.) — **[partial]** `tests/fuzz/` now covers image-dims, cpp-lex, callstack, markdown/ADF, AI SSE/NDJSON (E2a/E2b) and the tracker-response *consuming* layer — GitHub/Plane/Linear JSON→`CachedTicket` mappers (E2c). MCP requests are mutated through the server's real routes in `tests/Plugins/Mcp/McpRequestFuzz.posix.test.cpp` (seeded, not coverage-guided); p4-annotate + WAV parsers still unbacklogged.
 4. **Test-delta gate ≠ assertion quality.** Gate checks a test file *changed*,
    not that it *exercises* the diff — a no-op assertion passes. No mutation signal.
    — **[partial]** infra.md tracks the *inverse* (false-RED on no-runtime-surface); the false-GREEN / mutation-signal half unbacklogged.
@@ -292,7 +295,7 @@ the false-GREEN/mutation half of Gap 4 stays unbacklogged.
 |---|---|---|---|
 | 1 — visual verdicts advisory | Slice B residual (b): CI-native goldens for bucket-C (residual (a) — bucket-E per-test verdicts — DONE 2026-08-29, PR #2161) | [`testing-surface-roadmap.md`](../plans/testing-surface-roadmap.md) § Deviations | open — **narrowed**: only bucket-C's golden-diff step mask remains |
 | 2 — no HTTP-transport tests | extend scripted-HTTP fixture (`JiraCatalogHttpFixture.h`) to search/mutation/user-meta paths | [`debt.md`](../self-improvement/categories/debt.md):65 | open — **partial**: catalog-path coverage only; no general `FakeHttpTransport` fault injection |
-| 3 — no fuzz / property tests | crafted-PNG-dims fuzz against `GoldenImage.h` cap | [`security.md`](../self-improvement/categories/security.md):59-60 | open — **partial**: image-dims/cpp-lex/callstack/ADF/SSE/NDJSON + tracker GitHub/Plane/Linear mappers (E2a-c) covered; MCP-dispatch/config-locale/p4/WAV unbacklogged ([`test/2026-07-05-fuzz-surfaces-next-batch.md`](../self-improvement/categories/test/2026-07-05-fuzz-surfaces-next-batch.md)) |
+| 3 — no fuzz / property tests | crafted-PNG-dims fuzz against `GoldenImage.h` cap | [`security.md`](../self-improvement/categories/security.md):59-60 | open — **partial**: image-dims/cpp-lex/callstack/ADF/SSE/NDJSON + tracker GitHub/Plane/Linear mappers (E2a-c) covered, MCP requests by a seeded mutation test; p4/WAV unbacklogged ([`test/2026-07-05-fuzz-surfaces-next-batch.md`](../self-improvement/categories/applied-2026-07.md)) |
 | 4 — test-delta ≠ assertion quality | auto-PASS classifier for no-runtime-surface diffs | [`infra.md`](../self-improvement/categories/infra.md):60-61 | open — **inverse direction**: tracks false-RED, not the false-GREEN/mutation-signal half (unbacklogged) |
 | 5 — agent fleet near-untested | subagent-eval harness graduation + trace flywheel | [`tooling.md`](../self-improvement/categories/tooling.md):505-507 + plan [`subagent-eval-agentic-coverage.md`](../plans/active/subagent-eval-agentic-coverage.md) | open — Phase 2 (flywheel) gated on Phase 0 judge calibration |
 | 6 — persistence corruption untested | Slice G — cache-open corruption: Phase 1 characterization (this slice) → Phase 2 graceful-rebuild fix → G2 `SQLITE_BUSY` | plan [`slice-g-db-corruption.md`](../plans/shipped/slice-g-db-corruption.md) | open — **partial**: Phase 1 characterizes `LocalCacheManager` corrupt/truncated/empty-on-open ([`LocalCacheManagerCorruption.test.cpp`](../../tests/Core/LocalCacheManagerCorruption.test.cpp), in review); Phase 2 fix + the config open path + `SQLITE_BUSY` (G2) still open |
@@ -317,8 +320,7 @@ don't re-scope) or **[new]** (no entry — file before/with the work). Cross-ref
 **P0 — close the gating holes**
 - Drop the last **step-level mask**: establish CI-native goldens so bucket-C's
   golden-diff mask can go. (Bucket-E's per-test mask is GONE — 2026-08-29,
-  PR #2161: 4 llvmpipe-only tests self-skip, lane-integrity fails on
-  `status=fail`. Lane-level work — blanket `continue-on-error` removal, poller
+  PR #2161: lane-integrity fails on `status=fail`. Lane-level work — blanket `continue-on-error` removal, poller
   blocking — DONE via the all-gates-blocking flip.) **[planned]** — roadmap
   Slice B residual (b).
 - ~~Add **Coverage + Sanitizer** to `required_contexts`~~ **[done, Slice C

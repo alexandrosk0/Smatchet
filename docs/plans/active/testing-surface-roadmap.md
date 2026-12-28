@@ -305,7 +305,8 @@ Each lands in the slice that resolves it (don't batch into a separate PR):
   `tests/ui/ui_test_skip.h` (keyed on `LIBGL_ALWAYS_SOFTWARE`, which the lane
   exports — a local run setting it reproduces the skip set), and the bucket-E
   lane-integrity step now fails on `status=fail` too, making per-test verdicts
-  BLOCKING. The run step keeps `continue-on-error` only for the unreliable exe
+  BLOCKING. (Those skips are gone since 2026-12-28: the four tests run under
+  software GL too, and CI fails when a test skips in every lane.) The run step keeps `continue-on-error` only for the unreliable exe
   exit code — it no longer masks per-test failures.
 - **Slice B residual (b) — DONE (2026-12-11).** All 7 bucket-C goldens are
   CI-native (six regenerated in #2711 from bootstrap run 48808599364 after

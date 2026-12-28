@@ -85,16 +85,13 @@ std::string ActiveViewQueryFromStore(const ViewsStore* views, const TrackerConfi
 
 } // namespace
 
+// SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
 ITrackerIssueReader& LinearClient::Reader() { return *this; }
 ITrackerConnectivity& LinearClient::Connectivity() { return *this; }
 ITrackerFieldCatalog* LinearClient::FieldCatalog() { return this; }
 ITrackerIssueMutations* LinearClient::Mutations() { return this; }
-// Collaboration (comment posting) self-returns as of slice 3 (AddIssueCommentPlain
-// in LinearIssueMutation.cpp). Activity (feed) stays nullptr — the activity-feed
-// role is out of MVP scope (facade contract is "nullptr if unsupported",
-// ITrackerBackend.h).
 ITrackerCollaboration* LinearClient::Collaboration() { return this; }
-ITrackerActivity* LinearClient::Activity() { return nullptr; }
+ITrackerActivity* LinearClient::Activity() { return this; }
 
 LinearClient::LinearClient(const std::string& baseUrl, const std::string& apiKey)
     : baseUrl_(baseUrl.empty() ? std::string(smatchet::linear::kDefaultLinearApiUrl) : baseUrl), apiKey_(apiKey),
@@ -115,9 +112,8 @@ Result<smatchet::linear::LinearRequestAuth, TrackerError> LinearClient::SiteAuth
     if (!smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
         LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team.",
                  smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-        TrackerError other = TrackerErrorTransport("The configured Linear team has changed; nothing was sent.");
-        other.RequestNotSent = true;
-        return AuthResult::Err(std::move(other));
+        return AuthResult::Err(
+            TrackerErrorTransportNotSent("The configured Linear team has changed; nothing was sent."));
     }
     smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
     return auth.ApiKey.empty() ? AuthResult::Err(TrackerErrorAuth(kApiKeyMissingError))

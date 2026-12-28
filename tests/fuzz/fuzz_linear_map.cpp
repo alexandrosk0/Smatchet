@@ -38,6 +38,7 @@ extern "C" int LLVMFuzzerTestOneInput(const uint8_t* data, size_t size) {
         (void)MapLinearIssueNodeToCachedTicket(j);
         (void)MapLinearIssueNodesToTickets(j);
         (void)FieldChangesFromLinearIssue(j);
+        (void)ActivityFromLinearIssue(j, "u", "2026-01-01", "2026-12-31");
     } catch (const std::exception&) {
         // The mapper contracts to never throw; catch defensively so a contract
         // regression still surfaces as a corpus finding rather than aborting.

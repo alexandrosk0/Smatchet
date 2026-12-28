@@ -96,6 +96,22 @@ class JiraCatalogHttpFixture {
         rawRoutes_[RouteKey(method, path)] = RawRoute{status, body, contentType, headers};
     }
 
+    /// Called with every request the server receives, scripted or not, before it is answered. Runs on the
+    /// server thread: the observer does its own locking and makes no doctest assertion. For tests that record
+    /// what a client sends (the request-shape contract snapshots) instead of scripting one route at a time.
+    typedef std::function<void(const httplib::Request&)> RequestObserver;
+    void SetRequestObserver(RequestObserver observer) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        observer_ = std::move(observer);
+    }
+
+    /// Answers every route no Script* call covers with HTTP 200 and this handler's JSON, in place of the 404.
+    /// Lets a multi-request operation run on past its first request when the test scripts none of its routes.
+    void SetFallbackHandler(JsonHandler handler) {
+        std::lock_guard<std::mutex> lock(mutex_);
+        fallback_ = std::move(handler);
+    }
+
     /// Answer `status` with a Content-Length larger than `partialBody`, send only `partialBody` and close the
     /// connection: a reply cut off inside its body. Wins over every other route kind; after `times`
     /// requests (0 = always) the other routes answer again.
@@ -136,6 +152,8 @@ class JiraCatalogHttpFixture {
         // Copy handler state under the lock, run the (possibly slow) handler outside it.
         const std::string key = RouteKey(req.method, req.path);
         JsonHandler handler;
+        JsonHandler fallback;
+        RequestObserver observer;
         std::string fixedBody;
         bool haveFixed = false;
         int forcedStatus = 0;
@@ -144,6 +162,8 @@ class JiraCatalogHttpFixture {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             ++requestCounts_[req.path];
+            observer = observer_;
+            fallback = fallback_;
             const std::map<std::string, RawRoute>::iterator rIt = rawRoutes_.find(key);
             if (rIt != rawRoutes_.end()) {
                 raw = rIt->second;
@@ -165,6 +185,9 @@ class JiraCatalogHttpFixture {
                 fixedBody = fIt->second;
                 haveFixed = true;
             }
+        }
+        if (observer) {
+            observer(req);
         }
         if (haveRaw) {
             res.status = raw.Status;
@@ -201,6 +224,11 @@ class JiraCatalogHttpFixture {
             res.set_content(fixedBody, "application/json");
             return;
         }
+        if (fallback) {
+            res.status = 200;
+            res.set_content(fallback(req).dump(), "application/json");
+            return;
+        }
         res.status = 404;
         res.set_content("{}", "application/json");
     }
@@ -227,6 +255,8 @@ class JiraCatalogHttpFixture {
     std::map<std::string, int> statusRoutes_;
     std::map<std::string, RawRoute> rawRoutes_;
     std::map<std::string, int> requestCounts_;
+    RequestObserver observer_;
+    JsonHandler fallback_;
 };
 
 #endif // SMATCHET_TESTS_JIRA_CATALOG_HTTP_FIXTURE_H

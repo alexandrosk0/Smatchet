@@ -24,7 +24,7 @@ PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58747}"
 # imgui_test_engine filter — matches the GridPanes test group registered in
 # tests/ui/grid_pane_windows.test.cpp.
-FILTER="${UI_TEST_FILTER:-GridPanes}"
+FILTER="${UI_TEST_FILTER:-GridPanes,GridTwoTrackers}"
 FIXTURE_DIR="${SMATCHET_FIXTURE_DIR:-tests/fixtures/jira_backend}"
 FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-$FIXTURE_DIR/basic-grid.json}"
 

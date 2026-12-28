@@ -94,11 +94,10 @@
 //      branches become reachable.
 //      EMPTY path: host window live ⇒ the panel's total==0 early-return branch ticked
 //      under the engine's assert trap.
-//      POPULATED path (opportunistic): enqueue one synthetic create via
+//      POPULATED path (needs SMATCHET_UITEST_WITH_LOCAL_CACHE=1): enqueue one synthetic create via
 //      AppController::QueueCreateOffline (a pure local-SQLite write — no backend) so
-//      total>0 forces the panel body (header + toolbar + table) to render. When
-//      QueueCreateOffline returns 0 (OfflineQueueService not constructed) the test
-//      stays on the empty-path coverage instead of failing. The synthetic row is
+//      total>0 forces the panel body (header + toolbar + table) to render. Without that
+//      setting a QueueCreateOffline that returns 0 is a skip. The synthetic row is
 //      removed via DeletePendingCreates so it never leaks.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -107,6 +106,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetLocalizedImGui.h" // InsertDictatedText
 #include "DraftStore.h"             // the Quick Create and draft-row drafts (audit #51)
+#include "FakeNetworkSwitch.h"      // keeps the queued create from being sent before the panel draws it (case 8)
 #include "IssueDraft.h"             // synthetic offline-create enqueue (case 8)
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"             // TicketGridColumn — the draft-row keys host table (case 7b)
@@ -1584,15 +1584,13 @@ void RegisterNewIssueDraftRowRenderSmoke(ImGuiTestEngine* engine) {
 //   a) EMPTY (always): the host window being live proves the panel's empty-guard
 //      branch (FetchOfflineQueueData → total==0 → return false) ticked under the
 //      engine's in-frame assert trap. This is the HARD assertion.
-//   b) POPULATED (opportunistic): we enqueue one synthetic create via
+//   b) POPULATED: we enqueue one synthetic create via
 //      AppController::QueueCreateOffline (a pure local-SQLite write — no backend) so
 //      total>0 forces the panel BODY (header + toolbar + table) to render. The
 //      OfflineQueueService is only constructed when the local cache is live, which
-//      the minimal UiTestScenario boot does not always provide — so when
-//      QueueCreateOffline returns 0 we log it and stay on the empty-path coverage
-//      rather than failing (the test self-upgrades the day the harness gains a live
-//      cache; see the tooling backlog entry). When it succeeds we clean up the row
-//      via DeletePendingCreates so it never leaks into a later test.
+//      test-ui-data-dependent-windows.sh asks for with SMATCHET_UITEST_WITH_LOCAL_CACHE=1.
+//      Without it a QueueCreateOffline that returns 0 is a skip; with it, a failure.
+//      The row is removed again via DeletePendingCreates so it never leaks into a later test.
 void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
     ImGuiTest* t =
         IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "OfflineQueuePanel_RendersInlineInActiveProject");
@@ -1629,7 +1627,10 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
             return;
         }
 
-        // Populated-path coverage (opportunistic — needs a live local cache).
+        // Populated-path coverage (needs a live local cache). The network goes down first: with it up the queued issue
+        // is created at once, and its row is gone before the panel draws it.
+        const smatchet_tests::ScopedFakeNetworkReset networkReset;
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
         IssueDraft draft;
         draft.ProjectKey = "SMAT";
         draft.IssueTypeName = "Task";
@@ -1650,9 +1651,8 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(queuedId > 0);
                 return;
             }
-            ctx->LogInfo("OfflineQueue populated path SKIPPED: QueueCreateOffline returned %lld "
-                         "(OfflineQueueService not constructed — no live local cache under this harness). "
-                         "Empty-guard path covered above.",
+            ctx->LogInfo("SKIP: the panel with rows needs SMATCHET_UITEST_WITH_LOCAL_CACHE=1: QueueCreateOffline "
+                         "returned %lld. Only the empty panel was drawn.",
                          static_cast<long long>(queuedId));
             return;
         }
@@ -1669,11 +1669,9 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
         });
         IM_CHECK_NO_RET(stillVisible);
         if (stillVisible) {
-            // The panel wraps its toolbar in PushID("unifiedOfflineQueues"); address
-            // the Copy button through that scope. Best-effort (logged, not asserted) —
-            // the host-window-live + non-empty-queue pair is the hard past-guard proof.
-            const bool copyBtnPresent = ctx->ItemExists("unifiedOfflineQueues/Copy selected##unifiedoff");
-            ctx->LogInfo("OfflineQueue toolbar Copy button reachable: %d", copyBtnPresent ? 1 : 0);
+            // The toolbar is drawn only while the queue has a row, a few frames later because a worker publishes the
+            // queue: finding its Copy button proves that the panel drew past its empty guard.
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Copy selected##unifiedoff"); }));
         }
 
         // Restore: delete the synthetic row so it never leaks into a later test.

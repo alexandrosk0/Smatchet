@@ -199,6 +199,28 @@ TEST_CASE("GridFacetChips: people are written as the dialect reads them") {
     CHECK(gf::UserQueryValue(qf::FacetDialect::Jql, "", "Jane Doe") == "Jane Doe");
 }
 
+TEST_CASE("GridFacetChips: the row field that names a person") {
+    CHECK(gf::PersonRowKey(qf::FacetDialect::LinearSubset, "reporter") == "author"); // Linear rows have no reporter
+    CHECK(gf::PersonRowKey(qf::FacetDialect::LinearSubset, "assignee") == "assignee");
+    CHECK(gf::PersonRowKey(qf::FacetDialect::GitHubSubset, "reporter") == "reporter");
+    CHECK(gf::PersonRowKey(qf::FacetDialect::Jql, "reporter") == "reporter");
+    CHECK(gf::PersonFromRowUsable(qf::FacetDialect::GitHubSubset, "octo-cat", ""));
+    CHECK(gf::PersonFromRowUsable(qf::FacetDialect::GitHubSubset, "octo-cat", "Octo Cat"));
+    CHECK_FALSE(gf::PersonFromRowUsable(qf::FacetDialect::GitHubSubset, "jdoe", "jdoe")); // no linked account
+    CHECK_FALSE(
+        gf::PersonFromRowUsable(qf::FacetDialect::GitHubSubset, "Jane Doe", "Jane Doe")); // a commit author's git name
+    CHECK(gf::PersonFromRowUsable(qf::FacetDialect::LinearSubset, "Jane Doe", ""));
+}
+
+TEST_CASE("GridFacetChips: a whole value keeps its commas and is listed once") {
+    std::vector<std::string> values;
+    std::unordered_set<std::string> seen;
+    gf::AppendWholeValue("Doe, Jane", values, seen);
+    gf::AppendWholeValue("Doe, Jane", values, seen);
+    gf::AppendWholeValue("", values, seen);
+    CHECK(values == std::vector<std::string>{"Doe, Jane"});
+}
+
 TEST_CASE("GridFacetChips: row values and chip text") {
     CHECK(gf::RowFieldKey("component") == "components");
     CHECK(gf::RowFieldKey("fixVersion") == "fixVersions");
@@ -216,4 +238,21 @@ TEST_CASE("GridFacetChips: row values and chip text") {
     CHECK(gf::JoinChipValues({"Open", "Done", "Closed", "New"}, false, "me") == "Open, Done +2");
     CHECK(gf::JoinChipValues({}, true, "me") == "me");
     CHECK(gf::JoinChipValues({"bob"}, true, "me") == "me, bob");
+}
+
+TEST_CASE("GridFacetChips: a value with a comma in it is offered whole (#3204)") {
+    CHECK(gf::RowCellIsJoinedList("labels"));
+    CHECK(gf::RowCellIsJoinedList("component"));
+    CHECK(gf::RowCellIsJoinedList("fixVersion"));
+    CHECK_FALSE(gf::RowCellIsJoinedList("project"));
+
+    std::vector<std::string> values;
+    std::unordered_set<std::string> seen;
+    gf::AppendWholeValue("UI, Frontend", values, seen); // a catalog option
+    gf::AppendJoinedCell("Backend, UI, Frontend, Docs", values, seen);
+    gf::AppendJoinedCell("UI, Frontend", values, seen);
+    gf::AppendJoinedCell("Docs,Ops", values, seen);
+    gf::AppendJoinedCell("", values, seen);
+    gf::AppendJoinedCell(" , ,", values, seen);
+    CHECK(values == std::vector<std::string>{"UI, Frontend", "Backend", "Docs", "Ops"});
 }

@@ -164,7 +164,8 @@ bool CoerceJsonValue(const nlohmann::json& in, ParamType type, nlohmann::json& o
     case ParamType::Int: {
         if (in.is_number_integer()) {
             out = in;
-            return true;
+            outErr = "expected integer (out of range)"; // read only on failure
+            return json_parse_util_detail::FitsInt64(in);
         }
         if (in.is_string()) {
             try {

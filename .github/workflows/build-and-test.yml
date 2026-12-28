@@ -814,8 +814,9 @@ jobs:
     # it on a topic branch before merging via the Actions "Run workflow" button.
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    # Build (~25 min) + the shipped-binary checks below (~20 min).
-    timeout-minutes: 90
+    # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
+    # matrix (three upgrade rows and a downgrade, ~30 min).
+    timeout-minutes: 120
     permissions:
       contents: read
 
@@ -893,6 +894,22 @@ jobs:
             --release-dir out/x64-installer --repo "$GITHUB_REPOSITORY" \
             --skip-light-standalone --skip-source-zip
 
+      # Release gate R3, on every develop commit: each of the newest published
+      # releases is installed, creates data with its own commands, and is
+      # upgraded with the installer built above; one row downgrades and comes
+      # back. The same call as job verify-upgrade of release.yml, minus the
+      # version and latest-release checks a tag adds. It wipes the runner
+      # user's Smatchet install and data between rows, and leaves none behind.
+      - name: Upgrade from the published releases (upgrade-matrix.py)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work out/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
+
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
         env:
@@ -957,6 +974,8 @@ jobs:
             out/x64-installer/*.log
             out/x64-installer/scenario-runs/
             out/x64-installer/screenshots/
+            out/upgrade-matrix/
+            !out/upgrade-matrix/installers/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -1472,24 +1491,24 @@ jobs:
     name: Bucket-E UI tests (Mesa headless GL)
     needs: windows-msvc
     runs-on: windows-2022
-    # 30 -> 45 -> 50 -> 65 -> 80: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
+    # 30 -> 45 -> 50 -> 65 -> 80 -> 90: build (~9.6m warm, ~12.5m cold on run 44917896468; 11.6m and 15.4m on runs
     # 48128395802 / 48126334405) + the retry-on-collapse test step (attempts=3, each
-    # ~600-700 s on PR runs and ~790 s or more on a slow runner, capped by `timeout -k 5 1080`: the 960 s --timeout
+    # ~760-960 s, capped by `timeout -k 5 1320`: the 1200 s --timeout
     # deadline plus the spawn's ready/quit/exit bounds; the cap and the taskkill reap after it bound the attempt's whole process tree)
     # can exceed 30m on a slow runner — on develop run
     # 28289436753 the ui_test.run step ran 20.1m on top of the ~9.6m build and hit
     # the 30-min cap (cancelled). A timeout is retried like a collapse, so three
     # worst-case attempts (~26m) on a ~17m pre-test path came to ~44m against 45:
     # 50m let all 3 retry attempts complete on the software-GL slow path. The
-    # deadline has since gone to 960 s: three attempts killed at the outer bound
-    # (3 x 1085 s, ~54m) on a ~20m pre-test path plus ~1m after it come to ~75.3m,
-    # so the cap is 80m. The pre-test path took 16m at the median and 19m at most
+    # deadline has since gone to 1200 s: three attempts killed at the outer bound
+    # (3 x 1325 s, ~66m) on a ~20m pre-test path plus ~1m after it come to ~87.3m,
+    # so the cap is 90m. The pre-test path took 16m at the median and 19m at most
     # over 78 runs (24-26 December 2026). Coverage unchanged.
     # tests/bats/bucket_e_attempt_bound.bats fails when a bound is raised past this cap.
     # No job-level continue-on-error (all-gates-blocking flip): infra steps
     # (checkout / build / Mesa install / lane-integrity) red the check for real.
     # The RUN step below keeps its step-level mask BY DESIGN — see its comment.
-    timeout-minutes: 80
+    timeout-minutes: 90
 
     steps:
       - name: Checkout
@@ -1546,13 +1565,9 @@ jobs:
       # own blocking check-run. The RUN step below keeps a step-level
       # continue-on-error BY DESIGN — but ONLY because the exe's exit code is
       # unreliable (a zero-pass run can still return 0; see the parse comment
-      # inside the step). It no longer masks per-test failures: the
-      # render-dependent llvmpipe-only tests skip themselves via
-      # tests/ui/ui_test_skip.h (keyed on LIBGL_ALWAYS_SOFTWARE), so a
-      # `status=fail` sentinel is a REAL regression and the unmasked
-      # lane-integrity step below fails the job on it (testing-surface roadmap,
-      # Slice B residual a — per-test verdicts now gate). The BROKEN class
-      # (passed-nothing / parse-miss / no sentinel) hard-fails there too.
+      # inside the step). It does not mask per-test failures: the unmasked
+      # lane-integrity step below fails the job on a `status=fail` sentinel, and on
+      # the BROKEN class (passed-nothing / parse-miss / no sentinel).
 
       - name: Run bucket-E ImGui Test Engine scenario
         id: run-bucket-e
@@ -1562,6 +1577,7 @@ jobs:
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: "1"
           SMATCHET_LANE_STATUS_FILE: ${{ github.workspace }}/build/tmp/bucket-e-lane-status
+          SMATCHET_UI_TEST_RECORD_DIR: ${{ github.workspace }}/build/tmp/ui-test-records
         working-directory: build/ninja-ui-test-msvc
         run: |
           set -uo pipefail
@@ -1659,19 +1675,21 @@ jobs:
             # more followed: --timeout=720000 kept ~33% headroom over ~540 s. The suite then grew to
             # ~845 tests, which used 602-705 s on PR runs, and a slower develop runner hit the 720 s
             # deadline with the suite unfinished (job 160400370244). About 917 tests need at least ~790 s
-            # on such a runner: --timeout=960000 keeps ~20% headroom over that. Every attempt prints its
+            # on such a runner: --timeout=960000 kept ~20% headroom over that. ~1,000 tests then used 760-949 s of it on
+            # develop and PR runs, and one attempt tripped it at 963 s: --timeout=1200000 keeps ~25% headroom
+            # over the slowest. Every attempt prints its
             # share of the deadline and warns from 85%, so the next raise need not start with a red lane.
             # --frames stays 5400: it is inert for ui_test.run once --timeout is set (it only
             # feeds the "[spawn] scenario running" log line); --timeout alone bounds the suite.
-            # The outer bound is 1080 s (`timeout -k 5`, so the parent is KILLed by 1085 s): an
+            # The outer bound is 1320 s (`timeout -k 5`, so the parent is KILLed by 1325 s): an
             # attempt that trips the deadline takes the deadline plus the spawn's ready wait (30 s), quit POST
-            # (32 s) and exit wait (10 s), ~1032 s, plus a few seconds of probe slack (attach probe,
+            # (32 s) and exit wait (10 s), ~1272 s, plus a few seconds of probe slack (attach probe,
             # ready-probe overshoot). It stays above that so the harness, not coreutils, reports the
             # failure. The dispatch POST normally answers at once; its own limit is the deadline plus 5 s
             # (McpCallReadTimeoutSec), so only this bound covers a slow dispatch on top. `timeout` kills only the parent; the taskkill after
-            # the capture reaps the rest of the tree, so three worst-case attempts stay ~54 min.
-            attempt_bound_secs=1080
-            deadline_ms=960000
+            # the capture reaps the rest of the tree, so three worst-case attempts stay ~66 min.
+            attempt_bound_secs=1320
+            deadline_ms=1200000
             echo "bucket-E: attempt ${attempt}/${attempts} — ui_test.run --all --frames=5400 --timeout=${deadline_ms} --spawn --yes"
             # A fresh profile per attempt: a finished or killed attempt persists its dock
             # layout (imgui.ini), config and SQLite cache, and the next attempt would boot
@@ -1745,7 +1763,7 @@ jobs:
             fi
             # A deadline trip without counts is not a collapse: the suite ran and was cut off. One slow
             # runner is worth a retry; a second trip means the suite no longer fits, and a third
-            # attempt would only spend another sixteen minutes on the same answer.
+            # attempt would only spend another twenty minutes on the same answer.
             if [ "$status" = "broken" ] && [ "$deadline_hit" -eq 1 ]; then
               status=timeout
               late="$(grep -a 'Tests Result:' "$attempt_childlog" 2>/dev/null | tail -1 | tr -d '\r' || true)"
@@ -1784,8 +1802,7 @@ jobs:
       # Lane-integrity (NOT continue-on-error): bucket-E teeth. Reads the
       # sentinel the run step wrote; hard-fails on broken (Passed:0 Failed>0),
       # a missing sentinel (the run never produced counts — dead harness), OR
-      # status=fail (per-test failures — blocking since the llvmpipe-only tests
-      # self-skip via ui_test_skip.h; roadmap Slice B residual a).
+      # status=fail (per-test failures).
       - name: Lane-integrity — bucket-E did not pass-nothing
         shell: bash
         env:
@@ -1824,9 +1841,7 @@ jobs:
             exit 1
           fi
           if [ "$status" = "fail" ]; then
-            # Per-test failures gate (not just inform) since the llvmpipe-only
-            # render-dependent tests self-skip via tests/ui/ui_test_skip.h — a
-            # failure here is a real regression on a test that passes this lane.
+            # Per-test failures gate, not just inform.
             failed="$(sed -n 's/.*failed=\([0-9]*\).*/\1/p' "$SMATCHET_LANE_STATUS_FILE")"
             echo "::error::lane-integrity — bucket-E has ${failed:-?} failing UI test(s). Per-test verdicts are blocking (see the spawned-child log artifact for per-test failure reasons)." >&2
             exit 1
@@ -1854,12 +1869,20 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+      # Read by the ui-test-coverage job.
+      - name: Upload the record of the tests that ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-records-all-${{ github.run_id }}
+          path: build/tmp/ui-test-records/
+          if-no-files-found: error
+          retention-days: 7
+
   # ---------------------------------------------------------------------------
   # Dedicated, HARD-FAIL deterministic-backend fixture gate.
   # ---------------------------------------------------------------------------
-  # The `bucket-e-ui-tests` job above masks only its RUN step (per-test Mesa
-  # render-dependent failures inform, never gate — see its comment). The
-  # deterministic Jira backend fixture path
+  # The `bucket-e-ui-tests` job above masks the exit code of its RUN step (see its
+  # comment). The deterministic Jira backend fixture path
   # (tests/ui/jira_deterministic_backend.test.cpp, driven by
   # scripts/dev/test-ui-jira-deterministic-backend.sh) needs stronger teeth:
   # a regression in the fixture-backed sync/grid path is a real product
@@ -1883,6 +1906,8 @@ jobs:
     # gives the build + both retry attempts room on the software-GL slow path while
     # staying under the ~45-50 pipeline ceiling. No gate weakened; coverage unchanged.
     timeout-minutes: 45
+    env:
+      SMATCHET_UI_TEST_RECORD_DIR: ${{ github.workspace }}/build/tmp/ui-test-records
 
     steps:
       - name: Checkout
@@ -2048,9 +2073,10 @@ jobs:
       # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
       # test-ui-startup-config-toast starts the app on settings, views and panes files too large to open and checks
       # their warning toasts.
-      # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets.
+      # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets, and
+      # ScenarioLuaProvider, one case of which needs an app started outside its own folder.
       # test-ui-description-composer overrides the fixture below with offline-first.json, which its people and comments
-      # cases need.
+      # cases need. test-ui-linear-deterministic-backend sets a Linear fixture of its own.
       - name: Run grid search + grid panes + left-view history + data-dependent windows bucket-E (hard)
         if: ${{ !cancelled() }}
         shell: bash
@@ -2062,7 +2088,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits test-ui-description-composer; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits test-ui-description-composer test-ui-linear-deterministic-backend; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do
@@ -2183,6 +2209,37 @@ jobs:
           path: build/tmp/offline-first-outlog.txt
           if-no-files-found: ignore
           retention-days: 7
+
+      # Read by the ui-test-coverage job.
+      - name: Upload the record of the tests that ran
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-test-records-fixture-${{ github.run_id }}
+          path: build/tmp/ui-test-records/
+          if-no-files-found: error
+          retention-days: 7
+
+  # A UI test that cannot run logs "SKIP: ..." and counts as passed, and most wait for a fixture only the
+  # other lane has. So each lane can be green while a test skips in both; this job compares the two.
+  ui-test-coverage:
+    name: Every UI test runs in a lane
+    needs: [bucket-e-ui-tests, bucket-e-jira-fixture-mesa-gl]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Download the records of both lanes
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: ui-test-records-*-${{ github.run_id }}
+          path: ui-test-records
+
+      - name: Compare them with the tests there are
+        run: python3 scripts/ci/ui-test-coverage.py --records ui-test-records --allow tests/ui/not-run-in-ci.txt
 
   mobile-texture-guard-smoke:
     name: Mobile texture-guard smoke (Mesa headless GL, advisory)
@@ -2441,7 +2498,8 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # The build takes 5 to 20 minutes and the instrumented unit tests 18 to 27: 45 cancelled the job in the middle of its tests.
+    timeout-minutes: 70
 
     steps:
       - name: Checkout

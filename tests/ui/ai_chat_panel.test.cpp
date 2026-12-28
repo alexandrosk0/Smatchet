@@ -15,7 +15,7 @@
 //     the first-send outbound-consent gate intercepts it offline (assistantConsentRows / modal). The
 //     panel is floated + enlarged (OpenAssistantPanelWithInput) so the bottom input row is reachable.
 //   - HistoryPersist_AppendRoundTripsThroughSqlite — chat_persist::EnqueueAppendAndTrim writes a turn
-//     to SQLite; LoadAiChatMessages reads it back with its row-id (capability-skips if no cache DB).
+//     to SQLite; LoadAiChatMessages reads it back with its row-id.
 // All 5 mandatory ai-chat-claude-desktop-parity scenarios are covered.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -355,9 +355,7 @@ void RegisterModelBoxTakesDictatedText(ImGuiTestEngine* engine) {
 // LoadAiChatMessages reads it back with the row's SQLite id. This drives that round-trip directly
 // (no network / no AI response needed) — the persistence layer is the system under test. It runs in
 // bucket-E rather than a unit test because it needs the live worker thread + the main-thread
-// dispatcher that AppController spins, plus a frame loop to let the async append land. When the
-// boot has no writable cache DB (chat_persist not started) the append no-ops and the probe never
-// round-trips — treated as a capability SKIP, mirroring the fixture-gated bucket-E tests.
+// dispatcher that AppController spins, plus a frame loop to let the async append land.
 void RegisterHistoryPersistRoundTrip(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AiChat", "HistoryPersist_AppendRoundTripsThroughSqlite");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -381,7 +379,7 @@ void RegisterHistoryPersistRoundTrip(ImGuiTestEngine* engine) {
         smatchet::ai::chat_persist::EnqueueAppendAndTrim(msg, /*messageIndex=*/0, /*maxRowsCfg=*/500);
 
         // Re-load from SQLite until the probe row appears with a real (>0) row-id. The worker is
-        // async, so give it a generous frame budget before concluding persistence is unavailable.
+        // async, so give it a generous frame budget.
         std::int64_t persistedRowId = 0;
         const bool roundTripped = YieldUntil(
             ctx,
@@ -399,14 +397,8 @@ void RegisterHistoryPersistRoundTrip(ImGuiTestEngine* engine) {
             },
             300);
 
-        if (!roundTripped) {
-            // Locally (with a writable SMATCHET_USER_DATA DB) this path is NOT taken — the probe
-            // round-trips and the assertion below runs; verified with a temporary hard-assert. The
-            // skip only guards a boot with no writable cache DB (chat_persist not started), mirroring
-            // the fixture-gated bucket-E tests' capability skips.
-            ctx->LogInfo("SKIP: chat_persist did not round-trip within budget — no writable cache DB in "
-                         "this boot (worker not started); persistence capability absent");
-        } else {
+        IM_CHECK_NO_RET(roundTripped);
+        if (roundTripped) {
             // The worker's onAppend callback also stamps the SQLite id back onto the live vector.
             IM_CHECK_NO_RET(!g_ui.assistantHistoryRowIds.empty() && g_ui.assistantHistoryRowIds[0] == persistedRowId);
         }

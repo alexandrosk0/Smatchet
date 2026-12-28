@@ -52,6 +52,7 @@ namespace limits {
     X(PlaneActivityMaxPages, "plane_activity_max_pages", 5, 1, 1000)                                                   \
     X(PlaneDiscoveryMaxPages, "plane_discovery_max_pages", 10, 1, 1000)                                                \
     X(LinearMaxPages, "linear_max_pages", 20, 1, 1000)                                                                 \
+    X(LinearActivityMaxPages, "linear_activity_max_pages", 10, 1, 1000)                                                \
     X(FieldCatalogMaxPages, "field_catalog_max_pages", 50, 1, 1000)                                                    \
     X(FieldCatalogMaxBoardPages, "field_catalog_max_board_pages", 20, 1, 1000)                                         \
     X(JiraUsersMaxPages, "jira_users_max_pages", 50, 1, 1000)                                                          \
@@ -121,7 +122,7 @@ struct LimitsConfig {
 /// One row of the table, for the JSON load/save loop and the unit test.
 struct LimitDescriptor {
     const char* key;
-    int LimitsConfig::* member;
+    int LimitsConfig::*member;
     int defaultValue;
     int minValue;
     int maxValue;

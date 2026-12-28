@@ -79,6 +79,11 @@
    },
    {
     "conclusion": "cancelled",
+    "name": "Every UI test runs in a lane",
+    "status": "completed"
+   },
+   {
+    "conclusion": "cancelled",
     "name": "Bucket-C golden bootstrap (CI-native, manual)",
     "status": "completed"
    },

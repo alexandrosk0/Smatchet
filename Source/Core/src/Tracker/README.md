@@ -17,7 +17,7 @@ Talks to the supported issue trackers — Jira, Plane, GitHub, Linear — behind
 - `Collaboration()` → `ITrackerCollaboration*` — comments/watchers/votes/worklogs (**nullable**).
 - `Activity()` → `ITrackerActivity*` — a user's activity feed and group membership (**nullable**).
 
-The nullable accessors return `nullptr` when a backend doesn't support that capability, so call sites null-check before use. A concrete backend (`JiraClient`, `PlaneClient`, `GitHubClient`, `LinearClient`) implements `ITrackerBackend` plus the roles it supports; `LinearClient` has no activity feed, so its `Activity()` returns `nullptr`. `ITrackerBackendFactory` (default impl: `DefaultTrackerBackendFactory`) picks the concrete class from a case-insensitive type string, falling back to Jira.
+The nullable accessors return `nullptr` when a backend doesn't support that capability, so call sites null-check before use. A concrete backend (`JiraClient`, `PlaneClient`, `GitHubClient`, `LinearClient`) implements `ITrackerBackend` plus the roles it supports. `ITrackerBackendFactory` (default impl: `DefaultTrackerBackendFactory`) picks the concrete class from a case-insensitive type string, falling back to Jira.
 
 ## Per-backend divergence points
 
