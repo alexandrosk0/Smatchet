@@ -1450,6 +1450,8 @@ add_executable(SmatchetTests
     # command-input-hardening Phase 0 — pure opt-in numeric-range + max-length arg
     # bounds (Source/Core/include/Commands/ParamBoundsPure.h); header-only, no .cpp link.
     Core/ParamBoundsPure.test.cpp
+    # Sums and strides built from scenario arguments (Commands/Scenarios/ScenarioFrameMathPure.h); header-only.
+    Core/ScenarioFrameMathPure.test.cpp
     # nightly-monkey-tester Layer 1a — the monkey's shared arg synthesizer
     # (Source/Core/include/Commands/ParamValueSynthPure.h) + seeded fuzz generators
     # (tests/monkey/CommandArgSynth.h): pins seed-replay determinism and that every probe

@@ -21,6 +21,7 @@
 #if defined(SMATCHET_WITH_AI)
 
 #include "Commands/Scenarios/IScenario.h"
+#include "Commands/Scenarios/ScenarioFrameMathPure.h"
 
 #include "AiTypes.h"
 #include "Logger.h"
@@ -133,8 +134,7 @@ class AiChatHistoryRenderScenario : public IScenario {
             m.CreatedAtUnixMs =
                 startMs + (static_cast<std::int64_t>(i) * (nowMs - startMs)) / (seedCount_ > 1 ? seedCount_ - 1 : 1);
             // Pin every Nth message to ensure DrawPinStripIfAny activates.
-            const int pinStride =
-                (pinRatio_ > 0.0f) ? (std::max)(1, static_cast<int>(1.0f / pinRatio_)) : (seedCount_ + 1);
+            const int pinStride = StrideForRatio(seedCount_, pinRatio_);
             m.Pinned = (i % pinStride == 0) && (i > 0);
             g_ui.assistantHistory.push_back(std::move(m));
             g_ui.assistantHistoryRowIds.push_back(-1);
