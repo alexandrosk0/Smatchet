@@ -3725,6 +3725,8 @@ recheck_run() {
     [ "$(write 9 failure '')" = $'went on\nrc=0 tries=3' ]
     [ "$(write 9 failure pending)" = $'went on\nrc=0 tries=3' ]
     [ "$(write 9 success failure)" = $'went on\nrc=0 tries=3' ]
+    # An unwritten pass replaces nothing that has to go.
+    [ "$(write 9 success success)" = $'went on\nrc=0 tries=3' ]
 }
 
 @test "v1 change-stack: the query asks for what the matching reads, and an answer re-runs the gate" {
