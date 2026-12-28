@@ -1074,7 +1074,7 @@ void DrawAssignAndContextAction(AnnotateDrawCtx& ctx, bool readOnlyMode, bool co
                 },
                 [assignQueued](const PendingActionSubmitResult& commented) {
                     const bool commentQueued = commented.K == PendingActionSubmitResult::Kind::Queued;
-                    if (commented.HeldForAccount) {
+                    if (commented.HeldForAccount || commented.HeldForSite) {
                         return (assignQueued->load() ? std::string() : std::string("Assigned; comment: ")) +
                                smatchet::ui::QueuedWriteText(commented, "");
                     }

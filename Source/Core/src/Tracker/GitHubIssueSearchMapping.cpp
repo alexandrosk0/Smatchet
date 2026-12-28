@@ -276,6 +276,8 @@ std::string ShortSha(const std::string& sha) {
 
 } // namespace
 
+bool IsCommitRow(const CachedTicket& ticket) { return ticket.GetFieldValueRef("github.kind") == "commit"; }
+
 CachedTicket MapCommitJsonToCachedTicket(const nlohmann::json& commit, const std::string& owner,
                                          const std::string& repo) {
     CachedTicket ticket;
