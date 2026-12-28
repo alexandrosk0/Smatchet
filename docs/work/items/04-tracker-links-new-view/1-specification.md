@@ -1,7 +1,7 @@
 # 04 · Open GitHub, Linear and Plane links in a new view — Specification
 
-> **Draft.** Nothing is built. Parts marked **[waiting: scope]** depend on the user's answer to question Q1 and are
-> written for the recommended answer. The user signs off at the pre-implementation review.
+> Nothing is built. The user decided the scope (Q1) on 2026-12-28 and signs off the specification, design and plan
+> together at the pre-implementation review.
 
 Step S12 of [tracker-parity](../../../plans/active/tracker-parity.md). Follow-up of
 [02-jira-link-drop-paste-view](../../closed/02-jira-link-drop-paste-view.md), which built this for Jira, and
@@ -44,12 +44,13 @@ saved `Links: …` view, and one message that says what was opened and what was 
    reaches the query, the view's name, a message or the log.
 4. Every other address on those servers (a project, a commit, a Plane address with only ids) is not a tracker link.
 
-### B2. Which links are opened **[waiting: scope]**
+### B2. Which links are opened
 
 1. A link is opened only when it is in the tracker's own place. Hosts, owners, repositories, workspaces and team keys
    compare without regard to case.
-2. A link to a configured tracker outside its own place is not opened. The message counts such links and says that they
-   are for another repository, workspace or team than the one in Preferences.
+2. A link to a configured tracker outside its own place is not opened, and nothing is sent for it. The message counts
+   such links, says that they are for another repository, workspace or team than the one that is set up, and names the
+   place to change it: Preferences > Tracker. It does not repeat the address in the link.
 3. A tracker that is not configured is ignored, as other web addresses are today: pasting a GitHub link in a Jira-only
    setup shows nothing new.
 4. Linear's workspace address is an optional setting. While it is empty Smatchet cannot tell whose issue a link names, so
@@ -102,8 +103,8 @@ the new addresses.
 - **A1** Each address form in B1 opens its issue, with and without a query, a fragment and a trailing slash.
 - **A2** A look-alike host, a login part, `http`, an escape in the path, another port and an overlong key each open nothing
   and send nothing.
-- **A3** A link to another repository, workspace or team opens nothing, sends nothing and is counted in the message.
-  **[waiting: scope]**
+- **A3** A link to another repository, workspace or team opens nothing and sends nothing. The message counts it, gives the
+  reason and points to Preferences > Tracker.
 - **A4** Text with GitHub and Jira links opens the focused pane's tracker, and the message counts the others.
 - **A5** The existing Jira tests of items 02 and 03 pass unchanged.
 - **A6** Several links on one tracker give one view with exactly those issues, closed ones included; other issues of the
@@ -115,12 +116,10 @@ the new addresses.
 - **A11** The link reader is fuzzed for all four trackers. No token and no text of a rejected link reaches a log.
 - **A12** Manual, with test accounts: one real link per tracker opens its issue.
 
-## Questions for the user
+## Decisions by the user
 
-- **Q1 — scope.** Open only links from the repository, workspace or team that is set up? *Recommended: yes (B2).*
-  Otherwise B2, A3 and the message change, and GitHub links could open any repository on the configured server that the
-  token may read.
-- **Q2 — bare keys.** Leave them Jira only? *Recommended: yes (B3.4).*
+- **Q1, scope (2026-12-28):** "Yes, only what is already set up" (B2).
+- **Q2, bare keys:** proposed as Jira only (B3.4). To be confirmed or changed at sign-off.
 
 ## Open questions handed to design
 
