@@ -3236,13 +3236,15 @@ bool WaitForWatchToast(ImGuiTestContext* ctx, const char* titleKey, const char* 
     });
 }
 
-// Undoes what KeyCell_WatchFollowsTheClickedIssue changed, a queued watch included, also when it stops early.
-struct WatchTestReset {
+// Lets the test tracker watch issues, and undoes that and what a KeyCell_Watch test changed, a queued watch included,
+// also when it stops early.
+struct WatchTestSetup {
     const Env& TestEnv;
-    explicit WatchTestReset(const Env& env) : TestEnv(env) {}
-    WatchTestReset(const WatchTestReset&) = delete;
-    WatchTestReset& operator=(const WatchTestReset&) = delete;
-    ~WatchTestReset() {
+    explicit WatchTestSetup(const Env& env) : TestEnv(env) { TestEnv.Fake->EnableCollaboration(true); }
+    WatchTestSetup(const WatchTestSetup&) = delete;
+    WatchTestSetup& operator=(const WatchTestSetup&) = delete;
+    ~WatchTestSetup() {
+        TestEnv.Fake->EnableCollaboration(false);
         TestEnv.Fake->SetSupportsWatch(true);
         g_ui.cfg.ReadOnlyMode = false;
         smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
@@ -3270,7 +3272,7 @@ static void RegisterKeyCellWatch(ImGuiTestEngine* engine) {
             return;
         }
         BucketE::UiTestWriteScope writeScope;
-        const WatchTestReset reset(env);
+        const WatchTestSetup setup(env);
         BULK_REQUIRE(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::AuthenticatedReachable));
         BULK_REQUIRE(env.App->GetPendingActionsSnapshot()->Pending.empty());
         ctx->SetRef(kGridWindow);
@@ -3318,8 +3320,8 @@ static void RegisterKeyCellWatch(ImGuiTestEngine* engine) {
         BULK_REQUIRE(StepUntil(ctx, 600, [&env] { return env.App->GetPendingActionsSnapshot()->Pending.size() == 1; }));
         IM_CHECK_NO_RET(WaitForWatchToast(ctx, "grid.watch.queued", "Watch queued", IdAtRow(2), ToastType::Info));
         IM_CHECK_NO_RET(calls() == sent);
-        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
-        IM_CHECK_NO_RET(PopupItemDisabled(ctx, WatchQueuedItemRef(IdAtRow(2))));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(LiveTicketGrid() == nullptr); // #3455: the table of queued actions takes the grid's place
         ctx->PopupCloseAll();
 
         smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
@@ -3353,6 +3355,7 @@ static void RegisterKeyCellWatchCommitRow(ImGuiTestEngine* engine) {
         if (!Setup(ctx, &env)) {
             return;
         }
+        const WatchTestSetup setup(env);
         const std::string copyRef = "//$FOCUSED/Copy";
         for (const bool commit : {true, false}) {
             g_ownKeyRow = CachedTicket();
@@ -3385,7 +3388,8 @@ static void RegisterKeyCellWatchOtherPane(ImGuiTestEngine* engine) {
         const bool ready = SetupTwoTrackers(ctx, env, gitHub);
         IM_CHECK_NO_RET(ready);
         if (ready) {
-            const WatchTestReset reset(env);
+            const WatchTestSetup setup(env);
+            gitHub.Client()->EnableCollaboration(true); // or a watch sent to the wrong tracker would not be counted
             const std::string id = IdAtRow(3);
             const std::size_t before = env.Fake->AddWatcherCalls().size();
             const std::size_t otherBefore = gitHub.Client()->AddWatcherCalls().size();
