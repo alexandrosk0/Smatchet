@@ -56,7 +56,7 @@ Why this and not an artifact or a job summary: all three are written by the work
 | Lane | Nightly | Release soak (request) | Minimum the proof job accepts | Expected job time |
 |---|---|---|---|---|
 | Command monkey | 1 seed, 2,000,000 + 200,000 steps (82 s) | 3 random seeds; pre-handler 900 s each, handlers 300 s each, step caps out of reach | `prehandler_seconds` 2700, `handlers_seconds` 900, `seeds` 3 | 14 + 60 min, cap 110 |
-| UI monkey | 1 walk, 2,500 steps | 12 walks, seeds derived from the run id, each to the walk's 240 s budget | `walks` 12, `steps` 30000 (2,500 a walk; about 5,000 are expected) | 18 + 60 min, cap 120 |
+| UI monkey | 1 walk, 2,500 steps | 12 walks, seeds derived from the run id, each to the walk's 240 s budget | `walks` 12, `steps` 20000 (measured 2026-12-28 on windows-2022 under llvmpipe: 1,884 to 3,487 steps a walk in the 240 s budget, 26,177 over ten walks; the first plan value of 30,000 would have failed on a slow runner with no finding behind it) | 18 + 60 min, cap 120 |
 | Fuzz | 1,800 s total | 7,200 s total, about 307 s a driver | `drivers` 21, `min_driver_seconds` 180 | 7 + 120 min, cap 170 |
 | Perf | 1 pass, confirm on exceed | 3 passes a scenario, gate on the median | `passes` 3, `scenarios` 6 | 32 + 5 min, cap 75 |
 | Sanitizer rigs, TSan | fixed work | the same work; no size to raise | (no soak entry) | below |

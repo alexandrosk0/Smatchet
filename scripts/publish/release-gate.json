@@ -79,7 +79,7 @@
           "marker": "[release soak]",
           "proof_job": "Release soak proof (UI monkey)",
           "request": {"walks": 12, "steps_per_walk": 999999},
-          "minimum": {"walks": 12, "steps": 30000}
+          "minimum": {"walks": 12, "steps": 20000}
         }
       },
       "perf-full.yml": {
