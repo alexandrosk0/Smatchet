@@ -13,11 +13,11 @@ argument ai.send-once model => type=string required=no
 argument ai.send-once prompt => type=string required=yes
 argument ai.send-once provider => type=string required=yes enum=restricted
 argument ai.send-once system => type=string required=no
-argument ai.send-once timeout-ms => type=int required=no default=30000
+argument ai.send-once timeout-ms => type=int required=no default=30000 min=-2147483648 max=2147483647
 argument whisper.download-model name => type=string required=yes
 argument whisper.transcribe-once file => type=string required=no
 argument whisper.transcribe-once mode => type=string required=no default="cloud" enum=restricted
-argument whisper.transcribe-once seconds => type=int required=no default=5
+argument whisper.transcribe-once seconds => type=int required=no default=5 min=-2147483648 max=2147483647
 command ai.dump-request => category=ai flags=[idempotent,asyncSafe,developerOnly]
 command ai.list-models => category=ai flags=[idempotent,asyncSafe,developerOnly]
 command ai.probe => category=ai flags=[idempotent,localUserOnly,developerOnly]

@@ -63,7 +63,7 @@ bool ReadLightSnapshot(const std::string& directory, const std::string& fileName
 }
 
 void CheckAppProfile(ImGuiTestContext* ctx, const contract::Surface& surface, const std::string& lightFile,
-                     contract::Entries light, const contract::Entries& app, const std::string& directory) {
+                     const contract::Entries& light, const contract::Entries& app, const std::string& directory) {
     const contract::Outcome outcome = contract::CheckSnapshotIn(
         directory, surface, contract::DifferenceFrom(light, app), contract::PolicyFromEnvironment());
     if (outcome.Ok) {

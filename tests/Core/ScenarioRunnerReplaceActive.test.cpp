@@ -31,6 +31,7 @@
 #include <atomic>
 #include <cstdlib>
 #include <chrono>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -170,6 +171,36 @@ TEST_CASE("ScenarioRunner::Start tears the outgoing scenario down (OnCancel + jo
     CHECK_FALSE(runner.Active());
     CHECK(probeB->onCancelCalls.load() == 1);
     CHECK(probeB->workerJoined.load());
+}
+
+TEST_CASE("ScenarioRunner::Start refuses a number the scenario cannot hold as an int") {
+    smatchet_tests::TestEnvGuard env;
+    ScenarioRunner runner;
+    auto probe = std::make_shared<ReplaceProbe>();
+    runner.RegisterFactory("probe", [&probe]() { return std::make_unique<ThreadedProbeScenario>(probe); });
+
+    NullScenarioHost host;
+    CommandContext ctx;
+    ctx.ScenarioHost = &host;
+    const nlohmann::json tooWide[] = {4294967297LL, -4294967297LL, (std::numeric_limits<unsigned long long>::max)(),
+                                      1e300, std::numeric_limits<double>::quiet_NaN()};
+    for (const nlohmann::json& value : tooWide) {
+        CAPTURE(value.dump());
+        const smatchet::cmd::CommandResult refused = runner.Start("probe", {{"count", value}}, ctx);
+        CHECK_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == smatchet::cmd::ErrorCode::ValidationError);
+        CHECK(refused.Error.Message.find("'count'") != std::string::npos);
+        CHECK_FALSE(runner.Active());
+    }
+
+    const nlohmann::json fits = {{"count", (std::numeric_limits<int>::max)()},
+                                 {"seed", (std::numeric_limits<int>::min)()},
+                                 {"pinRatio", 0.04},
+                                 {"outPath", ""},
+                                 {"filter", 12345678901LL},       // text that is all digits
+                                 {"__timeout_ms", 3000000000LL}}; // the caller's, not the scenario's
+    CHECK(runner.Start("probe", fits, ctx).Ok);
+    runner.Cancel();
 }
 
 TEST_CASE("ScenarioRunner::Start refuses a local-user-only scenario to an MCP client and a script") {
