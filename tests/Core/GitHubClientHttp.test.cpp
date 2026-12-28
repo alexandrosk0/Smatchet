@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -646,13 +647,19 @@ TEST_CASE("GitHub teams of a person - one question per team") {
     }
     SUBCASE("a cancel ends the round, even when an activity read starts after it") {
         TrackerActivityProgress progress;
+        std::promise<bool> laterRead;
+        std::future<bool> laterReadOk = laterRead.get_future();
         fx.ScriptJson("/repos/o/r/issues/events", nlohmann::json::array());
         fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", [&](const httplib::Request&) {
             client.ClearUserActivity();
-            CHECK(client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
+            laterRead.set_value(
+                client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
             return nlohmann::json::object();
         });
         const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        // The cancelled read can return first; the handler still uses the client and the server.
+        REQUIRE(fx.RequestCount("/orgs/o/teams/core/memberships/octocat") == 1); // else get() has no end
+        CHECK(laterReadOk.get());
         REQUIRE_FALSE(names.has_value());
         CHECK(names.error().Kind == TrackerErrorKind::Cancelled);
         CHECK(fx.RequestCount("/orgs/o/teams/docs/memberships/octocat") == 0);
