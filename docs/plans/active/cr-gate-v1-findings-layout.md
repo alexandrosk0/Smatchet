@@ -257,6 +257,9 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   verdict that cannot be written in three tries while a pass stands fails the step,
   and the workflow's fallback tries to post pending. If that write fails too, the
   old pass stands until the next run.
+- The workflow reads the PR before the checkout and in three tries. If it cannot, the
+  job fails; it used to skip the evaluation and end green, with an older pass left
+  in place. If the checkout fails, the fallback posts pending.
 - A review with a section the gate does not know stays pending, also when every
   finding it can count is settled.
 - Only a marker at the start of a line and outside code stands for a finding with a

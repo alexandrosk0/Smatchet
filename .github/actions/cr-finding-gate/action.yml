@@ -1419,7 +1419,7 @@ runs:
                              | scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ],
                       title: (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
                                    | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
-                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|Proposed fix( [(][^\n]*[)])?|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)),
+                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|(Proposed|Suggested) fix( [(][^\n]*[)])?|Step by step|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)),
                       badges: ($badges | length),
                       hint: test("<!--\\s*severity:|#finding-"; "i"),
                       p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")

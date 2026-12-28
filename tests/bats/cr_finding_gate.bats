@@ -2560,7 +2560,7 @@ real_mcf_decide() {
 # real Resolve PR script, with the expressions filled in and gh stubbed to
 # report <api-head> as the PR's live head.
 resolve_pr() {
-    local f="$BATS_TEST_TMPDIR/resolve.sh"
+    local f="$BATS_TEST_TMPDIR/resolve.sh" rc=0
     awk '/^      - name: Resolve PR$/{f=1} f && /^        run: \|$/{r=1; next}
          r && /^      [-#]/{exit} r{sub(/^          /, ""); print}' "$WF" \
       | sed -e 's/\${{ github.event_name }}/'"$1"'/g' \
@@ -2571,13 +2571,21 @@ resolve_pr() {
     grep -q 'REVIEW_COMMIT' "$f" || return 1
     ! grep -q '\${{' "$f" || return 1
     (
-        gh() { [ -n "$API_HEAD" ] && printf '%s develop\n' "$API_HEAD"; }
-        export -f gh
+        # The first $API_FAILS reads fail.
+        gh() {
+            echo >> "$READS"
+            [ "$(wc -l < "$READS")" -gt "${API_FAILS:-0}" ] || return 1
+            printf '%s develop\n' "$API_HEAD"
+        }
+        sleep() { :; }
+        export -f gh sleep
+        export READS="$BATS_TEST_TMPDIR/pr-reads" API_FAILS; : > "$READS"
         GITHUB_OUTPUT="$BATS_TEST_TMPDIR/out" EVENT_NAME="$1" REVIEW_COMMIT="$2" API_HEAD="$3" \
             bash "$f" || exit 1
         grep '^sha=' "$BATS_TEST_TMPDIR/out"
-    )
+    ) || rc=$?
     rm -f "$BATS_TEST_TMPDIR/out"
+    return "$rc"
 }
 
 @test "Resolve PR: a submitted review evaluates the commit it reviewed; every other event, the live head" {
@@ -2592,8 +2600,46 @@ resolve_pr() {
     # A missing or malformed commit id falls back to the live head ...
     [ "$(resolve_pr pull_request_review '' "$m")" = "sha=$m" ]
     [ "$(resolve_pr pull_request_review 'abc; echo pwned' "$m")" = "sha=$m" ]
-    # ... and a failed PR read still resolves nothing, so nothing is evaluated.
-    [ "$(resolve_pr pull_request_review "$c" '')" = "sha=" ]
+    # ... a failed PR read is tried again ...
+    [ "$(API_FAILS=2 resolve_pr pull_request_review "$c" "$m")" = "sha=$c" ]
+    # ... and a read that keeps failing, or that names no commit, fails the job. It
+    # used to skip the evaluation and end green, leaving an older pass in place.
+    run resolve_pr pull_request_review "$c" ''
+    [ "$status" -ne 0 ]
+    [[ "$output" != *sha=* ]]
+    API_FAILS=9 run resolve_pr pull_request "$c" "$m"
+    [ "$status" -ne 0 ]
+    [[ "$output" != *sha=* ]]
+    [ "$(wc -l < "$BATS_TEST_TMPDIR/pr-reads")" -eq 3 ]
+}
+
+@test "a run whose checkout fails still posts PENDING, and tries it three times" {
+    # The commit is known before anything that can fail, and a skipped evaluation is
+    # no reason to stay silent: the skips that are right name no develop commit.
+    r="$(grep -n '^      - name: Resolve PR$' "$WF" | cut -d: -f1)"
+    k="$(grep -n '^      - name: Checkout$' "$WF" | cut -d: -f1)"
+    [ "$r" -lt "$k" ]
+    step="$(awk '/^      - name: Post PENDING if/{f=1} f' "$WF")"
+    cond="$(awk '/^        if: >-$/{f=1; next} /^        env:$/{exit} f' <<<"$step")"
+    grep -qF "steps.pr.outputs.base == 'develop' && steps.pr.outputs.sha != ''" <<<"$cond"
+    run grep -q 'skipped' <<<"$cond"
+    [ "$status" -eq 1 ]
+    awk '/^        run: \|$/{r=1; next} r{sub(/^          /, ""); print}' <<<"$step" \
+      | sed -e 's|\${{ github.repository }}|o/r|g' -e 's|\${{ steps.pr.outputs.sha }}|HEAD|g' > "$BATS_TEST_TMPDIR/fallback.sh"
+    grep -q 'state=pending' "$BATS_TEST_TMPDIR/fallback.sh"
+    run grep -q '\${{' "$BATS_TEST_TMPDIR/fallback.sh"
+    [ "$status" -eq 1 ]
+    gh() { echo >> "$TRIES"; [ "$(wc -l < "$TRIES")" -gt "$FAILS" ]; }
+    sleep() { :; }
+    export -f gh sleep
+    export TRIES="$BATS_TEST_TMPDIR/tries" FAILS
+    for c in '0 0 1' '2 0 3' '9 1 3'; do
+        read -r FAILS want n <<<"$c"
+        : > "$TRIES"
+        run bash "$BATS_TEST_TMPDIR/fallback.sh"
+        [ "$status" -eq "$want" ]
+        [ "$(wc -l < "$TRIES")" -eq "$n" ]
+    done
 }
 
 @test "decide() still records a verdict on this run's commit when CodeRabbit reviewed it and the head has moved on" {
@@ -3681,6 +3727,22 @@ recheck_run() {
         done
     done
     [ "$n" -eq 6 ]
+    # The titles CodeRabbit gives a fix are known, and settle.
+    b=$(awk '{print} /^## Review comments$/ {
+            print "\n<details>\n<summary>Suggested fix</summary>\n</details>\n<details>\n<summary>Step by step</summary>\n</details>\n"}' \
+        "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    grep -q 'Step by step' "$b"
+    [[ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" == success:* ]]
+    # Also when only one of two reviews on the commit has it, whichever it is.
+    b=$(awk '{print} /^## Review comments$/ {print "\n#### Security Findings\n"}' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    f="$(cs_payload "$b" "$thr" 7 "$ans")"
+    for n in '[1,0]' '[0,1]'; do
+        jq --rawfile ok "$REPO_ROOT/$CTX_FIXTURE" --argjson o "$n" '
+          .data.repository.pullRequest.reviews.nodes |= ([ .[0], (.[0] | .body = $ok) ] as $two | [ $o[] | $two[.] ])' \
+          "$f" > "$BATS_TEST_TMPDIR/two.json"
+        [ "$(jq '.data.repository.pullRequest.reviews.nodes | length' "$BATS_TEST_TMPDIR/two.json")" -eq 2 ]
+        v1_retry "$BATS_TEST_TMPDIR/two.json"
+    done
     # An architecture section in which no finding can be counted is one of these.
     b=$(sed 's/^#### Inline Comments$/#### Architecture Findings\n\nText.\n\n&/' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
     [ "$(grep -c '^#### Architecture Findings' "$b")" -eq 1 ]
