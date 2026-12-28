@@ -260,18 +260,21 @@ def _version_answers(record):
 
 
 BRANCH_KEY = "branch"
+BRANCH_PARENT = "git"
 BUILD_BRANCH = "<build branch>"
+NOT_A_BRANCH = ("unknown", "(detached)")
 
 
 def build_branch(record):
     """build-identity, the branch: what this build's own `app.version` gives as `git.branch`. It is replaced
-    only as the whole value of a member named `branch`, and printed in the report, never compared: a draft
+    only as the whole value of the member `branch` of a member `git`, and printed in the report, never compared: a draft
     run's candidate is stamped with the branch it was built from and the release build of the same commit
     with its tag, so an entry approved for one could never match the other."""
     for data in _version_answers(record):
         git = data.get("git") if isinstance(data.get("git"), dict) else {}
         branch = git.get(BRANCH_KEY)
-        return branch if isinstance(branch, str) and branch else None
+        # What the build writes when it could not ask git is not a ref: it stays and differs.
+        return branch if isinstance(branch, str) and branch and branch not in NOT_A_BRANCH else None
     return None
 
 
@@ -318,12 +321,8 @@ def run_identity_names(mapping, patterns):
         else:
             merged.setdefault(name, []).append(mapping[key])
     for name, values in merged.items():
-        distinct = []
-        for value in values:
-            if not any(same(value, earlier) for earlier in distinct):
-                distinct.append(value)
-        # One value when they all agree; every distinct one when they do not (a finaliser that became a function).
-        value = distinct[0] if len(distinct) == 1 else sorted(distinct, key=canonical)
+        # One value when they all agree; every one, sorted, when they do not (a finaliser that became a function).
+        value = values[0] if all(same(value, values[0]) for value in values) else sorted(values, key=canonical)
         out[name if len(values) == 1 or name in uncounted else "%s x%d" % (name, len(values))] = value
     return out
 
@@ -343,12 +342,13 @@ def build_version_text(text, context):
     return context._version.sub("<version>", text) if context._version is not None else text
 
 
-def normalise(value, context):
+def normalise(value, context, parent=None):
     """Applies build-identity, run-clock and build-version to every string and number of a JSON value. Keys
     are left alone."""
     if isinstance(value, dict):
-        return {key: BUILD_BRANCH if key == BRANCH_KEY and item == context.branch and item is not None
-                else normalise(item, context) for key, item in value.items()}
+        return {key: BUILD_BRANCH if (parent == BRANCH_PARENT and key == BRANCH_KEY and item == context.branch
+                                      and item is not None)
+                else normalise(item, context, key) for key, item in value.items()}
     if isinstance(value, list):
         return [normalise(item, context) for item in value]
     if isinstance(value, str):
@@ -481,7 +481,8 @@ def diff_values(old, new, where, keyed, out):
         return
     if isinstance(old, list) and isinstance(new, list):
         old_keys, new_keys = _list_keys(old), _list_keys(new)
-        if old_keys is None or new_keys is None:
+        positional = old_keys is None or new_keys is None
+        if positional:
             old_keys, new_keys = [str(i) for i in range(len(old))], [str(i) for i in range(len(new))]
         else:
             # Elements are found by key below, so their order is compared here: the order of the ones both
@@ -491,7 +492,9 @@ def diff_values(old, new, where, keyed, out):
             if common_old != common_new:
                 out.append({"where": where + [ORDER], "keyed": keyed + [False], "from": common_old, "to": common_new})
         by_old, by_new = dict(zip(old_keys, old)), dict(zip(new_keys, new))
-        strings = all(isinstance(item, str) for item in old + new)
+        # Text that stands for itself as its key has nothing left to compare; text found by position has
+        # (a list with a repeated element is told apart by position).
+        strings = not positional and all(isinstance(item, str) for item in old + new)
         for key in old_keys + [key for key in new_keys if key not in by_old]:
             path, flags = where + [_segment(key)], keyed + [True]
             if key not in by_old:
@@ -523,7 +526,7 @@ def _answer(step, context):
     answer = step.get("answer")
     if isinstance(answer, dict) and "stderr" in answer:
         answer = dict(answer, stderr=spawn_chatter(answer["stderr"]))
-    if step.get("layout") is True and isinstance(answer, dict) and isinstance(answer.get("stdout"), str):
+    if step.get("layout") and isinstance(answer, dict) and isinstance(answer.get("stdout"), str):
         answer = dict(answer, stdout=layout_of(answer["stdout"]))
     answer = secret_settings(answer)
     # Shape first: after the rules a number inside the run's window reads as text.
@@ -545,7 +548,7 @@ def layout_of(text):
     except ValueError:
         return text
     lines = []
-    for line in text.splitlines():
+    for line in text.split("\n"):  # not splitlines(): a final newline counts, and U+2028 inside a text does not
         match = _LAYOUT_LINE.match(line)
         if match is None:
             lines.append(line)
@@ -553,6 +556,29 @@ def layout_of(text):
         kind = "<text>" if match.group(3) else "<flag>" if match.group(4) else "<null>" if match.group(5) else "<number>"
         lines.append("%s%s%s%s" % (match.group(1), match.group(2) or "", kind, match.group(7)))
     return "\n".join(lines)
+
+
+def layout_problems(record):
+    """The values of a layout step are compared nowhere else, so they must be the ones its one-line twin
+    printed in the same build (the step's `layout` names the twin): one message for each that are not."""
+    by_id = {(step.get("session"), step.get("id")): step for step in record.get("steps") or [] if isinstance(step, dict)}
+    context, problems = Context(record), []
+    plain = lambda value: normalise(secret_settings(value), context)  # noqa: E731  (a clock value differs between two runs)
+    for (session, name), step in sorted(by_id.items(), key=lambda item: canonical(list(item[0]))):
+        twin_id = step.get("layout")
+        if not twin_id:
+            continue
+        twin = by_id.get((session, twin_id))
+        answer, other = step.get("answer"), (twin or {}).get("answer")
+        printed = answer.get("stdout") if isinstance(answer, dict) else None
+        try:
+            values = json.loads(printed) if isinstance(printed, str) else None
+        except ValueError:
+            continue  # not JSON: compared as text, nothing is left out
+        if not isinstance(twin_id, str) or not isinstance(other, dict) or not same(plain(values), plain(other.get("stdout"))):
+            problems.append("%s: step %s prints other values than step %s, whose values stand for both"
+                            % (record["meta"]["tag"], name, twin_id))
+    return problems
 
 
 def _timings_by_type(value, names):
@@ -686,7 +712,7 @@ def _compare_answers(old, new, contexts, out, notes):
             notes["shape_only_steps"].append(new_step["id"])
         elif new_step.get("timings") or old_step.get("timings"):
             notes["timing_steps"].append(new_step["id"])
-        if new_step.get("layout") is True:
+        if new_step.get("layout"):
             notes["layout_steps"].append(new_step["id"])
         diff_values(_answer(old_step, contexts[0]), _answer(new_step, contexts[1]),
                     ["answers", str(new_step.get("session")), new_step["id"]], [False, False, False], out)
@@ -1040,6 +1066,7 @@ def compare(old, new, picture_dir=None):
     if same_build(*contexts):
         notes["failures"].append("both builds report the commit %s: the candidate is the old build, and comparing a "
                                  "build with itself proves nothing" % contexts[0].identity[0][0])
+    notes["failures"].extend(layout_problems(old) + layout_problems(new))
     _compare_surface(old, new, out)
     _compare_answers(old, new, contexts, out, notes)
     _compare_requests(old, new, contexts, out, notes)
@@ -1100,7 +1127,14 @@ ALSO_KEY = "also_in"  # the later sessions that show the same difference; requir
 # pixels, so the number found may be off by a quarter, or by this many when that is more.
 IMAGE_PIXELS_SLACK = 8
 IMAGE_PIXELS_SLACK_MAX = 200  # and never by more than this, however large the approved change
-KINDS = ("intended", "regression")
+# intended: the candidate changes something on purpose. regression: a known defect of a candidate that is
+# already published. old-build-defect: the OLD build does not behave the same from run to run and the
+# candidate does; accepted in a release run, and only with `sometimes`.
+KINDS = ("intended", "regression", "old-build-defect")
+OLD_DEFECT = "old-build-defect"
+# Why the difference shows in some runs only. It lifts one check, "an entry that matches nothing fails",
+# and nothing else: the entry still names one place and one from/to. Never on an intended change.
+SOMETIMES_KEY = "sometimes"
 REFERENCE = re.compile(r"^#[1-9]\d*$")
 MIN_WHY = 10
 
@@ -1125,7 +1159,7 @@ def load_approved(path):
             raise RecordError("%s: `where` must be a list of text that starts with a stream (%s)" % (label, ", ".join(STREAMS)))
         image = where[0] == "images" and where[-1] == "pixels"
         wanted_keys = set(IMAGE_ENTRY_KEYS if image else ENTRY_KEYS) | ({COUNT_KEY} if "*" in where else set())
-        if set(entry) - ({ALSO_KEY} if not image else {OTHER_DRAWS_KEY}) != wanted_keys:
+        if set(entry) - ({ALSO_KEY} if not image else {OTHER_DRAWS_KEY}) - {SOMETIMES_KEY} != wanted_keys:
             raise RecordError("%s must have exactly the keys %s%s" % (label, ", ".join(sorted(wanted_keys)),
                                                                      "" if image else " (and `also_in` when the difference has it)"))
         also = entry.get(ALSO_KEY)
@@ -1157,6 +1191,18 @@ def load_approved(path):
             raise RecordError("%s: `from` and `to` are equal, so it names no change" % label)
         if entry["kind"] not in KINDS:
             raise RecordError("%s: `kind` must be one of %s" % (label, ", ".join(KINDS)))
+        if SOMETIMES_KEY in entry:
+            if entry["kind"] == "intended":
+                raise RecordError("%s: `%s` is for a known defect that shows from run to run, never for an intended "
+                                  "change" % (label, SOMETIMES_KEY))
+            if not isinstance(entry[SOMETIMES_KEY], str) or len(entry[SOMETIMES_KEY].strip()) < MIN_WHY:
+                raise RecordError("%s: `%s` must say why the difference shows in some runs only (at least %d "
+                                  "characters)" % (label, SOMETIMES_KEY, MIN_WHY))
+            if "*" in where:
+                raise RecordError("%s: `%s` names one difference; `*` is not accepted with it" % (label, SOMETIMES_KEY))
+        elif entry["kind"] == OLD_DEFECT:
+            raise RecordError("%s: kind %s needs `%s`: a defect of the old build that shows in every run is "
+                              "an intended fix" % (label, OLD_DEFECT, SOMETIMES_KEY))
         if not isinstance(entry["why"], str) or len(entry["why"].strip()) < MIN_WHY:
             raise RecordError("%s: `why` must say what changed and why (at least %d characters)" % (label, MIN_WHY))
         if not isinstance(entry["ref"], str) or not REFERENCE.match(entry["ref"]):
@@ -1221,7 +1267,9 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
         for index in hits:
             counts[index] += 1
     for index, entry in enumerate(entries):
-        if counts[index] == 0:
+        if counts[index] == 0 and SOMETIMES_KEY in entry:
+            pass  # printed in every report as "matched nothing"
+        elif counts[index] == 0:
             problems.append("entry %d (%s, %s) matches no difference: remove it"
                             % (index + 1, " / ".join(entry["where"]), entry["ref"]))
         elif COUNT_KEY in entry and counts[index] != entry[COUNT_KEY]:

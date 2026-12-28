@@ -71,13 +71,13 @@ kept), three columns of the queue tables that move with each replay tick, the tr
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
 the commit, build time and branch that the build's own `app.version` reports (the branch only as
-the value of a member named `branch`; the report prints both branches, because a draft build is
+`git.branch`, and not when it reads `unknown` or `(detached)`; the report prints both branches, because a draft build is
 stamped with its branch and the release build of the same commit with its tag), and a process
 id, a clock time or a memory address inside a name (`Smatchet-<pid>.log`,
 `perf-snapshot-<time>.json`, `sol.gc@<address>`; how many there were stays in the name, except
 for the logs, whose number is printed: Windows may give two processes one id). The
 pretty-printed version answer is compared by its layout (indentation, line breaks, names); its
-values are compared by the one-line form. The surface stream also holds the
+values must be the ones the one-line form printed in the same build, or the run fails. The surface stream also holds the
 names of the files the installer put beside the program. Each rule is a function in `scripts/publish/lib/differential.py` with
 a test for what it replaces and a test for what it must not hide
 (`tests/bats/release_differential.bats`).
@@ -112,8 +112,26 @@ one entry for each intended difference:
 - `*` may stand for a row key or a list position only, never for a stream, a session, a file, a
   table, a member name or a read request, and such an entry must say with `count` how many differences it names.
 - An entry that matches nothing fails the run, and so does one difference matched by two entries.
-- `kind` is `intended` or `regression`. A release run refuses `regression`: that kind exists for
-  the pull-request lane, which compares two releases that are already published.
+- `kind` is `intended`, `regression` or `old-build-defect`. A release run refuses `regression`:
+  that kind exists for the pull-request lane, which compares two releases that are already
+  published.
+- `sometimes` is for a known defect that shows in some runs only (a race in a build that is
+  already published). It holds the reason, and it lifts one check: the entry may match nothing.
+  It does not widen the entry, which still names one place and one `from`/`to`. It is refused on
+  an `intended` entry and with `*`. `old-build-defect` is the kind for the release run: the OLD
+  build misbehaves in some runs and the candidate does not; it must carry `sometimes`. Every run
+  prints each such entry with `matched` or `matched nothing`, and the job summary counts them.
+  They belong to one pair of releases: when the next release becomes the old build, each is
+  justified again or left out, never carried over.
+
+Known for the first release file (candidate against v0.7.0): v0.7.0 loses the History and
+Comments fields from `fields.list_available` in some runs (#3482, fixed on develop), so the
+three lines `history`, `comments` and `total` 5 to 7 need `old-build-defect` entries with
+`sometimes`.
+
+What the run is told about the candidate is asserted, not compared, and no entry can approve it
+away: the version (`--candidate-version`), the commit it was built from (`--candidate-commit`,
+the commit `release.yml` proved) and, in a publishing run, the ref (`--candidate-ref`, the tag).
 - `ref` is the pull request that made the change, or the issue that tracks it.
 
 The run writes `proposed-entries.json` with an entry for each difference no entry names;
@@ -122,6 +140,10 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 
 ### What it does not cover
 
+- **The pull-request lane can fail on a draw of v0.6.9 that was not measured yet.** v0.6.9 draws
+  several scenarios in more than one way from run to run. A red lane with an unapproved
+  `images / ... / pixels` line means "measure it and add it to `other_draws`", not that the
+  harness is broken. From v0.7.0 on the captures are the same each time.
 - **An old build that draws a scenario in more than one way.** The pair that agrees is compared,
   and it may be the old build's wrong draw: a candidate that always draws what the old build drew
   wrongly some of the time shows no difference, only the note. `other_draws` in an image entry
@@ -135,7 +157,8 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **The ticket-change monitor.** It is switched off in the run's settings: it polls the tracker
   on a timer of its own, so what it sends depends on how long a session took.
 - **Which ref a build was made from, and how many logs it wrote**, are printed and not compared.
-  A candidate that reports a wrong but well-formed 40-digit commit shows no difference.
+  In `release.yml` the candidate's commit is asserted; in the draft lane and the pull-request
+  lane a wrong but well-formed 40-digit commit shows no difference.
 - **A setting whose name ends in `token`, `pat`, `secret`, `password` or `api_key`** has its
   value replaced even when it is not a credential (a `next_page_token`); only whether it is
   empty is compared.

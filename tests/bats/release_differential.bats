@@ -406,13 +406,20 @@ d["origin"] = "built from dd8c2a3e20f9 on develop"'
     _edit old 'd = r["steps"][0]["answer"]["data"]; d["default"] = "develop"; d["branch"] = "trunk"'
     _compare
     _fails "2 difference(s)" "data / branch: trunk -> main" "data / default: develop -> v<version>"
+    # What a build writes when it could not ask git is not a ref, and stays.
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"]["branch"] = "unknown"; d["default"] = "develop"; d["branch"] = "trunk"'
+    _compare
+    _fails "1 difference(s)" "data / git / branch: <build branch> -> unknown"
 }
 
 @test "draft to release: entries completed from a draft run on a branch build approve the tag build of the same code" {
     _records
     local pretty='import json
 d = r["steps"][0]["answer"]["data"]
-r["steps"].append({"id": "cli pretty", "session": "cli", "command": None, "class": "call", "layout": True,
+r["steps"].append({"id": "cli one line", "session": "cli", "command": None, "class": "call",
+                   "arguments": {"argv": ["cmd", "app.version", "--spawn"]}, "expect": "exit 0",
+                   "answer": {"exit_code": 0, "stdout": {"data": dict(d)}, "stderr": ""}})
+r["steps"].append({"id": "cli on lines", "session": "cli", "command": None, "class": "call", "layout": "cli one line",
                    "arguments": {"argv": ["cmd", "app.version", "--spawn", "--pretty"]}, "expect": "exit 0",
                    "answer": {"exit_code": 0, "stdout": json.dumps({"data": d}, indent=2, sort_keys=True) + "\n", "stderr": ""}})'
     _edit old 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "v0.7.0"}; d["sqlite"] = "3.3.1"'
@@ -421,11 +428,11 @@ r["steps"].append({"id": "cli pretty", "session": "cli", "command": None, "class
     _edit new "$pretty"
     _compare --draft
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"3 difference(s)"* && "$output" == *"layout: 1 pretty-printed answer(s)"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"5 difference(s)"* && "$output" == *"layout: 1 pretty-printed answer(s)"* ]] || { echo "$output"; false; }
     "$PY" - "$W/report/proposed-entries.json" "$W/approved.json" <<'PY'
 import json, sys
 entries = json.load(open(sys.argv[1]))
-assert sorted(entry["where"][-1] for entry in entries) == ["agentDebug", "sqlite", "stdout"], entries
+assert sorted(entry["where"][-1] for entry in entries) == ["agentDebug", "agentDebug", "sqlite", "sqlite", "stdout"], entries
 layout = [entry for entry in entries if entry["where"][-1] == "stdout"][0]
 assert "3.4.0" not in layout["to"] and "develop" not in layout["to"] and '"agentDebug": <flag>' in layout["to"], layout
 for entry in entries:
@@ -433,16 +440,26 @@ for entry in entries:
 json.dump({"baseline": "v0.7.0", "entries": entries}, open(sys.argv[2], "w"))
 PY
     # The release run: the same code, stamped with its tag.
-    _edit new 'r["steps"][0]["answer"]["data"]["git"]["branch"] = "v1.0.0"'
-    _edit new 'import json
-r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": r["steps"][0]["answer"]["data"]}, indent=2, sort_keys=True) + "\n"'
+    local stamped='import json
+d = r["steps"][0]["answer"]["data"]; d["git"]["branch"] = "v1.0.0"
+r["steps"][-2]["answer"]["stdout"] = {"data": dict(d)}
+r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": d}, indent=INDENT, sort_keys=True) + END'
+    _edit new "INDENT, END = 2, chr(10); $stamped"
     _compare
     _passes
-    # The layout itself is still compared: another indentation is a difference.
+    # The values of the pretty form are compared nowhere else, so they must be the one-line form's.
     _edit new 'import json
-r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": r["steps"][0]["answer"]["data"]}, indent=4, sort_keys=True) + "\n"'
+r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": dict(r["steps"][0]["answer"]["data"], sqlite="9.9.9")}, indent=2, sort_keys=True) + chr(10)'
     _compare
-    _fails "NOT APPROVED  answers / cli / cli pretty / stdout" "matches no difference"
+    _fails "candidate: step cli on lines prints other values than step cli one line" "COULD NOT BE DRIVEN"
+    # A final newline that is gone is a change of the layout.
+    _edit new "INDENT, END = 2, str(); $stamped"
+    _compare
+    _fails "NOT APPROVED  answers / cli / cli on lines / stdout"
+    # The layout itself is still compared: another indentation is a difference.
+    _edit new "INDENT, END = 4, chr(10); $stamped"
+    _compare
+    _fails "NOT APPROVED  answers / cli / cli on lines / stdout" "matches no difference"
 }
 
 @test "the committed approved-changes files load, and the one release.yml reads names a release" {
@@ -549,6 +566,22 @@ r["surface"]["lua_main"]["sol.gc@3"] = "userdata"; r["surface"]["lua_main"]["sol
         "files / writes / names / perf/perf-snapshot-<time>.json: true -> <absent>" \
         "files / writes / names / perf/perf-snapshot-notes.json: <absent> -> true" \
         "surface / lua_main / sol.gc@<address> x2"
+    # Merged names keep how many of each value there were.
+    _records
+    _edit old 'm = r["surface"]["lua_main"]
+m["sol.gc@1"] = "userdata"; m["sol.gc@2"] = "userdata"; m["sol.gc@3"] = "userdata"; m["sol.gc@4"] = "function"'
+    _edit new 'm = r["surface"]["lua_main"]
+m["sol.gc@1"] = "userdata"; m["sol.gc@2"] = "function"; m["sol.gc@3"] = "function"; m["sol.gc@4"] = "function"'
+    _compare
+    _fails "surface / lua_main / sol.gc@<address> x4"
+}
+
+@test "a list of text with a repeated element is compared by position, element by element" {
+    _records
+    _edit old 'r["steps"][0]["answer"]["data"]["labels"] = ["bug", "bug", "ui"]'
+    _edit new 'r["steps"][0]["answer"]["data"]["labels"] = ["bug", "ui", "ui"]'
+    _compare
+    _fails "1 difference(s)" "data / labels / 1: bug -> ui"
 }
 
 @test "compare: surface, a file the installer no longer ships is a difference" {
@@ -795,6 +828,62 @@ PY
     _edit new 'r["steps"][0]["answer"] = {"no_answer": "timeout"}'
     _compare --draft
     _fails "COULD NOT BE DRIVEN"
+}
+
+@test "approved: a sometimes entry may match nothing, is printed either way, and approves nothing else" {
+    _one_difference
+    local entry='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "old-build-defect", "why": "the old build loses the capital letters in some runs", "ref": "#77", "sometimes": "two fetches race in the old build"}'
+    _approve "[$entry]"
+    export GITHUB_STEP_SUMMARY="$W/summary.md"
+    _compare
+    _passes
+    [[ "$output" == *"SOMETIMES  answers / reads / app.version#1 / data / items / UPG-2 / summary (old-build-defect, #77): matched -- two fetches race"* ]] || { echo "$output"; false; }
+    grep -q "1 entry that may match nothing" "$W/summary.md"
+    grep -q '\*\*matched\*\*' "$W/summary.md"
+    # The run in which the old build behaves: the entry matches nothing, and that is not a stale entry.
+    _records
+    _approve "[$entry]"
+    _compare
+    _passes
+    [[ "$output" == *"(old-build-defect, #77): matched nothing -- two fetches race"* ]] || { echo "$output"; false; }
+    grep -q '\*\*matched nothing\*\*' "$W/summary.md"
+    # It lifts the stale check only: another value at the same place is not approved by it.
+    _one_difference
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "Two"'
+    _approve "[$entry]"
+    _compare
+    _fails "NOT APPROVED  answers / reads / app.version#1 / data / items / UPG-2 / summary: two -> Two"
+}
+
+@test "approved: sometimes is refused on an intended change, needs a reason, and old-build-defect needs it" {
+    _one_difference
+    local base='"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "why": "the summary is now in capital letters", "ref": "#77"'
+    _approve "[{$base, \"kind\": \"intended\", \"sometimes\": \"it shows in some runs only\"}]"
+    _compare
+    _fails "never for an intended change"
+    _approve "[{$base, \"kind\": \"old-build-defect\", \"sometimes\": \"race\"}]"
+    _compare
+    _fails "must say why the difference shows in some runs only"
+    _approve "[{$base, \"kind\": \"old-build-defect\"}]"
+    _compare
+    _fails "kind old-build-defect needs \`sometimes\`"
+    # A regression entry with it is still a regression: not in a run that decides a release.
+    _approve "[{$base, \"kind\": \"regression\", \"sometimes\": \"it shows in some runs only\"}]"
+    _compare
+    _fails "approves a regression"
+    _compare --candidate-is-published
+    _passes
+}
+
+@test "the run's settings switch the ticket-change monitor off, and the installer lane checks out the whole history" {
+    grep -q '"ticket_change_monitor_enabled": False' "$RUN"
+    run "$PY" - "$REPO_ROOT/.github/workflows/build-and-test.yml" <<'PY'
+import sys, yaml
+job = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["windows-x64-installer"]
+checkout = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
+assert len(checkout) == 1 and checkout[0]["with"]["fetch-depth"] == 0, checkout
+PY
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 # ============================================================================= compare: images
@@ -1051,6 +1140,25 @@ PY
     _builds
     _run --candidate-version 1.0.1
     _fails "candidate reports version '1.0.0', and was handed in as 1.0.1"
+}
+
+@test "run: a candidate that was built from another commit or ref than the run was told" {
+    _builds
+    local commit
+    commit="$("$PY" -c 'import hashlib; print(hashlib.sha1(b"stub 1.0.0").hexdigest())')"
+    _run --candidate-commit "$commit" --candidate-ref v1.0.0
+    _passes
+    # The pretty-printed answer went through the layout comparison in a real run.
+    [[ "$output" == *"layout: 1 pretty-printed answer(s)"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _run --candidate-commit 0000000000000000000000000000000000000000 --candidate-ref v1.0.0
+    _fails "candidate reports that it was built from the commit '$commit', and this run was told 0000000000000000000000000000000000000000"
+    rm -rf "$W/work"
+    _run --candidate-commit "$commit" --candidate-ref v1.0.1
+    _fails "candidate reports that it was built from the ref 'v1.0.0', and this run was told v1.0.1"
+    rm -rf "$W/work"
+    _run --candidate-commit abc123
+    [ "$status" -eq 2 ]
 }
 
 @test "run: --draft lists the differences, exits 0 and proposes the entries" {

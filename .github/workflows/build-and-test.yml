@@ -829,6 +829,9 @@ jobs:
         with:
           submodules: recursive
           persist-credentials: false
+          # Whole history, as release.yml checks out: the build reports whether its
+          # checkout was shallow, and the differential draft below compares that.
+          fetch-depth: 0
 
       - name: Setup MSVC dev environment
         uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1

@@ -21,6 +21,7 @@ Each bats case sets one and asserts that the run reports it.
 """
 
 import base64
+import hashlib
 import json
 import os
 import re
@@ -334,6 +335,8 @@ class App:
         if BOTH == "step-fails" or self.fault == "step-fails":
             raise Refused("handler-error", "the version cannot be read")
         data = {"version": self.version, "build": "stub", "startedAt": now_text(), "uptimeMs": int(time.time() * 1000)}
+        commit = hashlib.sha1(("stub " + self.version).encode("utf-8")).hexdigest()
+        data["git"] = {"sha": commit, "shaShort": commit[:12], "branch": "v" + self.version, "shallow": False}
         if self.fault == "answer-changed":
             data["build"] = "stub-changed"
         if self.fault == "answer-key-added":

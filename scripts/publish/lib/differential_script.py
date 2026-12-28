@@ -390,8 +390,9 @@ RPC = [
 # uses; these runs cover the client itself.
 CLI = [
     {"id": "version", "arguments": ["cmd", "app.version", "--spawn"], "expect": "exit 0"},
-    # The same answer as the step above, on several lines: compared by layout, the values by the step above.
-    {"id": "pretty", "arguments": ["cmd", "app.version", "--spawn", "--pretty"], "expect": "exit 0", "layout": True},
+    # The same answer as the step above, on several lines: compared by layout. `layout` names the step whose
+    # values stand for both; the run fails when this one prints other values.
+    {"id": "pretty", "arguments": ["cmd", "app.version", "--spawn", "--pretty"], "expect": "exit 0", "layout": "version"},
     {"id": "argument", "arguments": ["cmd", "commands.search", "--query=ticket", "--spawn"], "expect": "exit 0"},
     {"id": "unknown-command", "arguments": ["cmd", "differential.no-such-command", "--spawn"], "expect": "exit 2"},
     {"id": "missing-argument", "arguments": ["cmd", "tickets.get", "--spawn"], "expect": "exit 3"},

@@ -820,14 +820,22 @@ DIFF_RUN='          python scripts/publish/differential-run.py "${differential_a
 }
 
 @test "a differential run that no longer requires the newest release on a publishing run is refused (R5)" {
-    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi' '          if [ "$PARAM_PUBLISH" = "never" ]; then differential_args+=(--expect-latest); fi'
+    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi' '          if [ "$PARAM_PUBLISH" = "never" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi'
     _lint
     [ "$status" -eq 1 ]
-    [[ "$output" == *'job `verify-differential` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi`'* ]]
+    [[ "$output" == *'job `verify-differential` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi`'* ]]
+}
+
+@test "a differential run that is no longer told the proven commit is refused (R5)" {
+    _swap "$RELEASE" '--candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")' '--candidate-tag "$PARAM_TAG")'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-differential` no longer has the line'* && "$output" == *'--candidate-commit "$PARAM_SHA")'* ]]
 }
 
 @test "a differential step with a changed environment, an added key or a second run of the script is refused (R5)" {
     _swap "$RELEASE" '          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
         run: |
           set -euo pipefail
           # The candidate is the file' '          PARAM_TAG: "v0.0.0"

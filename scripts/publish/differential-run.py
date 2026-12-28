@@ -149,6 +149,7 @@ class Build:
         self.tag = tag
         self.installer = installer
         self.version = version  # what it must report, or "" when the caller named none
+        self.commit = self.ref = ""  # likewise: the commit and the ref it must say it was built from
         self.published = published
         self.sha256 = capture.sha256_file(installer)
         self.known_exit = matrix.KNOWN_EXIT_DEFECTS.get(tag) if published else None
@@ -555,7 +556,7 @@ class Driver:
                      "arguments": {"argv": spec["arguments"]}, "expect": spec["expect"],
                      "answer": kept(spec["arguments"][1], answer)}
             if spec.get("layout"):
-                entry["layout"] = True
+                entry["layout"] = "cli " + spec["layout"]
             self.steps.append(entry)
 
     def screenshots(self, scenarios):
@@ -691,6 +692,13 @@ class Driver:
             self.reported_version = version.lstrip("v")
             if self.build.version and self.reported_version != self.build.version:
                 self.fail("%s reports version %r, and was handed in as %s" % (self.build.tag, version, self.build.version))
+            git = (self.data("app.version") or {}).get("git")
+            git = git if isinstance(git, dict) else {}
+            # What the caller knows the candidate was built from. No entry can approve another answer.
+            for wanted, member, what in ((self.build.commit, "sha", "commit"), (self.build.ref, "branch", "ref")):
+                if wanted and git.get(member) != wanted:
+                    self.fail("%s reports that it was built from the %s %r, and this run was told %s"
+                              % (self.build.tag, what, git.get(member), wanted))
             self.read_surface()
         elif name != "replay":
             self.wait_synced()
@@ -944,6 +952,30 @@ def coverage_of(candidate, plan, only):
 # --------------------------------------------------------------------------- verdict and report
 
 
+MAX_SUMMARY_BYTES = 64 * 1024
+
+
+def summarise(old_tag, new_tag, differences, unapproved, sometimes):
+    """A few lines for the job's summary page, where a reviewer of a release sees them without opening a log:
+    the counts, and every entry that is allowed to match nothing, with whether it matched in this run."""
+    path = os.environ.get("GITHUB_STEP_SUMMARY", "")
+    if not path:
+        return
+    lines = ["### Differential run: %s -> %s" % (old_tag, new_tag), "",
+             "%d difference(s), %d not approved, %d entr%s that may match nothing." % (
+                 differences, unapproved, len(sometimes), "y" if len(sometimes) == 1 else "ies"), ""]
+    for entry, count in sometimes:
+        lines.append("- `%s` (%s, %s): **%s**. %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"],
+                                                     "matched" if count else "matched nothing",
+                                                     entry[differential.SOMETIMES_KEY]))
+    text = ("\n".join(lines) + "\n").encode("utf-8")[:MAX_SUMMARY_BYTES]
+    try:
+        with open(path, "ab") as handle:
+            handle.write(text)
+    except OSError as error:
+        say("  note: the job summary could not be written (%s)" % error)
+
+
 def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, coverage=None):
     """Compares two loaded records, applies the approved-changes file, writes the report. Returns the exit code."""
     harness, changes = [], []
@@ -996,6 +1028,12 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
            "y" if len(entries) == 1 else "ies", len(unapproved)))
     for entry, count in zip(entries, counts):
         say("  entry %s (%s, %s): %d difference(s) -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"], count, entry["why"]))
+    sometimes = [(entry, count) for entry, count in zip(entries, counts) if differential.SOMETIMES_KEY in entry]
+    for entry, count in sometimes:
+        say("  SOMETIMES  %s (%s, %s): %s -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"],
+                                                    "matched" if count else "matched nothing",
+                                                    entry[differential.SOMETIMES_KEY]))
+    summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
     for item in unapproved:
         say("  NOT APPROVED  %s" % differential.describe(item))
     for text in changes:
@@ -1098,8 +1136,12 @@ def run(options):
     old_installer = matrix.fetch_installer(options.repo, old_tag, os.path.join(work, "installers", old_tag))
     ports = {"tracker": recording_jira.free_port(), "endpoint": recording_jira.free_port(), "cli": recording_jira.free_port()}
     old_build = Build("old", old_tag, old_installer, old_tag.lstrip("v"), True)
+    if options.candidate_commit and not re.match(r"^[0-9a-f]{40}$", options.candidate_commit):
+        print("differential-run: --candidate-commit must be a full commit id", file=sys.stderr)
+        return 2
     new_build = Build("new", options.candidate_tag or "candidate", os.path.abspath(options.candidate_installer),
                       options.candidate_version, options.candidate_is_published)
+    new_build.commit, new_build.ref = options.candidate_commit, options.candidate_ref
     say("differential-run: candidate installer sha256 %s" % new_build.sha256)
     if new_build.sha256 == old_build.sha256:
         print("differential-run: the candidate installer IS the installer of %s (same sha256); a build compared "
@@ -1255,6 +1297,8 @@ def main(argv):
                         help="required: the run deletes the current user's Smatchet install and user data")
     runner.add_argument("--candidate-tag", default="", help="tag being released; left out of the published list")
     runner.add_argument("--candidate-version", default="", help="version the candidate must report (tag without v)")
+    runner.add_argument("--candidate-commit", default="", help="commit the candidate must report it was built from")
+    runner.add_argument("--candidate-ref", default="", help="ref the candidate must report it was built from (the tag)")
     runner.add_argument("--old-tag", default="", help="release to compare with (default: the approved-changes baseline)")
     runner.add_argument("--expect-latest", action="store_true",
                         help="the old build must be the newest published release (a publishing run)")

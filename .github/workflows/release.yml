@@ -1030,20 +1030,22 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
           PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
         run: |
           set -euo pipefail
           # The candidate is the file the release job built: its checksum list is checked first.
           (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
           # The x64 installer. The script downloads the previous release itself (digest-checked).
           installer="$(find out/release/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
-          differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag "$PARAM_TAG")
+          differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")
           # A release tag names the version the candidate must report.
           if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
             differential_args+=(--candidate-version "${PARAM_TAG#v}")
           fi
           # A publishing run compares with the latest published release, and refuses
           # when the approved-changes file still names an older one.
-          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi
+          # It is started from the tag itself, so the candidate must say it was built from that ref.
+          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi
           python scripts/publish/differential-run.py "${differential_args[@]}"
 
       - name: Upload the records and the report

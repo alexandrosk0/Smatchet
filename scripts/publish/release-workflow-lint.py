@@ -118,14 +118,15 @@ PINNED_LINES = {
         'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
     ],
     # R5. `--approved` names the reviewed file; without `--expect-latest` a publishing run could compare
-    # with an older release than the newest.
+    # with an older release than the newest; `--candidate-commit` and `--candidate-ref` are what the
+    # candidate must say it was built from.
     "verify-differential": [
         "set -euo pipefail",
         "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
         'differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
         '"$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine '
-        '--candidate-tag "$PARAM_TAG")',
-        'if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi',
+        '--candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")',
+        'if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi',
         'python scripts/publish/differential-run.py "${differential_args[@]}"',
     ],
     "publish": [
@@ -147,7 +148,7 @@ WHOLE_PINS = {
     "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
     STORE_JOB: "279436fd06b1db9adf7e509dd03124c7cee3589b3f419e3d62e309fa621c2156",
     # A step before the comparison could rewrite the script or the approved-changes file it reads.
-    "verify-differential": "829679c58e8ff888cf926fba281d621a7044287ea04e15872492fc51db403c68",
+    "verify-differential": "e503633b5df40c297ec9b1270bccd90a3f5850a3c2b9fe88fa4b5c707b714a6c",
 }
 
 # The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its
@@ -178,24 +179,27 @@ MATRIX_STEP_RUN = (
 # The step of `verify-differential` that runs the differential run, pinned whole in the same way. An added
 # `differential_args+=(--draft)` would turn every unapproved difference into a report; `--old-tag` or another
 # `--approved` would compare with a release or a file nobody reviewed for this one.
+# The differential run is also told the proven commit: the candidate must report it.
+DIFFERENTIAL_STEP_ENV = dict(MATRIX_STEP_ENV, PARAM_SHA=PROVEN_SHA)
 DIFFERENTIAL_STEP_RUN = (
     "set -euo pipefail",
     "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
     'installer="$(find out/release/assets -maxdepth 1 -type f -name \'*windows-setup.exe\' ! -name \'*arm64*\')"',
     'differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
     '"$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine '
-    '--candidate-tag "$PARAM_TAG")',
+    '--candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")',
     'if [[ "$PARAM_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+ ]]; then',
     'differential_args+=(--candidate-version "${PARAM_TAG#v}")',
     "fi",
-    'if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest); fi',
+    'if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi',
     'python scripts/publish/differential-run.py "${differential_args[@]}"',
 )
 # job -> (the script its pinned step runs, what a message calls the run, the name the message gives the
-# pinned tables, the pinned lines). Keys, shell and environment are the same for both.
+# pinned tables, the pinned lines, the pinned environment). Keys and shell are the same for both.
 PINNED_STEPS = {
-    "verify-upgrade": ("upgrade-matrix.py", "the matrix", "MATRIX", MATRIX_STEP_RUN),
-    "verify-differential": ("differential-run.py", "the differential run", "DIFFERENTIAL", DIFFERENTIAL_STEP_RUN),
+    "verify-upgrade": ("upgrade-matrix.py", "the matrix", "MATRIX", MATRIX_STEP_RUN, MATRIX_STEP_ENV),
+    "verify-differential": ("differential-run.py", "the differential run", "DIFFERENTIAL", DIFFERENTIAL_STEP_RUN,
+                            DIFFERENTIAL_STEP_ENV),
 }
 
 # The variables a gate job may set for all of its steps, and the ones no gate step may set: with these bash
@@ -365,7 +369,7 @@ def lint_release(workflow, problems):
                                 "It is part of a release gate: see PINNED_LINES in release-workflow-lint.py"
                                 % (name, line))
                 break
-    for name, (script, what, table, pinned_run) in PINNED_STEPS.items():
+    for name, (script, what, table, pinned_run, pinned_env) in PINNED_STEPS.items():
         scripts_run = [str(step.get("run") or "") for step in steps_of(jobs[name])]
         # The stand-in flag belongs to the workflow that tests the script with a published installer. Here the
         # candidate is the build being released, and a published release's known defect is never its own.
@@ -387,7 +391,7 @@ def lint_release(workflow, problems):
                                 % (where, ", ".join("`%s`" % key for key in extra), table))
             if step.get("shell") != MATRIX_STEP_SHELL:
                 problems.append("%s must run with `shell: %s`" % (where, MATRIX_STEP_SHELL))
-            if step.get("env") != MATRIX_STEP_ENV:
+            if step.get("env") != pinned_env:
                 problems.append("%s: its `env` is not the pinned one (%s_STEP_ENV)" % (where, table))
             run = str(step.get("run") or "")
             # bash ends a line at a newline only; a carriage return or a Unicode separator inside a comment
@@ -409,7 +413,7 @@ def lint_release(workflow, problems):
     for key in ("defaults", "env"):
         if key in workflow:
             problems.append("release.yml: the workflow sets `%s`; a gate step is given what it needs in the step" % key)
-    for name, (_, what, _, _) in PINNED_STEPS.items():
+    for name, (_, what, _, _, _) in PINNED_STEPS.items():
         for key in ("defaults", "env", "container"):
             if key in jobs[name]:
                 problems.append("release.yml: job `%s` sets `%s`; the step that runs %s is pinned "
