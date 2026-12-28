@@ -3355,13 +3355,16 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
     [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" x "$(pr_comment "$two")")")" = "$(cs_unanswered 3)" ]
 }
 
-@test "v1 change-stack: an answer older than the last edit of the review does not count" {
+@test "v1 change-stack: an answer written before the last edit of the review, or in an edited comment, does not count" {
     setup_decide
     local f="$REPO_ROOT/$ARCH_FIXTURE" all
     all=$'cr-arch-disposition: 6514049696#1 a\ncr-arch-disposition: 6514049696#2 b\ncr-arch-disposition: 6514049696#3 c'
     export REVIEW_EDITED=2026-12-28T13:00:00Z
     [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all")")")" = "$(cs_unanswered 3)" ]
-    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T12:00:00Z 2026-12-28T13:00:01Z)")")" = "$(cs_settled 3 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T13:00:01Z)")")" = "$(cs_settled 3 3)" ]
+    # An edit gives one time to every line of the comment, so it vouches for none.
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T12:00:00Z 2026-12-28T13:00:01Z)")")" = "$(cs_unanswered 3)" ]
+    [ "$(cs_verdict "$(cs_payload "$f" "$(v1_threads)" 6514049696 "$(pr_comment "$all" OWNER me 2026-12-28T13:00:01Z 2026-12-28T13:00:02Z)")")" = "$(cs_unanswered 3)" ]
 }
 
 @test "v1 change-stack: an architecture row inside an inline finding is settled by that finding's thread" {

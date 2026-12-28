@@ -1282,6 +1282,8 @@ runs:
             #     architecture findings from the top. It names the review, so it
             #     answers nothing a later review raises, and it must be newer than
             #     the last edit of the review body: an edit can change what n is.
+            #     An edited comment answers nothing: the edit of one line would
+            #     give every other line in it a new time.
             # Verdicts, safe direction first:
             #   - open > 0 -> failure. Resolving a thread fires no event this
             #     workflow can run on (GitHub Actions has no thread trigger), so
@@ -1430,7 +1432,7 @@ runs:
                         | select(type == "object") | select(is_cr | not)
                         | select((.author.login // "") != "")
                         | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
-                        | (.lastEditedAt // .createdAt // "") as $at
+                        | select(.lastEditedAt == null) | (.createdAt // "") as $at
                         | (.body // "") | split("\n")[]
                         | capture("^[ \t]*([-*][ \t]+)?cr-arch-disposition:[ \t]*(?<ref>[0-9]+#[0-9]+)[ \t]+[^\\s<]")
                         | { ref, at: $at } ] as $answers
@@ -1470,7 +1472,7 @@ runs:
               fi
               if [ "$v1_declared" -gt 0 ]; then
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
-                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
                 fi

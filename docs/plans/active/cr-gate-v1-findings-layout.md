@@ -237,7 +237,8 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   keeps the match by file and line.
 - An architecture finding is settled by a written answer: a line
   `cr-arch-disposition: <review id>#<n> <reason>` in a PR comment by an owner,
-  member or collaborator, newer than the last edit of the review. The gate's log
+  member or collaborator, newer than the last edit of the review. An edited comment
+  answers nothing; a changed answer needs a new comment. The gate's log
   prints the lines to fill in, and such a comment re-runs the gate.
 - Only reviews of the head are read, so a push drops an unanswered architecture
   finding. An inline finding of an older head still blocks through its open thread;
@@ -257,9 +258,7 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   thread or an answer. A quoted one, in any kind of fence, never hides a finding.
 
 Limits: only the newest 100 PR comments are read. Editing or deleting an answer
-starts a run, and until that run posts, the old pass stands. An edit of one answer
-renews every answer in the same comment
-(`docs/self-improvement/categories/tooling/2026-12-28-cr-arch-answers-share-one-edit-time.md`).
+starts a run, and until that run posts, the old pass stands.
 A marker of another kind quoted in the review's fix prompt keeps the head
 pending until a push or the waiver.
 
