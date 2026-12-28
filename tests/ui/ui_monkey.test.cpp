@@ -137,7 +137,7 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
         // Wait for the app to settle (main menu bar draws every frame) before spraying input.
         const bool barLive = YieldUntil(ctx, [&] { return WindowIsLive("##MainMenuBar"); });
         if (!barLive) {
-            ctx->LogWarning("ui-monkey: main UI never settled; skipping walk");
+            ctx->LogWarning("SKIP: the main UI never settled");
             return;
         }
 

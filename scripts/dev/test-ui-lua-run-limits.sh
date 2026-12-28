@@ -2,6 +2,7 @@
 # test-ui-lua-run-limits.sh — bucket-E driver for how the host loads and limits Lua (group LuaRunLimits):
 # the console, MCP snippets and script runs, automation jobs, and replayed setup scripts. The case for the
 # tickets left after a job's limit needs the fixture's loaded tickets, so it skips in the `--all` lane.
+# Also runs ScenarioLuaProvider: its working-directory case skips when the app starts in its own folder, as there.
 # Invokes `ui_test.run` against an ephemeral spawn, parses the JSON envelope, and
 # reports Passed / Failed.
 #
@@ -19,8 +20,7 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58875}"
-# Substring filter matches every LuaRunLimits test.
-FILTER="${UI_TEST_FILTER:-LuaRunLimits}"
+FILTER="${UI_TEST_FILTER:-LuaRunLimits,ScenarioLuaProvider}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2

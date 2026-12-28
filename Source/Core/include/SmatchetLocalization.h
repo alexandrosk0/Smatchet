@@ -26,6 +26,9 @@ std::uint64_t LanguageGeneration();
 // had zero callers, so it was deleted rather than fixed (gate-blind-spot-sweep Slice 1b). A future
 // caller must return BY VALUE under the lock, like every other accessor in this file.
 
+/// The key of every built-in row, in table order. For tests: a lookup cannot show a key that is there twice.
+std::vector<const char*> BuiltInKeys();
+
 const char* T(const char* key, const char* englishFallback);
 const char* TranslateSource(const char* englishSource);
 

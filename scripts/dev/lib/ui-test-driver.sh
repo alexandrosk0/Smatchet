@@ -35,8 +35,7 @@
 #                                     2026-08-06-bucket-e-prefs-body-and-modal-inhibition (c));
 #         SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
 #                                   — a run whose every case logged "SKIP: ..." and
-#                                     returned reports failed, not passed (the
-#                                     software-GL carve-out is exempt). Set it to 0
+#                                     returned reports failed, not passed. Set it to 0
 #                                     after the call in a driver whose whole filter
 #                                     may legitimately skip.
 #         SMATCHET_DB_PATH=<dir>/Smatchet_LocalCache.sqlite

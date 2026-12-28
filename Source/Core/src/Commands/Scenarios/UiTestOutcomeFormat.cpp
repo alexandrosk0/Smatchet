@@ -12,27 +12,10 @@
 namespace smatchet {
 namespace cmd {
 
-UiTestSkip ClassifyUiTestSkip(const char* logText) {
-    const char* skip = (logText != nullptr) ? std::strstr(logText, "SKIP: ") : nullptr;
-    if (skip == nullptr) {
-        return UiTestSkip::None;
-    }
-    // Only the reason on the SKIP line itself counts, not text later in the log.
-    const char* const end = std::strchr(skip, '\n');
-    const char* const reason = std::strstr(skip, "headless software GL");
-    return (reason != nullptr && (end == nullptr || reason < end)) ? UiTestSkip::SoftwareGl : UiTestSkip::Unmet;
-}
+bool UiTestSkipped(const char* logText) { return logText != nullptr && std::strstr(logText, "SKIP: ") != nullptr; }
 
-void UiTestSkipCounts::Add(UiTestSkip skip) {
-    if (skip == UiTestSkip::SoftwareGl) {
-        ++softwareGl;
-    } else if (skip == UiTestSkip::Unmet) {
-        ++unmet;
-    }
-}
-
-bool IsHollowUiTestRun(int tested, int passed, const UiTestSkipCounts& skips) {
-    return tested > 0 && passed == tested && skips.unmet > 0 && skips.Total() >= passed;
+bool IsHollowUiTestRun(int tested, int passed, int skipped) {
+    return tested > 0 && passed == tested && skipped >= passed;
 }
 
 std::string FormatUiTestOutcome(int tested, int passed, const std::string& filter, bool queued,

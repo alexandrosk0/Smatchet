@@ -719,7 +719,7 @@ STUB
 }
 
 @test "every bucket-E case spells a skip the way the runner counts it" {
-    # ClassifyUiTestSkip (UiTestOutcomeFormat.cpp) reads "SKIP: "; any other case counts as a test that ran.
+    # UiTestSkipped (UiTestOutcomeFormat.cpp) reads "SKIP: "; any other case counts as a test that ran.
     cd "$REPO_ROOT"
     local found
     found="$(grep -rniE 'Log(Info|Warning|Debug|Error)\([^)]*"skip(ped)?:' tests/ui --include='*.cpp' --include='*.h' | grep -v '"SKIP: ' || true)"

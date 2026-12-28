@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-12-26
 - **Status**: open
-- **Last-reviewed**: 2026-12-26
+- **Last-reviewed**: 2026-12-28 (waits for the pull request #3417, which rewrites the same jobs of `release.yml`)
 
 ## What happened
 
