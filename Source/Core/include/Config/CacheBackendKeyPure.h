@@ -72,7 +72,8 @@ std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& 
 std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key);
 
 /// True when `key` names a GitHub server and `cfg` names another one. The repository may differ: an issue key holds its
-/// own. For a write made now, which GitHubClient would send to the server of `cfg`.
+/// own. For a write made now, which GitHubClient would send to the server of `cfg`. Also true when the address in `cfg`
+/// is not plain (it holds a login, for example), so nothing is sent until it is corrected.
 bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key);
 
 /// Every cache key the configuration can still reach: the active tracker's key, the site key of every configured

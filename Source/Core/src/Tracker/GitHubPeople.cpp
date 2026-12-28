@@ -74,11 +74,11 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchIssueWatchers(
 }
 
 TrackerError GitHubClient::AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) {
-    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    const auto resolved = WriteAuth(cfg);
     TrackerError error;
     smatchet::github::ParsedIssueKey parsed;
-    if (auth.Pat.empty()) {
-        error = TrackerErrorAuth("GitHub PAT is not configured.");
+    if (!resolved) {
+        error = resolved.error();
     } else if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
         error = TrackerErrorInvalidRequest("Only an issue or a pull request can be watched, not " + issueKey + ".");
     }
@@ -86,6 +86,7 @@ TrackerError GitHubClient::AddIssueWatcher(const TrackerConfig& cfg, const std::
         error.RequestNotSent = true;
         return error;
     }
+    const smatchet::github::GitHubRequestAuth& auth = resolved.value();
     nlohmann::json variables = nlohmann::json::object();
     variables["owner"] = parsed.Owner;
     variables["repo"] = parsed.Repo;

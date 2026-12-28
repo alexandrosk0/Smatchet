@@ -18,7 +18,8 @@
 #include "TicketFieldEditor.h"
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
-#include "Ui/GridPastePure.h" // IsFreeValueField
+#include "Ui/GridPastePure.h"            // IsFreeValueField
+#include "Ui/PendingActionSubmitAsync.h" // WaitsForSiteText
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -171,10 +172,15 @@ bool IsRecordableChange(const TrackerField& field, const std::string& before, co
            smatchet::grid::paste::IsFreeValueField(field);
 }
 
-const char* WaitsForKeyText() {
-    return SmatchetLocalization::T(
-        "toast.field_edit_waits_for_key",
-        "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+// Why a queued edit waits for a change of the settings and not for the tracker; null when it does not.
+const char* WaitsForSettingsText(bool heldForAccount, bool heldForSite) {
+    if (heldForSite) {
+        return smatchet::ui::WaitsForSiteText();
+    }
+    return heldForAccount ? SmatchetLocalization::T("toast.field_edit_waits_for_key",
+                                                    "Not sent: the API key was changed after this edit was made. It "
+                                                    "waits in the offline queue.")
+                          : nullptr;
 }
 
 // The value an undo of `edit` puts back: what the cell held when the edit was committed.
@@ -403,12 +409,13 @@ void smatchet::grid::commit::ApplyCommitResultOnUiThread(AppController& app, UiD
             SettleUndoChange(app, d, edit, false);
         } else {
             SettleUndoChange(app, d, edit, true);
+            const char* const waits = WaitsForSettingsText(result.HeldForAccount, result.HeldForSite);
             PushUnlessBulk(bulkRow, SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
-                           result.HeldForAccount
-                               ? WaitsForKeyText()
+                           waits != nullptr
+                               ? waits
                                : SmatchetLocalization::T("toast.field_edit_will_sync",
                                                          "Field edit will sync when Tracker is reachable."),
-                           result.HeldForAccount ? ToastType::Warning : ToastType::Info);
+                           waits != nullptr ? ToastType::Warning : ToastType::Info);
             CellWriteFeedback feedback;
             feedback.State = CellWriteState::Success;
             feedback.Message = "Queued";
@@ -471,8 +478,9 @@ void smatchet::grid::commit::ApplyCommitResultOnUiThread(AppController& app, UiD
 
     if (bulkRow) {
         const auto job = d.bulkFieldEditJobs.find(edit.BulkJobId);
-        if (result.HeldForAccount && job != d.bulkFieldEditJobs.end()) {
-            job->second.HeldForAccount = true;
+        if (job != d.bulkFieldEditJobs.end()) {
+            job->second.HeldForAccount = job->second.HeldForAccount || result.HeldForAccount;
+            job->second.HeldForSite = job->second.HeldForSite || result.HeldForSite;
         }
         FoldBulkRowResult(d, edit.BulkJobId, edit.IssueId, bulkState, bulkMessage);
     }
@@ -497,6 +505,7 @@ FieldEditCommitResult smatchet::grid::commit::ToCommitResult(FieldEditCommitOutc
     result.ApplyResult = std::move(o.Apply);
     result.QueuedAfterTransportFailure = o.QueuedAfterTransportFailure;
     result.HeldForAccount = o.HeldForAccount;
+    result.HeldForSite = o.HeldForSite;
     return result;
 }
 
@@ -1005,9 +1014,9 @@ void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
         // A byte-level resize could cut a UTF-8 character in half; this backs off to a character boundary.
         message += "\n" + TruncateUtf8WithEllipsis(firstError, 160);
     }
-    if (job.HeldForAccount) {
+    if (const char* const waits = WaitsForSettingsText(job.HeldForAccount, job.HeldForSite)) {
         message += "\n";
-        message += WaitsForKeyText();
+        message += waits;
     }
     // Which rows were skipped and why, so nobody has to open the log to find out.
     const std::string skipped = smatchet::grid::bulk::BulkSkippedText(job, kMaxToastSkippedRows);

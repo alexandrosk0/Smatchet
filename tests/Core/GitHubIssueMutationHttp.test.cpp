@@ -8,6 +8,7 @@
 #include "AuditEventWindow.h"
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "FieldCatalogCache.h"
 #include "SalientRosterResolve.h"
 #include "GitHubClient.h"
@@ -23,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -750,6 +752,111 @@ TEST_CASE("GitHub labels and milestones — picked from the repository's lists")
         CHECK(namesOf("labels", family, warning) == std::vector<std::string>{"bug"});
         CHECK(warning.find("labels of o/r") != std::string::npos);
         CHECK(namesOf("milestone", family, warning) == std::vector<std::string>{"v1"});
+    }
+}
+
+TEST_CASE("GitHub writes — where a client sends once the settings name another place (#3444)") {
+    smatchet_tests::TestEnvGuard guard;
+    HttpRequestCapture writes;
+    JiraCatalogHttpFixture fx;
+    const auto answer = [&fx, &writes](const char* method, const std::string& path, const nlohmann::json& body) {
+        fx.ScriptHandler(
+            path,
+            [&writes, method, body](const httplib::Request&) {
+                writes.Push(method);
+                return body;
+            },
+            method);
+    };
+    answer("PATCH", kIssuePath, IssueWithLabels({}));
+    answer("POST", "/repos/o/r/issues", nlohmann::json{{"number", 12}});
+    answer("POST", kIssuePath + "/comments", nlohmann::json::object());
+    nlohmann::json watched = nlohmann::json::object();
+    watched["data"]["repository"]["issueOrPullRequest"] = {{"id", "I_1"}, {"viewerSubscription", "SUBSCRIBED"}};
+    answer("POST", "/graphql", watched);
+
+    SaveLoopbackGitHubConfig(fx);
+    const TrackerConfig now = ConfigManager::Load();
+    TrackerConfig before = now; // what the client was made with
+    std::size_t sent = 1;       // requests per write
+    SUBCASE("the same server, another repository") { before.GitHubRepo = "elsewhere"; }
+    SUBCASE("the same server, before a repository was set") { before.GitHubRepo.clear(); }
+    SUBCASE("another server: nothing is sent") {
+        before.GitHubBaseUrl = "https://git.example.com/api/v3";
+        sent = 0;
+    }
+    const std::unique_ptr<ITrackerBackend> client = DefaultTrackerBackendFactory().Create("github", before);
+    REQUIRE(client);
+
+    TrackerError result;
+    std::size_t total = 0;
+    const auto check = [&](const char* what) {
+        CAPTURE(what);
+        CHECK(result.IsOk() == (sent == 1));
+        CHECK(result.RequestNotSent == (sent == 0));
+        CHECK(result.IsRetryable() == (sent == 0)); // the offline queue keeps it
+        total += sent;
+        CHECK(writes.Snapshot().size() == total);
+    };
+    result = client->Mutations()->UpdateIssueFields("o/r#7", nlohmann::json{{"summary", "x"}});
+    check("field edit");
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    const auto payload = client->Mutations()->BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+    const auto created = client->Mutations()->CreateIssue(payload.value());
+    result = created ? TrackerError::Ok() : created.error();
+    check("create");
+    result = client->Collaboration()->AddIssueCommentPlain(now, "o/r#7", "hello");
+    check("comment");
+    result = client->Collaboration()->AddIssueWatcher(now, "o/r#7");
+    check("watch");
+}
+
+TEST_CASE("GitHub create — whose server and token a client uses (#3451)") {
+    smatchet_tests::TestEnvGuard guard;
+    HttpRequestCapture credentials;
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler(
+        "/repos/dev/reports/issues",
+        [&credentials](const httplib::Request& req) {
+            credentials.Push(req.get_header_value("Authorization"));
+            return nlohmann::json{{"number", 12}};
+        },
+        "POST");
+    SaveLoopbackGitHubConfig(fx);
+    IssueDraft draft;
+    draft.ProjectKey = "dev/reports";
+    draft.FieldValues["summary"] = "Title";
+    RequiredFieldSet required;
+    required.RequiresIssueType = false;
+    const std::string own = "http://127.0.0.1:" + std::to_string(fx.Port());
+
+    SUBCASE("its own when it was made for its own account, whatever the settings hold") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.GitHubBaseUrl = "http://bogus.invalid";
+        ConfigManager::Save(cfg);
+        GitHubClient client(own, "report-token", GitHubClient::Account::Own);
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK(created.IssueKey == "dev/reports#12");
+        CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer report-token"});
+    }
+    SUBCASE("else those of the settings") {
+        GitHubClient client("http://bogus.invalid", "report-token");
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK(created.IssueKey == "dev/reports#12");
+        CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer loopback-pat"});
+    }
+    SUBCASE("else, without a token in the settings, it creates nothing") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.GitHubPat.clear();
+        ConfigManager::Save(cfg);
+        GitHubClient client(own, "report-token");
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK_FALSE(created.Ok);
+        CHECK(created.Error.find("PAT") != std::string::npos);
+        CHECK(credentials.Snapshot().empty());
     }
 }
 
