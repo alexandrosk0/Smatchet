@@ -98,7 +98,7 @@ check_root() {
     while IFS= read -r path; do
         [ -n "$path" ] || continue
         name="${path##*/}"
-        if ! printf '%s\n' "$allowed" | grep -qxF "$name" \
+        if ! grep -qxF "$name" <<<"$allowed" \
             && grep -qE "$DEVIATION_RE" "$root/$path" 2>/dev/null; then
             echo "  note  $path is not in the table but carries a no-new-ps1 deviation"
             continue
@@ -126,7 +126,7 @@ check_root() {
     while IFS= read -r path; do
         [ -n "$path" ] || continue
         [ -f "$root/$path" ] || continue
-        if printf '%s\n' "$allowed" | grep -qxF "${path##*/}" \
+        if grep -qxF "${path##*/}" <<<"$allowed" \
             && ! grep -qF "$MARKER" "$root/$path"; then
             echo "  FAIL  $path lacks the '$MARKER' marker comment" >&2
             bad=1

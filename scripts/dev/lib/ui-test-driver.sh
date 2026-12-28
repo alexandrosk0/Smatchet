@@ -293,7 +293,7 @@ ui_test_probe() {
     return 0
 }
 
-_ui_test_smatchet_running() { tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null | grep -qi 'smatchet\.exe'; }
+_ui_test_smatchet_running() { grep -qi 'smatchet\.exe' <<<"$(tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null)"; }
 
 ui_test_reap_lingering() {
     local grace="${1:-10}" waited=0

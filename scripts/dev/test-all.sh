@@ -44,7 +44,7 @@ AGENT_LAYER_ROOT="${AGENT_LAYER_ROOT:-$(pwd)}"
 # spelling differences. No-op when one is already set.
 if [ -z "${LC_ALL:-}" ]; then
     for _u in C.UTF-8 C.utf8 en_US.UTF-8 en_US.utf8; do
-        if locale -a 2>/dev/null | grep -qix "$_u"; then
+        if grep -qix "$_u" <<<"$(locale -a 2>/dev/null)"; then
             export LC_ALL="$_u" LANG="$_u"
             break
         fi
