@@ -57,6 +57,14 @@ docs/self-improvement/categories/applied.md merge=union
 # append-only shape, same parallel-prepend hazard when two branches rotate.
 docs/self-improvement/categories/applied-*.md merge=union
 
+# The append-only JSONL ledgers: one row per line, only ever appended, so both sides'
+# rows stay. This helps LOCAL merges only. GitHub ignores merge=union when it decides
+# whether a PR conflicts (seen 2026-12-28: a PR whose only conflict was applied.md was
+# "dirty"), so such a PR still needs develop merged in locally. A garbled or doubled
+# row fails tests/bats/ledger_rows.bats.
+docs/self-improvement/autonomy-grants.jsonl merge=union
+docs/self-improvement/merge-snapshots.jsonl merge=union
+
 # Union merge for high-conflict APPEND-ONLY shared files written by parallel
 # sibling PRs in a campaign / decomposition (PR-16: campaign-sibling-prs-edit-
 # shared-plan-doc-thrash + decomposition-prs-serial-conflict-shared-files).
