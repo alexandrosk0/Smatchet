@@ -553,7 +553,8 @@ class Driver:
             if scenario not in self.surface["scenarios"]:
                 continue  # the surface stream says so; there is nothing to draw
             names = []
-            for number in range(1, script.SCREENSHOT_CAPTURES + 1):
+
+            def draw(number, scenario=scenario):
                 remove_tree(profile)
                 os.makedirs(profile)
                 capture.write_json(os.path.join(profile, CONFIG_NAME), SEED_CONFIG)
@@ -566,11 +567,43 @@ class Driver:
                                            "--yes"], SCREENSHOT_TIMEOUT_S, env)
                 if answer.get("exit_code") != 0 or not os.path.isfile(target) or os.path.getsize(target) == 0:
                     self.fail("screenshot %s, capture %d: %s" % (scenario, number, differential.short(answer, 300)))
-                    continue
-                names.append(name)
+                    return None
+                return name
+
+            for number in range(1, script.SCREENSHOT_CAPTURES + 1):
+                name = draw(number)
+                if name:
+                    names.append(name)
             if len(names) == script.SCREENSHOT_CAPTURES:
-                self.images[scenario] = names
+                self.images[scenario] = self.settled(scenario, names, draw)
         remove_tree(profile)  # a build's own files are never kept, only what the record holds
+
+    def settled(self, scenario, names, draw):
+        """The two captures to compare. A published OLD build that draws a scenario two ways from one run to
+        the next (a known flake of that release, not of the candidate) is drawn up to twice more, and the
+        first two captures that agree are kept; the note says so. The candidate is never drawn again: a
+        picture that flickers in the candidate alone is a change in behaviour."""
+        if self.build.role != "old":
+            return names
+        try:
+            paths = lambda pair: [os.path.join(self.work, "images", name) for name in pair]  # noqa: E731
+            if differential.captures_agree(*paths(names)):
+                return names
+            drawn = list(names)
+            for number in range(len(names) + 1, len(names) + 1 + script.SCREENSHOT_EXTRA_CAPTURES):
+                name = draw(number)
+                if not name:
+                    break
+                for earlier in drawn:
+                    if differential.captures_agree(*paths([earlier, name])):
+                        self.notes.append("screenshot %s: %s drew it differently from one run to the next; captures %s "
+                                          "and %s agree and are the ones compared (%d drawn)"
+                                          % (scenario, self.build.tag, earlier, name, len(drawn) + 1))
+                        return [earlier, name]
+                drawn.append(name)
+        except differential.RecordError as error:
+            self.fail("screenshot %s: %s" % (scenario, error))
+        return names
 
     # ----------------------------------------------------------------- what is on disk after a session
 
@@ -916,6 +949,7 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         differences, notes = differential.compare(old, new, os.path.join(report_dir, "image-differences") if report_dir else None)
     except differential.RecordError as error:
         harness.append(str(error))
+    harness.extend(notes.get("failures") or [])
     unapproved, counts, entries = differences, [], []
     try:
         baseline, entries = differential.load_approved(approved_path)

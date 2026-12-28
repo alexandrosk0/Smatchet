@@ -153,7 +153,8 @@ SWEEP = {
     "view.list": _reads(step("view.list", {"limit": 200})),
     "ai.list-models": _reads(step("ai.list-models")),
     "ai.validate-prefs": _reads(step("ai.validate-prefs")),
-    "ai.dump-request": _reads(step("ai.dump-request", cls="shape")),
+    "ai.dump-request": _reads(step("ai.dump-request", {"provider": "openai", "prompt": "differential run"}, cls="shape",
+                                   note="builds the request it would send, and sends nothing")),
     "whisper.cancel-download": _reads(step("whisper.cancel-download", note="no download is running; it says so")),
     "whisper.status": _reads(step("whisper.status", cls="shape")),
     "whisper.model-progress": _reads(step("whisper.model-progress", cls="shape")),
@@ -402,6 +403,8 @@ CLI = [
 SCREENSHOT_SCENARIOS = ("dock-gap-sentinel", "command-palette-fuzzy", "code-syntax-coloring", "user-info-desktop-unified",
                         "user-info-desktop-separate", "user-info-narrow-unified", "user-info-narrow-separate")
 SCREENSHOT_CAPTURES = 2
+# Drawn again, at most this often, by an OLD build whose two captures disagree (see Driver.settled).
+SCREENSHOT_EXTRA_CAPTURES = 2
 
 # --------------------------------------------------------------------------- Lua bindings
 

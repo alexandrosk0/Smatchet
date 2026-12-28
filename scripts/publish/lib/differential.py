@@ -755,6 +755,14 @@ def differing_pixels(left, right, tolerance):
     return found
 
 
+def captures_agree(first_path, second_path):
+    """Whether two captures of one build are the same picture, up to the noise two runs may show."""
+    first, second = decode_png(first_path), decode_png(second_path)
+    if first[:2] != second[:2]:
+        return False
+    return len(differing_pixels(first[2], second[2], IMAGE_TOLERANCE)) <= IMAGE_NOISE_CAP * first[0] * first[1]
+
+
 def compare_scenario(old_paths, new_paths):
     """Compares one scenario, captured at least twice by each build. Returns (differences without `where`,
     picture or None, facts). A build whose own captures disagree beyond the cap makes the scenario unstable,
@@ -778,8 +786,11 @@ def compare_scenario(old_paths, new_paths):
             own |= differing_pixels(side[0][2], image[2], IMAGE_TOLERANCE)
         facts["%s_noise_pixels" % name] = len(own)
         if len(own) > IMAGE_NOISE_CAP * width * height:
-            raise RecordError("unstable: the %s build's own captures differ in %d of %d pixels (more than %.1f%%); "
-                              "the scenario cannot be compared" % (name, len(own), width * height, IMAGE_NOISE_CAP * 100))
+            xs, ys = [pixel % width for pixel in own], [pixel // width for pixel in own]
+            raise RecordError("unstable: the %s build's own captures differ in %d of %d pixels (more than %.1f%%), inside "
+                              "%s of a %dx%d picture; the scenario cannot be compared"
+                              % (name, len(own), width * height, IMAGE_NOISE_CAP * 100,
+                                 [min(xs), min(ys), max(xs), max(ys)], width, height))
         own_noise[name] = own
     # Only what flickers in the OLD build is left out. A pixel that flickers in the candidate alone is a
     # change in behaviour, whether or not the two first captures happen to agree there.
@@ -815,7 +826,9 @@ def _compare_images(old, new, out, notes, picture_dir):
         try:
             found, picture, facts = compare_scenario(paths[0], paths[1])
         except RecordError as error:
-            raise RecordError("screenshot %s: %s" % (scenario, error))
+            # One scenario that cannot be compared fails the run and hides none of the others.
+            notes["failures"].append("screenshot %s: %s" % (scenario, error))
+            continue
         notes["images"][scenario] = facts
         for entry in found:
             if entry["what"] == "size":
@@ -833,7 +846,7 @@ def compare(old, new, picture_dir=None):
     """Every difference between two loaded records, in stream order, and the notes a report must carry."""
     contexts = (Context(old), Context(new))
     notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [],
-             "read_requests_counted_differently": 0, "images": {}}
+             "read_requests_counted_differently": 0, "images": {}, "failures": []}
     out = []
     _compare_surface(old, new, out)
     _compare_answers(old, new, contexts, out, notes)

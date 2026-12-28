@@ -55,6 +55,9 @@ class DifferentialJira(recording_jira.RecordingJira):
     def _answer(self, method, path, query, body):
         if method == "GET" and path == "/rest/api/3/field":
             return 200, FIELDS
+        if method == "GET" and path == "/rest/api/3/user/search":
+            return 200, [{"accountId": "fixture-account-1", "accountType": "atlassian", "active": True,
+                          "displayName": "Fixture User", "emailAddress": "fixture@example.invalid"}]
         match = ISSUE.match(path)
         if not match:
             return super()._answer(method, path, query, body)

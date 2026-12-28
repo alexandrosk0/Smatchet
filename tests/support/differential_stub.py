@@ -42,7 +42,7 @@ FAULTS = (
     "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
-    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head", "nested-file-changed",
+    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head", "nested-file-changed", "image-first-differs",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -462,6 +462,10 @@ class App:
             for y in range(10, 14):
                 for x in range(20, 30):
                     paint(x, y, (255, 0, 255))
+        if self.fault == "image-first-differs" and path.endswith("-1.png"):  # one capture in three is another picture
+            for y in range(0, height // 2):
+                for x in range(width):
+                    paint(x, y, (0, 0, 0))
         if self.fault == "image-noise":  # a few pixels that differ from capture to capture
             for index in range(3):
                 paint(5 + index, 5, tuple(os.urandom(3)))

@@ -1134,3 +1134,14 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
     [[ "$output" == *"names the version the candidate must report"* ]] || { echo "$output"; false; }
 }
 
+@test "run: an OLD build that draws a scenario two ways is drawn again and said; the candidate doing so fails" {
+    _builds
+    DIFF_STUB_FAULT=image-first-differs DIFF_STUB_FAULT_VERSION=0.7.0 _run
+    _passes
+    [[ "$output" == *"v0.7.0 drew it differently from one run to the next"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _fault image-first-differs "unstable: the new build's own captures differ in" "COULD NOT BE DRIVEN"
+    # The other scenario was still compared: one unstable scenario hides nothing else.
+    [[ "$output" == *"inside [0, 0, "* ]] || { echo "$output"; false; }
+}
+
