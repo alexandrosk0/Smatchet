@@ -12,6 +12,7 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 - uninstall registration is created
 - installed uninstaller exists
 - the install directory is removed on uninstall, except the Lua scripts the user can edit
+  (`upgrade-matrix.py` checks the same after an upgrade from each published release)
 - a reinstall keeps an edited Lua script
 - user data is written under `%LocalAppData%\Smatchet`
 - Unreal plugin ZIP contains synced plugin version metadata
@@ -149,6 +150,14 @@ python scripts/publish/package-contents.py compare --package portable \
   --candidate out/releases/<tag>/assets/Smatchet-<tag>-windows-portable.zip \
   --previous out/previous/Smatchet-v0.7.0-windows-portable.zip --previous-tag v0.7.0
 ```
+
+## Lua scripts and the uninstaller
+
+The uninstaller leaves every `Scripts\*.lua`, edited or not, whichever release installed it. It keeps
+the scripts open while it runs, so they are never moved and an interrupted uninstall loses none.
+If another program holds a script so that it cannot be opened, the uninstall stops with an error
+before it removes anything: close that program and uninstall again. After an upgrade from 0.6.9 or
+older an interactive uninstall ends with "Some elements could not be removed": those are the scripts.
 
 ## Expected results
 

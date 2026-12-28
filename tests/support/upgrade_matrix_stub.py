@@ -13,13 +13,15 @@ matrix depends on:
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
              imported once, and the rows are re-keyed to "Jira@site".
-  uninstall  removes what the installers listed, and nothing else.
+  uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
+             script, listed or not, and refuses to start while another process holds one.
 
 STUB_FAULT names one deliberate defect (see FAULTS); each bats weakening case sets one and
 asserts that the matrix reports it. The faults hit current builds unless they say otherwise.
 """
 
 import base64
+import fcntl
 import json
 import os
 import shutil
@@ -39,7 +41,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -87,7 +89,7 @@ def install(version):
     me = os.path.abspath(__file__)
     launcher = "#!/bin/sh\nexec '%s' '%s' %%s \"$@\"\n" % (sys.executable, me)
     write(os.path.join(INSTALL_DIR, "Smatchet.exe"), launcher % ("app --version " + version), executable=True)
-    write(os.path.join(INSTALL_DIR, "unins000.exe"), launcher % "uninstall", executable=True)
+    write(os.path.join(INSTALL_DIR, "unins000.exe"), launcher % ("uninstall --version " + version), executable=True)
     write(os.path.join(INSTALL_DIR, "payload.dll"), "payload of %s\n" % version)
     write(os.path.join(INSTALL_DIR, "resources", "font.ttf"), "font\n")
     listed = set(read_json(INSTALLED_LIST, []))
@@ -117,8 +119,30 @@ def install(version):
     return 0
 
 
-def uninstall():
+def hold_scripts():
+    """Opens every Lua script for the uninstaller's own use; None when another process holds one."""
+    held = []
+    scripts = os.path.join(INSTALL_DIR, "Scripts")
+    for name in sorted(os.listdir(scripts)) if os.path.isdir(scripts) else []:
+        if not name.endswith(".lua"):
+            continue
+        held.append(open(os.path.join(scripts, name), "rb"))
+        try:
+            fcntl.flock(held[-1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return None
+    return held
+
+
+def uninstall(version):
     listed = read_json(INSTALLED_LIST, [])
+    if is_current(version):
+        if FAULT != "uninstall-ignores-held-script" and hold_scripts() is None:
+            if FAULT == "refused-uninstall-removes":  # it stops, but only after it has begun
+                os.remove(os.path.join(INSTALL_DIR, "payload.dll"))
+            return 1
+        if FAULT != "uninstall-deletes-logged-scripts":
+            listed = [name for name in listed if not name.endswith(".lua")]
     for name in listed:
         if FAULT == "uninstall-leaves-exe" and name == "Smatchet.exe":
             continue
@@ -590,7 +614,7 @@ def main(argv):
     if role == "install":
         return install(argv[argv.index("--version") + 1])
     if role == "uninstall":
-        return uninstall()
+        return uninstall(argv[argv.index("--version") + 1])
     if role == "app":
         version = argv[argv.index("--version") + 1]
         assert "--ephemeral" in argv, argv
