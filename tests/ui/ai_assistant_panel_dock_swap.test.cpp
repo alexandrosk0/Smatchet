@@ -12,11 +12,9 @@
 // Three variants:
 //   1. DockSwap_StateReplica_TogglesAllFlags (PRIMARY, deterministic) — drives
 //      a faithful replica with TU-local flags and asserts every transition.
-//   2. DockSwap_LiveHostProbe_PanelMigratesNode (SECONDARY, informational) —
-//      drives the REAL SmatchetDrawAiAssistantPanel against the host dockspace
-//      and observes ImGui dock-node migration. Skip-with-log on missing dock
-//      nodes per the callstack_tooltip_hover variant-4 lesson — never fails on
-//      host-layout drift.
+//   2. DockSwap_LiveHostProbe_PanelMigratesNode — drives the REAL SmatchetDrawAiAssistantPanel
+//      against the host dockspace, from the default layout, and checks that the panel's dock node
+//      changes. Never skips.
 //   3. DockSwap_DefaultLayoutGoesRightAndBack — resets the live layout to the default
 //      and clicks the real button: right, back left, right again. Never skips.
 //   4. DockSwap_RightSlotSurvivesResetAndUndo — the same button after a layout reset
@@ -127,64 +125,7 @@ void RegisterStateReplicaVariant(ImGuiTestEngine* engine) {
     };
 }
 
-void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiAssistant", "DockSwap_LiveHostProbe_PanelMigratesNode");
-
-    t->TestFunc = [](ImGuiTestContext* ctx) {
-        // Pre-condition: open the Assistant panel + request focus. The real
-        // SmatchetDrawAiAssistantPanel honours these via UiDrawSession state.
-        g_ui.assistantPanelOpen = true;
-        g_ui.requestAssistantFocus = true;
-
-        // Allow several frames for the dockspace to settle the panel into its
-        // first-use-ever dock id.
-        for (int i = 0; i < 6; ++i)
-            ctx->Yield();
-
-        const ImGuiWindow* win = ImGui::FindWindowByName("Smatchet Assistant");
-        if (win == nullptr) {
-            ctx->LogInfo("SKIP: 'Smatchet Assistant' window not found in this layout");
-            return;
-        }
-        const ImGuiID baselineDockId = win->DockId;
-        if (baselineDockId == 0) {
-            ctx->LogInfo("SKIP: panel has no dock-id (host layout not docking it)");
-            return;
-        }
-
-        const bool startOnRight = g_ui.cfg.AssistantPanelOnSecondarySide;
-        const ImGuiID targetDockId =
-            startOnRight ? SmatchetDockNodeIds::kPrimarySideBar : SmatchetDockNodeIds::kSecondarySideBar;
-        if (ImGui::DockBuilderGetNode(targetDockId) == nullptr) {
-            ctx->LogInfo("SKIP: target dock node 0x%08X not registered in this layout", targetDockId);
-            return;
-        }
-
-        ctx->SetRef("Smatchet Assistant");
-        const char* swapLabel = startOnRight ? "<- Left" : "Right ->";
-        ctx->ItemClick(swapLabel);
-
-        for (int i = 0; i < 6; ++i)
-            ctx->Yield();
-
-        IM_CHECK(g_ui.cfg.AssistantPanelOnSecondarySide == !startOnRight);
-        IM_CHECK(g_ui.cfg.ShowSecondarySideBar == true);
-
-        const ImGuiWindow* postWin = ImGui::FindWindowByName("Smatchet Assistant");
-        if (postWin == nullptr) {
-            ctx->LogInfo("SKIP: post-swap window lookup failed (panel may have been closed)");
-            return;
-        }
-        if (postWin->DockId != targetDockId) {
-            ctx->LogInfo("SKIP: post-swap DockId=0x%08X != target=0x%08X (host layout overrode the swap)",
-                         postWin->DockId, targetDockId);
-            return;
-        }
-        IM_CHECK(postWin->DockId == targetDockId);
-    };
-}
-
-// Puts back what the default-layout case and the reset it runs change: the side bars, the open windows, the dock
+// Puts back what a case and the layout reset it runs change: the side bars, the open windows, the dock
 // layout.
 struct AssistantLayoutGuard {
     bool open = g_ui.assistantPanelOpen;
@@ -205,10 +146,12 @@ struct AssistantLayoutGuard {
 #if defined(SMATCHET_WITH_MCP)
     bool mcp = g_ui.showMcpServerWindow;
 #endif
+    bool whisperSetup = g_ui.cfg.WhisperSetupCompleted;
     std::string ini;
     AssistantLayoutGuard() {
         const char* saved = ImGui::SaveIniSettingsToMemory(nullptr);
         ini = saved != nullptr ? saved : "";
+        g_ui.cfg.WhisperSetupCompleted = true; // on a fresh profile its banner lies over the panel's buttons
     }
     ~AssistantLayoutGuard() {
         g_ui.assistantPanelOpen = open;
@@ -229,6 +172,7 @@ struct AssistantLayoutGuard {
 #if defined(SMATCHET_WITH_MCP)
         g_ui.showMcpServerWindow = mcp;
 #endif
+        g_ui.cfg.WhisperSetupCompleted = whisperSetup;
         g_ui.assistantPendingSideSwap = false;
         ImGui::LoadIniSettingsFromMemory(ini.c_str(), ini.size());
     }
@@ -247,11 +191,59 @@ bool AssistantIsIn(ImGuiTestContext* ctx, ImGuiID slot) {
     return false;
 }
 
+// Clicks the button once it has kept its place: a panel that has just opened still moves its header.
 void ClickSwap(ImGuiTestContext* ctx, const char* label) {
     SmatchetToastManager::Instance().DismissAllLive();
     ctx->SetRef("Smatchet Assistant");
+    ImVec2 last(-1.0f, -1.0f);
+    for (int frame = 0, still = 0; frame < 120 && still < 10; ++frame) {
+        const ImVec2 at = ctx->ItemInfo(label, ImGuiTestOpFlags_NoError).RectFull.Min;
+        still = at.x == last.x && at.y == last.y ? still + 1 : 0;
+        last = at;
+        ctx->Yield();
+    }
     ctx->ItemClick(label);
     ctx->Yield(3);
+}
+
+void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AiAssistant", "DockSwap_LiveHostProbe_PanelMigratesNode");
+
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const AssistantLayoutGuard guard;
+        SmatchetUI_ResetLayoutToDefault(g_ui); // an earlier case may have left the panel undocked
+        ctx->Yield(20);
+        // Pre-condition: open the Assistant panel + request focus. The real
+        // SmatchetDrawAiAssistantPanel honours these via UiDrawSession state.
+        g_ui.assistantPanelOpen = true;
+        g_ui.requestAssistantFocus = true;
+
+        // Allow several frames for the dockspace to settle the panel into its
+        // first-use-ever dock id.
+        for (int i = 0; i < 6; ++i)
+            ctx->Yield();
+
+        const ImGuiWindow* win = ImGui::FindWindowByName("Smatchet Assistant");
+        IM_CHECK(win != nullptr);
+        IM_CHECK(win->DockId != 0);
+
+        const bool startOnRight = g_ui.cfg.AssistantPanelOnSecondarySide;
+        const ImGuiID targetDockId =
+            startOnRight ? SmatchetDockNodeIds::kPrimarySideBar : SmatchetDockNodeIds::kSecondarySideBar;
+        IM_CHECK(ImGui::DockBuilderGetNode(targetDockId) != nullptr);
+
+        ClickSwap(ctx, startOnRight ? "<- Left" : "Right ->");
+
+        for (int i = 0; i < 6; ++i)
+            ctx->Yield();
+
+        IM_CHECK(g_ui.cfg.AssistantPanelOnSecondarySide == !startOnRight);
+        IM_CHECK(g_ui.cfg.ShowSecondarySideBar == true);
+
+        const ImGuiWindow* postWin = ImGui::FindWindowByName("Smatchet Assistant");
+        IM_CHECK(postWin != nullptr);
+        IM_CHECK(postWin->DockId == targetDockId);
+    };
 }
 
 // The default layout has a slot for each side, so "Right ->" moves the panel, and moving it away leaves the slot it

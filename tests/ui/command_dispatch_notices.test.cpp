@@ -241,6 +241,8 @@ void CheckUiShortcuts(ImGuiTestContext* ctx, AppController&) {
 
 // #3470: Exit was refused for want of a confirmation, and only the debug log said so.
 void CheckMenuExit(ImGuiTestContext* ctx, AppController&) {
+    const SessionGuard guard; // without a tracker set up or skipped, the File menu is locked
+    ctx->Yield(2);
     IM_CHECK(WaitForWindow(ctx, "##MainMenuBar", true));
     SmatchetUiTestHoldQuitRequests(true);
     ctx->SetRef("##MainMenuBar");
