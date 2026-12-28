@@ -21,6 +21,7 @@
 
 namespace smatchet {
 namespace plane {
+struct ListQuery;
 struct UserDisplayLookup;
 } // namespace plane
 } // namespace smatchet
@@ -58,17 +59,25 @@ class PlaneClient : public ITrackerBackend,
                                                                        const std::vector<std::string>& issueKeys,
                                                                        const ViewsStore& views) override;
 
+    /// All projects and requests of one call share one time limit.
+    Result<std::vector<CachedTicket>, TrackerError>
+    FetchIssuesForKeysCancellable(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                  const ViewsStore& views, const CancelCallback& shouldCancel) override;
+
     // ---- ticket-change-monitor concrete overrides (ticket-change-monitor plan, deferred slice) ----
-    // FetchIssuesChangedSince adds Plane's native `updated_at__gte=<ISO>` list filter so an idle
-    // probe is near-empty; ProbeIssueExists is a single work-item GET (404 → deleted).
-    // FetchIssueKeysForView is intentionally NOT overridden: Plane's list endpoint returns full
-    // work-items regardless, so the ITrackerIssueReader default (full fetch → project ids) is already
-    // the minimal path — see the plan's § Deviations (deferred slice).
+    // FetchIssuesChangedSince asks for the issues changed last first and stops at the first one older than the window.
+    // ProbeIssueExists is a single work-item GET (404 → deleted).
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<std::vector<CachedTicket>, TrackerError>
     FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore& views, std::chrono::seconds window,
                             const std::vector<std::string>& salientFields) override;
+    Result<std::vector<std::string>, TrackerError> FetchIssueKeysForView(const TrackerConfig& cfg,
+                                                                         const ViewsStore& views) override;
     Result<bool, TrackerError> ProbeIssueExists(const TrackerConfig& cfg, const std::string& issueKey) override;
+    /// One request per issue, so only the first issues of a long list are read; the caller compares rows for the rest.
+    Result<std::vector<TrackerFieldChange>, TrackerError>
+    FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                           const CancelCallback& shouldCancel) override;
 
     Result<TrackerFieldCatalogResult, TrackerError> FetchFieldCatalog(const TrackerConfig& cfg,
                                                                       const std::string& projectKey) override;
@@ -214,7 +223,9 @@ class PlaneClient : public ITrackerBackend,
 
     /// The project `projectKey` names, cached or looked up in the workspace. An empty key is refused. An error carries
     /// RequestNotSent: it is found before the request that needed the project.
-    Result<ProjectRef, TrackerError> ResolveProject(const TrackerConfig& cfg, const std::string& projectKey);
+    /// `shouldCancel` ends the lookup, as the shutdown of the app does.
+    Result<ProjectRef, TrackerError> ResolveProject(const TrackerConfig& cfg, const std::string& projectKey,
+                                                    const CancelCallback& shouldCancel = nullptr);
     /// True when the cached lists are those of the project `projectKey` names.
     bool ListsAreOf(const std::string& projectKey) const;
 
@@ -225,14 +236,15 @@ class PlaneClient : public ITrackerBackend,
     /// is sent to. Ids are left alone. An error carries RequestNotSent.
     TrackerError ResolveNamesInPlace(const TrackerConfig& cfg, const std::string& projectId, nlohmann::json& wire);
 
-    /// GET the one work item named by a visual key, workspace-wide, with assignees / labels / state expanded.
-    Result<nlohmann::json, TrackerError> FetchWorkItemByKey(const TrackerConfig& cfg,
-                                                            const std::string& visualKey) const;
+    /// GET the one work item named by a visual key, workspace-wide, with assignees / labels / state / parent expanded.
+    Result<nlohmann::json, TrackerError> FetchWorkItemByKey(const TrackerConfig& cfg, const std::string& visualKey,
+                                                            const CancelCallback& shouldCancel = nullptr) const;
 
     /// The target of `issueKey` (a visual key or a UUID): from the loaded rows, else looked up by key. A UUID is in
     /// the active project. Runs inside the sending call, on a worker. A failure keeps its kind and sets
     /// RequestNotSent, since the write it is for was not sent.
-    Result<IssueTarget, TrackerError> ResolveIssueTarget(const TrackerConfig& cfg, const std::string& issueKey);
+    Result<IssueTarget, TrackerError> ResolveIssueTarget(const TrackerConfig& cfg, const std::string& issueKey,
+                                                         const CancelCallback& shouldCancel = nullptr);
 
     /// Replaces a visual key in `wire["parent"]` with the parent's UUID.
     TrackerError ResolveParentInPlace(const TrackerConfig& cfg, nlohmann::json& wire);
@@ -259,6 +271,9 @@ class PlaneClient : public ITrackerBackend,
     /// Polled by the retry loop of a write and of its lookups, so a worker unwinds promptly at shutdown (#1529). Holds
     /// its own reference to the token, which keeps it alive across a backend swap. Empty when no token is installed.
     std::function<bool()> CancelCheck() const;
+    /// CancelCheck that also answers true once `shouldCancel` does. It keeps a reference to a `shouldCancel` that is
+    /// set.
+    std::function<bool()> CancelCheckOr(const CancelCallback& shouldCancel) const;
 
     /// Adds the fields a draft fills in to `payload`; a field it leaves out or blank is not sent.
     TrackerError AddDraftFields(const IssueDraft& draft, const std::vector<TrackerField>& catalog,
@@ -272,7 +287,7 @@ class PlaneClient : public ITrackerBackend,
                                                      const std::vector<std::string>& values) const;
 
     /// ListProjectsTyped for the settings of a running operation, which can be newer than the saved ones it reads.
-    ProjectListResult ListProjectsFor(const TrackerConfig& cfg);
+    ProjectListResult ListProjectsFor(const TrackerConfig& cfg, const CancelCallback& shouldCancel = nullptr);
 
     /// The project a sync with `cfg` reads: the one `viewQuery` or `cfg`'s query names, else the
     /// workspace's only one.
@@ -285,21 +300,33 @@ class PlaneClient : public ITrackerBackend,
                              bool ofView, ProjectRef& outProject, std::vector<TrackerUser>& outUsers,
                              TrackerIssueFetchSummary& summary);
 
-    // Shared body behind FetchIssuesStreamed. `sequenceIdInFilter`, when non-empty, is passed to
-    // Plane's work-items list as `sequence_id__in=<csv>` so the server returns only the requested
-    // issues (BACKLOG_CODE_REVIEW.md §B4-v2). `updatedAtGteFilter`, when non-empty, is passed as
-    // `updated_at__gte=<ISO>` for the ticket-change monitor's server-side change window. Empty ≡ the
-    // unfiltered full/early-exit sweep; the public FetchIssuesStreamed override always passes empty
-    // for both (a full sync needs every issue). `projectOverride`, when non-empty, is the project to read in place of
-    // the view's; the view's key filter, project and state names are then left alone.
+    /// Shared body behind every read of the issue list; `query` says which part of it. With a changed-since time the
+    /// summary's FullSyncCompleted means that every issue changed since then was read.
     TrackerIssueFetchSummary FetchIssuesStreamedImpl(const BatchCallback& onBatch, const CancelCallback& shouldCancel,
                                                      const TrackerConfig* configOverride,
                                                      const ViewsStore* viewsOverride,
-                                                     const std::string& sequenceIdInFilter,
-                                                     const std::string& updatedAtGteFilter = std::string(),
-                                                     const std::string& projectOverride = std::string());
+                                                     const smatchet::plane::ListQuery& query);
+    /// The rows of `query`, or an error when the list may have a gap; `what` names the read in that error.
+    Result<std::vector<CachedTicket>, TrackerError> FetchWholeList(const TrackerConfig& cfg, const ViewsStore& views,
+                                                                   const smatchet::plane::ListQuery& query,
+                                                                   const char* what);
+    /// Project id -> its identifier ("SMT"), empty when unknown. `outFailed` becomes true when that is because the
+    /// projects could not be listed. For one read: it keeps references to every argument but `own`.
+    std::function<std::string(const std::string&)> IdentifierLookup(const TrackerConfig& cfg, const ProjectRef& own,
+                                                                    const CancelCallback& shouldCancel,
+                                                                    bool& outFailed);
+    /// The row of the work item with this visual key, asked for by its own address.
+    Result<CachedTicket, TrackerError> FetchRowByKey(const TrackerConfig& cfg, const std::string& issueKey,
+                                                     const CancelCallback& shouldCancel);
+    /// Asks for each of `issueKeys` by its own address after a walk that did not reach the end of the list. `servedKey`
+    /// is an issue of that list. `outDecided` is false when it is still not known whether one of them exists; a request
+    /// that failed is the error returned.
+    TrackerError FetchRowsNotMet(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                 const std::string& servedKey, const CancelCallback& mustStop,
+                                 std::vector<CachedTicket>& outTickets, bool& outDecided);
     /// Adds the work items `issueKeys` name in one project (empty: the view's) to `outTickets`; unknown keys are left
     /// out.
     TrackerError FetchKeysOfProject(const TrackerConfig& cfg, const std::string& project,
-                                    const std::vector<std::string>& issueKeys, std::vector<CachedTicket>& outTickets);
+                                    const std::vector<std::string>& issueKeys, const CancelCallback& shouldCancel,
+                                    std::vector<CachedTicket>& outTickets);
 };

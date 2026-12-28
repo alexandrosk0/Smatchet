@@ -94,7 +94,7 @@ jobs:
           # already applied at its line 145).
           path: |
             .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-clang-asan-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-clang-asan-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
@@ -282,7 +282,7 @@ jobs:
         with:
           path: |
             .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-asan-nightly-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-asan-nightly-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 

@@ -491,6 +491,33 @@ TEST_CASE("IssueDraftHelpers::DefaultNewIssueInheritFieldIds returns the canonic
     CHECK(std::find(ids.begin(), ids.end(), "labels") != ids.end());
 }
 
+TEST_CASE("MakeFreshCreate: a queued draft opened again has no issue key and no account mark (#2882)") {
+    IssueDraft draft;
+    draft.ExistingIssueKey = "ENG-12";
+    draft.QueuedAccount = "0123456789ab";
+    draft.FieldValues["issuekey"] = "ENG-12";
+    draft.FieldValues["key"] = "ENG-12";
+    draft.FieldValues["summary"] = "X";
+    IssueDraftHelpers::MakeFreshCreate(draft);
+    CHECK(draft.ExistingIssueKey.empty());
+    CHECK(draft.QueuedAccount.empty()); // kept, the new issue would wait for the account it was first written with
+    CHECK(draft.FieldValues.size() == 1u);
+    CHECK(draft.FieldValues.count("summary") == 1u);
+}
+
+TEST_CASE(
+    "ScrubFreshCreatePayload: a restored create keeps its account mark, without it the replay holds it for good") {
+    IssueDraft draft;
+    draft.ExistingIssueKey = "ENG-12";
+    draft.QueuedAccount = "0123456789ab";
+    std::string err;
+    IssueDraft restored;
+    REQUIRE(IssueDraftHelpers::FromJson(
+        IssueDraftHelpers::ScrubFreshCreatePayload(IssueDraftHelpers::ToJson(draft), err), restored, err));
+    CHECK(restored.ExistingIssueKey.empty());
+    CHECK(restored.QueuedAccount == "0123456789ab");
+}
+
 TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a listing") {
     IssueDraft draft;
     draft.ProjectKey = "ENG";

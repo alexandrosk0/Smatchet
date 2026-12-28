@@ -113,7 +113,7 @@ field:
 | Jira | The `parent` field. When it is absent (classic projects, some issue types) the inward **is part of** issue link is used as a fallback. | JQL `parent in (...)`. |
 | Linear | The parent issue, in whatever team it is. | The issues whose parent is one of the given ones, 50 parents per request. At most 2,500 sub-issues are read for each 50 parents; a longer list is reported in the sync summary, and cached rows stay. |
 | GitHub Issues | The parent issue, in whatever repository it is. A parent the token may not see is left out, and so is every parent on a GitHub Enterprise server without sub-issues. | The issues are asked how many sub-issues they have, 100 per request, and the sub-issues of those with some are read. Up to 100 are read for each issue; a longer list is reported in the sync summary, and cached rows stay. |
-| Plane | No parent field is mapped today, so the toggles have no effect. | Not implemented. |
+| Plane | The parent issue, in whatever project it is, by its key: Plane does not send the title. A parent in a project that you cannot list is left out. | Not implemented: Plane has no such request. |
 
 A new issue with a parent (a pasted or imported row, or a row that copies its parent from the one above) is created
 under it on every backend. GitHub takes a parent only from the same owner, and creates the issue before it links it: when

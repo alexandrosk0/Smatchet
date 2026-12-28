@@ -629,8 +629,8 @@ std::string GetCellRawForCopy(const CachedTicket& ticket, const TicketGridColumn
     return raw;
 }
 
-const TrackerIssueTypeCreateMeta* IssueTypeMetaOfTicket(const AppController& app, const CachedTicket& ticket) {
-    return smatchet::grid::paste::IssueTypeMetaOf(app.GetTrackerIssueTypeCreateMeta(), ticket);
+std::vector<TrackerIssueTypeCreateMeta> CopyIssueTypeCreateMeta(const AppController& app) {
+    return app.CopyIssueTypeCreateMeta();
 }
 
 void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vector<size_t>& sortedIdx,

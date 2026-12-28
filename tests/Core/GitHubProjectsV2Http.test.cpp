@@ -266,6 +266,21 @@ TEST_CASE(
         CHECK_FALSE(r.value().Fields.empty());
         CHECK(r.value().Warning.find("project #5") != std::string::npos);
     }
+    SUBCASE("neither the people nor the board can be read → the Warning names both") {
+        fx.ScriptStatus("/repos/o/r/assignees", 503);
+        const auto peopleOnly = [&]() {
+            SaveLoopbackGitHubConfig(fx, 0);
+            const auto r = client.FetchFieldCatalog(ConfigManager::Load(), "o/r");
+            REQUIRE(r);
+            return r.value().Warning;
+        }();
+        REQUIRE_FALSE(peopleOnly.empty());
+        fx.ScriptStatus(kGraphQlPath, 500, "POST");
+        const auto r = client.FetchFieldCatalog(cfg, "o/r");
+        REQUIRE(r);
+        CHECK(r.value().Warning.find(peopleOnly) == 0);
+        CHECK(r.value().Warning.find("GitHub project #5") != std::string::npos);
+    }
     SUBCASE("no board configured → no /graphql traffic at all") {
         SaveLoopbackGitHubConfig(fx, 0);
         const auto r = client.FetchFieldCatalog(ConfigManager::Load(), "o/r");

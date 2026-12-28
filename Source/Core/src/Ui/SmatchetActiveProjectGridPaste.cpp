@@ -367,7 +367,9 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
     int notUndoable = 0;
     cursor::CellBudget budget;
     bool any = false;
-    const TrackerIssueTypeCreateMeta* typeMeta = nullptr; // of row `metaRow`: the cells come row by row
+    const std::vector<TrackerIssueTypeCreateMeta> createMeta = CopyIssueTypeCreateMeta(ctx.app);
+    const TrackerIssueTypeCreateMeta* typeMeta =
+        nullptr; // in `createMeta`, of row `metaRow`: the cells come row by row
     int metaRow = -1;
     for (const cursor::CellPos& cell : ClearCells(ctx)) {
         const CachedTicket* ticket = TicketAtRow(ctx, cell.Row);
@@ -377,7 +379,7 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
         }
         if (metaRow != cell.Row) {
             metaRow = cell.Row;
-            typeMeta = IssueTypeMetaOfTicket(ctx.app, *ticket);
+            typeMeta = paste::IssueTypeMetaOf(createMeta, *ticket);
         }
         BulkColumnWrite* write = ColumnFor(ctx, targets, cell.Col, *ticket);
         std::vector<std::string> values;

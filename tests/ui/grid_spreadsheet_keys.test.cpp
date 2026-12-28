@@ -68,6 +68,7 @@
 #include "imgui_te_internal.h" // ImGuiTestInput: a key and its character in one frame
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -639,7 +640,7 @@ static void RegisterClickOverHiddenCells(ImGuiTestEngine* engine) {
 }
 
 // GridSpreadsheet/Keys_PageStepIsTheSameScrolledDown (#3224): also when the rows are scrolled by more than the grid
-// shows at once, as in a short window. Taller rows give that in a window of any size.
+// shows at once, as in a short window. The row height is set from the grid's own height, so any window size does.
 static void RegisterPageStepWhenScrolled(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_PageStepIsTheSameScrolledDown");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -653,12 +654,18 @@ static void RegisterPageStepWhenScrolled(ImGuiTestEngine* engine) {
         ImGuiWindow* body = table->InnerWindow;
         ImGuiStyle& style = ImGui::GetStyle();
         const float padding = style.CellPadding.y;
-        for (const float extra : {0.0f, 12.0f}) {
-            style.CellPadding.y = padding + extra;
+        ImRect first;
+        ImRect second;
+        SPREADSHEET_REQUIRE(CellRect(ctx, 0, 0, &first) && CellRect(ctx, 1, 0, &second));
+        const float rowHeight = second.Min.y - first.Min.y;
+        // The rows fill at least this many grid heights: scrolled by less than one, then by more than two.
+        for (const float pages : {1.4f, 3.5f}) {
+            const float wanted = body->InnerRect.GetHeight() * pages / static_cast<float>(kFixtureRows);
+            style.CellPadding.y = padding + std::ceil(std::max(0.0f, wanted - rowHeight) * 0.5f);
             ctx->Yield(3);
             const int atTop = State().PageRows;
             IM_CHECK_GT_NO_RET(atTop, 1);
-            IM_CHECK_GT_NO_RET(body->ScrollMax.y, extra > 0.0f ? body->InnerRect.GetHeight() * 2.0f : 40.0f);
+            IM_CHECK_GT_NO_RET(body->ScrollMax.y, body->InnerRect.GetHeight() * (pages > 2.0f ? 2.0f : 0.1f));
             ImGui::SetScrollY(body, body->ScrollMax.y);
             ctx->Yield(3);
             IM_CHECK_EQ_NO_RET(State().PageRows, atTop);

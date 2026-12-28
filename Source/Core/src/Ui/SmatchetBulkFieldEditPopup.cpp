@@ -430,9 +430,11 @@ bool RequiredOnAnyRow(AppController& app, const BulkEditPopupRequest& req) {
             touched.insert(row.IssueId);
         }
     }
+    const std::vector<TrackerIssueTypeCreateMeta> createMeta = app.CopyIssueTypeCreateMeta();
     return std::any_of(tickets->begin(), tickets->end(), [&](const CachedTicket& ticket) {
         return touched.count(ticket.id) != 0 &&
-               smatchet::grid::paste::IsRequiredOnType(IssueTypeMetaOfTicket(app, ticket), req.Field.Id);
+               smatchet::grid::paste::IsRequiredOnType(smatchet::grid::paste::IssueTypeMetaOf(createMeta, ticket),
+                                                       req.Field.Id);
     });
 }
 
