@@ -187,6 +187,7 @@ jobs:
           sig="$(grep -aE '^\[[0-9]+\] (Error |\[Watchdog\]|.*IM_ASSERT)' ui-monkey.log 2>/dev/null \
                    | cut -c1-300 | awk '!seen[$0]++' | head -8 || true)"
           [ -n "$sig" ] || sig="(no engine error line in the log: the child process died or hung; read the run log)"
+          [ "$KIND" != "quit" ] || sig="(the app instance ended with exit code 0 during the walk; no crash was reported)"
           # Two DISTINCT issue shapes (Issue #1666 lesson — the original zero-match got
           # filed under the crash title with seed=unknown, sending a human after a
           # phantom crash). Each kind gets its own stable title so dedup upserts the
@@ -228,10 +229,7 @@ jobs:
           \`\`\`
           SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED=${SEED:-<seed>} \\
             ./Smatchet.exe cmd ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes
-          \`\`\`
-
-          The job summary counts the quit requests the walk held; zero held with this
-          finding means the exit did not come through a quit request."
+          \`\`\`"
           else
             title="UI monkey nightly found a crash (ImGui random-input walk)"
             body="The nightly UI monkey on \`develop\` tripped an in-frame assert / crash.
