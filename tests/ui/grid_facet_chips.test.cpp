@@ -244,10 +244,11 @@ void RegisterDeleteTwiceSparesTheGrid(ImGuiTestEngine* engine) {
         const std::vector<std::string>& keys = pane.lastDrawnColumnKeys;
         const auto summary = std::find(keys.begin(), keys.end(), "field:summary");
         IM_CHECK(summary != keys.end() && pane.ticketsSnapshot && !pane.filteredIndices.empty());
+        const int summaryCol = static_cast<int>(summary - keys.begin()); // a drawn frame rebuilds `keys`
         pane.gridState.ActiveIssueId = (*pane.ticketsSnapshot)[pane.filteredIndices.front()].id;
         pane.gridState.ActiveFieldId = "summary";
         ctx->Yield(2);
-        IM_CHECK(pane.gridState.ActiveCol == static_cast<int>(summary - keys.begin()));
+        IM_CHECK(pane.gridState.ActiveCol == summaryCol);
 
         ctx->SetRef(kPrimaryWindow);
         const ImGuiTestItemInfo chip =

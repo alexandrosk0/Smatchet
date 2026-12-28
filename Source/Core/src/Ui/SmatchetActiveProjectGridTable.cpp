@@ -1260,11 +1260,12 @@ static void RemapGridSelectionIdentity(GridPane& pane, const std::vector<CachedT
     if (gs.ScrollToRow >= shownRowCount) {
         gs.ScrollToRow = gs.ScrollToCol = -1; // the row left the view: a pending scroll must not land elsewhere later
     }
-    // PageUp / PageDown move one body of rows: the room left in the table, in rows. The cursor is on the frozen header
-    // row here, at the table's unscrolled top, while the content region's end moves up with the scroll: add it back.
+    // PageUp / PageDown move one body of rows: the room below the header row, in rows. The cursor is below the header
+    // here, at the same place however far the rows are scrolled (the row is frozen), and so is the lower edge of the
+    // visible part. GetContentRegionAvail() is not used: its end moves with the scroll, and ImGui clamps it.
     const float bodyRowH = ImGui::GetTextLineHeight() + ImGui::GetStyle().CellPadding.y * 2.0f;
-    const int bodyRows =
-        bodyRowH > 0.0f ? static_cast<int>((ImGui::GetContentRegionAvail().y + ImGui::GetScrollY()) / bodyRowH) : 0;
+    const float bodyH = ImGui::GetCurrentWindowRead()->InnerRect.Max.y - ImGui::GetCursorScreenPos().y;
+    const int bodyRows = bodyRowH > 0.0f ? static_cast<int>(bodyH / bodyRowH) : 0;
     gs.PageRows = bodyRows > 2 ? bodyRows - 1 : 1;
 }
 

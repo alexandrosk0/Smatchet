@@ -638,7 +638,8 @@ static void RegisterClickOverHiddenCells(ImGuiTestEngine* engine) {
     };
 }
 
-// GridSpreadsheet/Keys_PageStepIsTheSameScrolledDown (#3224)
+// GridSpreadsheet/Keys_PageStepIsTheSameScrolledDown (#3224): also when the rows are scrolled by more than the grid
+// shows at once, as in a short window. Taller rows give that in a window of any size.
 static void RegisterPageStepWhenScrolled(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_PageStepIsTheSameScrolledDown");
     t->TestFunc = [](ImGuiTestContext* ctx) {
@@ -647,17 +648,26 @@ static void RegisterPageStepWhenScrolled(ImGuiTestEngine* engine) {
             return;
         }
         ctx->SetRef(kGridWindow);
-        const int atTop = State().PageRows;
         const ImGuiTable* table = GridTable();
         SPREADSHEET_REQUIRE(table != nullptr);
         ImGuiWindow* body = table->InnerWindow;
-        SPREADSHEET_REQUIRE(body->ScrollMax.y > 40.0f);
-        ImGui::SetScrollY(body, body->ScrollMax.y);
+        ImGuiStyle& style = ImGui::GetStyle();
+        const float padding = style.CellPadding.y;
+        for (const float extra : {0.0f, 12.0f}) {
+            style.CellPadding.y = padding + extra;
+            ctx->Yield(3);
+            const int atTop = State().PageRows;
+            IM_CHECK_GT_NO_RET(atTop, 1);
+            IM_CHECK_GT_NO_RET(body->ScrollMax.y, extra > 0.0f ? body->InnerRect.GetHeight() * 2.0f : 40.0f);
+            ImGui::SetScrollY(body, body->ScrollMax.y);
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
+            ImGui::SetScrollY(body, 0.0f);
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
+        }
+        style.CellPadding.y = padding;
         ctx->Yield(3);
-        IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
-        ImGui::SetScrollY(body, 0.0f);
-        ctx->Yield(3);
-        IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
     };
 }
 
