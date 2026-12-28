@@ -1,0 +1,257 @@
+#!/usr/bin/env bats
+#
+# monkey_soak.bats — the two monkey runners pass only a run that proved something.
+#
+# Systems under test: scripts/ci/command-monkey-soak.sh and scripts/ci/ui-monkey-soak.sh, the
+# run-and-judge steps of monkey-nightly.yml and ui-monkey-nightly.yml (release gate R7). Each
+# is driven with a stand-in executable that prints what the real driver prints, so every way a
+# run can end without a verdict is a case here: the real drivers cannot be made to do that on
+# demand.
+#
+# selftest: asserts-failure — every non-clean case asserts a non-zero exit and its outputs.
+#
+# Bucket A (CLI). Requires: bash, coreutils `timeout`, bats.
+
+setup() {
+    REPO_ROOT="$(git rev-parse --show-toplevel)"
+    CMD_SOAK="$REPO_ROOT/scripts/ci/command-monkey-soak.sh"
+    UI_SOAK="$REPO_ROOT/scripts/ci/ui-monkey-soak.sh"
+    cd "$BATS_TEST_TMPDIR"
+    export GITHUB_OUTPUT="$BATS_TEST_TMPDIR/out.txt"
+    : > "$GITHUB_OUTPUT"
+    unset GITHUB_ACTIONS GITHUB_RUN_ID GITHUB_RUN_ATTEMPT
+    : > fixture.json
+
+    # Stand-in for SmatchetMonkeyCli. STUB_<MODE> picks the ending of that mode.
+    cat > monkey <<'SH'
+#!/usr/bin/env bash
+mode=""; seed="4242"; steps=""
+for a in "$@"; do
+    case "$a" in
+        --mode=*) mode="${a#--mode=}" ;;
+        --seed=*) seed="${a#--seed=}" ;;
+        --steps=*) steps="${a#--steps=}" ;;
+    esac
+done
+echo "$*" >> "$BATS_TEST_TMPDIR/monkey.calls"
+echo "monkey seed=$seed"
+how="STUB_${mode^^}"; how="${!how:-clean}"
+case "$how" in
+    clean) echo "monkey summary: seed=$seed mode=$mode stepsRun=$steps dispatched=9 ok=9"; echo "monkey: OK (no violations)" ;;
+    zero) echo "monkey summary: seed=$seed mode=$mode stepsRun=0 dispatched=0 ok=0"; echo "monkey: OK (no violations)" ;;
+    silent) ;;
+    nook) echo "monkey summary: seed=$seed mode=$mode stepsRun=$steps dispatched=9 ok=9" ;;
+    othermode) echo "monkey summary: seed=$seed mode=elsewhere stepsRun=$steps dispatched=9"; echo "monkey: OK (no violations)" ;;
+    violation) echo "monkey VIOLATION: unexpected Ok"; exit 3 ;;
+    hang) sleep 30 ;;
+esac
+SH
+    chmod +x monkey
+    export MONKEY_BIN="$BATS_TEST_TMPDIR/monkey" MONKEY_FIXTURE="$BATS_TEST_TMPDIR/fixture.json"
+    export MONKEY_PREHANDLER_STEPS=500 MONKEY_HANDLERS_STEPS=70 MONKEY_PREHANDLER_SECONDS=5 MONKEY_HANDLERS_SECONDS=5
+
+    # Stand-in for Smatchet.exe. STUB_UI picks the ending; `STUB_UI_AT` the walk it applies to.
+    cat > app <<'SH'
+#!/usr/bin/env bash
+n=$(( $(cat "$BATS_TEST_TMPDIR/ui.count" 2>/dev/null || echo 0) + 1 ))
+echo "$n" > "$BATS_TEST_TMPDIR/ui.count"
+echo "seed=$SMATCHET_UI_MONKEY_SEED steps=$SMATCHET_UI_MONKEY_STEPS on=$SMATCHET_UI_MONKEY home=$SMATCHET_USER_DATA db=$SMATCHET_DB_PATH args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
+[ -d "$SMATCHET_USER_DATA" ] || echo "no-home" >> "$BATS_TEST_TMPDIR/ui.calls"
+how="${STUB_UI:-clean}"
+[ -z "${STUB_UI_AT:-}" ] || [ "$n" -eq "$STUB_UI_AT" ] || how=clean
+pass='{"ok":true,"data":{"tested":1,"passed":1,"failed":0}}'
+case "$how" in
+    clean) echo "[0100] ui-monkey seed=$SMATCHET_UI_MONKEY_SEED steps=$SMATCHET_UI_MONKEY_STEPS — random-input walk"
+           echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
+    budget) echo "[9000] ui-monkey: stopping after 1800 of 999999 steps (240 s) — walk time budget reached"; echo "$pass" ;;
+    childlog) echo "[9000] ui-monkey: completed 300 steps without a crash" > "$BATS_TEST_TMPDIR/child.log"
+              echo "spawn: child stdout/stderr: $BATS_TEST_TMPDIR/child.log"; echo "$pass" ;;
+    unsettled) echo "[0100] ui-monkey: main UI never settled; skipping walk"; echo "$pass" ;;
+    notbooted) echo "[0100] SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted"; echo "$pass" ;;
+    zerosteps) echo "[9000] ui-monkey: completed 0 steps without a crash"; echo "$pass" ;;
+    nomatch) echo '{"ok":true,"data":{"tested":0,"passed":0,"failed":0}}' ;;
+    failed) echo "[9000] ui-monkey: completed 2500 steps without a crash"
+            echo '{"ok":true,"data":{"tested":1,"passed":0,"failed":1}}' ;;
+    timeout) echo '{"ok":false,"error":{"message":"scenario timeout"}}' ;;
+    died) echo "[0500] ui-monkey: completed 2500 steps without a crash"; echo "$pass"; exit 139 ;;
+    mute) ;;
+esac
+SH
+    chmod +x app
+}
+
+_out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
+
+# ---- command monkey ----
+
+@test "command monkey: a clean seed passes and reports what it measured" {
+    run bash "$CMD_SOAK"
+    [ "$status" -eq 0 ]
+    [ "$(_out exit_code)" = "0" ]
+    [ "$(_out seeds)" = "1" ]
+    [ "$(_out prehandler_steps)" = "500" ]
+    [ "$(_out handlers_steps)" = "70" ]
+    [ "$(_out seed)" = "4242" ]
+    [ "$(wc -l < monkey.calls)" -eq 2 ]
+    grep -q -- "--mode=prehandler --steps=500 --time-budget-ms=5000" monkey.calls
+    grep -q -- "--mode=handlers --steps=70 --time-budget-ms=5000 --fixture=$MONKEY_FIXTURE" monkey.calls
+    grep -q "monkey: OK (no violations)" monkey.log
+}
+
+@test "command monkey: several seeds each run both modes and are all counted" {
+    MONKEY_SEEDS=3 run bash "$CMD_SOAK"
+    [ "$status" -eq 0 ]
+    [ "$(_out seeds)" = "3" ]
+    [ "$(_out prehandler_steps)" = "1500" ]
+    [ "$(_out handlers_steps)" = "210" ]
+    [ "$(wc -l < monkey.calls)" -eq 6 ]
+    ! grep -q -- "--seed=" monkey.calls
+}
+
+@test "command monkey: a fixed seed is passed to both modes" {
+    MONKEY_SEED=77 run bash "$CMD_SOAK"
+    [ "$status" -eq 0 ]
+    [ "$(grep -c -- "--seed=77 " monkey.calls)" -eq 2 ]
+    [ "$(_out seed)" = "77" ]
+}
+
+@test "command monkey: exit 0 without a summary, with zero steps, without the OK line or for another mode is a finding" {
+    for how in silent zero nook othermode; do
+        : > "$GITHUB_OUTPUT"
+        STUB_PREHANDLER="$how" run bash "$CMD_SOAK"
+        [ "$status" -eq 90 ]
+        [[ "$output" == *"NO VERDICT"* ]]
+        [ "$(_out exit_code)" = "90" ]
+        [ "$(_out seeds)" = "0" ]
+        [ "$(_out prehandler_seconds)" = "0" ]
+    done
+    : > "$GITHUB_OUTPUT"
+    STUB_HANDLERS=silent run bash "$CMD_SOAK"
+    [ "$status" -eq 90 ]
+    [ "$(_out seeds)" = "0" ]
+}
+
+@test "command monkey: the driver's own failure code is kept and ends the run at that seed" {
+    : > monkey.calls
+    MONKEY_SEEDS=3 STUB_HANDLERS=violation run bash "$CMD_SOAK"
+    [ "$status" -eq 3 ]
+    [ "$(_out exit_code)" = "3" ]
+    [ "$(_out seeds)" = "0" ]
+    [ "$(_out seed)" = "4242" ]
+    [ "$(wc -l < monkey.calls)" -eq 2 ]
+}
+
+@test "command monkey: a mode that outlives its budget and the slack is a hang (124)" {
+    MONKEY_PREHANDLER_SECONDS=1 MONKEY_HANG_SLACK=1 STUB_PREHANDLER=hang run bash "$CMD_SOAK"
+    [ "$status" -eq 124 ]
+    [[ "$output" == *"monkey: HANG"* ]]
+    [ "$(_out exit_code)" = "124" ]
+}
+
+@test "command monkey: bad sizes, a missing driver, or a fixed seed with several seeds are usage errors" {
+    MONKEY_SEEDS=0 run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+    MONKEY_PREHANDLER_SECONDS="" run bash "$CMD_SOAK"; [ "$status" -eq 0 ]
+    MONKEY_PREHANDLER_SECONDS="9x" run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+    MONKEY_HANDLERS_STEPS="-4" run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+    MONKEY_SEED=5 MONKEY_SEEDS=2 run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+    MONKEY_SEED="5; id" run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+    MONKEY_BIN="$BATS_TEST_TMPDIR/absent" run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+    MONKEY_FIXTURE="$BATS_TEST_TMPDIR/absent.json" run bash "$CMD_SOAK"; [ "$status" -eq 2 ]
+}
+
+# ---- UI monkey ----
+
+@test "UI monkey: a clean walk passes and reports its steps and seed" {
+    UI_MONKEY_SEED_BASE=1000 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out finding)" = "0" ]
+    [ "$(_out kind)" = "none" ]
+    [ "$(_out walks)" = "1" ]
+    [ "$(_out steps)" = "2500" ]
+    grep -q "steps=2500 on=1 " ui.calls
+    grep -q -- "args=cmd ui_test.run --name=UiMonkey --frames=8000 --timeout=420000 --spawn --yes" ui.calls
+    ! grep -q "no-home" ui.calls
+    grep -q "db=.*Smatchet_LocalCache.sqlite" ui.calls
+}
+
+@test "UI monkey: several walks get distinct non-zero seeds and fresh profiles, and steps add up" {
+    UI_MONKEY_WALKS=4 UI_MONKEY_STEPS=999999 STUB_UI=budget UI_MONKEY_SEED_BASE=7 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out walks)" = "4" ]
+    [ "$(_out steps)" = "7200" ]
+    [ "$(sed 's/ .*//' ui.calls | sort -u | wc -l)" -eq 4 ]
+    ! grep -q "^seed=0 " ui.calls
+    [ "$(sed 's/.* home=\([^ ]*\) .*/\1/' ui.calls | sort -u | wc -l)" -eq 4 ]
+    [ "$(_out seeds | tr ',' '\n' | wc -l)" -eq 4 ]
+}
+
+@test "UI monkey: seeds follow the run id and attempt, so a re-run walks elsewhere" {
+    GITHUB_RUN_ID=555 GITHUB_RUN_ATTEMPT=1 run bash "$UI_SOAK" --exe ./app
+    first="$(_out seed)"
+    GITHUB_RUN_ID=555 GITHUB_RUN_ATTEMPT=1 run bash "$UI_SOAK" --exe ./app
+    [ "$(_out seed)" = "$first" ]
+    GITHUB_RUN_ID=555 GITHUB_RUN_ATTEMPT=2 run bash "$UI_SOAK" --exe ./app
+    [ "$(_out seed)" != "$first" ]
+}
+
+@test "UI monkey: a fixed seed replays exactly that seed" {
+    UI_MONKEY_SEED=24301 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    grep -q "^seed=24301 " ui.calls
+    [ "$(_out seed)" = "24301" ]
+}
+
+@test "UI monkey: the completion line is also read from the spawned child's log" {
+    STUB_UI=childlog run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out steps)" = "300" ]
+}
+
+@test "UI monkey: a test that passed without walking is a finding of kind incomplete" {
+    for how in unsettled notbooted zerosteps; do
+        : > "$GITHUB_OUTPUT"
+        STUB_UI="$how" run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [ "$(_out finding)" = "1" ]
+        [ "$(_out kind)" = "incomplete" ]
+        [ "$(_out walks)" = "0" ]
+        [ "$(_out steps)" = "0" ]
+    done
+}
+
+@test "UI monkey: a zero-match is kind harness; a failed test, a timeout envelope, a dead parent or no output is kind crash" {
+    STUB_UI=nomatch run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "harness" ]
+    for how in failed timeout died mute; do
+        : > "$GITHUB_OUTPUT"
+        STUB_UI="$how" run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [ "$(_out finding)" = "1" ]
+        [ "$(_out kind)" = "crash" ]
+        [ "$(_out walks)" = "0" ]
+    done
+}
+
+@test "UI monkey: a finding in a later walk stops there, names that walk's seed and counts only the clean walks" {
+    UI_MONKEY_WALKS=5 STUB_UI=timeout STUB_UI_AT=3 UI_MONKEY_SEED_BASE=9 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out walks)" = "2" ]
+    [ "$(_out steps)" = "5000" ]
+    [ "$(_out kind)" = "crash" ]
+    [ "$(wc -l < ui.calls)" -eq 3 ]
+    [ "seed=$(_out seed)" = "$(sed -n '3s/ .*//p' ui.calls)" ]
+}
+
+@test "UI monkey: bad sizes, a step count the test would ignore, or a fixed seed with several walks are usage errors" {
+    run bash "$UI_SOAK"; [ "$status" -eq 2 ]
+    run bash "$UI_SOAK" --exe ./absent; [ "$status" -eq 2 ]
+    UI_MONKEY_WALKS=0 run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    UI_MONKEY_STEPS=1000000 run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    UI_MONKEY_STEPS=abc run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    UI_MONKEY_SEED=0 run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    UI_MONKEY_SEED=4294967296 run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    UI_MONKEY_SEED=5 UI_MONKEY_WALKS=2 run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    UI_MONKEY_WALK_SECS=300 run bash "$UI_SOAK" --exe ./app; [ "$status" -eq 2 ]
+    [ ! -s "$GITHUB_OUTPUT" ]
+}

@@ -1,0 +1,178 @@
+#!/usr/bin/env bash
+# ui-monkey-soak.sh — run the random-input UI monkey for one or more walks and judge it.
+#
+# Used by .github/workflows/ui-monkey-nightly.yml (one walk nightly, several for a release
+# soak; sizes from scripts/publish/release-gate.json through soak-profile.py) and by the UI
+# sanitizer jobs of sanitizer-nightly.yml. Each walk is one `ui_test.run --name=UiMonkey
+# --spawn` in a fresh profile with its own seed, bounded by `timeout`.
+#
+# A walk passes only when the command envelope says ok, exactly the tests that ran passed, AND
+# the walk logged its completion line with a step count above zero. The last condition is what
+# an exit code cannot give: the test returns without a failure when the app never booted or the
+# UI never settled, and such a walk sent no input at all.
+#
+# Finding kinds:
+#   harness     the command completed but matched no test (filter, registration, env)
+#   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
+#   crash       everything else that is not clean: a failed test, an error or timeout
+#               envelope, a hard-killed or hung parent
+# The first finding ends the script.
+#
+# Usage: bash scripts/ci/ui-monkey-soak.sh --exe <path/to/Smatchet.exe>
+# Env:
+#   UI_MONKEY_WALKS      how many walks                                       (default 1)
+#   UI_MONKEY_STEPS      step cap per walk, 1..999999; the walk also stops at
+#                        its own 240 s budget (tests/ui/ui_monkey.test.cpp)    (default 2500)
+#   UI_MONKEY_SEED       fixed seed to replay; only with UI_MONKEY_WALKS=1    (optional)
+#   UI_MONKEY_SEED_BASE  number the walks' seeds are derived from             (default: from
+#                        GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, else the clock)
+#   UI_MONKEY_WALK_SECS  hard bound on one walk's parent process              (default 600)
+#   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
+#   GITHUB_OUTPUT        when set, receives the outputs below
+# Outputs: finding (0|1), kind (none|harness|incomplete|crash), seed (the failing walk's seed,
+#          else the last one), seeds (every seed run, comma-separated), walks (walks that
+#          passed), steps (steps those walks completed), tested, rc.
+# Exit: 0 every walk passed · 1 a finding · 2 bad usage
+
+set -uo pipefail
+
+usage() { echo "ui-monkey-soak: $1" >&2; exit 2; }
+
+EXE=""
+while [ $# -gt 0 ]; do
+    case "$1" in
+        --exe)
+            [ $# -ge 2 ] || usage "--exe needs a value"
+            EXE="$2"
+            shift 2
+            ;;
+        *) usage "unknown argument: $1" ;;
+    esac
+done
+[ -n "$EXE" ] || usage "usage: ui-monkey-soak.sh --exe <path/to/Smatchet.exe>"
+[ -f "$EXE" ] || usage "$EXE not found"
+EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")"
+
+WALKS="${UI_MONKEY_WALKS:-1}"
+STEPS="${UI_MONKEY_STEPS:-2500}"
+SEED="${UI_MONKEY_SEED:-}"
+WALK_SECS="${UI_MONKEY_WALK_SECS:-600}"
+LOG="${UI_MONKEY_LOG:-ui-monkey.log}"
+# The parent's wait for the spawned child: longer than the walk's 240 s budget plus boot,
+# shorter than WALK_SECS, so a slow walk ends as a timeout envelope and not as a kill.
+SPAWN_TIMEOUT_MS=420000
+
+[[ "$WALKS" =~ ^[1-9][0-9]{0,3}$ ]] || usage "UI_MONKEY_WALKS must be 1..9999, got '$WALKS'"
+# The test ignores a step count of a million or more and silently walks its default instead.
+[[ "$STEPS" =~ ^[1-9][0-9]{0,5}$ ]] || usage "UI_MONKEY_STEPS must be 1..999999, got '$STEPS'"
+[[ "$WALK_SECS" =~ ^[1-9][0-9]{1,5}$ ]] || usage "UI_MONKEY_WALK_SECS must be a whole number of seconds, got '$WALK_SECS'"
+[ "$((WALK_SECS * 1000))" -gt "$SPAWN_TIMEOUT_MS" ] || usage "UI_MONKEY_WALK_SECS must exceed $((SPAWN_TIMEOUT_MS / 1000))"
+if [ -n "$SEED" ]; then
+    [[ "$SEED" =~ ^[1-9][0-9]{0,9}$ ]] && [ "$SEED" -le 4294967295 ] || usage "UI_MONKEY_SEED must be 1..4294967295, got '$SEED'"
+    [ "$WALKS" -eq 1 ] || usage "UI_MONKEY_SEED replays one walk; it cannot be combined with UI_MONKEY_WALKS=$WALKS"
+fi
+BASE="${UI_MONKEY_SEED_BASE:-}"
+if [ -z "$BASE" ]; then
+    if [[ "${GITHUB_RUN_ID:-}" =~ ^[0-9]{1,15}$ ]]; then
+        attempt="${GITHUB_RUN_ATTEMPT:-1}"
+        [[ "$attempt" =~ ^[0-9]{1,4}$ ]] || attempt=1
+        BASE="$((GITHUB_RUN_ID * 31 + attempt))"
+    else
+        BASE="$(date +%s)"
+    fi
+fi
+[[ "$BASE" =~ ^[0-9]{1,18}$ ]] || usage "UI_MONKEY_SEED_BASE must be an unsigned number, got '$BASE'"
+
+to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
+
+# last_number <regex with one number> <file>: the last number matched, or the empty string.
+last_number() { grep -aoE "$1" "$2" | grep -oE '[0-9]+' | tail -1; }
+
+: > "$LOG" || usage "cannot write $LOG"
+walk_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
+homes=()
+cleanup() {
+    rm -f "$walk_out"
+    local home
+    for home in "${homes[@]:-}"; do
+        [ -z "$home" ] || rm -rf "$home"
+    done
+}
+trap cleanup EXIT
+
+finding=0
+kind=none
+passed_walks=0
+total_steps=0
+seeds=""
+seed=""
+tested=0
+rc=0
+walk=0
+while [ "$walk" -lt "$WALKS" ]; do
+    walk=$((walk + 1))
+    # 2654435761 is the 32-bit golden-ratio multiplier: consecutive walks get far-apart seeds.
+    # A seed of 0 would read as "unset" in a replay, so it is mapped to 1.
+    if [ -n "$SEED" ]; then seed="$SEED"; else seed="$(( (BASE + walk * 2654435761) % 4294967296 ))"; fi
+    [ "$seed" -ne 0 ] || seed=1
+    seeds="${seeds:+$seeds,}$seed"
+    home="$(mktemp -d)" || { echo "ui-monkey-soak: mktemp -d failed" >&2; exit 2; }
+    homes+=("$home")
+    home_native="$(to_native "$home")"
+    echo "ui-monkey-soak: walk $walk of $WALKS seed=$seed steps<=$STEPS: ui_test.run --name=UiMonkey --frames=8000 --timeout=$SPAWN_TIMEOUT_MS --spawn --yes"
+    # Output goes to a file, never a `$( )` capture or a pipe: the --spawn grandchild inherits
+    # the parent's stdout, and a reader would wait for it past the `timeout` below.
+    rc=0
+    SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED="$seed" SMATCHET_UI_MONKEY_STEPS="$STEPS" \
+    SMATCHET_USER_DATA="$home_native" SMATCHET_DB_PATH="$home_native/Smatchet_LocalCache.sqlite" \
+        timeout -k 30 "$WALK_SECS" "$EXE" cmd ui_test.run --name='UiMonkey' \
+        --frames=8000 --timeout="$SPAWN_TIMEOUT_MS" --spawn --yes > "$walk_out" 2>&1 < /dev/null || rc=$?
+    # `timeout` has returned, so the parent is gone; a surviving Smatchet.exe is the orphaned
+    # --spawn grandchild of this walk. Runner-only: on a developer machine it would also end
+    # the developer's own instance, so it is skipped outside CI.
+    if [ -n "${GITHUB_ACTIONS:-}" ] && command -v taskkill >/dev/null 2>&1; then
+        taskkill //F //IM "$(basename "$EXE")" //T >/dev/null 2>&1 || true
+    fi
+    childlog="$(grep -a 'child stdout/stderr' "$walk_out" | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z/]*//')"
+    if [ -n "$childlog" ] && [ -f "$childlog" ]; then
+        { echo "===== ui-monkey spawned-child log (walk $walk) ====="; cat "$childlog"; } >> "$walk_out"
+    fi
+    tee -a "$LOG" < "$walk_out"
+
+    tested="$(last_number '"tested"[ :]+[0-9]+' "$walk_out")"; tested="${tested:-0}"
+    passed="$(last_number '"passed"[ :]+[0-9]+' "$walk_out")"; passed="${passed:-0}"
+    failed="$(last_number '"failed"[ :]+[0-9]+' "$walk_out")"; failed="${failed:-0}"
+    # The envelope's `ok` tells a clean zero-match (ok true, tested 0) from a hung or crashed
+    # test (ok false, no counts; the CLI still exits 0). No envelope at all reads as not ok.
+    okflag="$(grep -aoE '"ok"[ :]+(true|false)' "$walk_out" | grep -oE '(true|false)' | tail -1)"
+    done_steps="$(last_number 'ui-monkey: (completed [0-9]+ steps|stopping after [0-9]+ of)' "$walk_out")"
+    echo "ui-monkey-soak: walk $walk tested=$tested passed=$passed failed=$failed ok=${okflag:-none} rc=$rc steps=${done_steps:-none}"
+
+    if [ "$tested" = "0" ] && [ "$okflag" = "true" ] && [ "$rc" -eq 0 ]; then
+        finding=1; kind=harness
+    elif [ "$okflag" != "true" ] || [ "$rc" -ne 0 ] || [ "$tested" = "0" ] || [ "$failed" != "0" ] || [ "$passed" != "$tested" ]; then
+        finding=1; kind=crash
+    elif [ -z "$done_steps" ] || [ "$done_steps" -eq 0 ]; then
+        finding=1; kind=incomplete
+    fi
+    [ "$finding" -eq 0 ] || break
+    passed_walks=$((passed_walks + 1))
+    total_steps=$((total_steps + done_steps))
+    rm -rf "$home"
+done
+
+echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps finding=$finding kind=$kind seed=$seed"
+if [ -n "${GITHUB_OUTPUT:-}" ]; then
+    {
+        echo "finding=$finding"
+        echo "kind=$kind"
+        echo "seed=$seed"
+        echo "seeds=$seeds"
+        echo "walks=$passed_walks"
+        echo "steps=$total_steps"
+        echo "tested=$tested"
+        echo "rc=$rc"
+    } >> "$GITHUB_OUTPUT" || { echo "ui-monkey-soak: cannot write GITHUB_OUTPUT" >&2; exit 1; }
+fi
+[ "$finding" -eq 0 ] || exit 1
+exit 0
