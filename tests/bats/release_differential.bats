@@ -797,6 +797,25 @@ _dot() {
     _fails "cannot stand for a stream or the segment after it"
 }
 
+@test "images: an entry may list another way the old build draws the scenario; a third way is still a difference" {
+    _records
+    _dot new 1 30,20,255,255,255 33,22,255,255,255
+    _dot new 2 30,20,255,255,255 33,22,255,255,255
+    # The entry's own measurement is of another run; the one listed beside it is this run's.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _passes
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [50, 40, 56, 46], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [0, 0, 79, 59]}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _fails "must list up to four {region, pixels} objects"
+    _approve '[{"where": ["answers", "reads", "app.version#1", "data", "note"], "from": "a", "to": "b", "other_draws": [], "kind": "intended", "why": "not an image entry", "ref": "#77"}]'
+    _compare
+    _fails "must have exactly the keys"
+}
+
 # ============================================================================= the script table
 
 @test "coverage: every command and every Lua binding of the frozen surfaces is classified" {

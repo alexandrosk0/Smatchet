@@ -1220,7 +1220,18 @@
         "command-palette-fuzzy",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture. v0.6.9 draws this scenario in more than one way from run to run (the report's notes say which captures were compared), so the other measured difference is listed too.",
+      "other_draws": [
+        {
+          "region": [
+            4,
+            170,
+            1026,
+            723
+          ],
+          "pixels": 183719
+        }
+      ]
     },
     {
       "kind": "intended",
@@ -1271,7 +1282,18 @@
         "user-info-desktop-unified",
         "pixels"
       ],
-      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+      "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture. v0.6.9 draws this scenario in more than one way from run to run (the report's notes say which captures were compared), so the other measured difference is listed too.",
+      "other_draws": [
+        {
+          "region": [
+            125,
+            248,
+            997,
+            270
+          ],
+          "pixels": 3697
+        }
+      ]
     },
     {
       "kind": "intended",
@@ -1306,6 +1328,304 @@
         "pixels"
       ],
       "why": "The dock tab bar gained the per-window Expand / Minimize control, and the MCP Server and Scripting windows are docked through it, which moves what the scenario draws. Not verified by eye: matched to the change by its region, its pixel count and the saved layout; nobody has opened the difference picture."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/Automation.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/LuaRecorderFuzz.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/RunLua.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/SmatchetHooks.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": {
+        "id": "history",
+        "name": "History",
+        "type": ""
+      },
+      "kind": "regression",
+      "ref": "#3482",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "history"
+      ],
+      "why": "The synthetic History and Comments fields are missing from the Jira field list in v0.7.0. Filed; not fixed by this gate."
+    },
+    {
+      "from": {
+        "id": "comments",
+        "name": "Comments",
+        "type": "number"
+      },
+      "kind": "regression",
+      "ref": "#3482",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "comments"
+      ],
+      "why": "The synthetic History and Comments fields are missing from the Jira field list in v0.7.0. Filed; not fixed by this gate."
+    },
+    {
+      "from": 7,
+      "kind": "regression",
+      "ref": "#3482",
+      "to": 5,
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "total"
+      ],
+      "why": "The synthetic History and Comments fields are missing from the Jira field list in v0.7.0. Filed; not fixed by this gate."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": 4,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": 0,
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "count"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
+        "sha256": "a059a13eac2901721212c205774d0c8d9e5e2f06740d335912d1817c0fa1b720"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "0"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua",
+        "sha256": "77bbce42ad9ef8c62845efa8a2009bce9777e0e4502bbe2757437588bceec77e"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "1"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua",
+        "sha256": "52089cc07de879699bab618b729e92f976009f8e99c49624b5fe3693d88edb0b"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "2"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua",
+        "sha256": "9a714efdf9bc2b51a8e3a58f6b7ad5b61f5379926bd1c69541284b8183d0c338"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "3"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "also_in": [
+        "writes",
+        "queue",
+        "replay",
+        "cli"
+      ],
+      "from": false,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": true,
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "show_lua_automation_window"
+      ],
+      "why": "The Scripting window is open in v0.7.0 after a session that runs Lua. Most likely a consequence of the missing scripts (a script that cannot be loaded is an error, and an error opens that window); the link was read from the source, not shown by a run. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
     }
   ]
 }

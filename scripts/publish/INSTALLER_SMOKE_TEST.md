@@ -97,7 +97,10 @@ one entry for each intended difference:
 - `where` is the path the run prints; `from` and `to` are the two values, exactly. An image
   entry has a `region` (left, top, right, bottom) and `pixels` in their place: the region must
   contain the changed pixels and be no more than 16 pixels wider on any side, and the number of
-  changed pixels must be within a quarter of `pixels` (or within 8).
+  changed pixels must be within a quarter of `pixels` (or within 8, and never by more than 200).
+  When the OLD build draws a scenario in more than one way from run to run (the report's notes
+  say so), the entry may list the other measured differences in `other_draws`, each a `region`
+  and `pixels`; any other difference is still unapproved.
 - A difference that stays after later sessions is listed once, with those sessions; the entry
   repeats them in `also_in`. The same difference in one session more is another difference.
 - `*` may stand for a row key or a list position only, never for a stream, a session, a file, a

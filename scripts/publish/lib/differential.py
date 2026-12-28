@@ -1001,6 +1001,9 @@ def once_per_run(differences, session_order):
 ENTRY_KEYS = frozenset(("where", "from", "to", "kind", "why", "ref"))
 COUNT_KEY = "count"  # required with `*`, refused without: how many differences the entry approves, exactly
 IMAGE_ENTRY_KEYS = frozenset(("where", "region", "pixels", "kind", "why", "ref"))
+# Only for an image entry whose OLD build draws the scenario in more than one way from run to run (the report's
+# notes say so): the other measured differences the same change shows, each a region and a pixel count.
+OTHER_DRAWS_KEY = "other_draws"
 ALSO_KEY = "also_in"  # the later sessions that show the same difference; required when there are any
 # An image entry says how many pixels differ. Two runs of one pair of builds differ by a few antialiased
 # pixels, so the number found may be off by a quarter, or by this many when that is more.
@@ -1031,7 +1034,7 @@ def load_approved(path):
             raise RecordError("%s: `where` must be a list of text that starts with a stream (%s)" % (label, ", ".join(STREAMS)))
         image = where[0] == "images" and where[-1] == "pixels"
         wanted_keys = set(IMAGE_ENTRY_KEYS if image else ENTRY_KEYS) | ({COUNT_KEY} if "*" in where else set())
-        if set(entry) - ({ALSO_KEY} if not image else set()) != wanted_keys:
+        if set(entry) - ({ALSO_KEY} if not image else {OTHER_DRAWS_KEY}) != wanted_keys:
             raise RecordError("%s must have exactly the keys %s%s" % (label, ", ".join(sorted(wanted_keys)),
                                                                      "" if image else " (and `also_in` when the difference has it)"))
         also = entry.get(ALSO_KEY)
@@ -1044,13 +1047,19 @@ def load_approved(path):
         if where[0] == "*" or "*" in where[:2]:
             raise RecordError("%s: `*` cannot stand for a stream or the segment after it" % label)
         if image:
-            region = entry["region"]
-            if (not isinstance(region, list) or len(region) != 4
-                    or not all(isinstance(edge, int) and not isinstance(edge, bool) and edge >= 0 for edge in region)
-                    or region[0] > region[2] or region[1] > region[3]):
-                raise RecordError("%s: `region` must be [left, top, right, bottom] in pixels" % label)
-            if not isinstance(entry["pixels"], int) or isinstance(entry["pixels"], bool) or entry["pixels"] < 1:
-                raise RecordError("%s: `pixels` must say how many pixels differ" % label)
+            others = entry.get(OTHER_DRAWS_KEY, [])
+            if OTHER_DRAWS_KEY in entry and (not isinstance(others, list) or not others or len(others) > 4
+                                             or not all(isinstance(other, dict) and set(other) == {"region", "pixels"}
+                                                        for other in others)):
+                raise RecordError("%s: `%s` must list up to four {region, pixels} objects" % (label, OTHER_DRAWS_KEY))
+            for drawn in [entry] + list(others):
+                region = drawn["region"]
+                if (not isinstance(region, list) or len(region) != 4
+                        or not all(isinstance(edge, int) and not isinstance(edge, bool) and edge >= 0 for edge in region)
+                        or region[0] > region[2] or region[1] > region[3]):
+                    raise RecordError("%s: `region` must be [left, top, right, bottom] in pixels" % label)
+                if not isinstance(drawn["pixels"], int) or isinstance(drawn["pixels"], bool) or drawn["pixels"] < 1:
+                    raise RecordError("%s: `pixels` must say how many pixels differ" % label)
             if "*" in where:
                 raise RecordError("%s: an image entry names one scenario; `*` is not accepted" % label)
         elif same(entry["from"], entry["to"]):
@@ -1083,18 +1092,23 @@ def _matches(entry, difference):
     if "region" in difference:
         if "region" not in entry:
             return False
-        left, top, right, bottom = entry["region"]
-        box = difference["region"]
-        # Every differing pixel inside the region, the region no wider than the change it names, and about
-        # as many pixels as the entry says: a box alone would approve anything drawn inside it.
-        slack = max(IMAGE_PIXELS_SLACK, min(entry["pixels"] // 4, IMAGE_PIXELS_SLACK_MAX))
-        return (abs(difference["count"] - entry["pixels"]) <= slack and left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom
-                and box[0] - left <= IMAGE_REGION_MARGIN and box[1] - top <= IMAGE_REGION_MARGIN
-                and right - box[2] <= IMAGE_REGION_MARGIN and bottom - box[3] <= IMAGE_REGION_MARGIN)
+        return any(_drawn_matches(drawn, difference) for drawn in [entry] + list(entry.get(OTHER_DRAWS_KEY, [])))
     # The sessions a folded difference spans are part of what is approved: one that spreads to another
     # session is another difference.
     return ("region" not in entry and same(entry["from"], difference["from"]) and same(entry["to"], difference["to"])
             and list(entry.get(ALSO_KEY) or []) == list(difference.get(ALSO_KEY) or []))
+
+
+def _drawn_matches(drawn, difference):
+    left, top, right, bottom = drawn["region"]
+    box = difference["region"]
+    # Every differing pixel inside the region, the region no wider than the change it names, and about
+    # as many pixels as the entry says: a box alone would approve anything drawn inside it.
+    slack = max(IMAGE_PIXELS_SLACK, min(drawn["pixels"] // 4, IMAGE_PIXELS_SLACK_MAX))
+    return (abs(difference["count"] - drawn["pixels"]) <= slack and left <= box[0] and top <= box[1]
+            and box[2] <= right and box[3] <= bottom
+            and box[0] - left <= IMAGE_REGION_MARGIN and box[1] - top <= IMAGE_REGION_MARGIN
+            and right - box[2] <= IMAGE_REGION_MARGIN and bottom - box[3] <= IMAGE_REGION_MARGIN)
 
 
 def apply_approved(differences, baseline, entries, old_tag, candidate_is_published):

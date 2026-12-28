@@ -3,7 +3,7 @@
 
 > **Slug**: `release-gate-r5-differential` (matches this file's basename without `.md`).
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 <!-- index-summary: Release gate R5 — drive the previous release and the candidate with one generated script, compare command answers, tracker requests, cache database, settings files and screenshots, and fail on any difference the approved-changes file does not name. -->
 
@@ -238,7 +238,11 @@ None that stops the work. One is the owner's and is reported, not asked: who wri
 
 ## Implementation log
 
-_To be filled after the work ships._
+- Plan committed first; then the comparison library, the driver, the stub build and 101 tests; then the PR lane on two published releases; then the job in `release.yml` and the draft run in the installer lane, merged with gate R4's job (#3466).
+- Two review-agent rounds before the first real run (32 findings), a third on the final head (see the pull request).
+- Three real runs on windows-2022, v0.7.0 against v0.6.9, each about 8 minutes for both builds (454 s, 466 s, 470 s). Run 1 failed on two wrong steps and one unstable screenshot; run 2 listed 125 differences; run 3, with two more rules, listed 76: 57 approved, 19 not.
+- The 19: the four bundled Lua scripts are not in the v0.7.0 packages (4 installed files, 9 approval lines, and the Scripting window opening), a known regression fixed on develop (#3350); the History and Comments fields missing from the Jira field list (3 lines), filed as #3482; and two screenshot scenarios that v0.6.9 draws in two ways, whose second measurement is listed in the entry (`other_draws`).
+- Coverage on the real candidate: 127 commands listed, 115 sent, 10 excluded with a reason, 2 only in the candidate; 70 Lua names listed, 17 called (the rest are tables, constants and bindings that need a window); 7 screenshot scenarios, drawn twice.
 
 ## Deviations from plan
 
@@ -254,10 +258,12 @@ _To be filled after the work ships._
 
 ## Verification (actual)
 
-_To be filled after the work ships._
+- `bash scripts/dev/test-release-differential-bats.sh`: 101 passed, 0 failed. Upgrade matrix 81/0, workflow shape 77/0, release gate 54/0, release fixtures 41/0, workflow lint OK, docs check clean.
+- The lane `Release differential` on the final head: see the pull request for the run and its result.
+- Not verified: the screenshot differences by eye (the artifact host is closed to the sessions that did the work); `release.yml`'s job `verify-differential` in a real release run (it runs first at the next tag or rehearsal); GitHub, Linear and Plane.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 
-- [ ] § Implementation log, § Deviations and § Verification (actual) filled.
-- [ ] `> **Status**:` set to `shipped` and the file moved to `docs/plans/shipped/` in the same pull request.
+- [x] § Implementation log, § Deviations and § Verification (actual) filled.
+- [x] `> **Status**:` set to `shipped` and the file moved to `docs/plans/shipped/` in the same pull request.
 - [ ] `docs/plans/INDEX.md` regenerated.
