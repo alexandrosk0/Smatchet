@@ -238,16 +238,21 @@ all: a review with nothing else passed as clean, and #3371 merged that way
 - An architecture finding is settled by a written answer: a line
   `cr-arch-disposition: <review id>#<n> <reason>` in a PR comment by an owner,
   member or collaborator, newer than the last edit of the review. The gate's log
-  prints the lines to fill in, and such a comment re-runs the gate. A push also
-  settles it, as for every finding: the new head gets its own review.
+  prints the lines to fill in, and such a comment re-runs the gate.
+- Only reviews of the head are read, so a push drops an unanswered architecture
+  finding. An inline finding of an older head still blocks through its open thread;
+  an architecture finding has none. #3251 merged after such pushes. Whether answers
+  should be owed for older heads too is the owner's decision.
 - An architecture row inside an inline finding ("Architecture context") belongs to
   that finding and needs no answer of its own.
 - Badges `additional comments` and `nitpick` are body-only and are not counted, as
   before. Any other badge counts, so a finding outside the diff stays red.
-- An unknown `actionable-…` marker retries.
+- An unknown `actionable-…` marker retries, and so does a body that declares nothing
+  but holds an unknown heading, a severity marker or a link to a finding.
 
 Limits: only the newest 100 PR comments are read, and deleting an answer re-runs
-nothing.
+nothing. A marker of another kind quoted in the review's fix prompt keeps the head
+pending until a push or the waiver.
 
 ## Deviations from plan
 

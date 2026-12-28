@@ -145,7 +145,7 @@ Reviewing files that changed from the base of the PR and between 0e94237676b614c
 <br>
 
 * `.github/workflows/build-and-test.yml`
-* `docs/plans/shipped/release-gate-r3-upgrade-matrix.md`
+* `docs/notes/upgrade-matrix.md`
 * `scripts/publish/release-workflow-lint.py`
 * `scripts/publish/upgrade-matrix.py`
 * `tests/bats/release_upgrade_matrix.bats`
@@ -162,7 +162,7 @@ Reviewing files that changed from the base of the PR and between 0e94237676b614c
 <dd>
 <br>
 
-* docs/plans/shipped/release-gate-r3-upgrade-matrix.md
+* docs/notes/upgrade-matrix.md
 
 </dd>
 </dl>

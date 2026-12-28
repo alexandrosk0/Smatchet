@@ -27,7 +27,7 @@
 <dl><dd>
 
 <ol>
-<li><a href="https://app.coderabbit.ai/change-stack/alexandrosk0/Smatchet/pull/3417/commits/d712630a125c6c62edca60ca8e17d269e1c5f0d2/runs/7f85c487-c278-4855-b73e-aaaff891e951/files?scope=SCOPE&amp;cs_source=review_comment&amp;file=docs%2Fplans%2Fshipped%2Frelease-gate-r3-upgrade-matrix.md#finding-33ac5502fa8ea2b28ab10e60">docs/plans/shipped/release-gate-r3-upgrade-matrix.md:49,120: Document the installer-lane filters and dispatch override.</a><!-- actionable-inline:0813808deeee65f8d335507d57fecb65a0d5b6f835d6f3b7b62513dd5ba8675a --></li>
+<li><a href="https://app.coderabbit.ai/change-stack/alexandrosk0/Smatchet/pull/3417/commits/d712630a125c6c62edca60ca8e17d269e1c5f0d2/runs/7f85c487-c278-4855-b73e-aaaff891e951/files?scope=SCOPE&amp;cs_source=review_comment&amp;file=docs%2Fnotes%2Fupgrade-matrix.md#finding-33ac5502fa8ea2b28ab10e60">docs/notes/upgrade-matrix.md:49,120: Document the installer-lane filters and dispatch override.</a><!-- actionable-inline:0813808deeee65f8d335507d57fecb65a0d5b6f835d6f3b7b62513dd5ba8675a --></li>
 <li><a href="https://app.coderabbit.ai/change-stack/alexandrosk0/Smatchet/pull/3417/commits/d712630a125c6c62edca60ca8e17d269e1c5f0d2/runs/7f85c487-c278-4855-b73e-aaaff891e951/files?scope=SCOPE&amp;cs_source=review_comment&amp;file=scripts%2Fpublish%2Fupgrade-matrix.py#finding-405e044d73d09354eb1a39f4">Check non-create tracker writes in the downgrade online session.</a><!-- actionable-inline:60250e98291421830168af4079956a50993fa32af26e9d20a8260808d2cdfde4 -->
 
 <details>
@@ -65,8 +65,8 @@
 <dl><dd>
 
 <ol>
-<li><div><code>docs/plans/shipped/release-gate-r3-upgrade-matrix.md</code>, lines <code>41</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
-<div>docs/plans/shipped/release-gate-r3-upgrade-matrix.md:41,45,94: Qualify the exit-zero claims with the exception documented at line 153: published v0.6.9/v0.7.0 offline sessions accept <code>0xC0000409</code> only when the process was still running when asked to quit. Candidate sessions remain strict.</div>
+<li><div><code>docs/notes/upgrade-matrix.md</code>, lines <code>41</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
+<div>docs/notes/upgrade-matrix.md:41,45,94: Qualify the exit-zero claims with the exception documented at line 153: published v0.6.9/v0.7.0 offline sessions accept <code>0xC0000409</code> only when the process was still running when asked to quit. Candidate sessions remain strict.</div>
 <!-- cr-comment:v1:ed81e820d5b1d0c73565b7ed --></li>
 <li><div><strong>Limit the stated release coverage.</strong></div>
 <div><code>docs/audits/TESTING_INFRA_AUDIT.md</code>, lines <code>110</code> · <strong>Functional Correctness</strong> · <strong>Minor</strong> · <strong>Low value</strong></div>
@@ -201,7 +201,7 @@ Reviewing files that changed from the base of the PR and between c2252f24b9bb171
 <br>
 
 * `docs/audits/TESTING_INFRA_AUDIT.md`
-* `docs/plans/shipped/release-gate-r3-upgrade-matrix.md`
+* `docs/notes/upgrade-matrix.md`
 * `scripts/dev/test-release-upgrade-matrix-bats.sh`
 * `scripts/publish/lib/recording_jira.py`
 * `scripts/publish/package-contents.py`

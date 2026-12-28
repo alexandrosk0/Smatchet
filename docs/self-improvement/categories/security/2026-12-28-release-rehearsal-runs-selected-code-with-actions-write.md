@@ -15,7 +15,7 @@ Starting the workflow needs write access to the repository. The case to worry ab
 Two smaller findings of the same review are also unanswered:
 
 - The package check looks for the previous release on one page of releases. A valid predecessor outside that page is reported as missing. This refuses a release; it lets nothing through.
-- A retry of a failed release does not remove an extra file already on the draft, so the exact-set check refuses again. `SIGNING.md` does not say how to recover.
+- A retry of a failed release does not remove an extra file already on the draft, so the exact-set check refuses again. `SIGNING.md` offers deleting the draft and running again, but not for this case.
 
 ## Concrete next action
 

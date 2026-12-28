@@ -114,7 +114,7 @@ jobs:
     #       OSS manual-trigger (process 2026-08-30); re-running lets decide()
     #       see human_asked and wait instead of sitting on the terminal failure, OR
     #   (c) the body answers an architecture finding (`cr-arch-disposition:`), which
-    #       decide() reads from the PR conversation.
+    #       decide() reads from the PR conversation, or did before an edit.
     # Base-branch is re-checked after PR resolution below.
     if: >-
       github.event.pull_request.base.ref == 'develop' ||
@@ -124,7 +124,8 @@ jobs:
         github.event.comment.user.login == 'coderabbitai' ||
         contains(github.event.comment.body, '@coderabbitai review') ||
         contains(github.event.comment.body, '@coderabbitai full review') ||
-        contains(github.event.comment.body, 'cr-arch-disposition:')))
+        contains(github.event.comment.body, 'cr-arch-disposition:') ||
+        contains(github.event.changes.body.from, 'cr-arch-disposition:')))
     steps:
       # all-checks-green.yml publishes its verdict only when an evaluation gets a runner, so
       # a green would outlive a change that can turn a check red without a new head: a waiver

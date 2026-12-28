@@ -3203,7 +3203,8 @@ v1_unthreaded_fail() { printf 'failure: CodeRabbit posted %s actionable finding(
 # <id> is the `cr-comment:v1:<id>` marker in the first comment of its thread, so
 # two findings can share one thread; and architecture findings
 # (`actionable-architecture-row`) have no thread at all. The three fixtures are
-# real bodies, with only the scope= value of the links replaced:
+# real bodies. Only the scope= value of the links is replaced, and the path of a
+# plan that is not on develop (test-plan-ref-integrity reads this directory):
 #   CS    review 6529692055 on #3417: 2 inline findings in one thread, 2 architecture
 #   ARCH  review 6514049696 on #3371: 3 architecture findings and nothing else. The
 #         gate called it clean and the PR merged.
@@ -3394,7 +3395,8 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
     setup_decide
     local b
     b=$(awk '/^<summary>.*review-finding-badges/ && !/additional-comments/ {next} 1' "$REPO_ROOT/$CTX_FIXTURE" \
-        | sed -e 's/<!-- actionable-inline:[0-9a-f]* -->//' -e 's/<!-- actionable-architecture-row:[a-z]* -->//' | v1_file)
+        | sed -e 's/<!-- actionable-inline:[0-9a-f]* -->//' -e 's/<!-- actionable-architecture-row:[a-z]* -->//' \
+              -e 's/<!-- severity:[a-z]* -->//' -e 's/#finding-//' | v1_file)
     grep -q 'review-finding-badges.*additional-comments' "$b"
     [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
     # A nitpick is body-only as well; a finding outside the diff is not optional.
@@ -3402,6 +3404,79 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
     [ "$(cs_verdict "$(cs_payload "$(sed 's#/additional-comments#/outside-diff#g' "$b" | v1_file)" "$(v1_threads)" 1)")" = "$(v1_unthreaded_fail 2)" ]
     b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\nNothing here.\n' | v1_file)
     v1_retry "$(cs_payload "$b" "$(v1_threads)" 1)"
+}
+
+@test "v1 change-stack: a layout nothing can be counted in is never clean" {
+    setup_decide
+    local b extra n=0
+    # The block a clean review may have, taken from the real body.
+    extra="$(awk '/^<details>$/ {buf=$0; next} /additional-comments/ {on=1; print buf} on {print} on && /^<\/details>$/ {exit}' "$REPO_ROOT/$CTX_FIXTURE" | sed 's/<!-- severity:[a-z]* -->//')"
+    grep -q 'review-finding-badges.*additional-comments' <<<"$extra"
+    body() { printf '<!-- actionable-findings-layout:v1 -->\n\n%s\n\n%s\n' "$1" "$extra" | v1_file; }
+    [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    while IFS= read -r b; do
+        [ -n "$b" ] || continue
+        echo "case: $b"
+        v1_retry "$(cs_payload "$(body "$(printf '%b' "$b")")" "$(v1_threads)" 1)"
+        n=$((n + 1))
+    done <<'CASES'
+## Review comments\n\n#### Security Findings\n\nText.
+## Review comments\n\n#### Architecture Findings\n\nText.
+## Review findings\n\nText.
+### Review comments of another kind\n\nText.
+## Review comments\n\n<!-- severity:major -->\n\nText.
+## Review comments\n\n<a href="https://app.coderabbit.ai/x#finding-0123456789abcdef">Text.</a>
+CASES
+    [ "$n" -eq 6 ]
+    # The real bodies with markers and badges renamed.
+    for b in "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        b=$(sed -e 's/<!-- actionable-\(inline\|architecture-row\):[0-9a-z]* -->//' -e 's#badges-v1/compact-v1/\(major\|minor\)#labels/\1#g' \
+                -e 's/## Review comments/## Review findings/' "$REPO_ROOT/$b" | v1_file)
+        v1_retry "$(cs_payload "$b" "$(v1_threads)" 1)"
+    done
+}
+
+@test "v1 change-stack: a quoted or repeated marker does not hide a finding outside the diff" {
+    setup_decide
+    local b ans thr out
+    out='<details>\n<summary><sub><picture><img src="https://x/review-finding-badges-v1/compact-v1/outside-diff.svg" /></picture></sub> · 1</summary>\n\nText.\n</details>'
+    ans="$(pr_comment 'cr-arch-disposition: 7#1 answered')"
+    b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n\n```\nQuoted <!-- actionable-architecture-row:start --> text\n```\n' "$out" | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(v1_unthreaded_fail 2)" ]
+    # The same inline marker twice is one finding.
+    thr="$(v1_threads "$(cs_thread true HEAD "$CS_ID1" "$CS_ID2")")"
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b')"
+    b=$( { cat "$REPO_ROOT/$CS_FIXTURE"; printf '\n%b\n' "$out"; grep 'actionable-inline:' "$REPO_ROOT/$CS_FIXTURE" | head -n 1; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" = "$(v1_unthreaded_fail 5)" ]
+}
+
+@test "v1 change-stack: every review of the commit needs its own answers" {
+    setup_decide
+    local f g ans1 ans2
+    f="$(cs_payload "$REPO_ROOT/$ARCH_FIXTURE" "$(v1_threads)" 7)"
+    ans1=$'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c'
+    ans2="${ans1//7#/8#}"
+    two() {
+        g="$BATS_TEST_TMPDIR/two.json"
+        jq --argjson c "[$(pr_comment "$1")]" '.data.repository.pullRequest |= (
+            .reviews.nodes += [ .reviews.nodes[0] | .submittedAt = "2026-12-28T00:00:00Z"
+                                | .url = "https://github.com/o/r/pull/1#pullrequestreview-8"
+                                | .body |= gsub("publication=[^ ]+"; "publication=other") ]
+            | .comments.nodes = $c)' "$f" > "$g"
+        cs_verdict "$g"
+    }
+    [ "$(two "$ans2")" = "$(cs_unanswered 3)" ]
+    [ "$(two "$ans1")" = "$(cs_unanswered 3)" ]
+    [ "$(two "$ans1"$'\n'"$ans2")" = "$(cs_settled 6 6)" ]
+}
+
+@test "v1 change-stack: a long line of badge text does not stall the gate" {
+    setup_decide
+    local b
+    b=$( { cat "$REPO_ROOT/$ARCH_FIXTURE"; for _ in $(seq 1 1500); do printf '<summary>review-finding-badges'; done; printf '\n'; } | v1_file)
+    SECONDS=0
+    case "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7)")" in failure:*) ;; *) return 1 ;; esac
+    [ "$SECONDS" -lt 10 ]
 }
 
 @test "v1 change-stack: the query asks for what the matching reads, and an answer re-runs the gate" {
@@ -3413,6 +3488,7 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
     grep -qF 'comments(last:100){' <<<"$q"
     grep -qF 'nodes{ author{login} authorAssociation body createdAt lastEditedAt }' <<<"$q"
     grep -qF "contains(github.event.comment.body, 'cr-arch-disposition:')" "$WF"
+    grep -qF "contains(github.event.changes.body.from, 'cr-arch-disposition:')" "$WF"
 }
 
 @test "the v1 guards are present in the action, not just here" {
