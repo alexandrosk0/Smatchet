@@ -271,6 +271,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`release-gate-r1-r2`](shipped/release-gate-r1-r2.md) | 2026-12-25 | Plan — Release gates R1 and R2 |
 | [`release-gate-r3-upgrade-matrix`](shipped/release-gate-r3-upgrade-matrix.md) | 2026-12-26 | Release gate R3 — install each published release, create data with its own CLI, upgrade with the candidate installer, assert the data, the queue replay and the layout; uninstall; one downgrade. |
 | [`release-gate-r4-release-fixtures`](shipped/release-gate-r4-release-fixtures.md) | 2026-12-26 | Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version |
+| [`release-gate-r6-contract-snapshots`](shipped/release-gate-r6-contract-snapshots.md) | 2026-12-26 | release gate R6 — snapshot tests that freeze the command, MCP tool, Lua API, config key and tracker request contracts |
 <!-- END auto-plan-index -->
 
 ### Notes

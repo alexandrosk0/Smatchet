@@ -2693,3 +2693,47 @@ Last-reviewed: 2026-12-26
   Last-reviewed: 2026-12-26
 
   Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
+
+# Nothing fails when the text table holds the same key twice
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-25
+- **Status**: applied (2026-12-28)
+
+## What happened
+
+A second `views.delete` row was added to `kEntries` in `SmatchetLocalization.cpp` with a different English text. It compiled, and the lookup quietly used one of the two. `test-localization-drift.sh` compares a call with its row but does not look for a repeated key. A reader found it.
+
+## Concrete next action
+
+Add a unit test that walks the table and fails on a repeated key. The table has none today (checked 2026-12-25).
+
+## Applied
+
+`SmatchetLocalization::BuiltInKeys` returns the table's keys, and a case in `tests/Core/LocalizationCoverage.test.cpp` fails on one that is there twice. A planted duplicate fails it. The table has 1,672 keys and none repeats.
+
+- 2026-12-26 · orchestrator · [test] · P2 — CI counts a skipped UI test as passed, so a broken one can hide behind its skip
+  Details: the Bucket-E lane of PR #3372 reported "844/844 passed", 380 of them skipped. Most of those wait for a fixture that another lane sets up, but nothing checks that each test runs in at least one lane. Some do not. Two of them, `NotificationCenter/OpenViaToastClickRequest_RendersRowsAndClears` and `FuncSizeWindowRender/AuditWindow_RendersAndShowsRefreshButton`, returned early under software GL, with a comment that they pass on real GL. They failed there on every run, because the tests were out of date (a second click to confirm, an icon button's id); both are fixed and no longer skip. Two more tests still skip for the same stated reason and pass on a real display: `FuncSizeMainUi/BulkImportWindow_RendersAndShowsLoadFile` and `TrackerFirstRun/VerifiedPinClearsOnWindowClose`. No CI lane runs those two. Nor does one run the two cases in `linear_deterministic_backend.test.cpp`, `MobileDesktopLayout/RoundTrip_KeepsEveryWindowDocked`, `DockedTabFocus/DockedSibling_SelectDockedTabRaisesTab`, `AiAssistant/DockSwap_LiveHostProbe_PanelMigratesNode` or `ScenarioLuaProvider/WorkingDirectoryScriptIsIgnored`: found by comparing the skips in that log with what the other lanes select.
+  Concrete next action: have the lanes write the names of the tests they really ran, and fail a check that compares the union with the registered tests, apart from a short list with a reason per name. Then find out why the two tests with a software-GL skip fail there, and drop `SmatchetUiTestIsHeadlessSoftwareGl`.
+  Status: applied (2026-12-28)
+  Applied 2026-12-28. `ui_test.run` writes the names of the tests that ran, skipped and failed to a file when `SMATCHET_UI_TEST_RECORD_DIR` is set, each bucket-E job uploads those files, and the CI job "Every UI test runs in a lane" (`scripts/ci/ui-test-coverage.py`) fails on a test that skipped in all of them. `tests/ui/not-run-in-ci.txt` lists the exceptions, each with a reason. The software-GL skips and `SmatchetUiTestIsHeadlessSoftwareGl` are gone: both tests pass under software GL, alone and inside the full run. The Linear pair, the grid header's fixture case and two hierarchy groups joined the fixture lane. The mobile round trip could run nowhere, because the test engine detaches the layout file while a test runs; the test now attaches one. The docked-tab case docked its windows before they existed, and one of its assertions (focus alone never raises a docked tab) was wrong.
+
+# The release workflow does not capture the release's fixture set by itself
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-26
+- **Status**: applied
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+Release gate R4 ([plan](../../plans/shipped/release-gate-r4-release-fixtures.md)) keeps the data each published build writes under `tests/fixtures/releases/<version>/` and opens every set with current code in `tests/Core/ReleaseFixturesCompat.test.cpp`. The sets for v0.6.9 and v0.7.0 were captured by dispatching `.github/workflows/release-fixtures-capture.yml`. Nothing makes the next release add its own set: the release workflow was being changed by another pull request (release gates R1 and R2) when R4 landed, so the capture was left as a manual dispatch described in `tests/fixtures/releases/README.md` § Adding the set for a new release. A release that skips it leaves that version's data format untested from then on, and nothing fails.
+
+## Resolution
+
+- `release.yml` captures the set from the zip it built (`capture-fixtures`, a gate: `publish` needs it) and, once the release is public, pushes it to the branch `release-fixtures/<tag>` (`store-fixtures`). A person opens the pull request from the link in the run summary: one opened with the run's own token would start no checks.
+- `prove-commit` refuses a release while an earlier published one has no set in the tagged commit (`capture-release-fixtures.py published`).
+- The same capture (`scripts/publish/capture-built-release.sh`) runs on every develop commit in `windows-x64-installer`. Trying it on a current build found that `config.set` had come to need a confirmation, which would have stopped the next release at the capture; the script now confirms when the build asks.
+- Not needed yet: a reader for `smatchet_field_catalog_cache.json`. The Linear fixture backend still writes none, and `ReleaseFixturesCompat.test.cpp` fails on a file it has no reader for.

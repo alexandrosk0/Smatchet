@@ -23,6 +23,9 @@ add_executable(SmatchetLuaTests
     LuaTimeout.test.cpp
     LuaStubsCompile.test.cpp
     LuaBindings.test.cpp
+    # Frozen contract surface (release gate R6): the names InitLuaCore registers and what the sandbox blocks,
+    # compared with tests/contracts/lua-api.snap. Header-only helper in tests/support.
+    LuaApiContractSnapshot.test.cpp
     # PR #1271 — pure doctest for the shared depth/node-bounded parse helper
     # (smatchet::json_safe::ParseBounded, Source/Core/include/Json/BoundedJsonParse.h)
     # that every JSON ingress (decode_json, MCP REST/JSON-RPC, Lua-MCP params) routes
@@ -159,6 +162,8 @@ target_compile_options(SmatchetLuaTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>
 # sol2's safety switch (SOL_SAFE_USERTYPE) comes from Smatchet_Lua_Internal, as in production.
 target_compile_definitions(SmatchetLuaTests PRIVATE
     SMATCHET_WITH_LUA_AUTOMATION=1
+    # Where the contract snapshot test finds tests/contracts/.
+    "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\""
 )
 
 # Static-link the C++ + GCC runtime so ctest can run SmatchetLuaTests.exe from

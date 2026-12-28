@@ -95,6 +95,16 @@ bool LooksShown(const std::string& text) {
 
 } // namespace
 
+// A second row with a key the table already has compiles, and one of the two texts silently wins.
+TEST_CASE("Localization: every key is in the built-in table once") {
+    std::set<std::string> seen;
+    for (const std::string key : SmatchetLocalization::BuiltInKeys()) {
+        CAPTURE(key);
+        CHECK(seen.insert(key).second);
+    }
+    CHECK(seen.count("common.save") == 1U);
+}
+
 TEST_CASE("Localization coverage: the scan sees each lookup function and a wrapped call") {
     std::set<std::string> keys;
     CollectKeys("T(\"a.one\", \"x\"); L::Label(\"a.two\", \"x\", \"id\"); WindowTitle(\"a.three\",\"x\");\n"

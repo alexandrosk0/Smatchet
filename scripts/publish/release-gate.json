@@ -32,6 +32,7 @@
           "Bucket-C screenshot diff (Mesa headless GL)",
           "Bucket-E UI tests (Mesa headless GL)",
           "Bucket-E Jira fixture-backend (Mesa GL, hard)",
+          "Every UI test runs in a lane",
           "Bucket launch-smoke (Mesa GL)",
           "Sanitizer (ASAN via MSVC)",
           "Sanitizer (UBSan via Clang)",

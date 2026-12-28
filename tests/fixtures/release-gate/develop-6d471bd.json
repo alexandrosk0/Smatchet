@@ -89,6 +89,11 @@
    },
    {
     "conclusion": "success",
+    "name": "Every UI test runs in a lane",
+    "status": "completed"
+   },
+   {
+    "conclusion": "success",
     "name": "Mobile texture-guard smoke (Mesa headless GL, advisory)",
     "status": "completed"
    },

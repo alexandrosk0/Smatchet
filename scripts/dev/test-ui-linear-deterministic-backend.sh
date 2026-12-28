@@ -37,6 +37,9 @@ if [ ! -f "$FIXTURE" ]; then
     exit 2
 fi
 
+# The fixture lane sets a Jira fixture for its other drivers, and the app would start on that one.
+unset SMATCHET_TEST_JIRA_BACKEND_FIXTURE
+
 # Isolated user-data dir so this run never writes to the developer's real profile.
 ui_test_isolate_home
 

@@ -45,21 +45,21 @@ _lint() { run python3 "$LINT" --root "$T"; }
 }
 
 @test "publish no longer waiting for the shipped-package tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade, capture-fixtures]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-shipped`'* ]]
 }
 
 @test "publish no longer waiting for prove-commit or the Release/LTO tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [release, verify-shipped]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [release, verify-shipped]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`prove-commit`'*'`verify-release-tests`'* ]]
 }
 
 @test "publish no longer waiting for the upgrade matrix is refused (R3)" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [prove-commit, release, verify-shipped, verify-release-tests]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "needs: [prove-commit, release, verify-shipped, verify-release-tests, capture-fixtures]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-upgrade`'* ]]
@@ -359,9 +359,9 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
 
 @test "write-all permissions on a job is a finding, not a crash" {
     _swap "$RELEASE" "    name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]" "    name: Make the release public
     permissions: write-all
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]"
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]"
     run python3 - "$RELEASE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -744,4 +744,156 @@ PY
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'files an issue titled "Race found"'* ]]
+}
+
+@test "publish no longer waiting for the release's fixture set is refused (R4)" {
+    _swap "$RELEASE" "verify-release-tests, verify-upgrade, capture-fixtures]" "verify-release-tests, verify-upgrade]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `capture-fixtures`'* ]]
+}
+
+# _swap_refused <old> <new> <where>: that edit of release.yml is refused as not the reviewed <where>.
+_swap_refused() {
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "$1" "$2"
+    _lint
+    [ "$status" -eq 1 ] || { echo "accepted: $2"; return 1; }
+    [[ "$output" == *"$3 is not the reviewed one"* ]] || { echo "$output"; return 1; }
+}
+
+@test "the question about earlier fixture sets and the commit proof cannot be told that nothing is published (R4)" {
+    local job='job `prove-commit`'
+    local ask='          python3 scripts/publish/capture-release-fixtures.py published --root'
+    _swap_refused "$ask" "          exit 0
+$ask" "$job"
+    _swap_refused "$ask" "          echo '[]' > \"\$RUNNER_TEMP/releases.json\"
+$ask" "$job"
+    _swap_refused '--except "$PARAM_TAG"' '--except v0.7.0' "$job"
+    _swap_refused '          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          PARAM_ALLOW_UNPROVEN' '          PARAM_PUBLISH: "false"
+          PARAM_ALLOW_UNPROVEN' "$job"
+    _swap_refused "- name: Refuse while an earlier release has no fixture set" "- name: Something else" "$job"
+    # The later jobs publish, and this one is told that nothing is published.
+    _swap_refused '      publish: ${{ steps.params.outputs.publish }}
+      sign:' "      publish: 'true'
+      sign:" "$job"
+    # A step before the two that changes what their commands mean.
+    _swap_refused "      - name: Resolve the commit under release" '      - run: echo "BASH_ENV=/tmp/x" >> "$GITHUB_ENV"
+      - name: Resolve the commit under release' "$job"
+}
+
+@test "the capture takes the release's own files and uploads no refused data (R4)" {
+    local job='job `capture-fixtures`'
+    _swap_refused 'capture-built-release.sh --assets out/release/assets' 'capture-built-release.sh --assets out/other' "$job"
+    _swap_refused '--scratch /c/smatchet-fixture' '--scratch /c/smatchet-fixture --no-checksums' "$job"
+    _swap_refused 'C:\smatchet-fixture\work-*\diagnostics.json' 'C:\smatchet-fixture\work-*\' "$job"
+    _swap_refused '          path: C:\smatchet-fixture\out' '          path: C:\smatchet-fixture' "$job"
+}
+
+@test "the job that pushes the set waits for publish and pushes to the set's branch only (R4)" {
+    local job='job `store-fixtures`'
+    local push='            git push origin "HEAD:refs/heads/${branch}"'
+    _swap_refused "needs: [prove-commit, capture-fixtures, publish]" "needs: [prove-commit, capture-fixtures]" "$job"
+    _swap_refused "$push" "            branch=\"\$DEFAULT_BRANCH\"
+$push" "$job"
+    _swap_refused "$push" "$push
+            git -c a.b=c push origin HEAD:develop" "$job"
+    _swap_refused "    name: Push the fixture set to a branch" "    name: Push the fixture set to a branch
+    continue-on-error: true" "$job"
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "  store-fixtures:" "  something-else:"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `store-fixtures` is missing'* ]]
+}
+
+@test "a new version of an action does not touch the pins" {
+    python3 - "$RELEASE" <<'PY'
+import re, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+text, count = re.subn(r"(uses: actions/(?:checkout|download-artifact|upload-artifact)@)[0-9a-f]{40}", r"\g<1>" + "a" * 40, text)
+assert count > 10
+open(sys.argv[1], "w", encoding="utf-8").write(text)
+PY
+    _lint
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
+# The script of the step that stores the set, as release.yml has it.
+_store_script() {
+    python3 - "$REPO_ROOT/.github/workflows/release.yml" > "$BATS_TEST_TMPDIR/store.sh" <<'PY'
+import sys, yaml
+steps = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["store-fixtures"]["steps"]
+print(next(s["run"] for s in steps if "git push" in str(s.get("run"))))
+PY
+}
+
+# A bare `origin` whose develop holds the script and the committed sets, a clone of it in $CLONE,
+# and in $CLONE/captured the set to store: v0.7.0, taken out of the store it is added to.
+_store_repo() {
+    ORIGIN="$BATS_TEST_TMPDIR/origin.git"
+    CLONE="$BATS_TEST_TMPDIR/clone"
+    export GIT_CONFIG_GLOBAL=/dev/null GIT_CONFIG_NOSYSTEM=1
+    git init -q --bare "$ORIGIN"
+    git init -q -b develop "$CLONE"
+    git -C "$CLONE" remote add origin "$ORIGIN"
+    mkdir -p "$CLONE/scripts/publish" "$CLONE/tests/fixtures/releases" "$BATS_TEST_TMPDIR/captured"
+    cp "$REPO_ROOT/scripts/publish/capture-release-fixtures.py" "$CLONE/scripts/publish/"
+    cp "$REPO_ROOT/.gitattributes" "$REPO_ROOT/.gitignore" "$CLONE/"
+    cp -R "$REPO_ROOT/tests/fixtures/releases/v0.6.9" "$CLONE/tests/fixtures/releases/"
+    printf '{"schema": 1, "sets": ["v0.6.9"]}\n' > "$CLONE/tests/fixtures/releases/index.json"
+    cp -R "$REPO_ROOT/tests/fixtures/releases/v0.7.0" "$BATS_TEST_TMPDIR/captured/"
+    git -C "$CLONE" add -A
+    git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -q -m base
+    git -C "$CLONE" push -q origin develop
+}
+
+_store() {
+    git -C "$CLONE" checkout -q --detach origin/develop
+    (cd "$CLONE" && env RUNNER_TEMP="$BATS_TEST_TMPDIR" GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary.md" \
+        GITHUB_SERVER_URL=https://github.example GITHUB_REPOSITORY=o/r GITHUB_RUN_ID=7 \
+        PARAM_TAG=v0.7.0 DEFAULT_BRANCH=develop bash "$BATS_TEST_TMPDIR/store.sh")
+}
+
+@test "store-fixtures: pushes the set byte for byte to its own branch, says where, and leaves develop alone (R4)" {
+    _store_script
+    _store_repo
+    before="$(git -C "$ORIGIN" rev-parse develop)"
+    run _store
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(git -C "$ORIGIN" rev-parse develop)" = "$before" ]
+    [ "$(git -C "$ORIGIN" rev-parse release-fixtures/v0.7.0^)" = "$before" ]
+    mkdir "$BATS_TEST_TMPDIR/stored"
+    git -C "$ORIGIN" archive release-fixtures/v0.7.0 tests/fixtures/releases | tar -x -C "$BATS_TEST_TMPDIR/stored"
+    diff -r "$BATS_TEST_TMPDIR/captured/v0.7.0" "$BATS_TEST_TMPDIR/stored/tests/fixtures/releases/v0.7.0"
+    grep -q '"v0.6.9", "v0.7.0"' "$BATS_TEST_TMPDIR/stored/tests/fixtures/releases/index.json"
+    grep -q 'https://github.example/o/r/compare/develop...release-fixtures/v0.7.0' "$BATS_TEST_TMPDIR/summary.md"
+}
+
+@test "store-fixtures: a re-run accepts the branch it already pushed and refuses one with other files (R4)" {
+    _store_script
+    _store_repo
+    _store
+    first="$(git -C "$ORIGIN" rev-parse release-fixtures/v0.7.0)"
+    run _store
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$(git -C "$ORIGIN" rev-parse release-fixtures/v0.7.0)" = "$first" ]
+
+    git -C "$CLONE" checkout -q --detach "$first"
+    echo x >> "$CLONE/tests/fixtures/releases/v0.7.0/imgui.ini"
+    git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -q -am other
+    git -C "$CLONE" push -q origin HEAD:refs/heads/release-fixtures/v0.7.0
+    run _store
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"holds other files"* ]]
+
+    # The same set, and a change next to it that a reader of the pull request might miss.
+    git -C "$CLONE" checkout -q --detach "$first"
+    echo x >> "$CLONE/.gitignore"
+    git -C "$CLONE" -c user.name=t -c user.email=t@example.invalid commit -q -am sneaky
+    git -C "$CLONE" push -q --force origin HEAD:refs/heads/release-fixtures/v0.7.0
+    run _store
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"changes something besides it"* ]]
 }

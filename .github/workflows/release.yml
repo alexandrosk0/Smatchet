@@ -20,7 +20,7 @@ name: Release
 # and why Trusted Signing is the SmartScreen-reputation path, are in
 # scripts/publish/SIGNING.md.
 #
-# Three gates stand between a tag and a public release (scripts/publish/SIGNING.md,
+# Four gates stand between a tag and a public release (scripts/publish/SIGNING.md,
 # "What a release run checks"):
 #
 #   R1, job prove-commit: the tagged commit is released only when every other
@@ -45,9 +45,14 @@ name: Release
 #   downgrades to the newest published release and back
 #   (scripts/publish/upgrade-matrix.py).
 #
-#   Only the last job, publish, makes the draft public, and only when every
-#   job before it succeeded. A failed check leaves a draft that was never
-#   visible.
+#   R4, job capture-fixtures: the build in the draft is run once and the user
+#   data it writes is kept as a fixture set that later code is tested against
+#   (tests/fixtures/releases/README.md). prove-commit refuses a release while
+#   an earlier one has no such set.
+#
+#   Only the job publish makes the draft public, and only when every job
+#   before it succeeded. store-fixtures runs after it and pushes the captured
+#   set to a branch. A failed check leaves a draft that was never visible.
 #
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
@@ -293,6 +298,24 @@ jobs:
             echo "::error::Tag '${PARAM_TAG}' does not match the version in CMakeLists.txt (${expected_tag}). Bump the version with scripts/publish/sync-release-version.sh, merge it, and tag that commit."
             exit 1
           fi
+
+      # R4: each release leaves a fixture set, merged from the branch that its
+      # own run pushed (job store-fixtures). A release after one that was not
+      # merged would leave that version's data format untested from then on.
+      - name: Refuse while an earlier release has no fixture set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$PARAM_PUBLISH" != "true" ]; then
+            echo "publish=false: not asked."
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 scripts/publish/capture-release-fixtures.py published --root tests/fixtures/releases --releases "$RUNNER_TEMP/releases.json" --except "$PARAM_TAG"
 
       - name: Prove every other check on the commit
         shell: bash
@@ -923,13 +946,64 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # R4: what this build writes to a user's disk is kept for good, so that later
+  # code is tested against it (tests/fixtures/releases/README.md). Captured from
+  # the zip this run built, before anything is public: a build whose data cannot
+  # be captured stays a draft.
+  capture-fixtures:
+    name: Capture the user data this build writes
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Capture the set and check it
+        shell: bash
+        env:
+          CAPTURED_BY: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/publish/capture-built-release.sh --assets out/release/assets --scratch /c/smatchet-fixture
+
+      - name: Upload the fixture set
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fixtures-${{ needs.prove-commit.outputs.tag }}
+          path: C:\smatchet-fixture\out
+          if-no-files-found: error
+          retention-days: 90
+
+      # Only the script's own reports: the profile and the process output are not
+      # uploaded, because a refused set is refused for what those hold.
+      - name: Upload the capture diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fixtures-diagnostics-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            C:\smatchet-fixture\work-*\diagnostics.json
+            C:\smatchet-fixture\work-*\privacy-scan.json
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The only place a release becomes public. `needs` without `always()`: a
   # failed, cancelled or skipped job above leaves this one skipped and the
   # release a draft nobody saw. Do not publish such a draft by hand
   # (scripts/publish/SIGNING.md, "When a release run fails").
   publish:
     name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]
     if: ${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -1003,3 +1077,61 @@ jobs:
           prerelease=false
           if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent
+
+  # R4, after the release is public: the captured set goes on a branch of its
+  # own, from which a person opens the pull request. Not opened here: a pull
+  # request made with this run's token starts no checks. Forgetting it does not
+  # last: `prove-commit` refuses the next release until the set is merged.
+  store-fixtures:
+    name: Push the fixture set to a branch
+    needs: [prove-commit, capture-fixtures, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The default branch, not the tag: the branch adds one set to the store as it is now.
+      # The one checkout here that keeps its credentials, for the push below.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # Full history: the re-run check compares an existing branch with where it left this one.
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Download the fixture set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-fixtures-${{ needs.prove-commit.outputs.tag }}
+          path: ${{ runner.temp }}/captured
+
+      - name: Push the set to its own branch
+        shell: bash
+        env:
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          branch="release-fixtures/${PARAM_TAG}"
+          store="tests/fixtures/releases"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          python3 scripts/publish/capture-release-fixtures.py add --root "$store" --from "$RUNNER_TEMP/captured" --version "$PARAM_TAG"
+          git add -- "$store"
+          existing="$(git ls-remote --heads origin "refs/heads/${branch}")"
+          if [ -n "$existing" ]; then
+            # A re-run of this job. The branch is kept when it holds this very set, and never overwritten.
+            git fetch --quiet origin "refs/heads/${branch}"
+            others="$(git diff --name-only HEAD...FETCH_HEAD -- . ":(exclude)${store}/${PARAM_TAG}" ":(exclude)${store}/index.json")"
+            if [ -n "$others" ] || ! git diff --cached --quiet FETCH_HEAD -- "${store}/${PARAM_TAG}"; then
+              echo "::error::The branch '${branch}' already exists and holds other files than the set this run captured, or changes something besides it. Look at it, delete it if it is stale, and re-run this job."
+              exit 1
+            fi
+          else
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet -m "test(release-fixtures): the data ${PARAM_TAG} writes" -m "Captured from the released build by ${run_url}, unchanged."
+            git push origin "HEAD:refs/heads/${branch}"
+          fi
+          link="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}?expand=1"
+          echo "::warning title=One step left::Open the pull request for the ${PARAM_TAG} fixture set and merge it; the next release is refused until then: ${link}"
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          printf '### One step left\n\nThe data %s writes is on the branch `%s`. [Open the pull request](%s), read the files once (`tests/fixtures/releases/README.md`, "Rules"), and merge it. The next release is refused until it is merged.\n' "$PARAM_TAG" "$branch" "$link" >> "$GITHUB_STEP_SUMMARY"
