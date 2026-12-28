@@ -882,15 +882,17 @@ def offline_session(row, machine, label, backend, renderer, expect_version, tick
         return state, current.log_text()
 
 
-def replay_session(row, machine, label, backend, renderer, control, summaries):
+def replay_session(row, machine, label, backend, renderer, control, summaries, kept):
     """Starts the installed build with the tracker in reach: the queue must replay, each row once, as the
-    control request with only the summary replaced."""
+    control request with only the summary replaced. `kept`: what this build listed in its session before.
+    Returns what it lists in this one, for the session after."""
     backend.up()
     mark = backend.mark()
+    seen = [kept]
     with session(row, machine, label + " replay", renderer) as current:
         wait_replayed(current, backend, mark, len(summaries))
         try:
-            _rest_of_replay_session(row, label, current, backend)
+            seen[0] = _rest_of_replay_session(row, label, current, backend, kept)
         finally:
             # Counted when the session is over, however it ended, so a second, wrong send at any moment of
             # it is seen. The stand-in records a request on its own thread: give the last one time to land.
@@ -898,12 +900,25 @@ def replay_session(row, machine, label, backend, renderer, control, summaries):
             time.sleep(SETTLE)
             _check_replayed_creates(row, label, backend.creates_since(mark), control, summaries)
             _check_no_other_writes(row, label + ": the replay", backend.other_writes_since(mark))
+    return seen[0]
 
 
-def second_start(row, machine, label, backend, renderer):
+def _check_kept_since_quit(row, label, kept, state):
+    """What a build lists is read while it runs, and a build saves its views and panes as it quits. So each
+    later session of the same build is compared with the one before: a quit that wrote the views file empty
+    leaves every file in place and is seen only by the next start."""
+    row.equal("%s: every view is still listed with the same name, query and fields" % label, kept["views"],
+              state["views"], what="the last session's")
+    row.equal("%s: every pane is still listed with the same title and view" % label, kept["panes"], state["panes"],
+              what="the last session's")
+    row.check("%s: the same pane still has the focus" % label, kept["focused_pane"] == state["focused_pane"],
+              "was %r, is %r" % (kept["focused_pane"], state["focused_pane"]))
+
+
+def second_start(row, machine, label, backend, renderer, kept):
     """The build starts once more, tracker in reach. A create that was delivered must stay delivered: none is
     listed as queued, and none is sent again. (A row put back at shutdown would become a duplicate issue on
-    the user's next start.)"""
+    the user's next start.) `kept`: what this build listed in its session before."""
     mark = backend.mark()
     with session(row, machine, label + " second start", renderer) as current:
         wait_synced(current, backend, at_least=True)  # not "exactly": a wrong resend adds issues, and is counted below
@@ -911,6 +926,7 @@ def second_start(row, machine, label, backend, renderer):
         state = read_state(current)
         row.check("%s: after a second start no create is queued" % label, not state["pending_creates"],
                   "the build lists %s" % _short(state["pending_creates"]))
+        _check_kept_since_quit(row, label + ": after the replay session quit", kept, state)
         current.quit()
     time.sleep(SETTLE)
     again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
@@ -927,14 +943,17 @@ def _check_no_other_writes(row, label, writes):
                   ["%s %s -> %s" % (request["method"], request["path"], request["status"]) for request in writes])))
 
 
-def _rest_of_replay_session(row, label, current, backend):
+def _rest_of_replay_session(row, label, current, backend, kept):
     time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick (5 s after a success)
     dry = current.call("offline.prune_dead", {"__dry_run": True}, confirm=True) or {}
     would = dry.get("wouldDo") if isinstance(dry.get("wouldDo"), dict) else dry
     row.check("%s: no queued row was given up as dead" % label,
               would.get("deadCreates") == 0 and would.get("deadFieldEdits") == 0, "the build reports %s" % _short(dry))
     wait_synced(current, backend)
+    state = read_state(current)
+    _check_kept_since_quit(row, label + ": after the offline session quit", kept, state)
     current.quit()
+    return state
 
 
 def _check_replayed_creates(row, label, sent, control, summaries):
@@ -1021,8 +1040,8 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
                                           known_exit_defect(options, options.candidate_tag, True))
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
-        replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES)
-        second_start(row, machine, "candidate", backend, options.renderer)
+        replayed = replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
+        second_start(row, machine, "candidate", backend, options.renderer, replayed)
         if hooks:  # three sessions of the candidate have run since the upgrade
             row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
@@ -1068,6 +1087,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
             time.sleep(12 * SETTLE)  # a replay, if this build does one, starts with its first frame
             current.quit()
         time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
         sent_by_old = backend.creates_since(mark)
         already_sent = [recording_jira.summary_of(request) for request in sent_by_old]
         wanted = recording_jira.comparable(control)
@@ -1106,8 +1126,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
-        replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining)
-        second_start(row, machine, "candidate again", backend, options.renderer)
+        replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after)
+        second_start(row, machine, "candidate again", backend, options.renderer, replayed)
         row.finished = True
     finally:
         backend.close()

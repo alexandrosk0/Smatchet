@@ -374,6 +374,30 @@ PY
     _fails_with edit-at-second-start "a second start writes nothing to the tracker but the queued creates -- "
 }
 
+@test "a candidate that empties the saved views as its first session quits fails, though every file is still there" {
+    _fails_with views-emptied-at-offline-quit "candidate: after the offline session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
+    [[ "$output" == *"upgrade_matrix_view is gone"* ]]
+    [[ "$output" != *"FAIL: v0.7.0 -> candidate: no user-data file is gone"* ]]
+    # Reported where it happened, once: the second start is compared with the replay session.
+    [[ "$output" != *"FAIL: candidate: after the replay session quit"* ]]
+    # The downgrade row's last install of the candidate is held to the same check.
+    [[ "$output" == *"FAIL: candidate again: after the offline session quit: every view is still listed"* ]]
+}
+
+@test "a candidate that saves every pane on one view, and moves the focus, as its first session quits fails" {
+    _fails_with panes-rebound-at-offline-quit "candidate: after the offline session quit: every pane is still listed with the same title and view -- the last session's data differs: "
+    [[ "$output" == *"FAIL: candidate: after the offline session quit: the same pane still has the focus -- was "* ]]
+}
+
+@test "a candidate that empties the saved views as its replay session quits fails" {
+    _fails_with views-emptied-at-replay-quit "candidate: after the replay session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
+    [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
+}
+
+@test "a release that writes to the tracker in its online session after a downgrade fails" {
+    _fails_with old-edits-online "candidate -> v0.7.0: the old build's online session writes nothing to the tracker but the queued creates -- 1 other request(s): "
+}
+
 @test "a candidate installer that an older installer changed on disk fails: the rows are not about that file" {
     # shellcheck disable=SC2016
     printf '#!/bin/sh\n"%s" "%s" install --version 0.6.9 "$@" || exit $?\nprintf "# touched\\n" >> "%s"\n' "$PY" "$STUB" "$CANDIDATE" \
