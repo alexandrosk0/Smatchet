@@ -1,0 +1,982 @@
+#!/usr/bin/env bats
+#
+# release_differential.bats — release gate R5: the differential run fails on any difference between the
+# previous release and the candidate that no reviewed entry names.
+#
+# System under test: scripts/publish/differential-run.py with scripts/publish/lib/differential.py (the
+# comparison), differential_script.py (the steps) and differential_jira.py (the tracker stand-in).
+#
+# Two kinds of case:
+#   * `compare` on hand-made records (tests/support/differential_records.py): each stream's comparison,
+#     each normalisation rule with a value it replaces AND a value it must not hide, the approved-changes
+#     file (an entry that approves, a stale one, an over-broad one), the image comparison.
+#   * the whole `run` against tests/support/differential_stub.py, a stand-in installer and app: two equal
+#     builds pass; every other case switches on ONE difference or defect in the candidate and asserts
+#     that the run exits non-zero and names it.
+#
+# selftest: asserts-failure — every weakening case asserts a non-zero exit and the reason.
+#
+# Bucket A (CLI). Requires: bash, python3, bats.
+
+setup() {
+    # "k/N", set by the wrapper script: it runs N copies of this file side by side, and each test runs in
+    # exactly one of them. The wrapper fails unless the copies together ran every test.
+    if [ -n "${DIFFERENTIAL_SHARD:-}" ]; then
+        [ $(( BATS_TEST_NUMBER % ${DIFFERENTIAL_SHARD#*/} )) -eq "${DIFFERENTIAL_SHARD%/*}" ] || skip "runs in another shard"
+    fi
+    REPO_ROOT="$(git rev-parse --show-toplevel)"
+    RUN="$REPO_ROOT/scripts/publish/differential-run.py"
+    STUB="$REPO_ROOT/tests/support/differential_stub.py"
+    RECORDS="$REPO_ROOT/tests/support/differential_records.py"
+    PY="$(command -v python3 || command -v python)"
+    W="$BATS_TEST_TMPDIR"
+    export LOCALAPPDATA="$W/profile/Local" APPDATA="$W/profile/Roaming"
+    export UPGRADE_MATRIX_REGISTRY_FILE="$W/profile/registry.json"
+    export UPGRADE_MATRIX_SETTLE=0.02 DIFFERENTIAL_SETTLE=0.02
+    # As on a runner: a credential in the environment (the stub refuses to start if it is handed one), and
+    # a console that cannot encode the ticket text the run prints.
+    export GH_TOKEN=runner-credential PYTHONIOENCODING=cp1252
+    export PACKAGE_CONTENTS_GH="$W/bin/gh"
+    mkdir -p "$LOCALAPPDATA" "$APPDATA" "$W/bin" "$W/published" "$W/candidate"
+    printf '{"baseline": "v0.7.0", "entries": []}\n' > "$W/approved.json"
+}
+
+# ----------------------------------------------------------------------------- helpers: compare
+
+# _records: two records, v0.7.0 and the candidate, that differ only in what the rules normalise.
+_records() {
+    "$PY" "$RECORDS" make "$W/old" v0.7.0 0.7.0
+    "$PY" "$RECORDS" make "$W/new" candidate 1.0.0
+}
+
+# _edit <old|new> <python statements on r>
+_edit() { "$PY" "$RECORDS" edit "$W/$1" "$2"; }
+
+_compare() {
+    run "$PY" "$RUN" compare --old "$W/old" --new "$W/new" --approved "$W/approved.json" --report "$W/report" "$@"
+}
+
+# _approve <entries as JSON list>
+_approve() { printf '{"baseline": "v0.7.0", "entries": %s}\n' "$1" > "$W/approved.json"; }
+
+_passes() {
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"differential-run: OK"* ]] || { echo "$output"; false; }
+}
+
+# _fails <text the run must print> [more text ...]
+_fails() {
+    [ "$status" -eq 1 ] || { echo "status $status"; echo "$output"; false; }
+    local wanted
+    for wanted in "$@"; do
+        [[ "$output" == *"$wanted"* ]] || { echo "missing: $wanted"; echo "$output"; false; }
+    done
+    [[ "$output" == *"differential-run: FAILED"* ]] || { echo "$output"; false; }
+}
+
+# ----------------------------------------------------------------------------- helpers: the whole run
+
+# _installer <path> <version>: an "installer" that installs the stub app of that version.
+_installer() {
+    printf '#!/bin/sh\nexec "%s" "%s" install --version %s "$@"\n' "$PY" "$STUB" "$2" > "$1"
+    chmod +x "$1"
+}
+
+_builds() {
+    _installer "$W/published/Smatchet-v0.7.0-windows-setup.exe" 0.7.0
+    _installer "$W/published/Smatchet-v0.6.9-windows-setup.exe" 0.6.9
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 1.0.0
+    CANDIDATE="$W/candidate/Smatchet-candidate-windows-setup.exe"
+    printf 'v0.7.0 2026-08-18T00:00:00Z\nv0.6.9 2026-08-05T00:00:00Z\n' > "$W/published/releases.txt"
+    # `gh api` as package-contents.py calls it: the release list, one release, one asset's bytes.
+    cat > "$W/bin/gh" <<GH
+#!$PY
+import json, os, sys
+root = "$W/published"
+target = sys.argv[-1]
+rows = [line.split() for line in open(os.path.join(root, "releases.txt")).read().splitlines() if line.strip()]
+def asset(tag):
+    name = "Smatchet-%s-windows-setup.exe" % tag
+    return {"id": int(tag.replace("v", "").replace(".", "")), "name": name, "size": os.path.getsize(os.path.join(root, name))}
+if target.endswith("/releases?per_page=100"):
+    print(json.dumps([{"tag_name": tag, "draft": False, "published_at": when} for tag, when in rows]))
+elif "/releases/tags/" in target:
+    tag = target.rsplit("/", 1)[1]
+    if not os.path.exists(os.path.join(root, "Smatchet-%s-windows-setup.exe" % tag)):
+        sys.exit("release not found")
+    print(json.dumps({"tag_name": tag, "assets": [asset(tag)]}))
+elif "/releases/assets/" in target:
+    wanted = int(target.rsplit("/", 1)[1])
+    for tag, _ in rows:
+        if asset(tag)["id"] == wanted:
+            sys.stdout.buffer.write(open(os.path.join(root, asset(tag)["name"]), "rb").read())
+            break
+    else:
+        sys.exit("asset not found")
+else:
+    sys.exit("unexpected gh call: %r" % sys.argv[1:])
+GH
+    chmod +x "$W/bin/gh"
+}
+
+_run() {
+    run "$PY" "$RUN" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --approved "$W/approved.json" \
+        --candidate-version 1.0.0 --renderer '' --disposable-machine "$@"
+}
+
+# _fault <fault> <text the run must print> [more text ...]: the candidate alone has the fault.
+_fault() {
+    _builds
+    local fault="$1"
+    shift
+    DIFF_STUB_FAULT="$fault" _run
+    _fails "$@"
+    # Whatever went wrong, nothing stays installed and no user data is left behind.
+    [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
+    [ ! -e "$LOCALAPPDATA/Smatchet" ]
+}
+
+# ============================================================================= compare: the streams
+
+@test "compare: two records that differ only in times, version, encrypted token and queue ticks are equal" {
+    _records
+    _compare
+    _passes
+    [[ "$output" == *"0 difference(s)"* ]]
+    [[ "$output" == *"1 step(s) compared by shape"* ]]
+    [[ "$output" == *"1 listing step(s)"* ]]
+}
+
+@test "compare: surface — a command only the candidate lists, a changed parameter, a Lua binding gone" {
+    _records
+    _edit new 'r["surface"]["commands"]["view.export"] = {"destructive": False}
+r["surface"]["commands"]["ticket.create"]["destructive"] = False
+del r["surface"]["lua_main"]["smatchet.get_ticket"]'
+    _compare
+    _fails "surface / commands / view.export: <absent> ->" "surface / commands / ticket.create / destructive: true -> false" \
+        "surface / lua_main / smatchet.get_ticket: function -> <absent>" "3 not approved"
+}
+
+@test "compare: answers — a changed value, a key gone, a type changed from number to text" {
+    _records
+    _edit new 'd = r["steps"][0]["answer"]["data"]
+d["items"][1]["summary"] = "TWO"
+del d["items"][0]["summary"]
+r["steps"][4]["answer"]["exit_code"] = "0"'
+    _compare
+    _fails "answers / reads / app.version#1 / data / items / UPG-2 / summary: two -> TWO" \
+        "answers / reads / app.version#1 / data / items / UPG-1 / summary: one -> <absent>" \
+        'answers / reads / exit / exit_code: 0 -> 0'
+}
+
+@test "compare: answers — the same items in another order is a difference" {
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["items"].reverse()'
+    _compare
+    _fails "answers / reads / app.version#1 / data / items / <order>"
+}
+
+@test "compare: requests — a write with another body, a write added, a write in another place" {
+    _records
+    _edit new 'r["requests"]["writes"][1]["body"]["fields"]["labels"] = ["x"]'
+    _compare
+    _fails "requests / writes / writes / 0 / body / fields / labels: <absent> ->"
+    _records
+    _edit new 'r["requests"]["writes"].append(dict(r["requests"]["writes"][1], method="PUT", path="/rest/api/3/issue/UPG-1"))'
+    _compare
+    _fails "requests / writes / writes / 1: <absent> ->"
+    _records
+    _edit old 'r["requests"]["writes"].append(dict(r["requests"]["writes"][1], body={"fields": {"summary": "two"}}))'
+    _edit new 'r["requests"]["writes"].insert(0, dict(r["requests"]["writes"][1], body={"fields": {"summary": "two"}}))'
+    _compare
+    _fails "requests / writes / writes / 0 / body / fields / summary: one -> two"
+}
+
+@test "compare: requests — a header of a write changed, and credentials no longer sent" {
+    _records
+    _edit new 'r["requests"]["writes"][1]["headers"]["content-type"] = "text/plain"
+r["requests"]["writes"][1]["headers"]["authorization"] = "<other>"'
+    _compare
+    _fails "requests / writes / writes / 0 / headers / content-type: application/json -> text/plain" \
+        "requests / writes / writes / 0 / headers / authorization: <fixture credentials> -> <other>"
+}
+
+@test "compare: requests — a read only one build sends is a difference; a read sent twice and not once is counted, not hidden" {
+    _records
+    _edit new 'r["requests"]["writes"].append(dict(r["requests"]["writes"][0], path="/rest/api/3/myself", query={}))'
+    _compare
+    _fails "requests / writes / reads / " "/rest/api/3/myself" "<absent> -> <sent>"
+    _records
+    _edit new 'r["requests"]["writes"].append(r["requests"]["writes"][0])'
+    _compare
+    _passes
+    [[ "$output" == *"1 read request(s) sent a different number of times"* ]]
+}
+
+@test "compare: requests — a read sent many times more often is a difference" {
+    _records
+    _edit new 'r["requests"]["writes"].extend([r["requests"]["writes"][0]] * 10)'
+    _compare
+    _fails "requests / writes / read-counts / " ": 2 -> 12"
+}
+
+@test "compare: database — a value changed, a row gone, a row added, the schema and the format number changed" {
+    _records
+    _edit new 't = r["database"]["writes"]
+t["tables"]["tickets_v2"]["rows"][0]["summary"] = "ONE"
+del t["tables"]["tickets_v2"]["rows"][1]
+t["tables"]["tickets_v2"]["rows"].append({"backend_key": "Jira", "id": "UPG-9", "summary": "nine", "fetched_at": None})
+t["schema"]["index by_summary"] = "CREATE INDEX by_summary ON tickets_v2(summary)"
+t["user_version"] = 2
+t["location"] = "install-dir"'
+    _compare
+    _fails "database / writes / rows / tickets_v2 / UPG-1 / summary: one -> ONE" \
+        "database / writes / rows / tickets_v2 / UPG-2: " \
+        "database / writes / rows / tickets_v2 / UPG-9: <absent> ->" \
+        "database / writes / schema / index by_summary: <absent> ->" \
+        "database / writes / user_version: 1 -> 2" "database / writes / location: user-data -> install-dir"
+}
+
+@test "compare: database — a row filed under another tracker key is the same row with one changed column" {
+    _records
+    _edit new 'for row in r["database"]["writes"]["tables"]["tickets_v2"]["rows"]: row["backend_key"] = "Jira@127.0.0.1"'
+    _compare
+    _fails "database / writes / rows / tickets_v2 / UPG-1 / backend_key: Jira -> Jira@127.0.0.1" "2 not approved"
+    [[ "$output" != *"<absent>"* ]]
+}
+
+@test "compare: database — a queued payload is compared member by member" {
+    _records
+    _edit new 'row = r["database"]["writes"]["tables"]["pending_creates"]["rows"][0]
+row["payload"] = json.dumps({"summary": "queued", "labels": ["a", "b"]})'
+    _compare
+    _fails "database / writes / rows / pending_creates / 1 / payload / labels / b: <absent> -> b"
+}
+
+@test "compare: files — a setting changed, a file added, a layout key changed" {
+    _records
+    _edit new 'f = r["files"]["writes"]
+f["json"]["smatchet_config.json"]["theme"] = "light"
+f["names"]["extra.json"] = True
+f["ini"]["imgui.ini"] = {"[Window][Log]": {"DockId": "0x2"}}'
+    _edit old 'r["files"]["writes"]["ini"]["imgui.ini"] = {"[Window][Log]": {"DockId": "0x1"}}'
+    _compare
+    _fails "files / writes / json / smatchet_config.json / theme: dark -> light" \
+        "files / writes / names / extra.json: <absent> -> true" \
+        "files / writes / ini / imgui.ini / [Window][Log] / DockId: 0x1 -> 0x2"
+}
+
+@test "compare: a difference that stays in the files after every session is one difference, and names the sessions" {
+    _records
+    for side in old new; do
+        _edit "$side" 'r["files"]["later"] = json.loads(json.dumps(r["files"]["writes"]))
+r["steps"].append(dict(r["steps"][4], session="writes"))
+r["steps"].append(dict(r["steps"][4], session="later"))'
+    done
+    _edit new 'r["files"]["writes"]["json"]["smatchet_config.json"]["theme"] = "light"
+r["files"]["later"]["json"]["smatchet_config.json"]["theme"] = "light"'
+    _compare
+    _fails "files / writes / json / smatchet_config.json / theme: dark -> light (and after: later)" "1 difference(s)"
+    _approve '[{"where": ["files", "writes", "json", "smatchet_config.json", "theme"], "from": "dark", "to": "light",
+                "kind": "intended", "why": "the default theme changed", "ref": "#12"}]'
+    _compare
+    _passes
+    # The same key with ANOTHER value after the later session is a second difference.
+    _edit new 'r["files"]["later"]["json"]["smatchet_config.json"]["theme"] = "blue"'
+    _compare
+    _fails "files / later / json / smatchet_config.json / theme: dark -> blue"
+}
+
+@test "compare: the two builds were not sent the same steps" {
+    _records
+    _edit new 'r["steps"][0]["arguments"] = {"full": True}'
+    _compare
+    _fails "were not sent the same steps in the same order"
+    _records
+    _edit new 'del r["steps"][1]'
+    _compare
+    _fails "were not sent the same steps in the same order"
+}
+
+@test "compare: a candidate step that does not come to what the script expects fails, though both builds agree" {
+    _records
+    for side in old new; do
+        _edit "$side" 'r["steps"][0]["answer"] = {"ok": False, "error": {"code": "handler-error", "message": "no"}}'
+    done
+    _compare
+    _fails "0 difference(s)" "step app.version#1 of session reads came to 'handler-error' in candidate" "COULD NOT BE DRIVEN"
+}
+
+@test "compare: a step with no answer, and a step the candidate alone was sent that failed" {
+    _records
+    for side in old new; do _edit "$side" 'r["steps"][0]["answer"] = {"no_answer": "timeout"}'; done
+    _compare
+    _fails "came to 'no-answer' in candidate"
+    _records
+    _edit new 'r["candidate_only_steps"] = [dict(r["steps"][0], id="new.command#1", answer={"ok": False, "error": {"code": "handler-error"}})]'
+    _compare
+    _fails "step new.command#1 of session reads came to 'handler-error'"
+}
+
+@test "compare: a step that names no expected outcome is refused" {
+    _records
+    _edit new 'del r["steps"][0]["expect"]'
+    _compare
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"names no expected outcome"* ]] || { echo "$output"; false; }
+}
+
+@test "compare: a record that is not one, or holds a key twice, is refused" {
+    _records
+    printf '{"schema": 1}' > "$W/new/record.json"
+    _compare
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"meta must hold tag, version and window"* ]] || { echo "$output"; false; }
+    _records
+    printf '{"schema": 1, "schema": 1}' > "$W/new/record.json"
+    _compare
+    [ "$status" -eq 1 ]
+    _records
+    rm "$W/old/record.json"
+    _compare
+    [ "$status" -eq 1 ]
+}
+
+# ============================================================================= compare: the normalisation rules
+
+@test "rule run-clock: a time outside the run is not replaced" {
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["startedAt"] = "2020-02-02T02:02:02.000Z"'
+    _compare
+    _fails "answers / reads / app.version#1 / data / startedAt: <now dddd-dd-ddTdd:dd:dd.dddZ> -> 2020-02-02T02:02:02.000Z"
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["epoch"] = 1500000000'
+    _compare
+    _fails "answers / reads / app.version#1 / data / epoch: <now epoch-s> -> 1500000000"
+}
+
+@test "rule run-clock: a time in another format is a difference, and so is a time where there was none" {
+    _records
+    _edit new 'd = r["steps"][0]["answer"]["data"]
+d["startedAt"] = d["startedAt"].replace(".000Z", "Z")'
+    _compare
+    _fails "startedAt: <now dddd-dd-ddTdd:dd:dd.dddZ> -> <now dddd-dd-ddTdd:dd:ddZ>"
+    _records
+    _edit new 'r["database"]["writes"]["tables"]["tickets_v2"]["rows"][0]["fetched_at"] = None'
+    _compare
+    _fails "database / writes / rows / tickets_v2 / UPG-1 / fetched_at: <now"
+}
+
+@test "rule build-version: another version than the build's own is not replaced" {
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["version"] = "0.7.0"'
+    _compare
+    _fails "answers / reads / app.version#1 / data / version: <version> -> 0.7.0"
+}
+
+@test "rule secret-setting: a secret stored in clear, a key gone, a value emptied — and no value is ever printed" {
+    _records
+    _edit new 'c = r["files"]["writes"]["json"]["smatchet_config.json"]
+c["token_enc"] = "c2VjcmV0LXZhbHVlLW5ldmVyLXByaW50ZWQ="
+c["github_pat"] = "secret-value-never-printed"
+c["plane_api_key_enc"] = ""'
+    _edit old 'r["files"]["writes"]["json"]["smatchet_config.json"]["plane_api_key_enc"] = "AQAAANCMnd8old"'
+    _compare
+    _fails "files / writes / json / smatchet_config.json / token_enc: <encrypted> -> <not encrypted>" \
+        "files / writes / json / smatchet_config.json / github_pat: <absent> -> <secret>" \
+        "files / writes / json / smatchet_config.json / plane_api_key_enc: <encrypted> ->"
+    [[ "$output" != *"never-printed"* && "$output" != *"c2VjcmV0"* && "$output" != *"AQAAANCMnd8"* ]]
+    ! grep -rqE "never-printed|c2VjcmV0|AQAAANCMnd8" "$W/report"
+}
+
+@test "rule volatile-column: the tick columns are left out, the error column and the payload are not" {
+    _records
+    _edit new 'row = r["database"]["writes"]["tables"]["pending_creates"]["rows"][0]
+row["attempts"] = 0
+row["claimed_by"] = None
+row["last_error"] = "HTTP 400"'
+    _compare
+    _fails "database / writes / rows / pending_creates / 1 / last_error: <none> -> <an error>" "1 not approved"
+    [[ "$output" != *"attempts"* && "$output" != *"claimed_by"* ]]
+    _records
+    _edit new 'r["database"]["writes"]["tables"]["pending_creates"]["rows"][0]["payload"] = json.dumps({"summary": "other"})'
+    _compare
+    _fails "database / writes / rows / pending_creates / 1 / payload / summary: queued -> other"
+}
+
+@test "rule volatile-column: two different error texts are a difference; the same column in another table is compared whole" {
+    _records
+    _edit old 'r["database"]["writes"]["tables"]["pending_creates"]["rows"][0]["last_error"] = "HTTP 500"'
+    _edit new 'r["database"]["writes"]["tables"]["pending_creates"]["rows"][0]["last_error"] = "HTTP 400"'
+    _compare
+    _fails "database / writes / rows / pending_creates / 1 / last_error: HTTP 500 -> HTTP 400"
+    _records
+    _edit old 'r["database"]["writes"]["tables"]["tickets_v2"]["rows"][0]["attempts"] = 1'
+    _edit new 'r["database"]["writes"]["tables"]["tickets_v2"]["rows"][0]["attempts"] = 2'
+    _compare
+    _fails "database / writes / rows / tickets_v2 / UPG-1 / attempts: 1 -> 2"
+}
+
+@test "rule spawn-chatter: only the [spawn] lines of a command-line run are left out" {
+    _records
+    _edit new 'r["steps"][3]["answer"]["stderr"] = "[spawn] port 1\nwarning: changed\n"'
+    _compare
+    _fails "answers / cli / cli version / stderr: warning: kept"
+    _records
+    _edit new 'r["steps"][3]["answer"]["stdout"] = {"ok": True, "note": "[spawn] in stdout is output"}'
+    _compare
+    _fails "answers / cli / cli version / stdout / note: <absent> ->"
+}
+
+@test "class shape: values are not compared, keys and types are" {
+    _records
+    _edit new 'r["steps"][1]["answer"]["data"]["frameMs"] = "fast"'
+    _compare
+    _fails "answers / reads / perf.snapshot#1 / data / frameMs: <number> -> <string>"
+    _records
+    _edit new 'del r["steps"][1]["answer"]["data"]["threads"]'
+    _compare
+    _fails "answers / reads / perf.snapshot#1 / data / threads"
+}
+
+# ============================================================================= compare: the approved-changes file
+
+_one_difference() {
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "TWO"'
+}
+ENTRY='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "intended", "why": "summaries are upper-cased now", "ref": "#3466"}'
+
+@test "approved: an entry that names the difference exactly approves it" {
+    _one_difference
+    _approve "[$ENTRY]"
+    _compare
+    _passes
+    [[ "$output" == *"1 difference(s), 1 approved by 1 entry, 0 not approved"* ]]
+    [[ "$output" == *"(intended, #3466): 1 difference(s) -- summaries are upper-cased now"* ]]
+}
+
+@test "approved: an entry that matches nothing fails (stale)" {
+    _records
+    _approve "[$ENTRY]"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #3466) matches no difference: remove it"
+}
+
+@test "approved: an entry with another 'to' or another 'from' does not approve" {
+    _one_difference
+    _approve "[${ENTRY/\"TWO\"/\"Two\"}]"
+    _compare
+    _fails "NOT APPROVED  answers / reads / app.version#1 / data / items / UPG-2 / summary: two -> TWO" "matches no difference"
+    _approve "[${ENTRY/\"two\"/\"2\"}]"
+    _compare
+    _fails "NOT APPROVED" "matches no difference"
+}
+
+@test "approved: an entry for a shorter path does not swallow what is below it" {
+    _one_difference
+    _approve '[{"where": ["answers", "reads", "app.version#1", "data"], "from": "two", "to": "TWO", "kind": "intended", "why": "everything in this answer", "ref": "#1"}]'
+    _compare
+    _fails "NOT APPROVED" "matches no difference"
+}
+
+@test "approved: '*' stands for a row key only, needs a count, and the count must be exact" {
+    _records
+    _edit new 'for item in r["steps"][0]["answer"]["data"]["items"]: item["summary"] = item["summary"].upper()
+for row in r["database"]["writes"]["tables"]["tickets_v2"]["rows"]: row["backend_key"] = "Jira@site"'
+    rows='{"where": ["database", "writes", "rows", "tickets_v2", "*", "backend_key"], "from": "Jira", "to": "Jira@site", "kind": "intended", "why": "rows are filed per site now", "ref": "#2000"'
+    one='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-1", "summary"], "from": "one", "to": "ONE", "kind": "intended", "why": "upper-cased now", "ref": "#1"}'
+    two='{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "intended", "why": "upper-cased now", "ref": "#1"}'
+    _approve "[$rows, \"count\": 2}, $one, $two]"
+    _compare
+    _passes
+    _approve "[$rows, \"count\": 3}, $one, $two]"
+    _compare
+    _fails "approves 3 difference(s) and matched 2"
+    _approve "[$rows}, $one, $two]"
+    _compare
+    _fails "must have exactly the keys"
+    # A segment that is not a row key or a list position: the member name, the table, the step.
+    _approve "[${rows/\"backend_key\"]/\"*\"]}, \"count\": 2}, $one, $two]"
+    _compare
+    _fails "NOT APPROVED  database / writes / rows / tickets_v2 / UPG-1 / backend_key" "matches no difference"
+    _approve "[${rows/\"tickets_v2\"/\"*\"}, \"count\": 2}, $one, $two]"
+    _compare
+    _fails "NOT APPROVED  database" "matches no difference"
+}
+
+@test "approved: '*' for a stream or a session is refused before anything is compared" {
+    _one_difference
+    _approve '[{"where": ["*", "reads", "x"], "from": 1, "to": 2, "kind": "intended", "why": "everything at once", "ref": "#1", "count": 1}]'
+    _compare
+    _fails "must be a list of text that starts with a stream"
+    _approve '[{"where": ["answers", "*", "x"], "from": 1, "to": 2, "kind": "intended", "why": "everything at once", "ref": "#1", "count": 1}]'
+    _compare
+    _fails "cannot stand for a stream or the segment after it"
+}
+
+@test "approved: a malformed file is refused — unknown key, no reason, no reference, equal values, a repeat, a key twice" {
+    _one_difference
+    _approve "[${ENTRY/\"kind\"/\"note\": \"x\", \"kind\"}]"
+    _compare
+    _fails "must have exactly the keys"
+    _approve "[${ENTRY/summaries are upper-cased now/yes}]"
+    _compare
+    _fails "must say what changed and why"
+    _approve "[${ENTRY/\#3466/later}]"
+    _compare
+    _fails "must be the pull request or issue"
+    _approve "[${ENTRY/\"intended\"/\"fine\"}]"
+    _compare
+    _fails "must be one of intended, regression"
+    _approve "[${ENTRY/\"TWO\"/\"two\"}]"
+    _compare
+    _fails "are equal, so it names no change"
+    _approve "[$ENTRY, $ENTRY]"
+    _compare
+    _fails "repeats an earlier entry"
+    printf '{"baseline": "v0.7.0", "entries": [], "entries": []}' > "$W/approved.json"
+    _compare
+    _fails "APPROVED-CHANGES FILE"
+    printf '{"baseline": "v0.7.0", "entries": [], "allow": "all"}' > "$W/approved.json"
+    _compare
+    _fails "must be an object with exactly"
+    rm "$W/approved.json"
+    _compare
+    _fails "APPROVED-CHANGES FILE"
+}
+
+@test "approved: the file is for another old release" {
+    _one_difference
+    printf '{"baseline": "v0.6.9", "entries": [%s]}\n' "$ENTRY" > "$W/approved.json"
+    _compare
+    _fails "the approved-changes file is for a candidate compared with v0.6.9, but the old build is v0.7.0"
+}
+
+@test "approved: a regression can be recorded only between two published releases" {
+    _one_difference
+    _approve "[${ENTRY/\"intended\"/\"regression\"}]"
+    _compare
+    _fails "approves a regression (#3466): a candidate about to be published cannot ship one"
+    _compare --candidate-is-published
+    _passes
+    [[ "$output" == *"(regression, #3466)"* ]]
+}
+
+@test "approved: --draft reports and exits 0 on unapproved differences, and writes an entry to complete for each" {
+    _one_difference
+    _compare --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"NOT APPROVED  answers / reads / app.version#1"* && "$output" == *"differential-run: DRAFT"* ]]
+    [[ "$output" != *"differential-run: OK"* ]]
+    "$PY" - "$W/report/proposed-entries.json" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))
+assert entries == [{"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two",
+                    "to": "TWO", "kind": "", "why": "", "ref": ""}], entries
+PY
+    # A build that could not be driven is not a draft of anything.
+    _edit new 'r["steps"][0]["answer"] = {"no_answer": "timeout"}'
+    _compare --draft
+    _fails "COULD NOT BE DRIVEN"
+}
+
+# ============================================================================= compare: images
+
+# _dot <old|new> <capture 1|2> <x,y,r,g,b> ...
+_dot() {
+    local side="$1" number="$2"
+    shift 2
+    "$PY" "$RECORDS" png "$W/$side/images/dock-$number.png" 80 60 "$@"
+}
+
+@test "images: a pixel that flickers in the OLD build is left out; a change beside it is found" {
+    _records
+    _dot old 2 10,10,255,0,0
+    _dot new 1 10,10,0,255,0
+    _dot new 2 10,10,0,255,0
+    _compare
+    _passes
+    _dot new 1 10,10,0,255,0 30,20,255,255,255 31,20,255,255,255
+    _dot new 2 10,10,0,255,0 30,20,255,255,255 31,20,255,255,255
+    _compare
+    _fails "images / dock / pixels: 2 pixel(s) differ, inside [30, 20, 31, 20]"
+    [ -s "$W/report/image-differences/dock-difference.png" ]
+}
+
+@test "images: a difference within the tolerance is none; one step over it is" {
+    _records
+    _dot new 1 5,5,94,90,90
+    _dot new 2 5,5,94,90,90
+    _compare
+    _passes
+    _dot new 1 5,5,95,90,90
+    _dot new 2 5,5,95,90,90
+    _compare
+    _fails "images / dock / pixels: 1 pixel(s) differ, inside [5, 5, 5, 5]"
+}
+
+@test "images: a pixel that flickers in the candidate alone is a difference" {
+    _records
+    _dot new 2 40,40,255,0,0
+    _compare
+    _fails "images / dock / pixels: 1 pixel(s) differ, inside [40, 40, 40, 40]"
+}
+
+@test "images: a build whose own captures disagree widely cannot be compared, and that is a failure" {
+    _records
+    dots=()
+    for x in $(seq 0 39); do dots+=("$x,3,255,0,0"); done
+    _dot old 2 "${dots[@]}"
+    _compare
+    _fails "screenshot dock: unstable: the old build's own captures differ in 40 of 4800 pixels"
+}
+
+@test "images: another size, a scenario only one build drew, one capture where two are needed" {
+    _records
+    "$PY" "$RECORDS" png "$W/new/images/dock-1.png" 60 60
+    "$PY" "$RECORDS" png "$W/new/images/dock-2.png" 60 60
+    _compare
+    _fails "images / dock / size: [80,60] -> [60,60]"
+    _records
+    _edit new 'r["images"] = {}'
+    _compare
+    _fails "images / dock: <drawn> -> <absent>"
+    _records
+    _edit new 'r["images"]["dock"] = ["dock-1.png"]'
+    _compare
+    _fails "needs two captures from each build"
+}
+
+@test "images: a file that is not a readable PNG fails; it is never treated as equal" {
+    _records
+    printf 'not a png' > "$W/new/images/dock-1.png"
+    _compare
+    _fails "screenshot dock"
+    _records
+    rm "$W/new/images/dock-2.png"
+    _compare
+    _fails "screenshot dock"
+    _records
+    _edit new 'r["images"]["dock"] = ["../dock-1.png", "dock-2.png"]'
+    _compare
+    _fails "must be a list of file names"
+}
+
+@test "images: an entry approves a change inside its region; a region far wider than the change does not" {
+    _records
+    _dot new 1 30,20,255,255,255 33,22,255,255,255
+    _dot new 2 30,20,255,255,255 33,22,255,255,255
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [28, 18, 36, 24], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _passes
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [0, 0, 79, 59], "kind": "intended", "why": "the whole picture", "ref": "#77"}]'
+    _compare
+    _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [31, 18, 36, 24], "kind": "intended", "why": "part of the change", "ref": "#77"}]'
+    _compare
+    _fails "NOT APPROVED  images / dock / pixels"
+    _approve '[{"where": ["images", "*", "pixels"], "region": [28, 18, 36, 24], "kind": "intended", "why": "any scenario", "ref": "#77", "count": 1}]'
+    _compare
+    _fails "cannot stand for a stream or the segment after it"
+}
+
+# ============================================================================= the script table
+
+@test "coverage: every command and every Lua binding of the frozen surfaces is classified" {
+    run "$PY" "$RUN" coverage --commands-snap "$REPO_ROOT/tests/contracts/commands.snap" --lua-snap "$REPO_ROOT/tests/contracts/lua-api.snap"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"excluded: app.check_updates -- "* ]]
+    [[ "$output" =~ commands\ in\ commands.snap:\ [0-9]+\;\ sent:\ [0-9]+\;\ excluded:\ [0-9]+ ]]
+}
+
+@test "coverage: a command or a Lua binding the script does not know fails" {
+    cp "$REPO_ROOT/tests/contracts/commands.snap" "$W/commands.snap"
+    grep -m1 '^command ' "$W/commands.snap" | sed -E 's/^command [^ ]+/command zz.brand_new/' >> "$W/commands.snap"
+    run "$PY" "$RUN" coverage --commands-snap "$W/commands.snap" --lua-snap "$REPO_ROOT/tests/contracts/lua-api.snap"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"command zz.brand_new is not classified"* ]] || { echo "$output"; false; }
+    cp "$REPO_ROOT/tests/contracts/lua-api.snap" "$W/lua.snap"
+    printf 'member smatchet.brand_new function\n' >> "$W/lua.snap"
+    run "$PY" "$RUN" coverage --commands-snap "$REPO_ROOT/tests/contracts/commands.snap" --lua-snap "$W/lua.snap"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"Lua binding smatchet.brand_new is not classified"* ]] || { echo "$output"; false; }
+}
+
+# ============================================================================= the whole run, against stub builds
+
+@test "run: two builds that behave the same pass, every stream recorded, nothing left installed" {
+    _builds
+    _run --expect-latest
+    _passes
+    [[ "$output" == *"v0.7.0 (old) against the candidate"* && "$output" == *"0 difference(s)"* ]]
+    "$PY" - "$W/work" <<'PY'
+import json, os, sys
+work = sys.argv[1]
+report = json.load(open(os.path.join(work, "differential-report.json")))
+assert report["ok"] and report["differences"] == 0, report
+assert report["coverage"]["commands"]["listed"] == report["coverage"]["commands"]["sent"] == 17, report["coverage"]
+assert report["coverage"]["tracker"].startswith("Jira only"), report["coverage"]
+for side in ("old", "new"):
+    record = json.load(open(os.path.join(work, side, "record.json")))
+    sessions = ["setup", "reads", "writes", "queue", "replay", "interface"]
+    # Every session, and the command-line runs, leave their requests, their database and their files.
+    for stream in ("database", "requests", "files"):
+        assert sorted(record[stream]) == sorted(sessions + ["cli"]), (stream, sorted(record[stream]))
+    assert len(record["steps"]) >= 70 and len(record["images"]) == 2, (len(record["steps"]), record["images"])
+    assert {step["session"] for step in record["steps"]} == set(sessions) | {"cli"}
+    # The queue session ends with both creates queued, and the replay session sends exactly those two.
+    assert len(record["database"]["queue"]["tables"]["pending_creates"]["rows"]) == 2
+    sent = [r["body"]["fields"]["summary"] for r in record["requests"]["replay"] if r["method"] == "POST"]
+    assert sent == ["Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"], sent
+    text = json.dumps(record)
+    assert "AQAAANCMnd8" not in text and "differential-run-fixture-token" not in text
+PY
+    [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
+    [ ! -e "$LOCALAPPDATA/Smatchet" ]
+    # No secret in anything the run kept, the tracker log included.
+    ! grep -rqE "AQAAANCMnd8|differential-run-fixture-token|runner-credential" "$W/work" --include='*.json' --include='*.jsonl' --include='*.txt'
+}
+
+@test "run: refuses to start without --disposable-machine, with a work directory in use, or as a draft that publishes" {
+    _builds
+    run "$PY" "$RUN" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --approved "$W/approved.json"
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--disposable-machine"* ]]
+    mkdir -p "$W/work" && touch "$W/work/kept"
+    _run
+    [ "$status" -eq 2 ]
+    rm -rf "$W/work"
+    _run --draft --expect-latest
+    [ "$status" -eq 2 ]
+    _run --candidate-is-published
+    [ "$status" -eq 2 ]
+    [ ! -e "$W/work/old" ]
+}
+
+@test "run: the old build must be published, and on a publishing run the newest release" {
+    _builds
+    printf '{"baseline": "v0.6.8", "entries": []}\n' > "$W/approved.json"
+    _run
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"v0.6.8 is not a published release older than the candidate"* ]] || { echo "$output"; false; }
+    printf '{"baseline": "v0.6.9", "entries": []}\n' > "$W/approved.json"
+    _run --expect-latest
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the newest published release is v0.7.0, but the approved-changes file is for v0.6.9"* ]] || { echo "$output"; false; }
+}
+
+@test "run: an unreadable approved-changes file ends the run before a build is installed" {
+    _builds
+    printf '{"baseline": "v0.7.0"}' > "$W/approved.json"
+    _run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"must be an object with exactly"* ]]
+    [ ! -e "$W/work/surface" ]
+}
+
+@test "run: one published release against the one before it, as the pull-request lane runs it" {
+    _builds
+    printf '{"baseline": "v0.6.9", "entries": []}\n' > "$W/approved.json"
+    run "$PY" "$RUN" run --candidate-installer "$W/published/Smatchet-v0.7.0-windows-setup.exe" --repo o/r --work "$W/work" \
+        --approved "$W/approved.json" --candidate-tag v0.7.0 --candidate-version 0.7.0 --candidate-is-published \
+        --renderer '' --disposable-machine
+    _passes
+    [[ "$output" == *"v0.6.9 (old) against v0.7.0"* ]]
+}
+
+@test "run: --candidate-is-published is checked against the published list" {
+    _builds
+    run "$PY" "$RUN" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --approved "$W/approved.json" \
+        --candidate-tag v9.9.9 --candidate-is-published --renderer '' --disposable-machine
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"'v9.9.9' is not a published release"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a candidate that reports another version than it was handed in as" {
+    _builds
+    _run --candidate-version 1.0.1
+    _fails "candidate reports version '1.0.0', and was handed in as 1.0.1"
+}
+
+@test "run: --draft lists the differences, exits 0 and proposes the entries" {
+    _builds
+    DIFF_STUB_FAULT=answer-changed _run --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"NOT APPROVED  answers / reads / app.version#1 / data / build: stub -> stub-changed"* ]]
+    [[ "$output" == *"differential-run: DRAFT"* ]]
+    [ "$(grep -c '"where"' "$W/work/proposed-entries.json")" -ge 1 ]
+}
+
+@test "run: an approved difference passes, and the same file fails once the difference is gone" {
+    _builds
+    _approve '[{"where": ["answers", "cli", "cli argument", "stdout", "data", "note"], "from": "<absent>", "to": "added by the candidate",
+                "kind": "intended", "why": "the search answer carries a note now", "ref": "#42"}]'
+    DIFF_STUB_FAULT=cli-output-changed _run
+    _passes
+    rm -rf "$W/work"
+    _run
+    _fails "matches no difference: remove it"
+}
+
+@test "run: a step both builds fail the same way fails the run" {
+    _builds
+    DIFF_STUB_BOTH=step-fails _run
+    _fails "step app.version#1 of session reads came to 'handler-error' in candidate" "COULD NOT BE DRIVEN"
+}
+
+@test "run: a command only the candidate has is one surface difference, and its steps run on the candidate alone" {
+    _builds
+    DIFF_STUB_FAULT=command-added _run
+    _fails "surface / commands / sync.tracker_status: <absent> ->" "surface / tools / sync.tracker_status: <absent> ->" "2 not approved"
+    "$PY" - "$W/work" <<'PY'
+import json, os, sys
+new = json.load(open(os.path.join(sys.argv[1], "new", "record.json")))
+only = [(step["command"], step["answer"].get("ok")) for step in new["candidate_only_steps"]]
+assert ("sync.tracker_status", True) in only and only[-1][0] is None, only
+assert not [step for step in new["steps"] if step["command"] == "sync.tracker_status"]
+report = json.load(open(os.path.join(sys.argv[1], "differential-report.json")))
+assert report["coverage"]["commands"]["sent_to_the_candidate_only"] == ["sync.tracker_status"], report["coverage"]
+PY
+}
+
+@test "run fault: a command the candidate no longer has" {
+    _fault command-removed "surface / commands / commands.search: " "answers / cli / cli argument / exit_code: 0 -> 2"
+}
+
+@test "run fault: a command the script does not classify ends the run" {
+    _fault command-unclassified "the candidate lists commands the script does not classify: zz.not_in_the_script"
+}
+
+@test "run fault: a parameter added to a command, and a tool schema changed" {
+    _fault param-added "surface / commands / tickets.get / params / expand: <absent> ->"
+    rm -rf "$W/work"
+    _fault tool-schema-changed "surface / tools / tickets.get / properties / id / type: string -> integer"
+}
+
+@test "run fault: an answer changed, over the endpoint, JSON-RPC and the command line" {
+    _fault answer-changed "answers / reads / app.version#1 / data / build: stub -> stub-changed" \
+        "answers / reads / rpc call app.version#1 / result / content / 0 / text / data / build: stub -> stub-changed" \
+        "answers / cli / cli version / stdout / data / build: stub -> stub-changed"
+}
+
+@test "run fault: a key added to an answer" {
+    _fault answer-key-added "answers / reads / app.version#1 / data / channel: <absent> -> stable"
+}
+
+@test "run fault: the JSON-RPC envelope changed" {
+    _fault rpc-changed "answers / reads / rpc initialize#1 / result / protocolVersion: 2024-11-05 -> 2025-01-01"
+}
+
+@test "run fault: the command-line client's exit code and output" {
+    _fault cli-exit-changed "answers / cli / cli unconfirmed / exit_code: 5 -> 4" "came to 'exit 4' in candidate"
+    rm -rf "$W/work"
+    _fault cli-output-changed "answers / cli / cli argument / stdout / data / note: <absent> -> added by the candidate"
+}
+
+@test "run fault: the body of a write sent to the tracker" {
+    _fault request-body-changed "requests / writes / writes / 0 / body / fields / labels: <absent> ->" \
+        "requests / replay / writes / 0 / body / fields / labels: <absent> ->"
+}
+
+@test "run fault: a write nobody asked for" {
+    _fault request-extra-write "requests / writes / writes / 1: <absent> ->"
+}
+
+@test "run fault: a write that is no longer sent" {
+    _fault write-not-sent "requests / writes / writes / 0: " "-> <absent>"
+}
+
+@test "run fault: the queue replayed in another order" {
+    _fault replay-reordered "requests / replay / writes / 0 / body / fields / summary: Differential queued create one -> Differential queued create two"
+}
+
+@test "run fault: a request header changed" {
+    _fault request-header-changed "requests / reads / reads / " '"accept":"*/*"'
+}
+
+@test "run fault: a read request only the candidate sends, once for the run and not once per session" {
+    _fault request-extra-read "requests / reads / reads / " "/rest/api/3/myself" "1 not approved"
+}
+
+@test "run fault: a read request sent twelve times more often" {
+    _fault request-read-storm "requests / reads / read-counts / "
+}
+
+@test "run fault: a value in the cache database" {
+    _fault db-value-changed "database / reads / rows / tickets_v2 / UPG-2 / summary: Upgrade matrix issue two -> Upgrade matrix issue two (as the candidate stores it)"
+}
+
+@test "run fault: a row missing from the cache database" {
+    _fault db-row-lost "database / reads / rows / tickets_v2 / UPG-3: " "the build lists the tracker's issues, not within"
+}
+
+@test "run fault: the database schema" {
+    _fault db-schema-changed "database / setup / schema / table added_by_the_candidate: <absent> ->"
+}
+
+@test "run fault: an error left on a queued row" {
+    _fault queue-error-set "database / queue / rows / pending_creates / 1 / last_error: <none> -> <an error>"
+}
+
+@test "run fault: a setting in the config file, and a file added to the user data" {
+    _fault file-setting-changed "files / setup / json / smatchet_config.json / grid_row_height: <absent> -> 30"
+    rm -rf "$W/work"
+    _fault file-added "files / setup / names / added_by_the_candidate.json: <absent> -> true"
+}
+
+@test "run fault: a secret stored in clear, and its value is nowhere in the output or the work directory" {
+    _fault secret-in-clear "files / setup / json / smatchet_config.json / token: <absent> -> <secret>" \
+        "files / setup / json / smatchet_config.json / token_enc: <encrypted> -> <absent>"
+    [[ "$output" != *"differential-run-fixture-token"* ]]
+    ! grep -rq "differential-run-fixture-token" "$W/work"
+}
+
+@test "run fault: a time that does not come from the run" {
+    _fault stale-time "files / setup / json / smatchet_config.json / last_started: <now dddd-dd-ddTdd:dd:dd.dddZ> -> 2020-02-02T02:02:02.000Z"
+}
+
+@test "run fault: a screenshot changed, and the picture of the difference is kept" {
+    _fault image-changed "images / dock-gap-sentinel / pixels: 40 pixel(s) differ, inside [20, 10, 29, 13]" "1 not approved"
+    [ -s "$W/work/image-differences/dock-gap-sentinel-difference.png" ]
+}
+
+@test "run fault: a screenshot of another size, and a scenario that is gone" {
+    _fault image-size-changed "images / dock-gap-sentinel / size: [64,40] -> [48,40]"
+    rm -rf "$W/work"
+    _fault scenario-removed "surface / scenarios / dock-gap-sentinel: true -> <absent>" "images / dock-gap-sentinel: <drawn> -> <absent>"
+}
+
+@test "run fault: screenshots that flicker in the candidate alone, a little and a lot" {
+    _fault image-noise "images / dock-gap-sentinel / pixels: 3 pixel(s) differ, inside [5, 5, 7, 5]"
+    rm -rf "$W/work"
+    _fault image-unstable "unstable: the new build's own captures differ in"
+}
+
+@test "run fault: the candidate exits non-zero, or ends the way the published builds' known defect does" {
+    _fault exit-nonzero "answers / setup / exit / exit_code: 0 -> 3" "step exit of session setup came to 'exit 3' in candidate"
+    rm -rf "$W/work"
+    # 0xC0000409, as #2282 ends 0.6.9 and 0.7.0: accepted for those published builds only, never for a candidate.
+    _fault exit-crash "step exit of session setup came to 'exit 9' in candidate" "COULD NOT BE DRIVEN"
+}
+
+@test "run: a published build's known exit defect is said aloud and compared, not failed as undrivable" {
+    _builds
+    printf '{"baseline": "v0.6.9", "entries": []}\n' > "$W/approved.json"
+    DIFF_STUB_FAULT=exit-crash DIFF_STUB_FAULT_VERSION=0.7.0 run "$PY" "$RUN" run \
+        --candidate-installer "$W/published/Smatchet-v0.7.0-windows-setup.exe" --repo o/r --work "$W/work" \
+        --approved "$W/approved.json" --candidate-tag v0.7.0 --candidate-version 0.7.0 --candidate-is-published \
+        --renderer '' --disposable-machine
+    _fails "answers / setup / exit / exit_code: 0 -> 9" "a known defect of that published release (#2282)"
+    [[ "$output" != *"COULD NOT BE DRIVEN"* ]] || { echo "$output"; false; }
+}
+
+@test "run fault: a step the candidate fails" {
+    _fault step-fails "answers / reads / app.version#1 / ok: true -> false" "came to 'handler-error' in candidate"
+}
+
+@test "run fault: the candidate does not install, or does not start" {
+    _fault install-fails "the installer of candidate exited with code 3"
+    rm -rf "$W/work"
+    _fault no-start "the build exited (code 7) before its command endpoint came up" "the candidate did not start"
+}

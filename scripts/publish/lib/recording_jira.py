@@ -67,7 +67,11 @@ def free_port():
 
 
 class RecordingJira:
-    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token"):
+    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token", port=None,
+                 record_headers=()):
+        """`port`: listen there and not on a free port (release gate R5 gives two builds the same address).
+        `record_headers`: lower-case names of request headers to keep with each recorded request; none by
+        default, and never Authorization (see _serve)."""
         self._lock = threading.Lock()
         self._log_path = log_path
         self._expected_auth = "Basic " + base64.b64encode(("%s:%s" % (email, token)).encode("utf-8")).decode("ascii")
@@ -79,7 +83,8 @@ class RecordingJira:
         self._server = None
         self._thread = None
         # The port is picked once and kept: the builds save the address in their config.
-        self.port = free_port()
+        self.port = free_port() if port is None else int(port)
+        self._record_headers = tuple(name.lower() for name in record_headers if name.lower() != "authorization")
         self.url = "http://127.0.0.1:%d" % self.port
         self.up()
 
@@ -240,9 +245,14 @@ class RecordingJira:
                     status, answer = 401, {"errorMessages": ["The stand-in was not given its fixture credentials."]}
                 else:
                     status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
-                owner._record({"method": method, "path": parsed.path, "query": parsed.query, "body": body,
-                               "status": status, "user_agent": self.headers.get("User-Agent", "")})
-                payload = json.dumps(answer).encode("utf-8")
+                entry = {"method": method, "path": parsed.path, "query": parsed.query, "body": body,
+                         "status": status, "user_agent": self.headers.get("User-Agent", "")}
+                if owner._record_headers:
+                    # The credential itself is never kept: only whether it was the fixture's.
+                    entry["headers"] = dict({name: self.headers.get(name) for name in owner._record_headers},
+                                            authorization="<fixture credentials>" if status != 401 else "<other>")
+                owner._record(entry)
+                payload = b"" if answer is None else json.dumps(answer).encode("utf-8")
                 try:
                     self.send_response(status)
                     self.send_header("Content-Type", "application/json")
