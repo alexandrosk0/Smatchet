@@ -11,7 +11,9 @@
 #include <cstddef>
 #include <cstdio>
 #include <ctime>
+#include <limits>
 #include <stdexcept>
+#include <string>
 #include <utility>
 
 #include <nlohmann/json.hpp>
@@ -26,6 +28,35 @@ namespace fs = ghc::filesystem;
 
 namespace smatchet {
 namespace cmd {
+
+namespace {
+
+// Why a scenario cannot take `args`, or empty. Scenarios read their numbers as `int` or `float`, and a command does not
+// declare a scenario's own arguments, so the registry cannot check them. A wider integer would wrap, and converting a
+// wider float is undefined behaviour.
+std::string NumberBeyondIntError(const std::string& scenario, const nlohmann::json& args) {
+    if (!args.is_object()) {
+        return std::string();
+    }
+    constexpr int kMin = (std::numeric_limits<int>::min)();
+    constexpr int kMax = (std::numeric_limits<int>::max)();
+    for (auto it = args.begin(); it != args.end(); ++it) {
+        const std::string& key = it.key();
+        // Not the scenario's numbers: a caller's own option (`__timeout_ms`), or text that is all digits (StringArg).
+        const bool isText = it.value().is_number_integer() && (key == "filter" || key == "screenshotPath");
+        if (!it.value().is_number() || key.compare(0, 2, "__") == 0 || isText) {
+            continue;
+        }
+        const double n = it.value().get<double>(); // exact up to 2^53, so exact around int's ends
+        if (!(n >= kMin && n <= kMax)) {           // true for NaN too
+            return "Argument '" + key + "' for scenario '" + scenario + "' is outside the range " +
+                   std::to_string(kMin) + " to " + std::to_string(kMax) + ".";
+        }
+    }
+    return std::string();
+}
+
+} // namespace
 
 void ScenarioRunner::RegisterFactory(const std::string& name, Factory f) { factories_[name] = std::move(f); }
 
@@ -50,6 +81,11 @@ CommandResult ScenarioRunner::Start(const std::string& name, const nlohmann::jso
         return CommandResult::Failure(ErrorCode::Forbidden,
                                       "Scenario '" + name + "' can only be run by the person using this computer.",
                                       "Run it from the command line with --spawn.");
+    }
+
+    const std::string argError = NumberBeyondIntError(name, args);
+    if (!argError.empty()) {
+        return CommandResult::Failure(ErrorCode::ValidationError, argError);
     }
 
     // Dry-run: return what the scenario would do without running it.

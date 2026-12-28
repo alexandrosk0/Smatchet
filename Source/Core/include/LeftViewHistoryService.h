@@ -75,6 +75,8 @@ class LeftViewHistoryService {
         std::function<std::unordered_map<std::string, std::string>(const std::string&)> ResolveFieldLabels;
         /// New departures a reload found, so the caller can notify; the monitor path has already notified.
         std::function<void(const std::vector<LeftViewRecord>&)> OnReloadDepartures;
+        /// The tracker said this issue (backend key, issue key) no longer exists. UI thread. May be empty.
+        std::function<void(const std::string&, const std::string&)> OnIssueGone;
         /// Views for a fetch, loaded on the calling worker.
         std::function<ViewsStore(const TrackerConfig&)> LoadViews;
         std::function<void(const std::string&)> OpenUrl;

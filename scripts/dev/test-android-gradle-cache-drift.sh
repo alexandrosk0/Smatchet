@@ -110,7 +110,7 @@ run_check() {
     local action="$root/.github/actions/android-gradle-cache/action.yml" ex
     if [ -r "$action" ]; then
         for ex in '!Source/Mobile/AndroidApp/**/.gradle/**' '!Source/Mobile/AndroidApp/**/build/**'; do
-            grep -F 'hashFiles(' "$action" | grep -qF "'$ex'" ||
+            grep -qF "'$ex'" <<<"$(grep -F 'hashFiles(' "$action")" ||
                 problems+=(".github/actions/android-gradle-cache/action.yml: hashFiles lacks the '$ex' exclusion")
         done
     else

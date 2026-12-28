@@ -146,15 +146,15 @@ for arg in "$@"; do
         [[ $start -lt 1 ]] && start=1
         prefix="$(sed -n "${start},$((line_num - 1))p" "$file" 2>/dev/null)"
 
-        if echo "$prefix" | grep -qE "$ANNOTATION_OK_REGEX" && \
-           echo "$prefix" | grep -qE "$ANNOTATION_LATENCY_REGEX"; then
+        if grep -qE "$ANNOTATION_OK_REGEX" <<<"$prefix" && \
+           grep -qE "$ANNOTATION_LATENCY_REGEX" <<<"$prefix"; then
             EXEMPT_COUNT=$((EXEMPT_COUNT + 1))
             continue
         fi
 
         # Also tolerate a TODO marker that scanner emits as WARN (not CRITICAL).
         # WARN cases happen when a site is known-bad but tracked in backlog.
-        if echo "$prefix" | grep -qE 'TODO\(pillar2\)'; then
+        if grep -qE 'TODO\(pillar2\)' <<<"$prefix"; then
             echo "WARN: $file:$line_num — sync-I/O tracked in backlog: $line_text" >&2
             continue
         fi
