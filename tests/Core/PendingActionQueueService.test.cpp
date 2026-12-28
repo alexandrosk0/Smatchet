@@ -850,6 +850,43 @@ TEST_CASE("PendingActionQueueService a comment written for another account is ke
     CHECK(withFile.HeldForAccount);
 }
 
+TEST_CASE("PendingActionQueueService a GitHub action while the settings name another place" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const auto useGitHub = [](const char* url, const char* repo) {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "GitHub";
+        cfg.GitHubBaseUrl = url;
+        cfg.GitHubOwner = "octo";
+        cfg.GitHubRepo = repo;
+        ConfigManager::Save(cfg);
+    };
+    useGitHub("https://git.example.com/api/v3", "one");
+    Rig rig;
+    PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    rig.deps.CacheBackendKeyImpl = target.BackendKey;
+    const auto comment = [&]() {
+        return rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "octo/one#7", CommentPayload("hello"));
+    };
+    const auto watch = [&]() {
+        return rig.svc.SubmitOrQueue(PendingActionKind::WatchAdd, target, "octo/one#7",
+                                     smatchet::pendingaction::kWatchActionPayload);
+    };
+
+    SUBCASE("another repository of the same server: sent, because the key names the repository") {
+        useGitHub("https://git.example.com/api/v3", "two");
+        CHECK(comment().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(watch().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(rig.Cache().LoadPendingActions().empty());
+    }
+    SUBCASE("another server: sent there") {
+        useGitHub("https://api.github.com", "one");
+        CHECK(comment().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(watch().K == PendingActionSubmitResult::Kind::Sent);
+    }
+}
+
 TEST_CASE("PendingActionQueueService an account switch during the already-posted check sends nothing" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
