@@ -51,7 +51,7 @@ fi
 # --- Parse the pin + mirrors straight out of CMakeLists.txt (single source of truth) ---
 
 # EXPECTED_HASH pin: set(_lua_sha256 "<64 hex>")
-EXPECTED_HASH="$(sed -n 's/.*set(_lua_sha256[[:space:]]*"\([0-9a-fA-F]\{64\}\)").*/\1/p' "$CMAKELISTS" | head -n1)"
+EXPECTED_HASH="$(sed -n 's/.*set(_lua_sha256[[:space:]]*"\([0-9a-fA-F]\{64\}\)").*/\1/p' "$CMAKELISTS" | head -n1 || true)"
 
 # Mirror URL list: the quoted https URLs inside the set(_lua_urls ...) block.
 # Grab the two lines following the _lua_urls opener and extract their quoted URLs.

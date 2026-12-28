@@ -218,7 +218,7 @@ runs:
               # and suppress the nudge in exactly its target scenario.
               # "Reviews are available now" is deliberately NOT busy: it is CR
               # saying the limit has CLEARED.
-              if printf '%s' "$cmt" | grep -qiE 'review limit reached|next review available|currently processing|review in progress by coderabbit'; then
+              if grep -qiE 'review limit reached|next review available|currently processing|review in progress by coderabbit' <<<"$cmt"; then
                 if [ "$ts" \> "$busy_ts" ]; then busy_ts="$ts"; busy_note="$cmt"; fi
               fi
               # Clean-pass vocabulary: CR's own verdict phrases only. "No
@@ -228,8 +228,8 @@ runs:
               # ends its line — a bare `no findings` substring matched chat
               # text ("there were no findings in X, but ...") and could post a
               # full-review request into a live rate-limit window.
-              if ! printf '%s' "$cmt" | grep -q 'walkthrough_start' \
-                 && printf '%s' "$cmt" | grep -qiE 'no actionable (comments|findings)|(^|[.!?:][[:space:]]+)[*_]*no findings[.!]?[*_]*[[:space:]]*$'; then
+              if ! grep -q 'walkthrough_start' <<<"$cmt" \
+                 && grep -qiE 'no actionable (comments|findings)|(^|[.!?:][[:space:]]+)[*_]*no findings[.!]?[*_]*[[:space:]]*$' <<<"$cmt"; then
                 [ "$ts" \> "$clean_ts" ] && clean_ts="$ts"
               fi
             fi
@@ -353,7 +353,7 @@ runs:
             if [ "$login" = "coderabbitai[bot]" ] || [ "$login" = "coderabbitai" ]; then
               if [ "$asked" = true ] && { [ -z "$cr_ts" ] || [ "$ts" \> "$cr_ts" ]; }; then
                 cr_ts="$ts"
-                if printf '%s' "$cmt" | grep -qiE 'an error occurred during the review process|review failed'; then
+                if grep -qiE 'an error occurred during the review process|review failed' <<<"$cmt"; then
                   cr_err=true
                 else
                   cr_err=false
@@ -364,7 +364,7 @@ runs:
             case "$utype" in Bot) continue ;; esac
             case "$login" in *\[bot\]|github-actions*|cursor) continue ;; esac
             [ -n "$cr_first_at" ] && [ "$created" \> "$cr_first_at" ] || continue
-            if printf '%s' "$cmt" | grep -qiE '@coderabbitai[[:space:]]+(full[[:space:]]+)?review'; then
+            if grep -qiE '@coderabbitai[[:space:]]+(full[[:space:]]+)?review' <<<"$cmt"; then
               asked=true
               cr_ts=""
               cr_err=false
@@ -657,10 +657,10 @@ runs:
         waiver_present() {
           local labels pr_body
           labels=$(gh api "repos/${OWNER}/${REPO}/issues/${PR}/labels" --jq '.[].name' 2>/dev/null) || return 2
-          printf '%s\n' "$labels" | grep -qx 'cr-out-of-band' || return 1
-          printf '%s\n' "$labels" | grep -qE '^cr-disposition:[^[:space:]<]' && return 0
+          grep -qx 'cr-out-of-band' <<<"$labels" || return 1
+          grep -qE '^cr-disposition:[^[:space:]<]' <<<"$labels" && return 0
           pr_body=$(gh api "repos/${OWNER}/${REPO}/pulls/${PR}" --jq '.body // ""' 2>/dev/null) || return 2
-          printf '%s' "$pr_body" | grep -qiE '^[[:blank:]]*([-*][[:blank:]]+)?cr-disposition:[[:blank:]]*[^[:space:]<]' && return 0
+          grep -qiE '^[[:blank:]]*([-*][[:blank:]]+)?cr-disposition:[[:blank:]]*[^[:space:]<]' <<<"$pr_body" && return 0
           echo "WARN: cr-out-of-band present but no cr-disposition:<reason> label/body marker — override not honoured (PR-3)." >&2
           return 1
         }
@@ -759,7 +759,7 @@ runs:
           local path="$1" out rc=0
           out=$(gh api "repos/${OWNER}/${REPO}/contents/${path}?ref=${SHA}" 2>&1 >/dev/null) || rc=$?
           if [ "$rc" -eq 0 ]; then echo ok; return; fi
-          if printf '%s' "$out" | grep -q "HTTP 404"; then echo 404; else echo err; fi
+          if grep -q "HTTP 404" <<<"$out"; then echo 404; else echo err; fi
         }
         cr_installed=true
         yaml_probe=$(probe_404 .coderabbit.yaml)
@@ -783,7 +783,7 @@ runs:
             local path="$1" out rc=0
             out=$(gh api "repos/${OWNER}/${REPO}/contents/${path}" 2>&1 >/dev/null) || rc=$?
             if [ "$rc" -eq 0 ]; then echo ok; return; fi
-            if printf '%s' "$out" | grep -q "HTTP 404"; then echo 404; else echo err; fi
+            if grep -q "HTTP 404" <<<"$out"; then echo 404; else echo err; fi
           }
           if [ "$(probe_default_404 .coderabbit.yaml)" != 404 ] || [ "$(probe_default_404 .coderabbit.yml)" != 404 ]; then
             echo "WARN: head ${SHA:0:12} has no CodeRabbit config but the default branch does (or could not be read); the gate still applies" >&2
@@ -1026,7 +1026,7 @@ runs:
               cr_desc="${cr_desc} (manual review required: CodeRabbit check-run skipped)"
             fi
             if [ "$cr_ctx" = "SUCCESS" ] \
-               && printf '%s' "$cr_desc" | grep -qiE 'rate.?limit|limit reached'; then
+               && grep -qiE 'rate.?limit|limit reached' <<<"$cr_desc"; then
               # Not settled: CR has not reviewed this head yet. The poll window
               # will not outlive a multi-minute limit, so this resolves to
               # PENDING and the workflow's CR-comment trigger re-runs it once the
@@ -1069,7 +1069,7 @@ runs:
             # filter), labeled/unlabeled waiver, or a human
             # `@coderabbitai review` comment (workflow also matches that body).
             if [ "$cr_ctx" = "SUCCESS" ] \
-               && printf '%s' "$cr_desc" | grep -qi 'manual review required'; then
+               && grep -qi 'manual review required' <<<"$cr_desc"; then
               # Shape 5: a merge-only head CodeRabbit skipped. The earlier
               # verdict carries forward only under merge_carry_forward()'s three
               # conditions; on any doubt it returns non-zero and this arm runs

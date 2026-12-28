@@ -2502,7 +2502,7 @@ jobs:
           PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
         run: |
           oob=0
-          if printf '%s' "$PR_LABELS" | grep -q '"sanitizer-out-of-band"'; then oob=1; fi
+          if grep -q '"sanitizer-out-of-band"' <<<"$PR_LABELS"; then oob=1; fi
           echo "oob=$oob" >> "$GITHUB_OUTPUT"
 
       # ctest here runs the cmake-only android-openssl fail-fast probes. The full
@@ -2655,7 +2655,7 @@ jobs:
           PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
         run: |
           oob=0
-          if printf '%s' "$PR_LABELS" | grep -q '"ubsan-out-of-band"'; then oob=1; fi
+          if grep -q '"ubsan-out-of-band"' <<<"$PR_LABELS"; then oob=1; fi
           echo "oob=$oob" >> "$GITHUB_OUTPUT"
 
       - name: Run ctest under ASan+UBSan
@@ -3360,7 +3360,7 @@ jobs:
           fi
           # Block ONLY on the [error] tier (empty catch). [warning] (catch without
           # LOG_) is surfaced above but never fails the job.
-          if printf '%s\n' "$out" | grep -q '\[error\]'; then
+          if grep -q '\[error\]' <<<"$out"; then
             echo "::error::unmarked empty catch(...) block in diff — add LOG_ or // catch-all-ok: <reason>"
             exit 1
           fi

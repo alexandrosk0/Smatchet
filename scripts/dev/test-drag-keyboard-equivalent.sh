@@ -78,7 +78,7 @@ code_only() { sed -E -e 's@/\*([^*]|\*+[^*/])*\*+/@@g' -e 's@^[[:space:]]*(/?\*)
 table_at() {
     local re='BeginTable\("[^"]+"' found
     found="$(code_only "$1" | sed -n "$(($2 > CONTEXT_LINES ? $2 - CONTEXT_LINES : 1)),$2p" | grep -oE "$re" | tail -n 1)"
-    [ -n "$found" ] || found="$(code_only "$1" | sed -n "$2,$(($2 + 8))p" | grep -oE "$re" | head -n 1)"
+    [ -n "$found" ] || found="$(code_only "$1" | sed -n "$2,$(($2 + 8))p" | grep -oE "$re" | head -n 1 || true)"
     found="${found#*\"}"; printf '%s' "${found%\"}"
 }
 
@@ -146,7 +146,7 @@ check_root() {
             fi
             continue
         fi
-        if printf '%s\n' "$ctx" | grep -qE "$DEVIATION_RE"; then
+        if grep -qE "$DEVIATION_RE" <<<"$ctx"; then
             continue
         fi
         if why="$(pending_reason "$path" "$text")"; then

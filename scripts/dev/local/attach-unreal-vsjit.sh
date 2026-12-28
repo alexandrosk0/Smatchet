@@ -47,7 +47,7 @@ die() { echo "attach-unreal-vsjit: $*" >&2; exit 1; }
 command -v tasklist >/dev/null 2>&1 || die "tasklist not found - this script is Windows-only."
 
 # CSV output so the PID column survives names with spaces.
-PID_LINE="$(tasklist /FI "IMAGENAME eq ${PROCESS_NAME}.exe" /FO CSV /NH 2>/dev/null | head -1)"
+PID_LINE="$(tasklist /FI "IMAGENAME eq ${PROCESS_NAME}.exe" /FO CSV /NH 2>/dev/null | head -1 || true)"
 case "$PID_LINE" in
     '"'*) ;;
     *) PID_LINE="" ;;
@@ -60,7 +60,7 @@ TARGET_PID="$(printf '%s\n' "$PID_LINE" | awk -F'","' '{print $2}')"
 # --- Locate vsjitdebugger.exe -----------------------------------------------
 # `ProgramFiles(x86)` is not a legal shell identifier, so it cannot be read as
 # $ProgramFiles(x86) the way the PowerShell original did — go through env.
-PROGRAM_FILES_X86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -1)"
+PROGRAM_FILES_X86="$(env | sed -n 's/^ProgramFiles(x86)=//p' | head -1 || true)"
 [ -n "$PROGRAM_FILES_X86" ] && PROGRAM_FILES_X86="$(cygpath -u "$PROGRAM_FILES_X86" 2>/dev/null || printf '%s' "$PROGRAM_FILES_X86")"
 [ -n "$PROGRAM_FILES_X86" ] || PROGRAM_FILES_X86="/c/Program Files (x86)"
 
@@ -74,7 +74,7 @@ find_vsjit_via_vswhere() {
     [ -f "$vswhere" ] || return 1
     # No -requires: some installs omit the package IDs strict workloads expect
     # yet still ship vsjitdebugger.exe.
-    hit="$("$vswhere" -latest -products '*' -prerelease -sort -find '**\vsjitdebugger.exe' 2>/dev/null | head -1 | tr -d '\r')"
+    hit="$("$vswhere" -latest -products '*' -prerelease -sort -find '**\vsjitdebugger.exe' 2>/dev/null | head -1 | tr -d '\r' || true)"
     [ -n "$hit" ] || return 1
     printf '%s\n' "$hit"
 }
@@ -95,7 +95,7 @@ find_vsjit_heuristic() {
             done
         done
         # Bounded-depth sweep for nonstandard layouts.
-        hit="$(find "$root" -maxdepth 8 -type f -name vsjitdebugger.exe 2>/dev/null | head -1)"
+        hit="$(find "$root" -maxdepth 8 -type f -name vsjitdebugger.exe 2>/dev/null | head -1 || true)"
         if [ -n "$hit" ]; then
             printf '%s\n' "$hit"
             return 0

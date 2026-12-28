@@ -75,7 +75,7 @@ classify_cr() {
     [ -n "$rc" ] && [ -n "$head" ] && [ "$rc" != "$head" ] && { printf 'pending'; return; }
     [ "$s" = "APPROVED" ] && { printf 'clear'; return; }
     [ "$s" = "CHANGES_REQUESTED" ] && { printf 'actionable:?'; return; }
-    n="$(printf '%s' "$b" | grep -oE 'Actionable comments posted: [0-9]+' | grep -oE '[0-9]+' | head -1)"
+    n="$(printf '%s' "$b" | grep -oE 'Actionable comments posted: [0-9]+' | grep -oE '[0-9]+' | head -1 || true)"
     [ -z "$n" ] && { printf 'pending'; return; }
     if [ "$n" = "0" ]; then printf 'clear'; else printf 'actionable:%s' "$n"; fi
 }

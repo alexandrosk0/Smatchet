@@ -398,7 +398,7 @@ run_scenario() {
     # linf=<N> is the helper's first stdout token; '-' when it never printed one
     # (load failure / dimension mismatch write only stderr).
     local linf
-    linf="$(printf '%s' "$diff_out" | sed -n 's/.*linf=\([0-9-]*\).*/\1/p' | head -1)"
+    linf="$(printf '%s' "$diff_out" | sed -n 's/.*linf=\([0-9-]*\).*/\1/p' | head -1 || true)"
     [ -n "$linf" ] || linf="-"
     if [ "$diff_rc" -eq 0 ]; then
         # Clean diff, but a non-diff assertion already failed: the scenario is NOT

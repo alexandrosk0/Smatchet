@@ -533,7 +533,7 @@ jobs:
           # coverage-gate.yml's live `gh pr view` query. (postmortems.md 2026-06-07.)
           override="false"
           labels="$(gh pr view "$PR_NUMBER" --json labels --jq '.labels[].name' 2>/dev/null | tr '\n' ',' || echo "")"
-          if echo ",$labels," | grep -q ',perf-out-of-band,'; then
+          if grep -q ',perf-out-of-band,' <<<",$labels,"; then
             override="true"
           fi
           if [ "$MISSING_COUNT" -gt 0 ]; then
