@@ -33,6 +33,7 @@
 #include <nlohmann/json.hpp>
 
 #include <atomic>
+#include <cctype>
 #include <chrono>
 #include <cstddef>
 #include <cstdlib>
@@ -628,26 +629,35 @@ std::string WithoutComments(const std::string& source) {
     return code;
 }
 
-// Names of the virtual member functions a header declares, destructors left out.
-std::set<std::string> VirtualNames(const std::string& headerText) {
+bool IsSpace(char c) { return std::isspace(static_cast<unsigned char>(c)) != 0; }
+
+// The virtual member functions a header declares, destructors left out: name -> number of declarations, so
+// an overload is seen as a second declaration of its name.
+std::map<std::string, int> VirtualNames(const std::string& headerText) {
     const std::string code = WithoutComments(headerText);
-    const std::string keyword = "virtual ";
-    std::set<std::string> names;
+    const std::string keyword = "virtual";
+    std::map<std::string, int> names;
     for (std::size_t at = code.find(keyword); at != std::string::npos; at = code.find(keyword, at + 1)) {
-        const std::size_t paren = code.find('(', at);
+        const std::size_t after = at + keyword.size();
+        const bool wholeWord =
+            (at == 0 || !source_literal_scan::IsIdentChar(code[at - 1])) && after < code.size() && IsSpace(code[after]);
+        if (!wholeWord) {
+            continue;
+        }
+        const std::size_t paren = code.find('(', after);
         if (paren == std::string::npos) {
             break;
         }
         std::size_t end = paren;
-        while (end > at && code[end - 1] == ' ') {
+        while (end > after && IsSpace(code[end - 1])) {
             --end;
         }
         std::size_t begin = end;
-        while (begin > at && source_literal_scan::IsIdentChar(code[begin - 1])) {
+        while (begin > after && source_literal_scan::IsIdentChar(code[begin - 1])) {
             --begin;
         }
-        if (begin < end && (begin == 0 || code[begin - 1] != '~')) {
-            names.insert(code.substr(begin, end - begin));
+        if (begin < end && code[begin - 1] != '~') {
+            ++names[code.substr(begin, end - begin)];
         }
     }
     return names;
@@ -666,10 +676,16 @@ TEST_CASE("contract snapshot: the operation table calls every virtual of the six
         std::string text;
         const std::string path = std::string(SMATCHET_TESTS_REPO_ROOT) + "/Source/Core/include/" + header.second;
         REQUIRE_MESSAGE(ReadFileBounded(path, 1024u * 1024u, text), "cannot read " << path);
-        const std::set<std::string> names = VirtualNames(text);
+        const std::map<std::string, int> names = VirtualNames(text);
         CHECK_MESSAGE(names.size() >= 4, header.second << " yielded " << names.size() << " virtuals");
-        for (const std::string& name : names) {
-            declared.insert(header.first + "." + name);
+        for (const auto& name : names) {
+            declared.insert(header.first + "." + name.first);
+            // The operation table names an operation once, so it can drive one overload only.
+            CHECK_MESSAGE(name.second == 1,
+                          header.first << "." << name.first << " is declared " << name.second << " times in "
+                                       << header.second
+                                       << ": the request-shape driver calls one overload. Give each overload its "
+                                          "own entry in the operation table (and let this check count them).");
         }
     }
 
@@ -690,16 +706,24 @@ TEST_CASE("contract snapshot: the operation table calls every virtual of the six
 }
 
 TEST_CASE("contract snapshot: the virtual-name scan reads declarations, not comments") {
-    const std::set<std::string> names = VirtualNames("class I {\n"
-                                                     "  public:\n"
-                                                     "    virtual ~I() = default;\n"
-                                                     "    // a virtual Commented(int) is prose\n"
-                                                     "    /* virtual void Blocked(); */\n"
-                                                     "    virtual Result<std::vector<int>, Error>\n"
-                                                     "    FetchThings(const Config& cfg) = 0;\n"
-                                                     "    virtual bool Supports() const { return false; }\n"
-                                                     "};\n");
-    CHECK(names == std::set<std::string>{"FetchThings", "Supports"});
+    const std::map<std::string, int> names = VirtualNames("class I {\n"
+                                                          "  public:\n"
+                                                          "    virtual ~I() = default;\n"
+                                                          "    // a virtual Commented(int) is prose\n"
+                                                          "    /* virtual void Blocked(); */\n"
+                                                          "    virtual Result<std::vector<int>, Error>\n"
+                                                          "    FetchThings(const Config& cfg) = 0;\n"
+                                                          "    virtual bool Supports() const { return false; }\n"
+                                                          "    virtual\tvoid Tabbed\t(int) = 0;\n"
+                                                          "    virtual void Wrapped\n"
+                                                          "        (int) = 0;\n"
+                                                          "    virtual void Twice(int) = 0;\n"
+                                                          "    virtual void Twice(long) = 0;\n"
+                                                          "    void nonvirtual(int);\n"
+                                                          "};\n");
+    const std::map<std::string, int> expected = {
+        {"FetchThings", 1}, {"Supports", 1}, {"Tabbed", 1}, {"Wrapped", 1}, {"Twice", 2}};
+    CHECK(names == expected);
 }
 
 TEST_CASE("contract snapshot: a credential in a recorded request is caught") {

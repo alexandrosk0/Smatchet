@@ -19,11 +19,13 @@
 #   0 — the selected surfaces were regenerated and their tests pass.
 #   1 — a snapshot test failed while regenerating, or a binary wrote fewer files than it owns (stale build).
 #   2 — bad usage, CI is set, or a selected test binary is not built.
+#   3 — regenerated, but a snapshot staged earlier now differs from its regenerated file: a plain commit
+#       would take the staged one. Stage the regenerated file (git add tests/contracts) and review it.
 
 set -euo pipefail
 
 usage() {
-    sed -n '2,21p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
+    sed -n '2,23p' "${BASH_SOURCE[0]}" | sed 's/^# \{0,1\}//'
 }
 
 only="all"
@@ -146,3 +148,18 @@ echo "== changed snapshots (review every line; tests/contracts/README.md)"
 git status --short -- tests/contracts
 # Against HEAD, not the index: a snapshot that is already staged must still show its lines.
 git --no-pager diff HEAD -- tests/contracts
+
+# A snapshot staged before this run and regenerated differently: the diff above shows the regenerated file,
+# a plain commit would take the staged one. Name the files and stop, so the reviewed baseline is the committed one.
+stale_staged=""
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    git diff --cached --quiet -- "$f" || stale_staged="${stale_staged}  ${f}"$'\n'
+done < <(git diff --name-only -- tests/contracts)
+if [ -n "$stale_staged" ]; then
+    echo >&2
+    echo "update-contract-snapshots: staged snapshot(s) differ from the regenerated file(s):" >&2
+    printf '%s' "$stale_staged" >&2
+    echo "A commit now would take the staged version. Run: git add tests/contracts — then review git diff --cached." >&2
+    exit 3
+fi
