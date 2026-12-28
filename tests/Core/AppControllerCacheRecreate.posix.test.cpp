@@ -21,7 +21,6 @@
 #include "ITrackerBackendFactory.h"
 #include "LocalCacheManager.h"
 #include "../support/LocalCacheManagerTestAccess.h"
-#include "Config/CacheBackendKeyPure.h"
 #include "Persistence/ISyncCache.h"
 #include "Sync/TicketSyncService.h"
 

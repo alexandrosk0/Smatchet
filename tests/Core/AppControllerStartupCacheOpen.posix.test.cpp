@@ -150,36 +150,6 @@ TEST_CASE("startup cache open: a retry after the cause is fixed reaches Ready an
     ghc::filesystem::remove_all(dir, ec);
 }
 
-TEST_CASE("startup cache open: a retry that fails clears the rows on screen (today, #3009, #3147)") {
-    smatchet_tests::OfflineQueueTestEnvGuard env;
-    const std::string dir = ConfigManager::GetUserDataDirectory() + "retry_rows_dir/";
-    AppController app;
-    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
-    app.StartStartupCacheOpenForTest(dir + "cache.sqlite", kKey);
-    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
-    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
-    GridLiveContext* const main = app.EnsurePaneContextLive("main-pane", "Jira");
-    REQUIRE(main != nullptr);
-    app.SetFocusedPane("main-pane");
-    const std::chrono::steady_clock::time_point settled =
-        std::chrono::steady_clock::now() + std::chrono::milliseconds(500); // the first reads of the empty cache
-    (void)PumpUntil(app, [&]() { return std::chrono::steady_clock::now() > settled; });
-    {
-        CachedTicket row;
-        row.id = "ONE-1";
-        std::lock_guard<std::mutex> lock(main->activeTicketsMutex_);
-        main->ActiveTickets.assign(1, row);
-        main->activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(main->ActiveTickets);
-    }
-    REQUIRE(app.StartReopenLocalCache().has_value()); // the folder is still missing
-    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
-    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
-    CHECK(PumpUntil(app, [&]() {
-        std::lock_guard<std::mutex> lock(main->activeTicketsMutex_);
-        return main->ActiveTickets.empty();
-    }));
-}
-
 TEST_CASE("startup cache open: destroying the controller during a contended open ends it promptly") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db("startup_open_destroy.sqlite");

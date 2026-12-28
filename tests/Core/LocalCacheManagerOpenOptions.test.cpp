@@ -248,7 +248,7 @@ TEST_CASE("LocalCacheManager open: a new cache file gets the umask's permissions
 }
 #endif
 
-TEST_CASE("LocalCacheManager corruption latch: an error in a queue table is not noticed (today, #2993)") {
+TEST_CASE("LocalCacheManager corruption latch: a failed queue read or new create is not noticed (today, #2993)") {
     smatchet_tests::TempDbFile file("smatchet_corruption_latch_queue_");
     const std::vector<const char*> tables = {"pending_creates", "pending_field_edits", "pending_actions"};
     { LocalCacheManager cache(file.Path()); }
