@@ -3438,12 +3438,16 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ## Review comments\n\n<details>\n<summary>Major comments (2)</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>&nbsp;&nbsp;<strong>Security</strong> · 2</summary>\n\nText.\n</details>
 ## Review comments\n\n# Security Findings\n\nText.
-Text.\n\n```\nnever closed\n\n#### Security Findings\n\nText.
 ## Review comments\n\n<pre>never closed\n\n#### Security Findings\n\nText.
 ## Review comments\n\n<details>\n<summary>Files with findings: 3</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>Security-2: 2</summary>\n\nText.\n</details>
 CASES
-    [ "$n" -eq 14 ]
+    [ "$n" -eq 13 ]
+    # An unclosed fence after everything known hides no heading.
+    b=$( { cat "$(body $'## Review comments\n\n#### Inline Comments')"; printf '```\nnever closed\n'; } | v1_file)
+    [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
+    printf '\n#### Security Findings\n\nText.\n' >> "$b"
+    v1_retry "$(cs_payload "$b" "$(v1_threads)" 1)"
     # The real bodies with markers and badges renamed.
     for b in "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
         b=$(sed -e 's/<!-- actionable-\(inline\|architecture-row\):[0-9a-z]* -->//' -e 's#badges-v1/compact-v1/\(major\|minor\)#labels/\1#g' \
