@@ -8,6 +8,7 @@
 #include "AuditEventWindow.h"
 #include "BackendAuditTrail.h"
 #include "ConfigManager.h"
+#include "DefaultTrackerBackendFactory.h"
 #include "FieldCatalogCache.h"
 #include "SalientRosterResolve.h"
 #include "GitHubClient.h"
@@ -23,6 +24,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -751,6 +753,60 @@ TEST_CASE("GitHub labels and milestones — picked from the repository's lists")
         CHECK(warning.find("labels of o/r") != std::string::npos);
         CHECK(namesOf("milestone", family, warning) == std::vector<std::string>{"v1"});
     }
+}
+
+TEST_CASE("GitHub writes — where a client sends once the settings name another place (#3444)") {
+    smatchet_tests::TestEnvGuard guard;
+    HttpRequestCapture writes;
+    JiraCatalogHttpFixture fx;
+    const auto answer = [&fx, &writes](const char* method, const std::string& path, const nlohmann::json& body) {
+        fx.ScriptHandler(
+            path,
+            [&writes, method, body](const httplib::Request&) {
+                writes.Push(method);
+                return body;
+            },
+            method);
+    };
+    answer("PATCH", kIssuePath, IssueWithLabels({}));
+    answer("POST", "/repos/o/r/issues", nlohmann::json{{"number", 12}});
+    answer("POST", kIssuePath + "/comments", nlohmann::json::object());
+    nlohmann::json watched = nlohmann::json::object();
+    watched["data"]["repository"]["issueOrPullRequest"] = {{"id", "I_1"}, {"viewerSubscription", "SUBSCRIBED"}};
+    answer("POST", "/graphql", watched);
+
+    SaveLoopbackGitHubConfig(fx);
+    const TrackerConfig now = ConfigManager::Load();
+    TrackerConfig before = now; // what the client was made with
+    const std::size_t sent = 1; // requests per write
+    SUBCASE("the same server, another repository") { before.GitHubRepo = "elsewhere"; }
+    SUBCASE("the same server, before a repository was set") { before.GitHubRepo.clear(); }
+    SUBCASE("another server") { before.GitHubBaseUrl = "https://git.example.com/api/v3"; }
+    const std::unique_ptr<ITrackerBackend> client = DefaultTrackerBackendFactory().Create("github", before);
+    REQUIRE(client);
+
+    TrackerError result;
+    std::size_t total = 0;
+    const auto check = [&](const char* what) {
+        CAPTURE(what);
+        CHECK(result.IsOk() == (sent == 1));
+        total += sent;
+        CHECK(writes.Snapshot().size() == total);
+    };
+    result = client->Mutations()->UpdateIssueFields("o/r#7", nlohmann::json{{"summary", "x"}});
+    check("field edit");
+    IssueDraft draft;
+    draft.ProjectKey = "o/r";
+    draft.FieldValues["summary"] = "Title";
+    const auto payload = client->Mutations()->BuildCreatePayload(draft, {});
+    REQUIRE(payload.has_value());
+    const auto created = client->Mutations()->CreateIssue(payload.value());
+    result = created ? TrackerError::Ok() : created.error();
+    check("create");
+    result = client->Collaboration()->AddIssueCommentPlain(now, "o/r#7", "hello");
+    check("comment");
+    result = client->Collaboration()->AddIssueWatcher(now, "o/r#7");
+    check("watch");
 }
 
 TEST_CASE("GitHub update by key — a draft that names an existing issue changes only what it sets") {

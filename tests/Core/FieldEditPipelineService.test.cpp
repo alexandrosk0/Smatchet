@@ -334,6 +334,50 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue adds an assignee without remo
     }
 }
 
+TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name another place (#3444)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const auto useGitHub = [](const char* url, const char* repo) {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "GitHub";
+        cfg.GitHubBaseUrl = url;
+        cfg.GitHubOwner = "octo";
+        cfg.GitHubRepo = repo;
+        ConfigManager::Save(cfg);
+    };
+    const char* const kMade = "https://git.example.com/api/v3";
+    const char* const kOther = "https://api.github.com";
+    useGitHub(kMade, "one");
+    Rig rig;
+    rig.fieldDeps.BackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    const FieldEditCommitRequest edit = MakeCommit(MakeTextField("summary"), {"x"}, kOnline);
+
+    SUBCASE("another repository of the same server: sent, because the key names the repository") {
+        useGitHub(kMade, "two");
+        CHECK(rig.svc.CommitOrQueue(edit).Kind == FieldEditCommitKind::SavedOnline);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+    SUBCASE("another server: sent there") {
+        useGitHub(kOther, "one");
+        CHECK(rig.svc.CommitOrQueue(edit).Kind == FieldEditCommitKind::SavedOnline);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+    SUBCASE("another server between a refused send and its retry: the retry is sent") {
+        rig.fieldDeps.Fake()->EnqueueUpdateIssueFieldsFailure("HTTP 400 Bad Request");
+        rig.editMetaDeps.Fake()->SetDefaultIssueEditMetaSuccess({{"summary", true}});
+        rig.editMetaDeps.Fake()->SetFetchIssueEditMetaHook([&](const std::string&) {
+            if (rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1) { // the read after the refusal
+                useGitHub(kOther, "one");
+            }
+        });
+        CHECK(rig.svc.CommitOrQueue(edit).Kind == FieldEditCommitKind::SavedOnline);
+        CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 2);
+        CHECK(rig.fieldDeps.Enqueued.empty());
+    }
+}
+
 TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it was made with (#2922)" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard env;
