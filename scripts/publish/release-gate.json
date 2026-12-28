@@ -13,6 +13,7 @@
       "UI monkey nightly ",
       "Fuzz smoke nightly ",
       "TSan Linux nightly ",
+      "Fresh-clone configure nightly ",
       "perf-regression: ",
       "perf-run-failure: "
     ]

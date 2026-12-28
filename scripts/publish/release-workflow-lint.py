@@ -65,6 +65,8 @@ PINNED_ENV = (
     ("Prove every other check on the commit", "PARAM_ALLOW_UNPROVEN", "${{ steps.params.outputs.allow_unproven }}"),
     ("Prove every other check on the commit", "PARAM_UNPROVEN_REASON",
      "${{ github.event.inputs.allow_unproven_commit }}"),
+    ("Prove every other check on the commit", "PARAM_OPEN_FINDINGS_REASON",
+     "${{ github.event.inputs.allow_open_findings }}"),
 )
 PINNED_LINES = {
     "prove-commit": [
@@ -79,6 +81,7 @@ PINNED_LINES = {
         "else",
         "gate_args+=(--mode report)",
         "fi",
+        'gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")',
         'python3 scripts/publish/release-gate.py "${gate_args[@]}"',
     ],
     "release": [
@@ -276,6 +279,9 @@ def lint_release(workflow, problems):
             if "if" in step and str(step["if"]).strip() not in ("always()", "${{ always() }}"):
                 problems.append("release.yml: job `%s`, step `%s` has an `if`; a skipped gate step is not a "
                                 "passed one (only `if: always()` is allowed here)" % (name, step.get("name", "?")))
+    if (jobs["prove-commit"].get("permissions") or {}).get("issues") != "read":
+        problems.append("release.yml: job `prove-commit` needs `issues: read`; the gate lists the open issues "
+                        "the scheduled lanes filed (R7)")
     for step_name, variable, wanted in PINNED_ENV:
         step = next((step for step in steps_of(jobs["prove-commit"]) if step.get("name") == step_name), None)
         if step is None or (step.get("env") or {}).get(variable) != wanted:
@@ -404,6 +410,87 @@ def lint_presets(presets, problems):
 
 
 MATRIX_WORK = re.compile(r"--work[=\s]+(\S+)")
+# R7. What every soak lane is held to; see lint_soak_lane.
+SOAK_IF = "inputs.soak == 'release'"
+SOAK_OPTIONS = ["nightly", "release"]
+# A literal issue title in a workflow script: `title="..."` with no shell expansion in it.
+ISSUE_TITLE = re.compile(r'\btitle="([^"$`]+)"')
+
+
+def lint_soak_lane(file_name, workflow, entry, problems):
+    """R7: a soak lane is recognisable, takes its size from the manifest, and proves the size it ran.
+
+    release-gate.py accepts a run as the release soak when its title ends with the marker and its
+    proof job passed. Each rule below is one way an edit could make that acceptance worthless."""
+    soak = entry["soak"]
+    marker = soak.get("marker", "")
+    proof_name = soak.get("proof_job")
+
+    dispatch = (workflow.get("on") or workflow.get(True) or {}).get("workflow_dispatch") or {}
+    soak_input = (dispatch.get("inputs") or {}).get("soak") or {}
+    if soak_input.get("type") != "choice" or soak_input.get("options") != SOAK_OPTIONS \
+            or soak_input.get("default") != "nightly":
+        problems.append("%s: a soak lane needs the dispatch input `soak` (type choice, options %s, default "
+                        "nightly); the gate dispatches it with soak=release" % (file_name, SOAK_OPTIONS))
+
+    # The marker may reach the title in one way only: as the literal chosen when the input says
+    # release. A title built from anything else could carry the marker on a nightly-size run.
+    run_name = str(workflow.get("run-name", ""))
+    wanted_start = "${{ %s && '" % SOAK_IF
+    literal = run_name[len(wanted_start):].split("'", 1)[0] if run_name.startswith(wanted_start) else ""
+    if not marker or not literal.endswith(marker) or run_name.count(marker) != 1:
+        problems.append("%s: `run-name` must be `${{ %s && '<title> %s' || ... }}` and name the marker nowhere "
+                        "else; the gate recognises a release soak by its title" % (file_name, SOAK_IF, marker))
+
+    jobs = workflow.get("jobs") or {}
+    proof = [(job_id, job) for job_id, job in jobs.items() if job.get("name", job_id) == proof_name]
+    others = [job_id for job_id, job in jobs.items() if job.get("name", job_id) != proof_name]
+    request = "soak-profile.py request --workflow %s" % file_name
+    asked = [step for job_id in others for step in steps_of(jobs[job_id]) if request in str(step.get("run", ""))]
+    if not asked or any(str(step.get("if", "")).strip() != SOAK_IF or "id" not in step for step in asked):
+        problems.append("%s: a soak lane needs a step with an id and `if: %s` that runs `%s` (the size of a "
+                        "release soak is read from release-gate.json, not written in the workflow)"
+                        % (file_name, SOAK_IF, request))
+    if len(proof) != 1:
+        return  # lint_lanes reports a listed job the workflow does not have
+    proof_id, proof_job = proof[0]
+    if str(proof_job.get("if", "")).strip() != SOAK_IF:
+        problems.append("%s: job `%s` must have exactly `if: %s`: skipped on other runs, and skipped (never "
+                        "passed) when a job it needs did not succeed" % (file_name, proof_name, SOAK_IF))
+    missing = sorted(set(others) - set(needs_of(proof_job)))
+    if missing:
+        problems.append("%s: job `%s` must need every other job (%s); it would pass while one of them failed "
+                        "or was still running" % (file_name, proof_name, ", ".join(missing)))
+    verify = "soak-profile.py verify --workflow %s" % file_name
+    script = "\n".join(str(step.get("run", "")) for step in steps_of(proof_job))
+    if verify not in script:
+        problems.append("%s: job `%s` does not run `%s`" % (file_name, proof_name, verify))
+    for name in sorted(soak.get("minimum") or {}):
+        value = "${{ needs.%s.outputs.%s }}" % ("%s", name)
+        sources = [(step.get("env") or {}).get(name.upper()) for step in steps_of(proof_job)]
+        if '--measured "%s=${%s}"' % (name, name.upper()) not in script \
+                or not any(source in [value % job_id for job_id in others] for source in sources):
+            problems.append("%s: job `%s` must pass `--measured \"%s=${%s}\"` with %s set from a lane job's "
+                            "output `%s`; a size that is not measured is not proven"
+                            % (file_name, proof_name, name, name.upper(), name.upper(), name))
+    for step in steps_of(proof_job):
+        if step.get("continue-on-error") or "if" in step:
+            problems.append("%s: job `%s`, step `%s` has an `if` or `continue-on-error`; the proof would pass "
+                            "without checking" % (file_name, proof_name, step.get("name", "?")))
+    if re.search(r"\|\|\s*(true|:|exit 0)|;\s*exit 0|\bset \+e\b", script):
+        problems.append("%s: job `%s` masks the exit code of its script (`|| true`, `exit 0`, `set +e`)"
+                        % (file_name, proof_name))
+
+
+def lint_issue_titles(file_name, workflow, prefixes, problems):
+    """R7: an issue a required lane files must be one the gate looks for, or it would not block."""
+    for job_id, job in (workflow.get("jobs") or {}).items():
+        for step in steps_of(job):
+            for title in ISSUE_TITLE.findall(str(step.get("run", ""))):
+                if not title.startswith(tuple(prefixes)):
+                    problems.append("%s: job `%s` files an issue titled \"%s\", which starts with none of "
+                                    "`finding_issues.title_prefixes` in release-gate.json; the release gate "
+                                    "would not see it" % (file_name, job.get("name", job_id), title))
 
 
 def lint_lanes(workflows, manifest, problems):
@@ -423,6 +510,13 @@ def lint_lanes(workflows, manifest, problems):
     for file_name in sorted(set(seen) - set(workflows)):
         problems.append("release-gate.json: %s is listed but .github/workflows/%s does not exist"
                         % (file_name, file_name))
+    findings = manifest.get("finding_issues")
+    findings = findings if isinstance(findings, dict) else {}
+    finding_prefixes = [prefix for prefix in findings.get("title_prefixes") or []
+                        if isinstance(prefix, str) and prefix.strip()]
+    if not finding_prefixes or not findings.get("author"):
+        problems.append("release-gate.json: `finding_issues` must name the `author` the lanes file issues as and "
+                        "their `title_prefixes`; without them an open finding does not refuse a release (R7)")
 
     for file_name, class_name in sorted(seen.items()):
         workflow = workflows.get(file_name)
@@ -453,6 +547,9 @@ def lint_lanes(workflows, manifest, problems):
         if class_name != "required":
             continue
         entry = classes["required"][file_name] or {}
+        if isinstance(entry.get("soak"), dict):
+            lint_soak_lane(file_name, workflow, entry, problems)
+        lint_issue_titles(file_name, workflow, finding_prefixes, problems)
         if "workflow_dispatch" not in events:
             problems.append("%s: a required workflow needs a `workflow_dispatch` trigger (the gate dispatches it)"
                             % file_name)

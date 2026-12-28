@@ -12,7 +12,8 @@
 # UI never settled, and such a walk sent no input at all.
 #
 # Finding kinds:
-#   harness     the command completed but matched no test (filter, registration, env)
+#   harness     the command completed but matched no test (filter, registration, env), or an
+#               instance that was already running answered instead of this build
 #   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
 #   crash       everything else that is not clean: a failed test, an error or timeout
 #               envelope, a hard-killed or hung parent
@@ -83,6 +84,12 @@ if [ -z "$BASE" ]; then
 fi
 [[ "$BASE" =~ ^[0-9]{1,18}$ ]] || usage "UI_MONKEY_SEED_BASE must be an unsigned number, got '$BASE'"
 
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+# shellcheck source=scripts/publish/lib/own-processes.sh
+. "$SCRIPT_DIR/../publish/lib/own-processes.sh"
+# An endpoint inherited from the caller's shell would point the CLI at their instance.
+unset SMATCHET_MCP_HOST SMATCHET_MCP_PORT
+
 to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else printf '%s' "$1"; fi; }
 
 # last_number <regex with one number> <file>: the last number matched, or the empty string.
@@ -123,16 +130,16 @@ while [ "$walk" -lt "$WALKS" ]; do
     # Output goes to a file, never a `$( )` capture or a pipe: the --spawn grandchild inherits
     # the parent's stdout, and a reader would wait for it past the `timeout` below.
     rc=0
+    before="$(pids_started_from "$EXE")"
     SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED="$seed" SMATCHET_UI_MONKEY_STEPS="$STEPS" \
     SMATCHET_USER_DATA="$home_native" SMATCHET_DB_PATH="$home_native/Smatchet_LocalCache.sqlite" \
         timeout -k 30 "$WALK_SECS" "$EXE" cmd ui_test.run --name='UiMonkey' \
         --frames=8000 --timeout="$SPAWN_TIMEOUT_MS" --spawn --yes > "$walk_out" 2>&1 < /dev/null || rc=$?
-    # `timeout` has returned, so the parent is gone; a surviving Smatchet.exe is the orphaned
-    # --spawn grandchild of this walk. Runner-only: on a developer machine it would also end
-    # the developer's own instance, so it is skipped outside CI.
-    if [ -n "${GITHUB_ACTIONS:-}" ] && command -v taskkill >/dev/null 2>&1; then
-        taskkill //F //IM "$(basename "$EXE")" //T >/dev/null 2>&1 || true
-    fi
+    # `timeout` has returned, so the parent is gone; what this walk started from this exe and
+    # is still running is its orphaned --spawn child. End that and nothing else (never by image
+    # name: the person running this may have their own Smatchet open). The next walk must not
+    # find it listening either: --spawn would talk to it instead of starting its own.
+    kill_started_from "$EXE" "$before"
     childlog="$(grep -a 'child stdout/stderr' "$walk_out" | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z/]*//')"
     if [ -n "$childlog" ] && [ -f "$childlog" ]; then
         { echo "===== ui-monkey spawned-child log (walk $walk) ====="; cat "$childlog"; } >> "$walk_out"
@@ -148,7 +155,10 @@ while [ "$walk" -lt "$WALKS" ]; do
     done_steps="$(last_number 'ui-monkey: (completed [0-9]+ steps|stopping after [0-9]+ of)' "$walk_out")"
     echo "ui-monkey-soak: walk $walk tested=$tested passed=$passed failed=$failed ok=${okflag:-none} rc=$rc steps=${done_steps:-none}"
 
-    if [ "$tested" = "0" ] && [ "$okflag" = "true" ] && [ "$rc" -eq 0 ]; then
+    if [ "$okflag" = "true" ] && [ "$rc" -eq 0 ] && ! spawned_own_instance "$walk_out"; then
+        echo "ui-monkey-soak: the CLI did not start its own instance: a Smatchet that was already running answered, and its result is not this build's."
+        finding=1; kind=harness
+    elif [ "$tested" = "0" ] && [ "$okflag" = "true" ] && [ "$rc" -eq 0 ]; then
         finding=1; kind=harness
     elif [ "$okflag" != "true" ] || [ "$rc" -ne 0 ] || [ "$tested" = "0" ] || [ "$failed" != "0" ] || [ "$passed" != "$tested" ]; then
         finding=1; kind=crash

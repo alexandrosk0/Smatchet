@@ -1,4 +1,8 @@
 name: Fuzz smoke (Linux libFuzzer)
+# The title is how release-gate.py recognises a release soak while it is still running.
+# (A pull request's run keeps its usual title, the pull request's; such a run is never proof:
+# release-gate.json § proof_events, and the proof job below runs on a dispatch only.)
+run-name: ${{ inputs.soak == 'release' && 'Fuzz smoke (Linux libFuzzer) [release soak]' || github.event.pull_request.title || 'Fuzz smoke (Linux libFuzzer)' }}
 
 # Coverage-guided libFuzzer smoke over Smatchet's untrusted-byte parsers on
 # ubuntu-latest (Slice E2 — testing-surface.md §6 P1 Gap 3; security.md §59-60).
@@ -26,7 +30,13 @@ name: Fuzz smoke (Linux libFuzzer)
 on:
   schedule:
     - cron: '30 4 * * *'    # 04:30 UTC daily (offset from TSan nightly at 05:00)
-  workflow_dispatch: {}     # manual trigger (gh workflow run fuzz-smoke.yml --ref <branch>)
+  workflow_dispatch:        # manual trigger (gh workflow run fuzz-smoke.yml --ref <branch>)
+    inputs:
+      soak:
+        description: 'Size of the run. `release` is the release soak: sizes come from scripts/publish/release-gate.json and the proof job checks them (release gate R7).'
+        type: choice
+        options: [nightly, release]
+        default: nightly
   pull_request:
     paths:
       - 'CMakeLists.txt'
@@ -58,7 +68,11 @@ jobs:
   fuzz-smoke:
     name: Fuzz smoke (Linux libFuzzer)
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    # Release soak: a 7200 s fuzz step after about 7 min of build. Every other run: 1800 s.
+    timeout-minutes: 170
+    outputs:
+      drivers: ${{ steps.fuzz.outputs.drivers }}
+      min_driver_seconds: ${{ steps.fuzz.outputs.min_driver_seconds }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -93,8 +107,17 @@ jobs:
         working-directory: build/ninja-fuzzer-linux
         run: ctest --output-on-failure --no-tests=error
 
+      - name: Release soak sizes (scripts/publish/release-gate.json)
+        id: soak
+        if: inputs.soak == 'release'
+        run: |
+          set -euo pipefail
+          python3 scripts/publish/soak-profile.py request --workflow fuzz-smoke.yml | tee -a "$GITHUB_OUTPUT"
+
       - name: Time-boxed fuzz run
         id: fuzz
+        env:
+          SOAK_TOTAL_SECONDS: ${{ steps.soak.outputs.total_seconds }}
         # PR fuzz crashes are ADVISORY (stochastic corpus-luck discovery, not
         # necessarily caused by the PR) so they never red the check — otherwise
         # promoting "Fuzz smoke" onto the merge-gate allow-list would jam the
@@ -121,7 +144,16 @@ jobs:
           # TOTAL is sized to keep every driver at the 10s floor without engaging it:
           # 18 drivers x (10s + 35s backstop overhead) = 810s.
           # A dispatch gets the nightly budget: it stands in for the nightly on that ref.
+          # A release soak takes the step budget from the manifest; its proof job then checks
+          # the driver count and the shortest time any driver was actually fuzzed.
           if [ "${{ github.event_name }}" = "pull_request" ]; then TOTAL=810; else TOTAL=1800; fi
+          if [ -n "${SOAK_TOTAL_SECONDS:-}" ]; then
+            if ! [[ "$SOAK_TOTAL_SECONDS" =~ ^[1-9][0-9]{2,5}$ ]]; then
+              echo "::error::release soak budget '${SOAK_TOTAL_SECONDS}' is not a whole number of seconds." >&2
+              exit 1
+            fi
+            TOTAL="$SOAK_TOTAL_SECONDS"
+          fi
           mkdir -p crashes
           # Auto-discover every fuzz_* driver — new drivers scale in with no edit.
           mapfile -t targets < <(find tests/fuzz -maxdepth 1 -type f -name 'fuzz_*' -perm -u+x | sort)
@@ -157,6 +189,8 @@ jobs:
           fi
           status=0
           ran=0
+          clean=0
+          shortest=""
           for bin in "${targets[@]}"; do
             name=$(basename "$bin")
             corpus="../../tests/fuzz/corpus/${name#fuzz_}"
@@ -173,13 +207,20 @@ jobs:
             # FUZZ FAILURE line, no later drivers, no coverage assertion. `|| rc=$?` keeps
             # the status while staying in a condition context, which errexit exempts.
             rc=0
+            began=$SECONDS
             timeout -k "$KILL_GRACE" "$(( BUDGET + TIMEOUT_SLACK ))" \
               "$bin" -max_total_time="$BUDGET" -timeout=25 -print_final_stats=1 \
                      -artifact_prefix="crashes/${name}-" "${seedargs[@]}" || rc=$?
+            wall=$(( SECONDS - began ))
             ran=$(( ran + 1 ))
             if [ "$rc" -ne 0 ]; then
               echo "FUZZ FAILURE: ${name} exited ${rc} (crash/leak/timeout)."
               status=1
+            else
+              # Measured, not assumed: a driver that exits 0 early (it stopped fuzzing for a
+              # reason of its own) pulls the reported minimum down with it.
+              clean=$(( clean + 1 ))
+              if [ -z "$shortest" ] || [ "$wall" -lt "$shortest" ]; then shortest=$wall; fi
             fi
             echo "::endgroup::"
           done
@@ -189,6 +230,11 @@ jobs:
             echo "Fuzzed ${ran} of ${#targets[@]} discovered drivers — coverage truncated." >&2
             status=1
           fi
+          echo "Fuzzed ${clean} driver(s) cleanly; the shortest ran ${shortest:-0}s."
+          {
+            echo "drivers=${clean}"
+            echo "min_driver_seconds=${shortest:-0}"
+          } >> "$GITHUB_OUTPUT"
           exit $status
 
       - name: Upload crash artifacts
@@ -235,3 +281,29 @@ jobs:
           else
             gh issue create --title "$title" --body "$body" || true
           fi
+
+  # The release gate accepts a run of this lane as the release soak only when this job passed
+  # (scripts/publish/release-gate.json, `soak.proof_job`). It fails unless the lane measured at
+  # least the manifest's minimum, so a run that was started as a soak but ran short proves
+  # nothing. Skipped on every other run, and when the lane job did not succeed.
+  soak-proof:
+    name: Release soak proof (fuzz)
+    needs: fuzz-smoke
+    if: inputs.soak == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The run reached release size
+        shell: bash
+        env:
+          DRIVERS: ${{ needs.fuzz-smoke.outputs.drivers }}
+          MIN_DRIVER_SECONDS: ${{ needs.fuzz-smoke.outputs.min_driver_seconds }}
+        run: |
+          python3 scripts/publish/soak-profile.py verify --workflow fuzz-smoke.yml \
+            --measured "drivers=${DRIVERS}" \
+            --measured "min_driver_seconds=${MIN_DRIVER_SECONDS}"

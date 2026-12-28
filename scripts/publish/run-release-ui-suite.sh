@@ -15,7 +15,9 @@
 # neither is one that began a test and ended without counts.
 #
 # Usage: bash scripts/publish/run-release-ui-suite.sh --exe <path/to/Smatchet.exe>
-# Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (1080), RELEASE_UI_DEADLINE_MS (960000)
+# Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (1080), RELEASE_UI_DEADLINE_MS (960000),
+#        RELEASE_UI_BUILD_LABEL (what the verdict lines call the build; default "the Release/LTO build":
+#        sanitizer-nightly.yml runs the same suite on a sanitizer build and says so)
 # Exit:  0 passed · 1 failed or never ran · 2 bad usage
 
 set -uo pipefail
@@ -48,6 +50,7 @@ ATTEMPTS="${RELEASE_UI_ATTEMPTS:-3}"
 ATTEMPT_SECS="${RELEASE_UI_ATTEMPT_SECS:-1080}"
 DEADLINE_MS="${RELEASE_UI_DEADLINE_MS:-960000}"
 PY="${PYTHON:-python}"
+BUILD_LABEL="${RELEASE_UI_BUILD_LABEL:-the Release/LTO build}"
 
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$REPO_ROOT/scripts/dev/lib/ui-test-driver.sh"
@@ -149,7 +152,7 @@ done
 
 case "$status" in
     ok)
-        echo "release-ui: OK, $passed test(s) passed on the Release/LTO build."
+        echo "release-ui: OK, $passed test(s) passed on $BUILD_LABEL."
         exit 0
         ;;
     cutshort)
@@ -158,7 +161,7 @@ case "$status" in
         exit 1
         ;;
     fail)
-        echo "release-ui: FAILED, $failed of $((passed + failed)) test(s) failed on the Release/LTO build (exit $rc)." >&2
+        echo "release-ui: FAILED, $failed of $((passed + failed)) test(s) failed on $BUILD_LABEL (exit $rc)." >&2
         echo "A test that passes in CI and fails here differs by optimisation or LTO: reproduce with" >&2
         echo "cmake --preset ninja-publish-ui-test-msvc, fix it on develop, and tag a new commit." >&2
         exit 1

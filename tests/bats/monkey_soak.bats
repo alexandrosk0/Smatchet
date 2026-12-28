@@ -59,6 +59,7 @@ echo "seed=$SMATCHET_UI_MONKEY_SEED steps=$SMATCHET_UI_MONKEY_STEPS on=$SMATCHET
 [ -d "$SMATCHET_USER_DATA" ] || echo "no-home" >> "$BATS_TEST_TMPDIR/ui.calls"
 how="${STUB_UI:-clean}"
 [ -z "${STUB_UI_AT:-}" ] || [ "$n" -eq "$STUB_UI_AT" ] || how=clean
+[ "$how" = "foreign" ] || [ "$how" = "mute" ] || echo "[spawn] launching ephemeral instance on port 51234 (pid 1)"
 pass='{"ok":true,"data":{"tested":1,"passed":1,"failed":0}}'
 case "$how" in
     clean) echo "[0100] ui-monkey seed=$SMATCHET_UI_MONKEY_SEED steps=$SMATCHET_UI_MONKEY_STEPS — random-input walk"
@@ -74,6 +75,7 @@ case "$how" in
             echo '{"ok":true,"data":{"tested":1,"passed":0,"failed":1}}' ;;
     timeout) echo '{"ok":false,"error":{"message":"scenario timeout"}}' ;;
     died) echo "[0500] ui-monkey: completed 2500 steps without a crash"; echo "$pass"; exit 139 ;;
+    foreign) echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
     mute) ;;
 esac
 SH
@@ -217,6 +219,23 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
         [ "$(_out walks)" = "0" ]
         [ "$(_out steps)" = "0" ]
     done
+}
+
+@test "UI monkey: a clean answer from an instance the CLI did not start is kind harness, not a pass" {
+    STUB_UI=foreign run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "harness" ]
+    [ "$(_out walks)" = "0" ]
+    [[ "$output" == *"did not start its own instance"* ]]
+}
+
+@test "UI monkey: an inherited MCP endpoint is not passed on to the app" {
+    cat >> app <<'SH'
+echo "endpoint=${SMATCHET_MCP_HOST:-}${SMATCHET_MCP_PORT:-}" >> "$BATS_TEST_TMPDIR/ui.calls"
+SH
+    SMATCHET_MCP_HOST=10.0.0.9 SMATCHET_MCP_PORT=7 run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    grep -qx "endpoint=" ui.calls
 }
 
 @test "UI monkey: a zero-match is kind harness; a failed test, a timeout envelope, a dead parent or no output is kind crash" {
