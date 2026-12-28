@@ -126,7 +126,7 @@ bool RepoResponseSaysPrivate(long statusCode, const std::string& responseBody);
 /// failed) yields a local-only note that still names no path.
 std::string BuildCrashDumpMarkdown(const std::string& dumpName, const std::string& url);
 
-// ---- heavy (BugReportService.cpp — NOT linked into the doctest rig) ----
+// ---- heavy (BugReportService.cpp — linked into SmatchetCommandsTests only) ----
 
 /// Gather runtime context: app version, build tag, OS/arch, active tracker, UTC,
 /// the recent log tail (trimmed), and recent audit events (redacted).
