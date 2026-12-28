@@ -814,6 +814,41 @@ TEST_CASE("GitHub writes — where a client sends once the settings name another
     check("watch");
 }
 
+TEST_CASE("GitHub create — the client a bug report makes, while the settings name a tracker (#3451)") {
+    smatchet_tests::TestEnvGuard guard;
+    HttpRequestCapture credentials;
+    JiraCatalogHttpFixture fx;
+    fx.ScriptHandler(
+        "/repos/dev/reports/issues",
+        [&credentials](const httplib::Request& req) {
+            credentials.Push(req.get_header_value("Authorization"));
+            return nlohmann::json{{"number", 12}};
+        },
+        "POST");
+    SaveLoopbackGitHubConfig(fx);
+    IssueDraft draft;
+    draft.ProjectKey = "dev/reports";
+    draft.FieldValues["summary"] = "Title";
+    RequiredFieldSet required;
+    required.RequiresIssueType = false;
+    const std::string own = "http://127.0.0.1:" + std::to_string(fx.Port());
+
+    SUBCASE("the tracker's server and token are used, not its own") {
+        GitHubClient client("http://bogus.invalid", "report-token");
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK(created.IssueKey == "dev/reports#12");
+        CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer loopback-pat"});
+    }
+    SUBCASE("without a tracker token it creates nothing") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.GitHubPat.clear();
+        ConfigManager::Save(cfg);
+        GitHubClient client(own, "report-token");
+        CHECK_FALSE(IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {}).Ok);
+        CHECK(credentials.Snapshot().empty());
+    }
+}
+
 TEST_CASE("GitHub update by key — a draft that names an existing issue changes only what it sets") {
     smatchet_tests::TestEnvGuard guard;
     JiraCatalogHttpFixture fx;
