@@ -782,6 +782,8 @@ class AppController : public IAppThreading,
     /// Lua error sinks (the Scripting window's error panel).
     void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName,
                                           const smatchet::lua_consent::EditorScriptVersion& editor);
+    /// The Scripting editor showed `scriptName`: see LuaScriptLibraryService::NoteVersionInEditor.
+    void NoteLuaScriptVersionInEditor(const std::string& scriptName, const std::string& sha256);
 
     /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
     /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the

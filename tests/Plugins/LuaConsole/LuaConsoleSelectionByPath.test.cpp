@@ -13,6 +13,7 @@
 //          Source/Plugins/LuaConsole/LuaConsolePlugin.cpp (SaveCurrentScript).
 
 #include "LuaConsolePlugin_detail.h"
+#include "ShownTextTracker.h"
 
 #include <doctest/doctest.h>
 
@@ -176,6 +177,7 @@ TEST_CASE("Approve and run approves only the text the editor shows (#2901)") {
     editor.selectedName = "m.lua";
     editor.contentName = "m.lua";
     editor.loadedSha = "sha-of-raw-file";
+    editor.shownAtPress = true;
     EditorScriptVersion v;
 
     SUBCASE("loaded: the fingerprint of the raw file") {
@@ -207,6 +209,12 @@ TEST_CASE("Approve and run approves only the text the editor shows (#2901)") {
         editor.loadInFlight = false; // the read failed
         CHECK(DecideApproveClick("m.lua", editor, "", v) == ApproveClick::NotReadable);
     }
+    SUBCASE("the text was not on screen yet when the button went down: refused") {
+        editor.shownAtPress = false;
+        CHECK(DecideApproveClick("m.lua", editor, "", v) == ApproveClick::NotShown);
+        CHECK(v.Source == EditorScriptVersion::Kind::NotOpen);
+        CHECK(DecideApproveClick("other.lua", editor, "", v) == ApproveClick::Send); // not about that script's text
+    }
     SUBCASE("another script open: the held-back version decides, whatever that script's state") {
         editor.unsavedEdits = true;
         editor.loadInFlight = true;
@@ -223,18 +231,6 @@ TEST_CASE("Approve and run approves only the text the editor shows (#2901)") {
     }
 }
 
-TEST_CASE("The editor shows a line break wherever Lua ends a line") {
-    CHECK(EditorTextForScript("-- note\rrun()") == "-- note\nrun()"); // the editor alone would hide run()
-    CHECK(EditorTextForScript("a\r\nb\n") == "a\r\nb\n");
-    CHECK(EditorTextForScript("a\r\rb\r") == "a\n\nb\n");
-    CHECK(EditorTextForScript("").empty());
-    // "\n\r" is one line end too: a second one would add a line to a long string when the editor saves.
-    CHECK(EditorTextForScript("a\n\rb") == "a\n\rb");
-    CHECK(EditorTextForScript("a\n\r\nb") == "a\n\r\nb");
-    CHECK(EditorTextForScript("a\n\r\rb") == "a\n\r\nb");
-    CHECK(EditorTextForScript("a\r\n\rb") == "a\r\n\nb");
-}
-
 TEST_CASE("Saving a script reports a write that failed") {
     std::string err;
     CHECK_FALSE(lua_console_detail::WriteFileAll("no_such_directory/a.lua", "x", err));
@@ -244,4 +240,127 @@ TEST_CASE("Saving a script reports a write that failed") {
     CHECK_FALSE(lua_console_detail::WriteFileAll("/dev/full", "print('x')", err));
     CHECK(err.find("Write failed") != std::string::npos);
 #endif
+}
+
+namespace {
+std::string Shown(const std::string& raw) {
+    bool hasEscapes = false;
+    return EditorTextForScript(raw, hasEscapes);
+}
+bool ShownWithEscapes(const std::string& raw) {
+    bool hasEscapes = false;
+    (void)EditorTextForScript(raw, hasEscapes);
+    return hasEscapes;
+}
+} // namespace
+
+TEST_CASE("The file list shows the whole script name") {
+    using lua_console_detail::ScriptPickerLabel;
+    CHECK(ScriptPickerLabel("a.lua") == "a.lua");
+    CHECK(ScriptPickerLabel("c#.lua") == "c#.lua");
+    CHECK(ScriptPickerLabel("a b.lua") == "a b.lua");
+    CHECK(ScriptPickerLabel("a.lua##b.lua") == "a.lua#\\x23b.lua");
+    CHECK(ScriptPickerLabel("###a.lua") == "#\\x23\\x23a.lua");
+    CHECK(ScriptPickerLabel("a.lua   b.lua") == "a.lua \\x20\\x20b.lua");
+    CHECK(ScriptPickerLabel("a\r.lua") == "a\\x0D.lua");
+    CHECK(ScriptPickerLabel("#\\x23.lua") == "#\\x5Cx23.lua"); // not the label of "##.lua"
+    CHECK(ScriptPickerLabel("").empty());
+}
+
+TEST_CASE("The editor shows a line break wherever Lua ends a line") {
+    CHECK(Shown("-- note\rrun()") == "-- note\nrun()");
+    CHECK(Shown("a\r\nb\n") == "a\nb\n");
+    CHECK(Shown("a\n\rb\n\r\nc") == "a\nb\n\nc"); // "\n\r" is one line end too
+    CHECK(Shown("a\r\rb\r") == "a\n\nb\n");
+    CHECK(Shown("a\n\r\rb") == "a\n\nb");
+    CHECK(Shown("a\r\n\rb") == "a\n\nb");
+    CHECK(Shown("").empty());
+    CHECK_FALSE(ShownWithEscapes("a\r\nb\rc\td"));
+}
+
+TEST_CASE("The first line the loader skips ends in the editor where the loader ends it") {
+    using smatchet::lua_consent::LuaChunkTextForLoad;
+    for (const std::string bom : {"", "\xEF\xBB\xBF"}) {
+        const std::string raw = bom + "#one\rtwo\r\nthree\rfour";
+        CHECK(Shown(raw) == bom + "#one\\x0Dtwo\nthree\nfour");
+        CHECK(ShownWithEscapes(raw));
+        CHECK(LuaChunkTextForLoad(raw) == "\nthree\rfour"); // the text Lua gets starts at the same line end
+        CHECK_FALSE(ShownWithEscapes(bom + "#one\r\ntwo\rthree"));
+        CHECK(Shown(bom + "#one\r") == bom + "#one\\x0D"); // no '\n' at all: the loader skips everything
+        CHECK(LuaChunkTextForLoad(bom + "#one\r").empty());
+    }
+    CHECK(Shown("-- #one\rtwo") == "-- #one\ntwo"); // not a skipped line
+}
+
+TEST_CASE("Valid UTF-8 reaches the editor unchanged") {
+    const char* const valid[] = {
+        "\xC3\xA9 \xCE\xB1",                      // two bytes: e acute, alpha
+        "\xE2\x82\xAC \xE0\xA0\x80 \xED\x9F\xBF", // three bytes: euro sign, U+0800, U+D7FF
+        "\xF0\x9F\x98\x80 \xF0\x90\x80\x80",      // four bytes: an emoji, U+10000
+        "\xF4\x8F\xBF\xBF \xC2\x80",              // U+10FFFF, U+0080
+        "\xEF\xBB\xBF-- BOM",
+    };
+    for (const char* text : valid) {
+        CAPTURE(text);
+        CHECK(Shown(text) == text);
+        CHECK_FALSE(ShownWithEscapes(text));
+    }
+}
+
+TEST_CASE("Bytes the editor cannot draw are shown as escapes, and nothing after them is lost") {
+    struct Case {
+        std::string raw;
+        const char* shown;
+    };
+    const Case cases[] = {
+        {std::string("a\0b", 3), "a\\x00b"},
+        {"a\x01\x08\tb", "a\\x01\\x08\tb"}, // control characters, but not the tab
+        {"\x0B\x0C\x1B[0m\x1F\x7F", "\\x0B\\x0C\\x1B[0m\\x1F\\x7F"},
+        {"\xF0xyz", "\\xF0xyz"},                        // lead byte with no continuation
+        {"\xE2\x82x", "\\xE2\\x82x"},                   // cut short in the line
+        {"ab\xE0", "ab\\xE0"},                          // cut short at the end of the file
+        {"\xF0\x9F\nx", "\\xF0\\x9F\nx"},               // cut short at the end of a line
+        {"\x80 \xBF", "\\x80 \\xBF"},                   // stray continuation
+        {"\xC0\xAF \xC1\xBF", "\\xC0\\xAF \\xC1\\xBF"}, // overlong, two bytes
+        {"\xE0\x80\xAF", "\\xE0\\x80\\xAF"},            // overlong, three bytes
+        {"\xF0\x8F\xBF\xBF", "\\xF0\\x8F\\xBF\\xBF"},   // overlong, four bytes
+        {"\xED\xA0\x80", "\\xED\\xA0\\x80"},            // surrogate
+        {"\xF4\x90\x80\x80", "\\xF4\\x90\\x80\\x80"},   // past U+10FFFF
+        {"\xF8\xFF", "\\xF8\\xFF"},                     // never valid
+        {"caf\xE9 \xC3\xA9", "caf\\xE9 \xC3\xA9"},      // Latin-1 next to valid UTF-8
+    };
+    for (const Case& c : cases) {
+        CAPTURE(c.shown);
+        CHECK(Shown(c.raw) == c.shown);
+        CHECK(ShownWithEscapes(c.raw));
+    }
+}
+
+TEST_CASE("Only text drawn before the button went down counts as shown at the press") {
+    lua_console_detail::ShownTextTracker shown;
+    CHECK_FALSE(shown.ShownAtPress());
+    shown.OnTextReplaced(); // the load blanked the editor
+    shown.OnTextDrawn(true);
+    shown.OnPress();
+    shown.OnTextReplaced(); // the text landed while the button was held
+    shown.OnTextDrawn(true);
+    CHECK_FALSE(shown.ShownAtPress());
+
+    shown.OnPress(); // a new press, with the text on screen
+    CHECK(shown.ShownAtPress());
+
+    shown.OnTextReplaced(); // landed in the frame of the press, before the editor was drawn
+    shown.OnPress();
+    shown.OnTextDrawn(true);
+    CHECK_FALSE(shown.ShownAtPress());
+
+    shown.OnTextReplaced();
+    CHECK_FALSE(shown.OnTextDrawn(false)); // the pane clipped the editor away
+    shown.OnPress();
+    CHECK_FALSE(shown.ShownAtPress());
+    CHECK(shown.OnTextDrawn(true)); // the first time this text is visible
+    CHECK_FALSE(shown.OnTextDrawn(true));
+    shown.OnTextDrawn(false); // scrolled away after it was seen
+    shown.OnPress();
+    CHECK(shown.ShownAtPress());
 }
