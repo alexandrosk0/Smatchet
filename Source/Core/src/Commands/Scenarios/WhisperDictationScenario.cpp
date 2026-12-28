@@ -22,6 +22,7 @@
 // has no dangling reference to MakeWhisperDictationScenario.
 
 #include "Commands/Scenarios/IScenario.h"
+#include "Commands/Scenarios/ScenarioFrameMathPure.h"
 #include "Ui/UiPerfRowsJson.h"
 
 #include "Interfaces/IAppScenarioHost.h"
@@ -80,7 +81,8 @@ class WhisperDictationScenario : public IScenario {
         delayMs_ = (std::max)(0, args.value("delayMs", 50));
         frameLimit_ = (std::max)(60, args.value("frames", 300));
         pressFrame_ = (std::max)(1, args.value("pressFrame", 1));
-        releaseFrame_ = (std::max)(pressFrame_ + 1, args.value("releaseFrame", pressFrame_ + 3));
+        releaseFrame_ =
+            (std::max)(SaturatingAdd(pressFrame_, 1), args.value("releaseFrame", SaturatingAdd(pressFrame_, 3)));
         expectNoSpeechNotice_ = ReadFlag(args, "expectNoSpeechNotice");
         if (expectNoSpeechNotice_) {
             // An empty clip: nothing may be typed, and the user must be told why.
