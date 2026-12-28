@@ -1,0 +1,154 @@
+{
+  "data": {
+    "issues": {
+      "pageInfo": {
+        "hasNextPage": false,
+        "endCursor": null
+      },
+      "nodes": [
+        {
+          "id": "00000001-0000-4000-8000-000000000001",
+          "identifier": "FIX-1",
+          "number": 1,
+          "title": "Release fixture issue one",
+          "description": "## Details\nA synthetic issue. Rich text: **bold**, `code`.",
+          "url": "https://linear.app/example-fixture/issue/FIX-1",
+          "priority": 2,
+          "priorityLabel": "High",
+          "createdAt": "2026-01-01T03:04:05.000Z",
+          "updatedAt": "2026-02-01T04:05:06.000Z",
+          "state": {
+            "id": "state-started",
+            "name": "In Progress",
+            "type": "started"
+          },
+          "assignee": {
+            "id": "user-a",
+            "name": "fixture.assignee",
+            "displayName": "Fixture Assignee"
+          },
+          "creator": {
+            "id": "user-b",
+            "name": "fixture.author",
+            "displayName": "Fixture Author"
+          },
+          "labels": {
+            "nodes": [
+              {
+                "id": "label-bug",
+                "name": "bug"
+              },
+              {
+                "id": "label-fixture",
+                "name": "fixture"
+              }
+            ]
+          },
+          "team": {
+            "id": "team-fix",
+            "key": "FIX",
+            "name": "Fixture Team"
+          },
+          "project": {
+            "id": "project-1",
+            "name": "Release fixtures"
+          },
+          "cycle": {
+            "id": "cycle-1",
+            "number": 1,
+            "name": "Cycle 1"
+          }
+        },
+        {
+          "id": "00000002-0000-4000-8000-000000000002",
+          "identifier": "FIX-2",
+          "number": 2,
+          "title": "Release fixture issue two",
+          "description": "",
+          "url": "https://linear.app/example-fixture/issue/FIX-2",
+          "priority": 0,
+          "priorityLabel": "No priority",
+          "createdAt": "2026-01-02T03:04:05.000Z",
+          "updatedAt": "2026-02-02T04:05:06.000Z",
+          "state": {
+            "id": "state-unstarted",
+            "name": "Todo",
+            "type": "unstarted"
+          },
+          "assignee": null,
+          "creator": {
+            "id": "user-b",
+            "name": "fixture.author",
+            "displayName": "Fixture Author"
+          },
+          "labels": {
+            "nodes": []
+          },
+          "team": {
+            "id": "team-fix",
+            "key": "FIX",
+            "name": "Fixture Team"
+          },
+          "project": {
+            "id": "project-1",
+            "name": "Release fixtures"
+          },
+          "cycle": {
+            "id": "cycle-1",
+            "number": 1,
+            "name": "Cycle 1"
+          }
+        },
+        {
+          "id": "00000003-0000-4000-8000-000000000003",
+          "identifier": "FIX-3",
+          "number": 3,
+          "title": "Release fixture issue three — non-ASCII éñü 日本",
+          "description": "Plain description.",
+          "url": "https://linear.app/example-fixture/issue/FIX-3",
+          "priority": 4,
+          "priorityLabel": "Low",
+          "createdAt": "2026-01-03T03:04:05.000Z",
+          "updatedAt": "2026-02-03T04:05:06.000Z",
+          "state": {
+            "id": "state-completed",
+            "name": "Done",
+            "type": "completed"
+          },
+          "assignee": {
+            "id": "user-a",
+            "name": "fixture.assignee",
+            "displayName": "Fixture Assignee"
+          },
+          "creator": {
+            "id": "user-b",
+            "name": "fixture.author",
+            "displayName": "Fixture Author"
+          },
+          "labels": {
+            "nodes": [
+              {
+                "id": "label-fixture",
+                "name": "fixture"
+              }
+            ]
+          },
+          "team": {
+            "id": "team-fix",
+            "key": "FIX",
+            "name": "Fixture Team"
+          },
+          "project": {
+            "id": "project-1",
+            "name": "Release fixtures"
+          },
+          "cycle": {
+            "id": "cycle-1",
+            "number": 1,
+            "name": "Cycle 1"
+          }
+        }
+      ]
+    }
+  }
+}

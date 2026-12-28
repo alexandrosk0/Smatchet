@@ -499,8 +499,8 @@ struct TrackerConfig {
     /// Reasoning effort (OpenAI `reasoning_effort` parameter on o-series / reasoning-tuned
     /// models; LM Studio passes it through to local reasoning models such as Qwen3 / gemma-3).
     /// Allowed values: "auto" | "low" | "medium" | "high". "auto" means "do not send the
-    /// parameter — let the server decide". The default-applies-to-all-providers semantics
-    /// match the existing model field; providers that don't understand the param ignore it.
+    /// parameter — let the server decide". One value for all providers; OpenAiClient leaves it
+    /// out for OpenAI models without reasoning, and the Anthropic / Ollama clients never send it.
     std::string AiReasoningEffort = "auto";
     bool AssistantPanelOpen = false;
     // Historical floating-window width; deprecated since the panel was dock-integrated.
@@ -1106,10 +1106,6 @@ class ConfigManager {
     /// the worker's own drain — the snapshot may only ever be written from inside the write lock,
     /// which is what keeps it ordered against synchronous saves (#2191).
     static void FlushPendingTrackerSave();
-    /// `Load`, after writing a settings save that is still queued: for a worker that must not act on the values from
-    /// before it (a chat turn right after a new provider or key was saved). Blocks on the write lock and the disk, so
-    /// never on the UI thread. A snapshot that cannot be written is logged; the result is then what `Load` gives.
-    static TrackerConfig LoadAfterPendingSave();
     static AnnotateAnalysisConfig LoadAnnotateAnalysis();
     /// Read-modify-write of the `annotate_analysis` block. False when the write did not reach the disk
     /// (logged, and raised through TakeConfigWriteFailureNotice), or `b` holds defaults because the config

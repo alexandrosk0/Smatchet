@@ -591,7 +591,7 @@ void DrawFieldsTabCatalogState(AppController& app, UiDrawSession& d, bool noFiel
         ImGui::EndDisabled();
         return;
     }
-    const std::string& error = app.GetFieldCatalogError();
+    const std::string error = app.GetFieldCatalogError();
     if (!noFields || error.empty()) {
         return;
     }
@@ -802,9 +802,9 @@ void SmatchetUI::drawViewsSortTab(ViewsDashboardDrawCtx& ctx) {
 }
 
 // After an edit of the view's sort keys: re-sort every pane that shows it, and arm the layout autosave.
-static void CommitViewsSortEdit(Views& views, UiDrawSession& d, const std::string& viewId) {
+static void CommitViewsSortEdit(Views& views, UiDrawSession& d, const ViewDefinition& view) {
     views.BumpRevision();
-    SmatchetViewsDashboardUiDetail::RequestSortReapply(d.gridPanes, viewId);
+    SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, view);
     d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
 }
 
@@ -839,14 +839,14 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
         if (ImGui::SmallButton(dirLabel)) {
             dir = (dir + 1) % 3; // cycle —, Asc, Desc
             mutableActive->SortSpecs[static_cast<size_t>(i)].Direction = dir;
-            CommitViewsSortEdit(ViewState, d, mutableActive->Id);
+            CommitViewsSortEdit(ViewState, d, *mutableActive);
         }
         ImGui::SameLine();
         bool erased = false;
         if (ImGui::SmallButton("X")) {
             mutableActive->SortSpecs.erase(mutableActive->SortSpecs.begin() + i);
             keyOrder.erase(keyOrder.begin() + i);
-            CommitViewsSortEdit(ViewState, d, mutableActive->Id);
+            CommitViewsSortEdit(ViewState, d, *mutableActive);
             erased = true;
         }
         ImGui::EndGroup();
@@ -876,7 +876,7 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
             }
         }
         mutableActive->SortSpecs = std::move(rebuilt);
-        CommitViewsSortEdit(ViewState, d, mutableActive->Id);
+        CommitViewsSortEdit(ViewState, d, *mutableActive);
     }
 }
 
@@ -906,7 +906,7 @@ void SmatchetUI::drawViewsAddSortKeyPopup(ViewsDashboardDrawCtx& ctx, ViewDefini
                     spec.ColumnKey = key;
                     spec.Direction = 1; // Asc by default
                     mutableActive->SortSpecs.push_back(spec);
-                    CommitViewsSortEdit(ViewState, d, mutableActive->Id);
+                    CommitViewsSortEdit(ViewState, d, *mutableActive);
                     ImGui::CloseCurrentPopup();
                 }
             }

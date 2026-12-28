@@ -45,7 +45,7 @@ std::string SavedRunMessage(const smatchet::grid::SavedToastRun& run, const Pend
         message += SmatchetLocalization::Format("grid.saved_run.undo_step",
                                                 "Undo takes back the last %d, made together.", run.LastStep);
     } else {
-        const std::string& field = last.Field.Name.empty() ? last.Field.Id : last.Field.Name;
+        const std::string& field = last.Field->Name.empty() ? last.Field->Id : last.Field->Name;
         message += SmatchetLocalization::Format("grid.saved_run.undo_last", "Undo takes back the last one: %s, %s.",
                                                 last.IssueId.c_str(), field.c_str());
     }

@@ -62,7 +62,6 @@
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h" // PrefsSaveAndSyncHasWork
 
 #include "prefs_test_fixture.h" // OpenPreferences, ArmPreferencesFrame, YieldUntil, WindowIsLive
-#include "ui_test_skip.h"       // SmatchetUiTestIsHeadlessSoftwareGl
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
@@ -246,12 +245,6 @@ static void RegisterVerifiedPinClearsOnClose(ImGuiTestEngine* engine) {
         AppController* app = SmatchetActiveUiTestAppController();
         if (app == nullptr) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
-            return;
-        }
-        if (SmatchetUiTestIsHeadlessSoftwareGl()) {
-            // Under llvmpipe the Preferences close path never drops the pin within
-            // the yield budget (deterministic on every CI run; passes on real GL).
-            ctx->LogInfo("SKIP: render/timing-dependent under headless software GL (see ui_test_skip.h)");
             return;
         }
 
@@ -509,11 +502,8 @@ static void RegisterRestoredOpenLeavesKeyboardAlone(ImGuiTestEngine* engine) {
         g_ui.showPreferences = true; // shown, not requested: what the startup layout restore does
 
         const bool drawn = YieldUntil(ctx, [] { return g_ui.preferencesBuffersLoaded; }, 120);
-        if (!drawn) {
-            // Docked behind a sibling tab with nothing selecting it: the body never draws, so
-            // there is no open edge to observe on this host.
-            ctx->LogInfo("SKIP: the restored Preferences tab never became visible on this host");
-        } else {
+        IM_CHECK_NO_RET(drawn);
+        if (drawn) {
             // Nothing in the window may activate: not the search box, and not a credential field
             // either. Scoped to the Preferences window, so an unrelated active item elsewhere in
             // the app is not read as a steal.

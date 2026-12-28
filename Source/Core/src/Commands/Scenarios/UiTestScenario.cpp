@@ -10,6 +10,7 @@
 #include "Commands/PathConfinement.h"
 #include "Commands/Scenarios/UiTestOutcomeFormat.h"
 #include "ConfigManager.h"
+#include "EnvUtil.h"
 #include "Logger.h"
 #include "SmatchetUiSession.h"
 
@@ -21,12 +22,16 @@
 #include "Ui/TouchInputRouter.h"
 #endif
 
+#include <ghc/filesystem.hpp>
+
 #include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
+#include <random>
 #include <string>
+#include <system_error>
 #include <utility>
 #include <vector>
 
@@ -117,21 +122,55 @@ std::vector<UiTestOutcomeRow> ExtractUiTestFailureRows(ImGuiTestEngine* engine) 
     return rows;
 }
 
-// Count the cases that passed by skipping (a "SKIP: ..." line in their log).
-UiTestSkipCounts CountUiTestSkips(ImGuiTestEngine* engine) {
-    UiTestSkipCounts counts;
-    if (engine == nullptr) {
-        return counts;
-    }
+// The cases of one run by outcome, each as "Category/Name".
+struct UiTestNames {
+    std::vector<std::string> ran;
+    std::vector<std::string> skipped; // logged "SKIP: ..." and returned; the engine counts them as passed
+    std::vector<std::string> failed;
+};
+
+UiTestNames CollectUiTestNames(ImGuiTestEngine* engine) {
+    UiTestNames names;
     ImVector<ImGuiTest*> tests;
     ImGuiTestEngine_GetTestList(engine, &tests);
     for (int i = 0; i < tests.Size; ++i) {
         ImGuiTest* test = tests[i];
-        if (test != nullptr && test->Output.Status == ImGuiTestStatus_Success) {
-            counts.Add(ClassifyUiTestSkip(test->Output.Log.GetText()));
+        const ImGuiTestStatus status = test != nullptr ? test->Output.Status : ImGuiTestStatus_Unknown;
+        if (status != ImGuiTestStatus_Success && status != ImGuiTestStatus_Error) {
+            continue; // not selected by the filter, or never got its turn
         }
+        std::vector<std::string>& list = status == ImGuiTestStatus_Error             ? names.failed
+                                         : UiTestSkipped(test->Output.Log.GetText()) ? names.skipped
+                                                                                     : names.ran;
+        list.push_back(std::string(test->Category ? test->Category : "") + "/" + (test->Name ? test->Name : ""));
     }
-    return counts;
+    return names;
+}
+
+// Leave the names in a file of their own in $SMATCHET_UI_TEST_RECORD_DIR, if set. CI compares the files of all its
+// lanes (scripts/ci/ui-test-coverage.py), so a case that skips in every lane is noticed.
+void WriteUiTestRecord(const std::string& filter, const UiTestNames& names) {
+    const std::string dir = smatchet::env::ReadVar("SMATCHET_UI_TEST_RECORD_DIR");
+    if (dir.empty()) {
+        return;
+    }
+    nlohmann::json record;
+    record["filter"] = filter;
+    record["ran"] = names.ran;
+    record["skipped"] = names.skipped;
+    record["failed"] = names.failed;
+    std::random_device random;
+    char fileName[32];
+    std::snprintf(fileName, sizeof(fileName), "/%08x%08x.json", static_cast<unsigned int>(random()),
+                  static_cast<unsigned int>(random()));
+    std::error_code ec;
+    ghc::filesystem::create_directories(dir, ec); // a failure shows below, when the file cannot be opened
+    std::ofstream file(dir + fileName, std::ios::binary | std::ios::trunc);
+    file << record.dump(-1, ' ', false, nlohmann::json::error_handler_t::replace) << '\n';
+    file.close();
+    if (!file) {
+        LOG_WARN("ui_test.run: could not write the record of the tests that ran to %s", dir.c_str());
+    }
 }
 
 // Dump EVERY registered test's verbose Output.Log (not only failures) to `path`.
@@ -463,16 +502,18 @@ nlohmann::json UiTestScenario::OnFinish(IAppScenarioHost& /*app*/) {
         // tearing the engine down. Extract the failure rows here (the only
         // ImGui-touching step), then emit via the pure formatter with one write.
         std::vector<UiTestOutcomeRow> failureRows = ExtractUiTestFailureRows(engine_);
-        const UiTestSkipCounts skips = CountUiTestSkips(engine_);
-        if (UiTestFailsHollowRun() && IsHollowUiTestRun(tested_, passed_, skips)) {
+        const UiTestNames names = CollectUiTestNames(engine_);
+        WriteUiTestRecord(filter_, names);
+        const int skipped = static_cast<int>(names.skipped.size());
+        if (UiTestFailsHollowRun() && IsHollowUiTestRun(tested_, passed_, skipped)) {
             const char* const why = "every case skipped, so nothing was tested; the SKIP lines in the per-test log "
                                     "(--outLog) name the missing fixture, variable or capability";
             failureRows.push_back(UiTestOutcomeRow{"hollow-run", filter_, why});
             out["failures"].push_back({{"category", "hollow-run"}, {"name", filter_}, {"log", why}});
             passed_ = 0;
         }
-        out["skipped"] = skips.Total();
-        EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, failureRows, skips.Total());
+        out["skipped"] = skipped;
+        EmitUiTestOutcome(tested_, passed_, filter_, startedQueue_, failureRows, skipped);
         DestroyUiTestEngine(engine_);
     } else {
         // No engine at OnFinish (creation failed in OnStart, or already torn

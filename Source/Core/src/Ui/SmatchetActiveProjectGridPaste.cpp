@@ -30,6 +30,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -155,12 +156,23 @@ cursor::CellPos FindCell(const ActiveProjectDrawCtx& ctx, const std::string& iss
     return row < rowCount && col < colCount ? cursor::CellPos{row, col} : cursor::CellPos{-1, -1};
 }
 
+void ToastPasteTooLarge() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("grid.paste.title", "Paste"),
+        SmatchetLocalization::T("grid.paste.too_large", "The clipboard text is too large for the selected cells."),
+        ToastType::Warning);
+}
+
 void RunPaste(ActiveProjectDrawCtx& ctx) {
     const char* clipboard = ImGui::GetClipboardText();
     if (clipboard == nullptr || clipboard[0] == '\0') {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("grid.paste.title", "Paste"),
             SmatchetLocalization::T("grid.paste.empty", "The clipboard holds no text."), ToastType::Info);
+        return;
+    }
+    if (std::strlen(clipboard) > cursor::kMaxPasteBytes) {
+        ToastPasteTooLarge();
         return;
     }
     const paste::CopyRecord& copy = LastGridCopy();
@@ -194,6 +206,10 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
     const cursor::PastePlan plan =
         cursor::PlanPaste(text, at, overRange ? &mask : nullptr, static_cast<int>(ctx.pane.filteredIndices.size()),
                           static_cast<int>(ctx.columns.size()));
+    if (plan.TooLarge) {
+        ToastPasteTooLarge();
+        return;
+    }
     const bool oneCellCopy = copy.Exact.size() == 1 && copy.Exact.front().size() == 1;
     const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
@@ -352,16 +368,26 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
     int notUndoable = 0;
     cursor::CellBudget budget;
     bool any = false;
+    const std::vector<TrackerIssueTypeCreateMeta> createMeta = CopyIssueTypeCreateMeta(ctx.app);
+    const TrackerIssueTypeCreateMeta* typeMeta =
+        nullptr; // in `createMeta`, of row `metaRow`: the cells come row by row
+    int metaRow = -1;
     for (const cursor::CellPos& cell : ClearCells(ctx)) {
         const CachedTicket* ticket = TicketAtRow(ctx, cell.Row);
         const TicketGridColumn& column = ctx.columns[static_cast<std::size_t>(cell.Col)];
         if (ticket == nullptr || ticket->GetFieldValue(column.FieldId).empty()) {
             continue; // nothing to empty
         }
+        if (metaRow != cell.Row) {
+            metaRow = cell.Row;
+            typeMeta = paste::IssueTypeMetaOf(createMeta, *ticket);
+        }
         BulkColumnWrite* write = ColumnFor(ctx, targets, cell.Col, *ticket);
         std::vector<std::string> values;
         const paste::ClearVerdict verdict =
-            write != nullptr ? paste::ResolveCellClear(write->Field, values) : paste::ClearVerdict::NotClearable;
+            write != nullptr
+                ? paste::ResolveCellClear(write->Field, values, paste::IsRequiredOnType(typeMeta, write->Field.Id))
+                : paste::ClearVerdict::NotClearable;
         if (verdict == paste::ClearVerdict::Required) {
             required.insert(column.Label);
         } else if (verdict == paste::ClearVerdict::NotClearable || !budget.Take()) {

@@ -51,28 +51,17 @@ bool ParsedToTm(const ParsedJiraDateTime& p, std::tm& outTm) {
     return true;
 }
 
-std::string FormatShortLocalDate(const std::chrono::system_clock::time_point& tp) {
-    using namespace std::chrono;
-    const std::time_t tt = system_clock::to_time_t(tp);
-    std::tm tmLocal{};
-#if defined(_WIN32)
-    if (localtime_s(&tmLocal, &tt) != 0) {
-        return std::string();
-    }
-#else
-    if (localtime_r(&tt, &tmLocal) == nullptr) {
-        return std::string();
-    }
-#endif
-    char buf[64];
-    const size_t n = std::strftime(buf, sizeof(buf), "%b %d '%y", &tmLocal);
-    if (n == 0) {
-        return std::string();
-    }
+std::string FormatTm(const std::tm& tm, const char* format) {
+    char buf[128];
+    const size_t n = std::strftime(buf, sizeof(buf), format, &tm);
+    return std::string(buf, n);
+}
+
+std::string FormatShortDate(const std::tm& tm) {
     // Strip the leading zero from the day field so output is e.g. "Jan 5 '26",
     // not "Jan 05 '26". Avoids the MSVC-only %#d / GNU-only %-d strftime flags
     // — GCC -Wformat trips on %#d under MinGW UCRT64.
-    std::string s(buf, n);
+    std::string s = FormatTm(tm, "%b %d '%y");
     const size_t spc = s.find(' ');
     if (spc != std::string::npos && spc + 1 < s.size() && s[spc + 1] == '0') {
         s.erase(spc + 1, 1);
@@ -80,55 +69,27 @@ std::string FormatShortLocalDate(const std::chrono::system_clock::time_point& tp
     return s;
 }
 
-std::string FormatAbsoluteIso(const std::chrono::system_clock::time_point& tp, bool hasTime) {
-    const std::time_t tt = std::chrono::system_clock::to_time_t(tp);
-    std::tm tmLocal{};
-#if defined(_WIN32)
-    if (localtime_s(&tmLocal, &tt) != 0) {
-        return std::string();
-    }
-#else
-    if (localtime_r(&tt, &tmLocal) == nullptr) {
-        return std::string();
-    }
-#endif
-    char buf[64];
-    size_t n = 0;
-    if (hasTime) {
-        n = std::strftime(buf, sizeof(buf), "%Y-%m-%d %H:%M:%S", &tmLocal);
-    } else {
-        n = std::strftime(buf, sizeof(buf), "%Y-%m-%d", &tmLocal);
-    }
-    return (n == 0) ? std::string() : std::string(buf, n);
-}
-
-std::string FormatAbsoluteFriendly(const std::chrono::system_clock::time_point& tp, bool hasTime) {
-    const std::time_t tt = std::chrono::system_clock::to_time_t(tp);
-    std::tm tmLocal{};
-#if defined(_WIN32)
-    if (localtime_s(&tmLocal, &tt) != 0) {
-        return std::string();
-    }
-#else
-    if (localtime_r(&tt, &tmLocal) == nullptr) {
-        return std::string();
-    }
-#endif
-    char buf[128];
-    size_t n = 0;
-    if (hasTime) {
-        n = std::strftime(buf, sizeof(buf), "%b %d, %Y, %H:%M", &tmLocal);
-    } else {
-        n = std::strftime(buf, sizeof(buf), "%b %d, %Y", &tmLocal);
-    }
-    return (n == 0) ? std::string() : std::string(buf, n);
-}
-
 struct ParsedDisplayTimePoint {
     std::chrono::system_clock::time_point Tp;
+    std::tm Date{}; ///< The value's own calendar date; what is shown when it carries no time.
     bool HasWallTime = false;
     bool Success = false;
 };
+
+// The calendar fields to print. A date without a time names a day, not an instant, so it is never shifted to
+// local time: that showed the day before west of UTC (#3087).
+bool TmForDisplay(const ParsedDisplayTimePoint& parsed, std::tm& out) {
+    if (!parsed.HasWallTime) {
+        out = parsed.Date;
+        return true;
+    }
+    const std::time_t tt = std::chrono::system_clock::to_time_t(parsed.Tp);
+#if defined(_WIN32)
+    return localtime_s(&out, &tt) == 0;
+#else
+    return localtime_r(&tt, &out) != nullptr;
+#endif
+}
 
 // Parse `raw` to a UTC time_point (cached, thread-local). Mirrors the inline
 // CachedParsedDate logic lifted out of FormatCompactJiraDateForDisplay verbatim.
@@ -152,6 +113,7 @@ ParsedDisplayTimePoint ParseDisplayTimePointCached(const std::string& raw) {
                 if (wallAsUtcGuess != static_cast<std::time_t>(-1)) {
                     cp.Tp =
                         std::chrono::system_clock::from_time_t(wallAsUtcGuess - static_cast<std::time_t>(offsetSec));
+                    cp.Date = wall; // timegm normalized it
                     cp.HasWallTime = p.HasWallTime;
                     cp.Success = true;
                 }
@@ -168,10 +130,10 @@ ParsedDisplayTimePoint ParseDisplayTimePointCached(const std::string& raw) {
 // Relative-magnitude label ("-3d", "+2w", "0m") for a non-absolute format option.
 // `formatOption == "compact"` switches to a short local date once `mag` reaches the
 // threshold; on short-date failure it falls back to `raw`.
-std::string FormatRelativeMagnitude(const std::chrono::system_clock::time_point& tp, const std::string& raw,
+std::string FormatRelativeMagnitude(const ParsedDisplayTimePoint& parsed, const std::string& raw,
                                     const std::string& formatOption, int thresholdDays) {
     const auto now = std::chrono::system_clock::now();
-    const auto diffSec = std::chrono::duration_cast<std::chrono::seconds>(now - tp).count();
+    const auto diffSec = std::chrono::duration_cast<std::chrono::seconds>(now - parsed.Tp).count();
 
     constexpr long long kMinute = 60;
     constexpr long long kHour = 3600;
@@ -186,7 +148,8 @@ std::string FormatRelativeMagnitude(const std::chrono::system_clock::time_point&
     if (formatOption == "compact") {
         const long long thresholdSec = static_cast<long long>(thresholdDays) * kDay;
         if (mag >= thresholdSec) {
-            const std::string shortDate = FormatShortLocalDate(tp);
+            std::tm tm{};
+            const std::string shortDate = TmForDisplay(parsed, tm) ? FormatShortDate(tm) : std::string();
             return shortDate.empty() ? raw : shortDate;
         }
     }
@@ -222,16 +185,18 @@ std::string ComputeCompactJiraDisplay(const std::string& raw, const std::string&
         return raw;
     }
 
-    const auto& tp = cp.Tp;
+    const char* format = nullptr;
     if (formatOption == "absolute_iso") {
-        const std::string val = FormatAbsoluteIso(tp, cp.HasWallTime);
-        return val.empty() ? raw : val;
+        format = cp.HasWallTime ? "%Y-%m-%d %H:%M:%S" : "%Y-%m-%d";
+    } else if (formatOption == "absolute_friendly") {
+        format = cp.HasWallTime ? "%b %d, %Y, %H:%M" : "%b %d, %Y";
     }
-    if (formatOption == "absolute_friendly") {
-        const std::string val = FormatAbsoluteFriendly(tp, cp.HasWallTime);
-        return val.empty() ? raw : val;
+    if (format == nullptr) {
+        return FormatRelativeMagnitude(cp, raw, formatOption, thresholdDays);
     }
-    return FormatRelativeMagnitude(tp, raw, formatOption, thresholdDays);
+    std::tm tm{};
+    const std::string val = TmForDisplay(cp, tm) ? FormatTm(tm, format) : std::string();
+    return val.empty() ? raw : val;
 }
 
 } // namespace

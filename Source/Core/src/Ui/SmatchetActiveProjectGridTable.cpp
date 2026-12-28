@@ -252,13 +252,13 @@ class CatalogGridFilterDisplay final : public IGridFilterDisplay {
 };
 } // namespace
 
-static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTicket>& tickets,
-                                      const GridHierarchyOptions& hierarchy,
+static void ApplyGridFilterProjection(GridPane& pane, const TrackerConfig& cfg,
+                                      const std::vector<CachedTicket>& tickets, const GridHierarchyOptions& hierarchy,
                                       const TrackerFieldCatalogIndex& catalogIndex) {
     pane.filteredIndices.clear();
     ++pane.filteredRowsRevision;
     pane.gridFilterCloseMatches = false;
-    const std::string filter = GridSearchRowFilterText(pane);
+    const std::string filter = GridSearchRowFilterText(pane, cfg);
     const bool filterActive = !filter.empty();
     // Split and lowercase the words once here, not once per ticket.
     const std::vector<std::string> filterWords = SplitGridFilterTokens(filter);
@@ -322,7 +322,7 @@ static void ApplyGridFilterProjection(GridPane& pane, const std::vector<CachedTi
 // `pane.filteredIndices`). Extracted from drawActiveProjectGridSort so that helper stays
 // under the function-size cap; runs only when the projection is dirty AND the streaming
 // debounce permits. Per-pane caches (Slice 2) keep a steady-state re-render an O(1) hit.
-static void RebuildGridSortAndFilterProjection(GridPane& pane, ImGuiTableSortSpecs* sortSpecs,
+static void RebuildGridSortAndFilterProjection(GridPane& pane, const TrackerConfig& cfg, ImGuiTableSortSpecs* sortSpecs,
                                                const std::vector<CachedTicket>& tickets,
                                                const std::vector<TicketGridColumn>& columns,
                                                const TrackerFieldCatalogIndex& catalogIndex,
@@ -412,7 +412,7 @@ static void RebuildGridSortAndFilterProjection(GridPane& pane, ImGuiTableSortSpe
     pane.cachedSortCatalogRevision = catalogRevision;
 
     // 2. Run Filter and rebuild pane.filteredIndices
-    ApplyGridFilterProjection(pane, tickets, hierarchy, catalogIndex);
+    ApplyGridFilterProjection(pane, cfg, tickets, hierarchy, catalogIndex);
     if (hierarchy.hideParents) {
         // The parent-id set has done its job (dropping the parent rows); the row draw reads it
         // only for the tint, and a leaf-only grid must not carry parent colouring.
@@ -433,7 +433,7 @@ static void RebuildGridSortAndFilterProjection(GridPane& pane, ImGuiTableSortSpe
 // the debounced disk-save; no dirty flag, no strip, no snapshot — a sort click is exactly the
 // class of reversible, low-stakes edit CaptureHeaderDragColumnOrder's own comment already
 // makes this argument for (another click cycles it right back).
-static void SyncHeaderSortClicksToView(UiDrawSession& d, ImGuiTableSortSpecs* sortSpecs,
+static void SyncHeaderSortClicksToView(UiDrawSession& d, const GridPane& pane, ImGuiTableSortSpecs* sortSpecs,
                                        const std::vector<TicketGridColumn>& columns, ViewDefinition& activeView) {
     std::vector<ViewSortSpec> newSpecs;
     for (int s = 0; s < sortSpecs->SpecsCount; ++s) {
@@ -461,6 +461,7 @@ static void SyncHeaderSortClicksToView(UiDrawSession& d, ImGuiTableSortSpecs* so
 
     if (changed) {
         activeView.SortSpecs = std::move(newSpecs);
+        smatchet::ui::FlagSortSpecsForPanesOnSameView(d.gridPanes, pane);
         d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
     }
 }
@@ -699,8 +700,7 @@ static bool DrawHeaderRemoveColumnMenuItem(const GridPane& pane, const ViewDefin
         return false;
     }
     bool clicked = false;
-    if (paneView != nullptr && paneView->Id == pane.viewId &&
-        CanRemoveViewColumn(*paneView, pane.headerMenuColumnKey)) {
+    if (PaneOwnsView(pane, paneView) && CanRemoveViewColumn(*paneView, pane.headerMenuColumnKey)) {
         ImGui::Separator();
         clicked = ImGui::MenuItem(SmatchetLocalization::T("views.remove_column", "Remove column from view"));
     }
@@ -1080,7 +1080,7 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     // and column-set gates): a fallback-resolved view (cross-backend unfocused pane) must
     // NOT push ITS widths onto this pane by shared column-key match — a non-owned pane uses
     // its own captured widths or the defaults, never the fallback's (review #986 class).
-    const bool widthsArePanesOwn = activeViewForGrid && activeViewForGrid->Id == ctx.pane.viewId;
+    const bool widthsArePanesOwn = PaneOwnsView(ctx.pane, activeViewForGrid);
     // Materialise column widths once (§3.1 item 56): avoids an EffectiveColumnWidth scan per
     // column per frame, AND is what drawActiveProjectGridPost compares its post-layout readback
     // against — see ActiveProjectDrawCtx::requestedColumnWidths.
@@ -1130,7 +1130,7 @@ void SmatchetUI::drawActiveProjectGridSetup(ActiveProjectDrawCtx& ctx) {
     // pane) must never push ITS SortSpecs onto this pane — shared column keys like
     // status/summary would match and re-sort the wrong grid. Same strict-Id discipline
     // as the sort WRITE mirror in drawActiveProjectGridSort.
-    if (activeViewForGrid && activeViewForGrid->Id == ctx.pane.viewId) {
+    if (PaneOwnsView(ctx.pane, activeViewForGrid)) {
         ImGuiTableSortSpecs* specs = ImGui::TableGetSortSpecs();
         const bool hasPersistedSort = !activeViewForGrid->SortSpecs.empty();
         const bool shouldApplyPersistedSort = specs && (gridSortEnvironmentChanged || ctx.pane.forceApplySortSpecs);
@@ -1175,6 +1175,7 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
 
     SMATCHET_UI_PERF_SCOPE("activeProject:grid.sort");
     ImGuiTableSortSpecs* sortSpecs = ImGui::TableGetSortSpecs();
+    const bool specsCameFromView = gridSortEnvironmentChanged || pane.forceApplySortSpecs;
     if (gridSortEnvironmentChanged || pane.forceApplySortSpecs) {
         pane.cachedSortValid = false;
         pane.forceApplySortSpecs = false;
@@ -1201,9 +1202,11 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
         // exactly a repair-refused cross-backend pane (including the empty-viewId
         // one persisted from an empty bucket) — the states that must not mirror.
         const bool paneLiveFocused = pane.focused || d.paneWindowFocusedThisFrame == pane.id;
-        const bool viewIsPanesOwn = activeViewForGrid && activeViewForGrid->Id == pane.viewId;
-        if (paneLiveFocused && viewIsPanesOwn) {
-            SyncHeaderSortClicksToView(d, sortSpecs, columns, *activeViewForGrid);
+        const bool viewIsPanesOwn = PaneOwnsView(pane, activeViewForGrid);
+        // Rules the view just handed to the table are not mirrored back: the table holds no key whose direction is off,
+        // so the mirror would delete the row the views editor is showing.
+        if (paneLiveFocused && viewIsPanesOwn && !specsCameFromView) {
+            SyncHeaderSortClicksToView(d, pane, sortSpecs, columns, *activeViewForGrid);
         }
     }
     // Keyed on the PANE's snapshot revision (not the live revision) so a non-focused
@@ -1217,7 +1220,10 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
         pane.cachedSortValid = false;
     }
 
-    const GridHierarchyOptions hierarchy = HierarchyOptionsForView(activeViewForGrid);
+    // A pane on another tracker is drawn over the focused view as a stand-in: its own view's switches decide here.
+    const GridHierarchyOptions hierarchy = HierarchyOptionsForView(
+        PaneOwnsView(pane, activeViewForGrid) ? activeViewForGrid
+                                              : ViewState.FindInBucket(pane.backendKey, pane.viewId));
     const std::string fingerprint = BuildGridSortFingerprint(sortSpecs, hierarchy);
 
     // Compare RAW box text: a change that only flips the classification (plain words gaining an
@@ -1254,7 +1260,7 @@ void SmatchetUI::drawActiveProjectGridSort(ActiveProjectDrawCtx& ctx) {
     }
 
     if (needsProjectionRefresh && okToRefreshProjection) {
-        RebuildGridSortAndFilterProjection(pane, sortSpecs, tickets, columns, catalogIndex, fingerprint,
+        RebuildGridSortAndFilterProjection(pane, d.cfg, sortSpecs, tickets, columns, catalogIndex, fingerprint,
                                            activeTicketsRevision, catalogRevision, lastFilter,
                                            sizeof(pane.lastSearchBuf), hierarchy);
     }
@@ -1286,7 +1292,8 @@ static void RemapGridSelectionIdentity(GridPane& pane, const std::vector<CachedT
     const int shownRowCount = static_cast<int>(pane.filteredIndices.size());
     const int drawnColumnCount = static_cast<int>(columns.size());
     if (orderChanged || rowsShrunk) {
-        rectSel.Remap(shownRowCount, shownIds, drawnColumnCount, columnIds, gridSortSig);
+        rectSel.Remap(shownRowCount, shownIds, drawnColumnCount, columnIds, gridSortSig,
+                      pane.cachedSortTicketsRevision == pane.snapshotRevision);
     } else if (rectSel.SortSignature == gridSortSig) {
         rectSel.SyncRows(shownRowCount, shownIds); // a gesture (or a menu) changed Rows: mirror it by identity
     }
@@ -1295,9 +1302,12 @@ static void RemapGridSelectionIdentity(GridPane& pane, const std::vector<CachedT
     if (gs.ScrollToRow >= shownRowCount) {
         gs.ScrollToRow = gs.ScrollToCol = -1; // the row left the view: a pending scroll must not land elsewhere later
     }
-    // PageUp / PageDown move one body of rows: the room left in the table, in rows.
+    // PageUp / PageDown move one body of rows: the room below the header row, in rows. The cursor is below the header
+    // here, at the same place however far the rows are scrolled (the row is frozen), and so is the lower edge of the
+    // visible part. GetContentRegionAvail() is not used: its end moves with the scroll, and ImGui clamps it.
     const float bodyRowH = ImGui::GetTextLineHeight() + ImGui::GetStyle().CellPadding.y * 2.0f;
-    const int bodyRows = bodyRowH > 0.0f ? static_cast<int>(ImGui::GetContentRegionAvail().y / bodyRowH) : 0;
+    const float bodyH = ImGui::GetCurrentWindowRead()->InnerRect.Max.y - ImGui::GetCursorScreenPos().y;
+    const int bodyRows = bodyRowH > 0.0f ? static_cast<int>(bodyH / bodyRowH) : 0;
     gs.PageRows = bodyRows > 2 ? bodyRows - 1 : 1;
 }
 
@@ -1325,6 +1335,7 @@ void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
                                pane.filteredIndices.end());
     const bool rowsShrunk = pane.filteredIndices.size() != oldFilteredCount;
     const std::vector<size_t>& indicesToUse = pane.filteredIndices;
+    pane.gridState.BindBackend(ctx.cacheBackendKey);
     RemapGridSelectionIdentity(pane, tickets, columns, gridSortSig, rowsShrunk);
 
     // Per-frame cache: raw status string → highlight color. Avoids ToLowerAsciiCopy +
@@ -1462,7 +1473,7 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
     // view's Columns. Same class as the HIGH-1 sort-mirror guard in drawActiveProjectGridSort,
     // and the same argument makes Id equality sufficient: resolvePaneView's self-repair
     // already ran this draw, so a pane still mismatching here is exactly a repair-refused one.
-    const bool paneOwnsRenderedView = activeViewForGrid && activeViewForGrid->Id == ctx.pane.viewId;
+    const bool paneOwnsRenderedView = PaneOwnsView(ctx.pane, activeViewForGrid);
     if (paneOwnsRenderedView && ctx.pane.focused) {
         ViewDefinition* mutableActive = ViewState.GetActiveViewMutable();
         if (mutableActive && mutableActive->Id == ctx.pane.viewId) {

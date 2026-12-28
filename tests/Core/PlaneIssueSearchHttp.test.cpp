@@ -104,6 +104,58 @@ TEST_CASE("Plane fetch — two-page cursor pagination streams batches and comple
     CHECK(fx.RequestCount(kStatesPath) == 1);
 }
 
+TEST_CASE("Plane fetch — a list that was not read to its end is not a full sync") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    std::size_t rows = 0;
+    bool complete = false;
+    SUBCASE("a row that is not an issue") {
+        fx.ScriptJson(kItemsPath,
+                      nlohmann::json{{"results", {WorkItem(1, "first"), "broken"}}, {"next_page_results", false}});
+        rows = 1;
+    }
+    SUBCASE("more pages, and no cursor to them") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first")}}, {"next_page_results", true}});
+        rows = 1;
+    }
+    SUBCASE("no word about more pages") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first")}}});
+        rows = 1;
+    }
+    SUBCASE("an empty page that says more follow") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", true}});
+    }
+    SUBCASE("an empty page before the last one is read past") {
+        fx.ScriptHandler(kItemsPath, [](const httplib::Request& req) {
+            return req.get_param_value("cursor").empty()
+                       ? nlohmann::json{{"results", nlohmann::json::array()},
+                                        {"next_page_results", true},
+                                        {"next_cursor", "c2"}}
+                       : nlohmann::json{{"results", {WorkItem(2, "second")}}, {"next_page_results", false}};
+        });
+        rows = 1;
+        complete = true;
+    }
+    SUBCASE("an empty project") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
+        complete = true;
+    }
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    bool fullSync = !complete;
+    std::string fetchError;
+    std::string warning;
+    const std::vector<CachedTicket> tickets = client.FetchIssues(&fullSync, &cfg, nullptr, &fetchError, &warning);
+    CHECK(fetchError.empty());
+    CHECK(tickets.size() == rows);
+    CHECK(fullSync == complete);
+    CHECK(warning.empty() == complete);
+    // Read by key: the issue is not known to be missing when the list was not read to its end.
+    const auto byKey = client.FetchIssuesForKeys(cfg, {"SMT-8", "SMT-9"}, ViewsStore());
+    CHECK(byKey.has_value() == complete);
+    CHECK((byKey.has_value() || byKey.error().Kind == TrackerErrorKind::Parse));
+}
+
 TEST_CASE("Plane fetch — self-referential cursor is bounded by the 10-page cap (soft warning)") {
     JiraCatalogHttpFixture fx;
     ScriptResolveAndStates(fx);
@@ -292,7 +344,35 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
             nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
         const auto result = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1"}, ViewsStore());
         REQUIRE_FALSE(result.has_value());
-        CHECK_FALSE(result.error().IsRetryable());
+        CHECK(result.error().Kind == TrackerErrorKind::Unknown);
+    }
+    SUBCASE("a walk stopped by a limit after it met one of two issues") {
+        fx.ScriptJson(
+            kItemsPath,
+            nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1", "SMT-2"}, ViewsStore());
+        REQUIRE_FALSE(rows.has_value()); // SMT-1 may exist, and this server has no address for it
+        CHECK(rows.error().Kind == TrackerErrorKind::Unknown);
+        CHECK(fx.RequestCount("/api/v1/workspaces/ws/work-items/SMT-1/") == 1);
+    }
+    SUBCASE("a cancel sends nothing") {
+        fx.ScriptJson(byKey, item);
+        const auto rows =
+            client.FetchIssuesForKeysCancellable(PlaneConfig(fx), {"OPS-7"}, ViewsStore(), []() { return true; });
+        REQUIRE_FALSE(rows.has_value());
+        CHECK(rows.error().Kind == TrackerErrorKind::Cancelled);
+        CHECK(fx.RequestCount(byKey) == 0);
+    }
+    SUBCASE("the parent is asked for") {
+        std::string expand;
+        fx.ScriptHandler(byKey, [&expand, item](const httplib::Request& req) {
+            expand = req.get_param_value("expand");
+            return item;
+        });
+        const auto rows = client.FetchIssuesForKeys(PlaneConfig(fx), {"OPS-7"}, ViewsStore());
+        REQUIRE(rows.has_value());
+        CHECK(expand == "assignees,labels,state,parent");
+        CHECK(rows.value().front().GetFieldValue("parent").empty());
     }
     SUBCASE("any other failure keeps its kind") {
         fx.ScriptStatus(byKey, 401);

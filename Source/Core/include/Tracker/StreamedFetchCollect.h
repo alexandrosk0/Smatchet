@@ -1,7 +1,8 @@
 #pragma once
 
 // Helpers around a streamed issue fetch, shared by the tracker clients: collecting every batch into one
-// vector (the non-streaming entry points), and posting a mapped page to the caller's batch callback.
+// vector (the non-streaming entry points), the keys of a fetched list, and posting a mapped page to the caller's batch
+// callback.
 
 #include "ITrackerIssueReader.h"
 #include "Logger.h"
@@ -25,6 +26,20 @@ template <typename RunFetch> std::vector<CachedTicket> CollectStreamedTickets(Ru
     const ITrackerIssueReader::CancelCallback neverCancel = []() { return false; };
     std::forward<RunFetch>(runFetch)(onBatch, neverCancel);
     return tickets;
+}
+
+/// The key of every row of `rows`, in order, or its error.
+inline Result<std::vector<std::string>, TrackerError> KeysOfRows(Result<std::vector<CachedTicket>, TrackerError> rows) {
+    using KeysResult = Result<std::vector<std::string>, TrackerError>;
+    if (!rows) {
+        return KeysResult::Err(rows.error());
+    }
+    std::vector<std::string> keys;
+    keys.reserve(rows.value().size());
+    for (CachedTicket& row : rows.value()) {
+        keys.push_back(std::move(row.id));
+    }
+    return KeysResult::Ok(std::move(keys));
 }
 
 /// Base for a reader whose real fetch is FetchIssuesStreamed: FetchIssues runs that stream to its end.

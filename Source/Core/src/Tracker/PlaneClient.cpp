@@ -212,9 +212,7 @@ TrackerError PlaneClient::CheckSite(const TrackerConfig& cfg) const {
     }
     LOG_WARN("PlaneClient: request for '%s' not sent: the configuration names another workspace.",
              smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-    TrackerError other = TrackerErrorTransport("The configured Plane workspace has changed; nothing was sent.");
-    other.RequestNotSent = true;
-    return other;
+    return TrackerErrorTransportNotSent("The configured Plane workspace has changed; nothing was sent.");
 }
 
 TrackerError PlaneClient::ProjectNotKnownYet(const std::string& issueKey) {
@@ -226,7 +224,8 @@ TrackerError PlaneClient::ProjectNotKnownYet(const std::string& issueKey) {
 }
 
 Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const TrackerConfig& cfg,
-                                                                          const std::string& projectKey) {
+                                                                          const std::string& projectKey,
+                                                                          const CancelCallback& shouldCancel) {
     using ProjectResult = Result<ProjectRef, TrackerError>;
     TrackerError error = CheckSite(cfg);
     if (error.IsOk() && projectKey.empty()) {
@@ -250,13 +249,21 @@ Result<PlaneClient::ProjectRef, TrackerError> PlaneClient::ResolveProject(const 
     ProjectRef project;
     if (!smatchet::plane_detail::ResolvePlaneProject(smatchet::plane_detail::NormalizePlaneApiBase(cfg.PlaneUrl), cfg,
                                                      projectKey, headers, project.Id, project.Identifier, nullptr,
-                                                     &error, CancelCheck())) {
+                                                     &error, CancelCheckOr(shouldCancel))) {
         error.RequestNotSent = true;
         return ProjectResult::Err(std::move(error));
     }
     std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
     projectRefs_[projectKey] = project;
     return ProjectResult::Ok(std::move(project));
+}
+
+std::function<bool()> PlaneClient::CancelCheckOr(const CancelCallback& shouldCancel) const {
+    std::function<bool()> shutdown = CancelCheck();
+    if (!shouldCancel) {
+        return shutdown;
+    }
+    return [shutdown, &shouldCancel]() { return shouldCancel() || (shutdown && shutdown()); };
 }
 
 bool PlaneClient::ListsAreOf(const std::string& projectKey) const {

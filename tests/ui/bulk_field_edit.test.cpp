@@ -35,6 +35,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
+#include "DraftStore.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
 #include "FieldEditPipelineService.h" // UnsentFieldEdits (cleared after the shutdown hand-off case)
@@ -44,6 +45,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
+#include "Ui/SmatchetOfflineQueueActionsUi.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
@@ -95,6 +97,13 @@ const char* const kDueKey = "field:duedate";
 const char* const kIdKey = "id";
 const char* const kStatusKey = "field:status";
 const char* const kPriorityField = "priority";
+
+TrackerField FieldWithId(const char* id) {
+    TrackerField field;
+    field.Id = id;
+    return field;
+}
+
 const char* const kLabelsField = "labels";
 constexpr int kFixtureRows = 12;
 
@@ -1140,10 +1149,11 @@ bool WaitForSettledGrid(ImGuiTestContext* ctx) {
     });
 }
 
-int CellsSaving(const std::set<std::string>& ids) {
+int CellsSaving(const Env& env, const std::set<std::string>& ids) {
+    const std::string backendKey = env.App->PaneCacheBackendKey(Pane().id);
     int saving = 0;
     for (const std::string& id : ids) {
-        const auto it = g_ui.cellFeedbackByKey.find(BuildCellKey(id, kPriorityField));
+        const auto it = g_ui.cellFeedbackByKey.find(CellWriteKey(backendKey, id, kPriorityField));
         saving += it != g_ui.cellFeedbackByKey.end() && it->second.State == CellWriteState::Saving ? 1 : 0;
     }
     return saving;
@@ -1177,7 +1187,7 @@ static void RegisterBulkRequest(ImGuiTestEngine* engine) {
         // Every row of the batch shows that it is being saved.
         IM_CHECK_NO_RET(g_ui.hasInFlightEdit);
         IM_CHECK_NO_RET(g_ui.inFlightBatch != nullptr && g_ui.inFlightBatch->size() == 4);
-        IM_CHECK_EQ_NO_RET(CellsSaving(ids), 4);
+        IM_CHECK_EQ_NO_RET(CellsSaving(env, ids), 4);
 
         // A later edit of one of its cells waits for the whole batch, so it lands last.
         const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
@@ -1354,7 +1364,7 @@ static void RegisterBulkRequestRules(ImGuiTestEngine* engine) {
         }
         PendingFieldEdit edit;
         edit.IssueId = "THREW-1";
-        edit.Field.Id = kPriorityField;
+        edit.Field = FieldWithId(kPriorityField);
         edit.BulkJobId = g_ui.nextBulkJobId++;
         BulkFieldEditJob job;
         job.Id = edit.BulkJobId;
@@ -1366,7 +1376,7 @@ static void RegisterBulkRequestRules(ImGuiTestEngine* engine) {
         entry.PaneId = "no-such-pane";
         smatchet::grid::undo::CellChange change;
         change.IssueId = edit.IssueId;
-        change.FieldId = edit.Field.Id;
+        change.FieldId = edit.Field->Id;
         entry.Changes.push_back(change);
         edit.UndoEntryId = g_ui.gridUndo.Push(std::move(entry));
         smatchet::grid::commit::SetSavingBadge(g_ui, edit);
@@ -1377,7 +1387,7 @@ static void RegisterBulkRequestRules(ImGuiTestEngine* engine) {
 
         IM_CHECK_NO_RET(FindJob(job.Id)->Rows[0].State == BulkRowState::Saved); // the tracker did take it
         IM_CHECK_NO_RET(!g_ui.gridUndo.Contains(edit.UndoEntryId));
-        const std::string key = BuildCellKey(edit.IssueId, edit.Field.Id);
+        const std::string key = CellWriteKey(edit.Target.BackendKey, edit.IssueId, edit.Field->Id);
         IM_CHECK_NO_RET(g_ui.cellFeedbackByKey[key].State == CellWriteState::Error);
         g_ui.cellFeedbackByKey.erase(key);
         g_ui.bulkFieldEditJobs.erase(job.Id);
@@ -1410,7 +1420,7 @@ static void RegisterBulkRequestRules(ImGuiTestEngine* engine) {
             for (const std::string& id : ids) {
                 PendingFieldEdit edit;
                 edit.IssueId = id;
-                edit.Field.Id = kPriorityField;
+                edit.Field = FieldWithId(kPriorityField);
                 edit.Target = env.App->LatchPendingActionTarget();
                 batch.push_back(std::move(edit));
             }
@@ -1545,7 +1555,7 @@ static void RegisterBulkRequestFailures(ImGuiTestEngine* engine) {
             IM_CHECK_EQ_NO_RET(summary.Failed, sent ? 0 : 2);
             IM_CHECK_EQ_NO_RET(env.Fake->BulkUpdateCalls.size(), static_cast<std::size_t>(sent ? 1 : 0));
             IM_CHECK_NO_RET(g_ui.inFlightBatch == nullptr);
-            IM_CHECK_EQ_NO_RET(CellsSaving(ids), 0);
+            IM_CHECK_EQ_NO_RET(CellsSaving(env, ids), 0);
             SelectRows({});
         }
     };
@@ -1602,10 +1612,11 @@ static void RegisterEditNamesItsAccount(ImGuiTestEngine* engine) {
     };
 }
 
-// BulkFieldEdit/Account_ToastSaysTheEditWaitsForItsKey (#2922): an edit that names another key than the settings is not
-// sent although the tracker is reachable. The toast says why, for one cell and in the summary of a bulk job.
+// BulkFieldEdit/Held_ToastSaysTheEditWaitsForItsKeyOrServer (#2922, #3444): an edit that names another key or GitHub
+// server than the settings is not sent although the tracker is reachable. The toast says why, for one cell and in the
+// summary of a bulk job.
 static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
-    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Account_ToastSaysTheEditWaitsForItsKey");
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Held_ToastSaysTheEditWaitsForItsKeyOrServer");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         Env env;
         if (!Setup(ctx, &env)) {
@@ -1625,7 +1636,6 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         edit.Field = *priority;
         edit.Values = {"1"};
         edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
-        edit.Target.QueuedAccount = "uitest-earlier-key";
         // Never leak the row into a replay or a later test.
         const auto takeBack = [&] {
             std::vector<std::int64_t> rows;
@@ -1642,33 +1652,46 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(StepUntil(ctx, 600, idle));
             takeBack();
         };
-        const std::string reason = SmatchetLocalization::T(
-            "toast.field_edit_waits_for_key",
-            "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+        for (const bool site : {false, true}) {
+            // An edit made with an earlier API key, then one made for a GitHub server the settings do not name.
+            edit.Target.QueuedAccount = site ? "" : "uitest-earlier-key";
+            if (site) {
+                edit.Target.BackendKey = "GitHub@git.example.invalid/octo/one";
+            }
+            edit.BulkJobId = 0;
+            const std::string reason =
+                site ? SmatchetLocalization::T("offline.waits_for_site",
+                                               "Not sent: the settings name another server than this issue's. It waits "
+                                               "in the offline queue until those settings are back.")
+                     : SmatchetLocalization::T("toast.field_edit_waits_for_key",
+                                               "Not sent: the API key was changed after this edit was made. It waits "
+                                               "in the offline queue.");
+            SmatchetToastManager::Instance().ClearHistory();
+            sendAndTakeBack();
+            const ToastHistoryEntry* one =
+                LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
+            IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
 
-        sendAndTakeBack();
-        const ToastHistoryEntry* one =
-            LastToastTitled(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"));
-        IM_CHECK_NO_RET(one != nullptr && one->Message == reason);
+            // Annotate and the commands go through the app instead of the grid; it passes the reason on to them.
+            const PendingActionSubmitResult direct =
+                env.App->SubmitFieldEditOrQueue(edit.Target, edit.IssueId, *edit.Field, edit.Values);
+            IM_CHECK_NO_RET(direct.K == PendingActionSubmitResult::Kind::Queued &&
+                            (site ? direct.HeldForSite : direct.HeldForAccount));
+            takeBack();
 
-        // Annotate and the commands go through the app instead of the grid; it passes the reason on to them.
-        const PendingActionSubmitResult direct =
-            env.App->SubmitFieldEditOrQueue(edit.Target, edit.IssueId, edit.Field, edit.Values);
-        IM_CHECK_NO_RET(direct.K == PendingActionSubmitResult::Kind::Queued && direct.HeldForAccount);
-        takeBack();
-
-        smatchet::grid::bulk::BulkFieldEditJob job;
-        job.Id = g_ui.nextBulkJobId++;
-        job.PaneId = Pane().id;
-        job.Field = *priority;
-        smatchet::grid::bulk::BulkRow row;
-        row.IssueId = edit.IssueId;
-        job.Rows.push_back(row);
-        g_ui.bulkFieldEditJobs[job.Id] = job;
-        edit.BulkJobId = job.Id;
-        sendAndTakeBack();
-        const ToastHistoryEntry* bulk = LastToastTitled(BulkToastTitle("Priority"));
-        IM_CHECK_NO_RET(bulk != nullptr && bulk->Message.find(reason) != std::string::npos);
+            smatchet::grid::bulk::BulkFieldEditJob job;
+            job.Id = g_ui.nextBulkJobId++;
+            job.PaneId = Pane().id;
+            job.Field = *priority;
+            smatchet::grid::bulk::BulkRow row;
+            row.IssueId = edit.IssueId;
+            job.Rows.push_back(row);
+            g_ui.bulkFieldEditJobs[job.Id] = job;
+            edit.BulkJobId = job.Id;
+            sendAndTakeBack();
+            const ToastHistoryEntry* bulk = LastToastTitled(BulkToastTitle("Priority"));
+            IM_CHECK_NO_RET(bulk != nullptr && bulk->Message.find(reason) != std::string::npos);
+        }
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
     };
 }
@@ -1810,6 +1833,293 @@ static void RegisterCommandPath(ImGuiTestEngine* engine) {
                        {{"ids", nlohmann::json::array()}, {"field", kPriorityField}, {"value", "1"}});
         IM_CHECK_NO_RET(!bad.Ok);
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 3);
+    };
+}
+
+// BulkFieldEdit/Labels_SecondAddKeepsTheFirst (#2997): a label added to rows whose earlier label change still waits is
+// added to that change. The row whose earlier change is being sent is skipped: its result is not known yet.
+// The waiting edits of one job share one copy of the field (#2999).
+static void RegisterLabelsSecondAdd(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Labels_SecondAddKeepsTheFirst");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> labels = env.App->FindFieldSnapshotById(kLabelsField);
+        BULK_REQUIRE(labels != nullptr);
+        const std::set<std::string> idSet = IdsAtRows(EditableRows(4));
+        const std::vector<std::string> ids(idSet.begin(), idSet.end());
+        std::map<std::string, std::set<std::string>> before;
+        for (const std::string& id : ids) {
+            before[id] = LabelsOf(*env.App, id);
+        }
+
+        std::promise<void> release;
+        env.Fake->HoldUpdateIssueFields(release.get_future().share());
+        const std::uint64_t first = StartBulkFieldEdit(*env.App, g_ui, Pane().id, *labels, ids, {"wave-one"},
+                                                       smatchet::grid::bulk::BulkMode::Add, false);
+        IM_CHECK_NO_RET(first != 0);
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.size() == ids.size());
+        for (const PendingFieldEdit& edit : g_ui.queuedFieldEdits) {
+            IM_CHECK_NO_RET(&*edit.Field == &*g_ui.queuedFieldEdits.front().Field);
+        }
+        IM_CHECK_NO_RET(StepUntil(ctx, 120, [] { return g_ui.hasInFlightEdit; }));
+        const std::string sending = g_ui.inFlightEdit.IssueId;
+        const std::uint64_t second = StartBulkFieldEdit(*env.App, g_ui, Pane().id, *labels, ids, {"wave-two"},
+                                                        smatchet::grid::bulk::BulkMode::Add, false);
+        IM_CHECK_NO_RET(second != 0);
+        env.Fake->HoldUpdateIssueFields(std::shared_future<void>());
+        release.set_value();
+        BULK_REQUIRE(second != 0 && FindJob(second) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, second));
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+
+        for (const std::string& id : ids) {
+            std::set<std::string> want = before[id];
+            want.insert("wave-one");
+            if (id != sending) {
+                want.insert("wave-two");
+            }
+            IM_CHECK_NO_RET(LabelsOf(*env.App, id) == want);
+        }
+        const BulkSummary summary = smatchet::grid::bulk::Summarize(*FindJob(second));
+        IM_CHECK_NO_RET(summary.Saved == 3);
+        IM_CHECK_NO_RET(summary.Skipped == 1);
+    };
+}
+
+// #2997 where the tracker takes many rows in one request: a row whose labels are still being sent in such a batch is
+// skipped like the row of a single save, and one whose result is applied already takes the new label.
+static void RegisterLabelsAddDuringBatch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "BulkRequest_LabelsAddSkipsRowsStillInABatch");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> labels = env.App->FindFieldSnapshotById(kLabelsField);
+        BULK_REQUIRE(labels != nullptr);
+        const std::set<std::string> idSet = IdsAtRows(EditableRows(2));
+        const std::vector<std::string> ids(idSet.begin(), idSet.end());
+        std::vector<PendingFieldEdit> batch(ids.size());
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            batch[i].IssueId = ids[i];
+            batch[i].Field = *labels;
+            batch[i].Target = env.App->LatchPendingActionTarget();
+        }
+        g_ui.inFlightBatchApplied = {1, 0};
+        g_ui.inFlightBatch = std::make_shared<const std::vector<PendingFieldEdit>>(std::move(batch));
+        g_ui.inFlightEdit = PendingFieldEdit();
+        g_ui.hasInFlightEdit = true;
+        const std::uint64_t job = StartBulkFieldEdit(*env.App, g_ui, Pane().id, *labels, ids, {"during-batch"},
+                                                     smatchet::grid::bulk::BulkMode::Add, false);
+        g_ui.hasInFlightEdit = false;
+        g_ui.inFlightBatch.reset();
+        g_ui.inFlightBatchApplied.clear();
+        BULK_REQUIRE(job != 0 && FindJob(job) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, job));
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        IM_CHECK_NO_RET(LabelsOf(*env.App, ids[0]).count("during-batch") == 1);
+        IM_CHECK_NO_RET(LabelsOf(*env.App, ids[1]).count("during-batch") == 0);
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(job)).Skipped == 1);
+    };
+}
+
+// Records a "Low" to "High" change of `issueId` in the pane's history, not settled yet. Returns its entry id.
+static std::uint64_t PushUndoEntryForTest(const PendingActionTarget& target, const TrackerField& field,
+                                          const std::string& issueId, smatchet::grid::undo::Stack stack) {
+    smatchet::grid::undo::CellChange change;
+    change.IssueId = issueId;
+    change.FieldId = field.Id;
+    change.Before = {"4"};
+    change.After = {"2"};
+    change.BeforeDisplay = "Low";
+    change.AfterDisplay = "High";
+    smatchet::grid::undo::Entry entry;
+    entry.PaneId = Pane().id;
+    entry.Changes.push_back(change);
+    const std::uint64_t id = g_ui.gridUndo.Push(std::move(entry), stack);
+    GridUndoContext context;
+    context.Target = target;
+    context.Field = field;
+    g_ui.gridUndoContext[id] = std::move(context);
+    return id;
+}
+
+// BulkFieldEdit/Undo_RowsThatLeftTheViewAreSent (#2998): a sync can take the changed rows out of the view. The undo
+// carries its own values, so they are still written; a plain bulk edit of such a row is still skipped.
+static void RegisterUndoRowsThatLeft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Undo_RowsThatLeftTheViewAreSent");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        const std::string gone = "SMAT-9001"; // not in the view
+        smatchet::grid::bulk::BulkRowInput row;
+        row.IssueId = gone;
+        row.Values = {"2"};
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        IM_CHECK_NO_RET(StartBulkFieldEdit(*env.App, g_ui, Pane().id, *priority, {row}, false) == 0);
+
+        row.ConflictBase = "Low";
+        row.HasConflictBase = true;
+        BulkInverseJob inverse;
+        inverse.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        inverse.EntryId = PushUndoEntryForTest(inverse.Target, *priority, gone, smatchet::grid::undo::Stack::Redo);
+        const std::uint64_t job = StartBulkFieldEdit(*env.App, g_ui, Pane().id, *priority, {row}, false, &inverse);
+        BULK_REQUIRE(job != 0);
+        BULK_REQUIRE(WaitJobDone(ctx, job));
+        BULK_REQUIRE(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+        IM_CHECK_STR_EQ_NO_RET(env.Fake->UpdateIssueFieldsCalls().back().IssueId.c_str(), gone.c_str());
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(job)).Saved == 1);
+
+        // What the row shows cannot be read, so the redo expects the value the undo wrote.
+        smatchet::grid::undo::Entry redo;
+        BULK_REQUIRE(g_ui.gridUndo.TakeNewest(Pane().id, redo, smatchet::grid::undo::Stack::Redo) ==
+                     smatchet::grid::undo::History::TakeResult::Taken);
+        IM_CHECK_NO_RET(redo.Id == inverse.EntryId);
+        IM_CHECK_STR_EQ_NO_RET(redo.Changes.front().AfterDisplay.c_str(), "High");
+        g_ui.gridUndoContext.erase(inverse.EntryId);
+    };
+}
+
+// BulkFieldEdit/SharedName_IsSentAndNotUndoable (#3206): two options have the name a row shows, so the row may hold
+// either. Setting one of them is sent, not skipped as "already has this value", and no undo guesses the old one.
+static void RegisterSharedNameIsSent(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "SharedName_IsSentAndNotUndoable");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        smatchet::grid::bulk::BulkRowInput row;
+        std::string shown;
+        for (const int index : EditableRows(kFixtureRows)) {
+            const std::string name = PriorityOf(*env.App, IdAtRow(index));
+            for (const TrackerFieldOption& option : priority->AllowedValueOptions) {
+                if (option.Value == name) { // a row saved by an earlier test shows the id
+                    row.IssueId = IdAtRow(index);
+                    row.Values = {option.Id};
+                    shown = name;
+                }
+            }
+        }
+        BULK_REQUIRE(!shown.empty());
+        IM_CHECK_NO_RET(StartBulkFieldEdit(*env.App, g_ui, Pane().id, *priority, {row}, false) == 0); // unchanged
+
+        TrackerField shared = *priority;
+        TrackerFieldOption twin;
+        twin.Id = "9001";
+        twin.Value = shown;
+        shared.AllowedValueOptions.push_back(twin);
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t job = StartBulkFieldEdit(*env.App, g_ui, Pane().id, shared, {row}, false);
+        BULK_REQUIRE(job != 0);
+        BULK_REQUIRE(FindJob(job) != nullptr);
+        IM_CHECK_NO_RET(FindJob(job)->UndoEntryId == 0);
+        BULK_REQUIRE(WaitJobDone(ctx, job));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+        IM_CHECK_NO_RET(smatchet::grid::bulk::Summarize(*FindJob(job)).Saved == 1);
+    };
+}
+
+// BulkFieldEdit/Undo_ToastButtonWaitsForAnUnsavedUndo (#2893): the toast's Undo button acts on one entry. While
+// another undo of the pane is still being saved it sends nothing and the entry stays.
+static void RegisterUndoToastButtonWaits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Undo_ToastButtonWaitsForAnUnsavedUndo");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        using smatchet::grid::undo::Stack;
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        const std::shared_ptr<const TrackerField> priority = env.App->FindFieldSnapshotById(kPriorityField);
+        BULK_REQUIRE(priority != nullptr);
+        const PendingActionTarget target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        const std::string gone = "SMAT-9002"; // not in the view, so nothing it shows can refuse the undo
+        const std::uint64_t entry = PushUndoEntryForTest(target, *priority, gone, Stack::Undo);
+        IM_CHECK_NO_RET(g_ui.gridUndo.MarkLanded(entry, gone, priority->Id, "High"));
+        const std::uint64_t saving = PushUndoEntryForTest(target, *priority, gone, Stack::Redo);
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+
+        UndoGridEntryById(*env.App, g_ui, entry);
+        IM_CHECK_NO_RET(g_ui.gridUndo.Contains(entry));
+        IM_CHECK_NO_RET(g_ui.queuedFieldEdits.empty() && !g_ui.hasInFlightEdit);
+
+        IM_CHECK_NO_RET(g_ui.gridUndo.MarkLanded(saving, gone, priority->Id, "High")); // saved: the button works
+        UndoGridEntryById(*env.App, g_ui, entry);
+        IM_CHECK_NO_RET(!g_ui.gridUndo.Contains(entry));
+        BULK_REQUIRE(StepUntil(ctx, 600, [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); }));
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+        g_ui.gridUndo = smatchet::grid::undo::History();
+        g_ui.gridUndoContext.clear();
+    };
+}
+
+// BulkFieldEdit/LongTextSave_DraftGoesOnceTheSaveIsThrough (#3003): the text of a description save stays in the draft
+// store until the pipeline has the result, and goes when the edit is saved or in the offline queue.
+static void RegisterLongTextSaveDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "LongTextSave_DraftGoesOnceTheSaveIsThrough");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        const auto idle = [] { return !g_ui.hasInFlightEdit && g_ui.queuedFieldEdits.empty(); };
+        BULK_REQUIRE(StepUntil(ctx, 600, idle));
+        const std::shared_ptr<const TrackerField> summary = env.App->FindFieldSnapshotById("summary");
+        BULK_REQUIRE(summary != nullptr);
+        PendingFieldEdit edit;
+        edit.IssueId = *IdsAtRows(EditableRows(1)).begin();
+        edit.Field = *summary;
+        edit.Target = env.App->LatchPendingActionTargetForPane(Pane().id);
+        edit.LongTextDraftScope = "test-site|" + edit.IssueId + "|summary";
+        edit.LongTextDraftBase = "before";
+        smatchet::drafts::DraftEntry stored;
+        const auto save = [&](const char* text) {
+            edit.Values = {text};
+            IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", edit.LongTextDraftScope, text, "before"));
+            EnqueueGridFieldEdits(g_ui, {edit}, false);
+            IM_CHECK_NO_RET(smatchet::drafts::Get("longtext", edit.LongTextDraftScope, stored));
+            IM_CHECK_NO_RET(StepUntil(ctx, 600, idle));
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", edit.LongTextDraftScope, stored));
+        };
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        save("saved online");
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::TransportDown));
+        save("queued offline");
+        std::vector<std::int64_t> queued; // never leak the row into a retry or a later test
+        for (const PendingFieldEditRecord& rec : env.App->GetPendingFieldEdits()) {
+            if (rec.IssueKey == edit.IssueId && rec.FieldId == "summary") {
+                queued.push_back(rec.Id);
+            }
+        }
+        IM_CHECK_NO_RET(queued.size() == 1);
+        env.App->DeletePendingFieldEdits(queued);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1);
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::AuthenticatedReachable));
     };
 }
 
@@ -2905,6 +3215,48 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
     };
 }
 
+// BulkFieldEdit/Typed_NoClearWhereARowsTypeRequiresTheField (#2910): one selected row's issue type requires the due
+// date, so the date picker offers no Clear; without that rule it does.
+static void RegisterNoClearOnRequiredType(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Typed_NoClearWhereARowsTypeRequiresTheField");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        BULK_REQUIRE(RunCommand(ctx, env.App, "view.update",
+                                {{"fields", nlohmann::json::array({"duedate", "summary", "issuetype"})}})
+                         .Ok);
+        BULK_REQUIRE(StepUntil(ctx, 300, [] { return IndexOfKey(kDueKey) >= 0; }));
+        ctx->Yield(10);
+        const std::vector<TrackerField> fields = *env.App->GetAvailableFields();
+        const std::set<int> rows = EditableRows(3);
+        const std::string anId = *IdsAtRows(rows).begin();
+        TrackerIssueTypeCreateMeta meta;
+        meta.ProjectKey = anId.substr(0, anId.find('-'));
+        meta.IssueTypeName = FieldOf(*env.App, anId, "issuetype");
+        meta.RequiredFieldIds.insert("duedate");
+
+        for (const bool required : {false, true}) {
+            env.App->SetFieldCatalog(fields, {},
+                                     required ? std::vector<TrackerIssueTypeCreateMeta>{meta}
+                                              : std::vector<TrackerIssueTypeCreateMeta>(),
+                                     std::string());
+            ctx->Yield(5);
+            SelectRows(rows);
+            BULK_REQUIRE(OpenBulkPopup(ctx, "Due date", 3, 2, kDueKey));
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Apply"));
+            IM_CHECK_NO_RET(ctx->ItemExists("//$FOCUSED/Clear") == !required);
+            ctx->KeyPress(ImGuiKey_Escape);
+            BULK_REQUIRE(StepUntil(ctx, 30, [] { return !g_ui.bulkEditPopupRequest.Active; }));
+        }
+        env.App->SetFieldCatalog(fields, {}, {}, std::string());
+        SelectRows({});
+        ctx->Yield(5);
+    };
+}
+
 // BulkFieldEdit/KeyCell_CopyActsOnEverySelectedKey: right-click a selected key -> Copy / Copy link act on all selected
 // keys, one per line in row order; an unselected key acts alone; no "Copy raw" on a key cell, one on a data cell.
 static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
@@ -2982,6 +3334,217 @@ static void RegisterKeyCellCopy(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_NO_RET(ClipboardLines().size() == 1);
         Pane().gridState.RectSel.ClearAll();
+    };
+}
+
+namespace {
+
+// The item labelled `label` in the open menu. The test engine reads a "/" as the end of a path part and leaves it out,
+// so one in the label, as in every GitHub key, is escaped.
+std::string FocusedItemRef(const std::string& label) {
+    std::string ref = "//$FOCUSED/";
+    for (const char c : label) {
+        if (c == '/') {
+            ref += '\\';
+        }
+        ref += c;
+    }
+    return ref;
+}
+
+std::string WatchItemRef(const std::string& issueId) {
+    return FocusedItemRef(SmatchetLocalization::Format("grid.watch.menu", "Watch %s", issueId.c_str()));
+}
+
+std::string WatchQueuedItemRef(const std::string& issueId) {
+    return FocusedItemRef(SmatchetLocalization::Format("grid.watch.menu_queued", "Watch %s (queued)", issueId.c_str()));
+}
+
+// Waits for the toast titled `titleKey` whose text names `words`.
+bool WaitForWatchToast(ImGuiTestContext* ctx, const char* titleKey, const char* title, const std::string& words,
+                       ToastType type) {
+    return StepUntil(ctx, 600, [&] {
+        const ToastHistoryEntry* const toast = LastToastTitled(SmatchetLocalization::T(titleKey, title));
+        return toast != nullptr && toast->Type == type && toast->Message.find(words) != std::string::npos;
+    });
+}
+
+// Lets the test tracker watch issues, and undoes that and what a KeyCell_Watch test changed, a queued watch included,
+// also when it stops early.
+struct WatchTestSetup {
+    const Env& TestEnv;
+    explicit WatchTestSetup(const Env& env) : TestEnv(env) { TestEnv.Fake->EnableCollaboration(true); }
+    WatchTestSetup(const WatchTestSetup&) = delete;
+    WatchTestSetup& operator=(const WatchTestSetup&) = delete;
+    ~WatchTestSetup() {
+        TestEnv.Fake->EnableCollaboration(false);
+        TestEnv.Fake->SetSupportsWatch(true);
+        g_ui.cfg.ReadOnlyMode = false;
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        std::vector<std::int64_t> ids;
+        for (const PendingActionRecord& row : TestEnv.App->GetPendingActionsSnapshot()->Pending) {
+            ids.push_back(row.Id);
+        }
+        if (!ids.empty()) {
+            TestEnv.App->DiscardPendingActions(ids);
+        }
+        Pane().gridState.RectSel.ClearAll();
+    }
+};
+
+} // namespace
+
+// BulkFieldEdit/KeyCell_WatchFollowsTheClickedIssue: "Watch <KEY>" sends one request for the clicked key alone, is
+// queued offline and sent on reconnect, is disabled in Read-only mode, and is absent where the tracker cannot do it
+// and on a data cell.
+static void RegisterKeyCellWatch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "KeyCell_WatchFollowsTheClickedIssue");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const WatchTestSetup setup(env);
+        BULK_REQUIRE(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::AuthenticatedReachable));
+        BULK_REQUIRE(env.App->GetPendingActionsSnapshot()->Pending.empty());
+        ctx->SetRef(kGridWindow);
+        const std::size_t before = env.Fake->AddWatcherCalls().size();
+        const auto calls = [&env]() { return env.Fake->AddWatcherCalls().size(); };
+
+        // The clicked key alone, also inside a selection.
+        SelectRows({1, 3});
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 3));
+        BULK_REQUIRE(PopupItemEnabled(ctx, WatchItemRef(IdAtRow(3))));
+        ctx->ItemClick(WatchItemRef(IdAtRow(3)).c_str());
+        BULK_REQUIRE(StepUntil(ctx, 600, [&] { return calls() == before + 1; }));
+        IM_CHECK_STR_EQ_NO_RET(env.Fake->AddWatcherCalls().back().c_str(), IdAtRow(3).c_str());
+        IM_CHECK_NO_RET(WaitForWatchToast(ctx, "grid.watch.sent", "Watching", IdAtRow(3), ToastType::Success));
+        SelectRows({});
+
+        // A refusal is shown with the tracker's own words, and nothing is queued.
+        env.Fake->EnqueueAddWatcherResult(TrackerErrorInvalidRequest("watching is closed here"));
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 3));
+        ctx->ItemClick(WatchItemRef(IdAtRow(3)).c_str());
+        IM_CHECK_NO_RET(
+            WaitForWatchToast(ctx, "grid.watch.failed", "Watch failed", "watching is closed here", ToastType::Error));
+        IM_CHECK_NO_RET(env.App->GetPendingActionsSnapshot()->Pending.empty());
+        const std::size_t sent = calls();
+
+        BULK_REQUIRE(RightClickCell(ctx, kPriorityKey, 3));
+        IM_CHECK_NO_RET(!PopupItemExists(ctx, WatchItemRef(IdAtRow(3))));
+
+        g_ui.cfg.ReadOnlyMode = true;
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, WatchItemRef(IdAtRow(2))));
+        g_ui.cfg.ReadOnlyMode = false;
+
+        env.Fake->SetSupportsWatch(false);
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
+        IM_CHECK_NO_RET(!PopupItemExists(ctx, WatchItemRef(IdAtRow(2))));
+        env.Fake->SetSupportsWatch(true);
+
+        // Offline it waits in the queue, the item says so, and it goes out once on reconnect.
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        BULK_REQUIRE(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::TransportDown));
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
+        BULK_REQUIRE(PopupItemEnabled(ctx, WatchItemRef(IdAtRow(2))));
+        ctx->ItemClick(WatchItemRef(IdAtRow(2)).c_str());
+        BULK_REQUIRE(StepUntil(ctx, 600, [&env] { return env.App->GetPendingActionsSnapshot()->Pending.size() == 1; }));
+        IM_CHECK_NO_RET(WaitForWatchToast(ctx, "grid.watch.queued", "Watch queued", IdAtRow(2), ToastType::Info));
+        IM_CHECK_NO_RET(calls() == sent);
+        ctx->Yield(3); // the offline queue panel appears above the grid and pushes the rows down
+        BULK_REQUIRE(LiveTicketGrid() != nullptr); // but never out of the window (#3455)
+        using SmatchetOfflineQueueActionsUi::TableOuterHeight;
+        IM_CHECK_NO_RET(TableOuterHeight(9) < TableOuterHeight(10) && TableOuterHeight(10) == TableOuterHeight(500));
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, WatchQueuedItemRef(IdAtRow(2))));
+        ctx->PopupCloseAll();
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        BULK_REQUIRE(WaitForConnectivity(ctx, *env.App, TrackerConnectivityState::AuthenticatedReachable));
+        env.App->RetryOfflineQueuesNow();
+        BULK_REQUIRE(StepUntil(ctx, 600, [&env] { return env.App->GetPendingActionsSnapshot()->Pending.empty(); }));
+        IM_CHECK_NO_RET(calls() == sent + 1);
+        IM_CHECK_STR_EQ_NO_RET(env.Fake->AddWatcherCalls().back().c_str(), IdAtRow(2).c_str());
+    };
+}
+
+// A key cell drawn by the test itself, for a row that the fixture does not hold.
+CachedTicket g_ownKeyRow;
+
+void OwnKeyCellGuiFunc(ImGuiTestContext* /*ctx*/) {
+    if (ImGui::Begin("Own key cell", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
+        ImGui::Button("Key");
+        DrawGridCellRightClickPopups("own-key-cell", g_ownKeyRow.id, std::string(), "ID", g_ownKeyRow.id, std::string(),
+                                     SmatchetActiveUiTestAppController(), &g_ui, false, &g_ownKeyRow, nullptr);
+    }
+    ImGui::End();
+}
+
+// BulkFieldEdit/KeyCell_WatchIsNotOfferedForACommit: a commit row is no issue, so its key has no "Watch"; the same cell
+// offers it for an issue.
+static void RegisterKeyCellWatchCommitRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "KeyCell_WatchIsNotOfferedForACommit");
+    t->GuiFunc = OwnKeyCellGuiFunc;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        const WatchTestSetup setup(env);
+        const std::string copyRef = "//$FOCUSED/Copy";
+        for (const bool commit : {true, false}) {
+            g_ownKeyRow = CachedTicket();
+            g_ownKeyRow.id = commit ? "octo/one@0123456789abcdef" : "octo/one#7";
+            g_ownKeyRow.fieldValues["github.kind"] = commit ? "commit" : "issue";
+            ctx->PopupCloseAll();
+            ctx->WindowFocus("//Own key cell");
+            ctx->ItemClick("//Own key cell/Key", ImGuiMouseButton_Right);
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(PopupItemExists(ctx, copyRef)); // the menu is open
+            IM_CHECK_NO_RET(PopupItemExists(ctx, WatchItemRef(g_ownKeyRow.id)) == !commit);
+        }
+        ctx->PopupCloseAll();
+    };
+}
+
+// BulkFieldEdit/KeyCell_WatchAsksTheRowsTracker: the watch goes to the tracker of the pane that was clicked while
+// another pane is the focused one.
+static void RegisterKeyCellWatchOtherPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "KeyCell_WatchAsksTheRowsTracker");
+    t->GuiFunc = HoldPaneFocusGuiFunc;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> keepJira = env.App->BackendShared(); // env.Fake points into it
+        BucketE::UiTestWriteScope writeScope;
+        two_tracker::GitHubPane gitHub;
+        const bool ready = SetupTwoTrackers(ctx, env, gitHub);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            const WatchTestSetup setup(env);
+            gitHub.Client()->EnableCollaboration(true); // or a watch sent to the wrong tracker would not be counted
+            const std::string id = IdAtRow(3);
+            const std::size_t before = env.Fake->AddWatcherCalls().size();
+            const std::size_t otherBefore = gitHub.Client()->AddWatcherCalls().size();
+            IM_CHECK_NO_RET(FocusGitHubThenOfferMoves(ctx, env, gitHub, {id}));
+            const bool offered =
+                RightClickCell(ctx, kIdKey, 3) && PopupItemEnabled(ctx, WatchItemRef(id)) && !id.empty();
+            IM_CHECK_NO_RET(offered && g_ui.focusedPaneId == gitHub.Id());
+            if (offered) {
+                ctx->ItemClick(WatchItemRef(id).c_str());
+                IM_CHECK_NO_RET(StepUntil(ctx, 600, [&] { return env.Fake->AddWatcherCalls().size() == before + 1; }));
+                IM_CHECK_NO_RET(env.Fake->AddWatcherCalls().size() > before &&
+                                env.Fake->AddWatcherCalls().back() == id);
+                IM_CHECK_NO_RET(gitHub.Client()->AddWatcherCalls().size() == otherBefore);
+            }
+            ctx->PopupCloseAll();
+        }
+        g_heldPane = nullptr;
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *env.App));
     };
 }
 
@@ -3559,7 +4122,11 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterPickRange(engine);
     RegisterTypedValues(engine);
     RegisterTypedDurationAndDateTime(engine);
+    RegisterNoClearOnRequiredType(engine);
     RegisterKeyCellCopy(engine);
+    RegisterKeyCellWatch(engine);
+    RegisterKeyCellWatchOtherPane(engine);
+    RegisterKeyCellWatchCommitRow(engine);
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);
     // After the cases that save the first rows: it leaves SMAT-12 read-only for the rest of the run.
@@ -3577,6 +4144,12 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterOpenDropdownTicks(engine);
     RegisterLabelsModeToggle(engine);
     RegisterLabelsAddMode(engine);
+    RegisterLabelsSecondAdd(engine);
+    RegisterLabelsAddDuringBatch(engine);
+    RegisterUndoRowsThatLeft(engine);
+    RegisterSharedNameIsSent(engine);
+    RegisterUndoToastButtonWaits(engine);
+    RegisterLongTextSaveDraft(engine);
     RegisterLabelsOfTheField(engine);
     RegisterLabelsRemoveMode(engine);
     RegisterLabelsEnterKeepsModal(engine);

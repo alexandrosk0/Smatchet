@@ -162,5 +162,48 @@ Result<nlohmann::json, TrackerError> PostLinearMutation(const LinearRequestAuth&
     return MutationResult::Err(TrackerErrorParse(std::string("Linear did not say whether ") + mutationName + " ran"));
 }
 
+TrackerError ReadIssuePages(const LinearRequestAuth& auth, const std::string& document, const std::string& identifier,
+                            const char* what, int maxPages,
+                            const std::function<bool(const nlohmann::json& data, std::string& cursor)>& takePage) {
+    nlohmann::json variables = nlohmann::json::object();
+    variables["id"] = identifier;
+    for (int page = 0; page < maxPages; ++page) {
+        const Result<nlohmann::json, TrackerError> answer = PostLinearQuery(auth, document, variables);
+        if (!answer) {
+            LOG_ERROR("Linear: reading the %s of %s failed — %s", what, identifier.c_str(),
+                      answer.error().Detail.c_str());
+            return answer.error();
+        }
+        std::string cursor;
+        if (!takePage(answer.value(), cursor)) {
+            return TrackerErrorParse(std::string("Linear's list of the ") + what + " of " + identifier +
+                                     " is unreadable.");
+        }
+        if (cursor.empty()) {
+            return TrackerError::Ok();
+        }
+        variables["after"] = cursor;
+    }
+    return TrackerErrorParse(identifier + " has more " + what + " than can be read.");
+}
+
+Result<std::string, TrackerError> ResolveIssueUuid(const LinearRequestAuth& auth, const std::string& identifier) {
+    nlohmann::json variables = nlohmann::json::object();
+    variables["id"] = identifier;
+    const Result<nlohmann::json, TrackerError> answer = PostLinearQuery(auth, ResolveIssueQueryDocument(), variables);
+    TrackerError error;
+    if (answer) {
+        std::string uuid = ParseResolvedIssueUuid(nlohmann::json{{"data", answer.value()}}, identifier, error.Detail);
+        if (!uuid.empty()) {
+            return Result<std::string, TrackerError>::Ok(std::move(uuid));
+        }
+        error.Kind = TrackerErrorKind::InvalidRequest;
+    } else {
+        error = answer.error();
+    }
+    error.RequestNotSent = true;
+    return Result<std::string, TrackerError>::Err(std::move(error));
+}
+
 } // namespace linear
 } // namespace smatchet

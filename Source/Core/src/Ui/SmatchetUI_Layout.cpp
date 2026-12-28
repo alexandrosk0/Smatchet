@@ -146,14 +146,12 @@ void SmatchetUI::prepareTopLevelWindow(UiDrawSession& d, const char* layoutKey, 
 }
 
 bool SmatchetUI::selectDockedTab(const char* windowName) {
-    // ImGui::SetNextWindowFocus() does NOT activate a docked tab: FocusWindow()'s
-    // "select in dock node" lines are commented out upstream (imgui.cpp, issue #2304),
-    // and DockNodeUpdateTabBar only mirrors nav focus when g.NavWindow->RootWindow IS
-    // the node's own window — never true for a window docked into a host node. The tab
-    // bar therefore keeps whatever selection it picked on the frame it was CREATED
-    // (node->SelectedTabId if it resolves, else the last-added tab), which is why a
-    // window sharing a node with a sibling could come up behind it and stay there for
-    // the rest of the session. Write the selection explicitly instead.
+    // ImGui::SetNextWindowFocus() does not select a docked tab itself: FocusWindow()'s
+    // "select in dock node" lines are commented out upstream (imgui.cpp, issue #2304).
+    // DockNodeUpdateTabBar copies the nav focus to the tab bar on a later frame, but on
+    // the frame the tab bar is CREATED the node's own selection wins (node->SelectedTabId
+    // if it resolves, else the last-added tab), which is how a window sharing a node with
+    // a sibling could come up behind it. Write the selection explicitly instead.
     // Callers pass the SOURCE title they hand to Begin(); the real ImGui window name is
     // the localized one (SmatchetLocalizedImGui::Begin runs the same transform), so a raw
     // lookup on the English literal would miss in every non-English locale.

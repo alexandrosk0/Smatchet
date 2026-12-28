@@ -237,3 +237,14 @@ TEST_CASE("Worklog durations: a number with no unit is hours when the setting sa
     CHECK(smatchet::worklog::CanonicalDurationText("90m", kHours) == "1h 30m");
     CHECK(smatchet::worklog::TypedDurationSeconds("45m", kHours) == 2700);
 }
+
+// #2981: only Enter used to mark the field as typed, so Save sent the derived estimate instead.
+TEST_CASE("WorklogRemainingIsTyped: any text but the derived figure is the user's own") {
+    using smatchet::worklog::WorklogRemainingIsTyped;
+    CHECK(WorklogRemainingIsTyped("3h", "1h"));
+    CHECK(WorklogRemainingIsTyped("abc", "1h")); // unreadable text is typed too: Save must refuse it, not drop it
+    CHECK(WorklogRemainingIsTyped("0m", ""));
+    CHECK_FALSE(WorklogRemainingIsTyped("1h", "1h"));
+    CHECK_FALSE(WorklogRemainingIsTyped("", "1h"));
+    CHECK_FALSE(WorklogRemainingIsTyped("  ", "1h"));
+}

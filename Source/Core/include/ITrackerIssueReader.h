@@ -29,6 +29,8 @@ struct TrackerIssueFetchSummary {
     // Distinct from FetchError so the UI can show "Sync Warning" without suppressing the success
     // notification and without flipping connectivity state to TransportDown.
     std::string Warning;
+    // Part of an answer could not be read (also said in Warning), so an issue that is missing from the rows may exist.
+    bool AnswerUnreadable = false;
 
     /// Adds `warning` to Warning ("; "-joined), keeping any warning already there: an earlier page
     /// or hop may carry its own caveat, and overwriting it would hide a real result-set problem.
@@ -95,8 +97,8 @@ class ITrackerIssueReader {
     /// Used to pull a visible ticket's children into the cache when the active view's own
     /// filter doesn't independently return them (e.g. a `key = EPIC-1` view showing just the
     /// epic itself). The default is the safe no-op (empty result, Ok) — matches the existing
-    /// missing-parent-fetch precedent for backends (GitHub Issues, Plane) that don't map a
-    /// `parent` field at all; a concrete backend overrides with a native "children of" query.
+    /// missing-parent-fetch precedent for backends that cannot ask for the
+    /// children of an issue (Plane); a concrete backend overrides with a native "children of" query.
     virtual Result<std::vector<CachedTicket>, TrackerError>
     FetchChildrenOfKeys(const TrackerConfig& /*cfg*/, const std::vector<std::string>& /*parentKeys*/,
                         const ViewsStore& /*views*/) {

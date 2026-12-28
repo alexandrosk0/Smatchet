@@ -35,6 +35,10 @@
 
 namespace SmatchetViewsDashboardUiDetail {
 
+void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view) {
+    RequestSortReapply(d.gridPanes, ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType), view.Id);
+}
+
 // Capture the active view state on first access to enable detecting user changes.
 void SnapshotActiveViewIfNeeded(UiDrawSession& d, const ViewDefinition& view) {
     if (d.viewsHasOriginalSnapshot) {
