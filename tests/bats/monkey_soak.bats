@@ -93,7 +93,7 @@ case "$how" in
     nomatch) echo '{"ok":true,"data":{"tested":0,"passed":0,"failed":0}}' ;;
     failed) echo "[9000] ui-monkey: completed 2500 steps without a crash"
             echo '{"ok":true,"data":{"tested":1,"passed":0,"failed":1}}' ;;
-    timeout) echo '{"ok":false,"error":{"message":"scenario timeout"}}' ;;
+    timeout) echo '{"command":"ui_test.run","error":{"code":"timeout","message":"--spawn: scenario did not finish within expected time."},"ok":false}' ;;
     died) echo "[0500] ui-monkey: completed 2500 steps without a crash"; echo "$pass"; exit 139 ;;
     foreign) echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
     asan) echo "[9000] ui-monkey: completed 2500 steps without a crash"
@@ -352,6 +352,16 @@ SH
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "hung" ]
     [[ "$(_out dump_note)" == "no dump of pid 520 (exit 124:"* ]]
+}
+
+@test "UI monkey: a walk that timed out with the app still running is kind crash, and its minidump is kept" {
+    _app_never_exits
+    STUB_DUMP=ok STUB_UI=timeout run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "crash" ]
+    [[ "$output" == *"the walk timed out and the app (pid 520) is still running"* ]]
+    [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
+    [[ "$(_out dump_note)" == "minidump of pid 520:"* ]]
 }
 
 @test "UI monkey: a failed walk or a sanitizer report keeps kind crash when the app also does not exit" {

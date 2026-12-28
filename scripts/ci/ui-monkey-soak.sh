@@ -240,6 +240,23 @@ while [ "$walk" -lt "$WALKS" ]; do
             waited=$((waited + 5))
         done
     fi
+    # A walk the CLI gave up on (its --timeout, or the hard kill above): the instance may still
+    # be running with a UI thread that never came back, and its stacks are the diagnosis. The
+    # verdict is already a finding; this only keeps the evidence before the kill below.
+    if [ "$exit_hung" -eq 0 ] && { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -a -q '"code":"timeout"' "$walk_out"; }; then
+        now="$(pids_started_from "$EXE")"
+        if [ "$now" != unknown ] && [ "$before" != unknown ]; then
+            left=""
+            for id in $now; do
+                case " $before " in *" $id "*) ;; *) left="$left $id" ;; esac
+            done
+            if [ -n "$left" ]; then
+                echo "ui-monkey-soak: the walk timed out and the app (pid$left) is still running." > "$dump_out"
+                capture_hang_dump "$left" >> "$dump_out" 2>&1
+                echo "ui-monkey-soak: $dump_note" >> "$dump_out"
+            fi
+        fi
+    fi
     kill_started_from "$EXE" "$before"
     childlog="$(grep -a 'child stdout/stderr' "$walk_out" | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z/]*//' | tr -d '\r')"
     if [ -n "$childlog" ] && [ -f "$childlog" ]; then
