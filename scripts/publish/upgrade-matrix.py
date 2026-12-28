@@ -121,8 +121,8 @@ VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)"
 # says so; #3449). After any later one it must leave every script as it found it. When #3449 is fixed this
 # exception ends: set this tuple below every release.
 SCRIPTS_IN_UNINSTALL_LOG_UP_TO = (0, 6, 9)
-# A different fact about the same releases, and one no later release can change: their installer replaces
-# the Lua scripts it finds (`ignoreversion` alone in their SmatchetStandalone.iss).
+# A different fact about the same releases, and one no later release can change: their installer carries
+# the Lua scripts and replaces the ones it finds. (0.7.0's installer has the same rule and carries none.)
 INSTALLER_REPLACES_SCRIPTS_UP_TO = (0, 6, 9)
 LUA_SCRIPT = re.compile(r"^Scripts/[^/]+\.lua$")
 NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}

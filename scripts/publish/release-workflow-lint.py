@@ -148,6 +148,12 @@ MATRIX_STEP_RUN = (
     'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
 )
 
+# The variables a gate job may set for all of its steps, and the ones no gate step may set: with these bash
+# or python does something the script does not say (runs another file first, reads the script without
+# running it, finds another `python`).
+GATE_JOB_ENV = ("SMATCHET_NO_CCACHE",)
+INTERPRETER_VARIABLE = re.compile(r"^(BASH_ENV|ENV|SHELLOPTS|BASHOPTS|BASH_FUNC_.*|PATH|PYTHON[A-Z]+)$")
+
 # preset -> (kinds it must exist as, options that must be ON, options that must not be ON)
 TEST_PRESETS = {
     "ninja-publish-test-msvc": (("configurePresets", "buildPresets", "testPresets"),
@@ -305,7 +311,12 @@ def lint_release(workflow, problems):
             problems.append("%s must run with `shell: %s`" % (where, MATRIX_STEP_SHELL))
         if step.get("env") != MATRIX_STEP_ENV:
             problems.append("%s: its `env` is not the pinned one (MATRIX_STEP_ENV)" % where)
-        lines = [line.strip() for line in str(step.get("run") or "").splitlines()]
+        run = str(step.get("run") or "")
+        # bash ends a line at a newline only; a carriage return or a Unicode separator inside a comment
+        # would hide the rest of that line from bash and show it to a splitter that knows more line ends.
+        if any(char not in "\n\t" and (ord(char) < 32 or char in "\x7f\x85\u2028\u2029") for char in run):
+            problems.append("%s: its script holds a control or separator character" % where)
+        lines = [line.strip(" ") for line in run.split("\n")]
         lines = [line for line in lines if line and not line.startswith("#")]
         for line in lines:
             if line not in MATRIX_STEP_RUN:
@@ -314,16 +325,29 @@ def lint_release(workflow, problems):
             problems.append("%s: its pinned lines are not each there once and in order (MATRIX_STEP_RUN)" % where)
     # A step's exit status is the gate. `bash` and `pwsh` end with the script's status; a shell given as a
     # command line (`bash -c "bash {0}; exit 0"`) need not, and a default shell would reach steps that name none.
-    if ((workflow.get("defaults") or {}).get("run") or {}).get("shell"):
-        problems.append("release.yml: the workflow sets a default shell; a gate step names its own or uses the runner's")
-    # bash runs the file BASH_ENV names before a script that is not interactive, whatever the step says.
-    if "BASH_ENV" in (workflow.get("env") or {}):
-        problems.append("release.yml: the workflow sets `BASH_ENV`")
+    # The same goes for what a step inherits. A variable can change what bash or python does with a pinned
+    # script (BASH_ENV, SHELLOPTS=noexec, an exported function named python, PYTHONPATH), and so can a
+    # default shell, directory or container: the workflow and the upgrade job set none of these.
+    for key in ("defaults", "env"):
+        if key in workflow:
+            problems.append("release.yml: the workflow sets `%s`; a gate step is given what it needs in the step" % key)
+    for key in ("defaults", "env", "container"):
+        if key in jobs["verify-upgrade"]:
+            problems.append("release.yml: job `verify-upgrade` sets `%s`; the step that runs the matrix is pinned "
+                            "whole and inherits nothing" % key)
     for name in GATE_JOBS + ("publish",):
-        if any("BASH_ENV" in (scope.get("env") or {}) for scope in [jobs[name]] + steps_of(jobs[name])):
-            problems.append("release.yml: job `%s` sets `BASH_ENV`" % name)
-        if ((jobs[name].get("defaults") or {}).get("run") or {}).get("shell"):
-            problems.append("release.yml: job `%s` sets a default shell" % name)
+        if "defaults" in jobs[name]:
+            problems.append("release.yml: job `%s` sets `defaults`" % name)
+        job_env = jobs[name].get("env", {})
+        if not isinstance(job_env, dict) or set(job_env) - set(GATE_JOB_ENV):
+            problems.append("release.yml: job `%s` sets an `env` beyond %s; every step of a gate job inherits it "
+                            "(GATE_JOB_ENV in release-workflow-lint.py)"
+                            % (name, ", ".join("`%s`" % key for key in GATE_JOB_ENV)))
+        for step in steps_of(jobs[name]):
+            step_env = step.get("env", {})
+            if not isinstance(step_env, dict) or any(INTERPRETER_VARIABLE.match(str(key)) for key in step_env):
+                problems.append("release.yml: job `%s`, step `%s` has an `env` that is not a plain list of names, or "
+                                "sets a variable bash or python acts on by itself" % (name, step.get("name", "?")))
         for step in steps_of(jobs[name]):
             if "shell" in step and step["shell"] not in ("bash", "pwsh"):
                 problems.append("release.yml: job `%s`, step `%s` has `shell: %s`; only `bash` and `pwsh` are known "

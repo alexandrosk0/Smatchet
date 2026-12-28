@@ -153,26 +153,82 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
     [[ "$output" == *'only `bash` and `pwsh` are known to end with the script'* ]]
 }
 
-@test "a default shell for the release workflow is refused (R3)" {
+@test "defaults for the whole release workflow are refused (R3)" {
     printf '\ndefaults:\n  run:\n    shell: bash -c "bash {0}; exit 0"\n' >> "$RELEASE"
     _lint
     [ "$status" -eq 1 ]
-    [[ "$output" == *'the workflow sets a default shell'* ]]
+    [[ "$output" == *'the workflow sets `defaults`'* ]]
 }
 
-@test "a default shell or a BASH_ENV for the upgrade job is refused (R3)" {
+@test "defaults or an environment for the whole upgrade job are refused (R3)" {
     _swap "$RELEASE" "  verify-upgrade:
 " "  verify-upgrade:
     defaults:
       run:
         shell: bash
     env:
-      BASH_ENV: ./hide-the-failure.sh
+      SHELLOPTS: noexec
 "
     _lint
     [ "$status" -eq 1 ]
-    [[ "$output" == *'job `verify-upgrade` sets a default shell'* ]]
-    [[ "$output" == *'job `verify-upgrade` sets `BASH_ENV`'* ]]
+    [[ "$output" == *'job `verify-upgrade` sets `defaults`'* ]]
+    # With noexec bash reads the pinned script, runs none of it and ends with 0.
+    [[ "$output" == *'job `verify-upgrade` sets `env`; the step that runs the matrix is pinned whole and inherits nothing'* ]]
+}
+
+@test "a gate job or step that sets a variable bash acts on by itself is refused (R3)" {
+    # noexec: bash reads every script of the job, runs none of it and ends with 0.
+    _swap "$RELEASE" "  verify-shipped:
+" "  verify-shipped:
+    env:
+      SHELLOPTS: noexec
+"
+    _swap "$RELEASE" '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test' '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          BASH_ENV: ./first.sh
+        run: |
+          set -euo pipefail
+          # The installer under test'
+    printf '\nenv:\n  PYTHONPATH: .\n' >> "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-shipped` sets an `env` beyond `SMATCHET_NO_CCACHE`'* ]]
+    [[ "$output" == *'job `verify-upgrade`, step `Upgrade from each published release, then downgrade once` has an `env` that is not a plain list of names, or sets a variable bash or python acts on by itself'* ]]
+    [[ "$output" == *'the workflow sets `env`'* ]]
+}
+
+@test "an upgrade job in a container is refused (R3)" {
+    _swap "$RELEASE" "  verify-upgrade:
+" "  verify-upgrade:
+    container: example.invalid/any:latest
+"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` sets `container`'* ]]
+}
+
+@test "an upgrade matrix step whose run line hides behind a carriage return in a comment is refused (R3)" {
+    # The step's script rewritten as a quoted scalar: bash reads "# the matrix:<CR>python ..." as one comment.
+    python3 -c '
+import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at = text.index("upgrade-matrix.py", text.index("  verify-upgrade:"))
+start = text.rindex("        run: |\n", 0, at)
+body = start + len("        run: |\n")
+end = body
+while text.startswith("          ", end) or text.startswith("\n", end):
+    end = text.index("\n", end) + 1
+script = "".join(line.strip() + "\n" for line in text[body:end].splitlines())
+script = script.replace("python scripts/publish/upgrade-matrix.py", "# the matrix:\rpython scripts/publish/upgrade-matrix.py")
+text = text[:start] + "        run: " + json.dumps(script) + "\n" + text[end:]
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+' "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'its script holds a control or separator character'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order'* ]]
 }
 
 @test "an upgrade matrix that no longer insists on the latest release on a publishing run is refused (R3)" {
