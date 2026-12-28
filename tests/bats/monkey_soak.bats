@@ -65,6 +65,9 @@ pass='{"ok":true,"data":{"tested":1,"passed":1,"failed":0}}'
 case "$how" in
     clean) echo "[0100] ui-monkey seed=$SMATCHET_UI_MONKEY_SEED steps=$SMATCHET_UI_MONKEY_STEPS — random-input walk"
            echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
+    heldquit) echo "[8000] ui-monkey: 3 app-quit request(s) were held during the walk"
+              echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
+    aborted) echo "[6884] ui-monkey: the engine stopped the test at step 1200 of 2500; no completion"; echo "$pass" ;;
     budget) echo "[9000] ui-monkey: stopping after 1800 of 999999 steps (240 s) — walk time budget reached"; echo "$pass" ;;
     childlog) echo "[9000] ui-monkey: completed 300 steps without a crash" > "$BATS_TEST_TMPDIR/child.log"
               echo "spawn: child stdout/stderr: $BATS_TEST_TMPDIR/child.log"; echo "$pass" ;;
@@ -238,6 +241,25 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
         [ "$(_out walks)" = "0" ]
         [ "$(_out steps)" = "0" ]
     done
+}
+
+@test "UI monkey: held app-quit requests are counted across walks and written to the job summary" {
+    export GITHUB_STEP_SUMMARY="$BATS_TEST_TMPDIR/summary.md"
+    UI_MONKEY_WALKS=2 STUB_UI=heldquit run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out held_quits)" = "6" ]
+    [ "$(_out steps)" = "5000" ]
+    grep -q "2 of 2 walk(s) passed, 5000 steps, 6 app-quit request(s) held" "$GITHUB_STEP_SUMMARY"
+    : > "$GITHUB_OUTPUT"
+    run bash "$UI_SOAK" --exe ./app
+    [ "$(_out held_quits)" = "0" ]
+}
+
+@test "UI monkey: a walk the engine stopped, with clean counts and exit 0, is still a finding" {
+    STUB_UI=aborted run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "incomplete" ]
+    [ "$(_out walks)" = "0" ]
 }
 
 @test "UI monkey: a sanitizer report in the output or the child log is kind crash although the counts are clean" {

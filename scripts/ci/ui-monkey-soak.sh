@@ -34,7 +34,10 @@
 #   GITHUB_OUTPUT        when set, receives the outputs below
 # Outputs: finding (0|1), kind (none|harness|incomplete|crash), seed (the failing walk's seed,
 #          else the last one), seeds (every seed run, comma-separated), walks (walks that
-#          passed), steps (steps those walks completed), tested, rc.
+#          passed), steps (steps those walks completed), held_quits (app-quit requests the
+#          walks held back: input the monkey reached but did not let happen), tested, rc.
+#          With GITHUB_STEP_SUMMARY set, one line with the same counts goes to the job summary,
+#          so a jump in held quits is visible without opening the log.
 # Exit: 0 every walk passed · 1 a finding · 2 bad usage
 
 set -uo pipefail
@@ -117,6 +120,7 @@ finding=0
 kind=none
 passed_walks=0
 total_steps=0
+held_quits=0
 seeds=""
 seed=""
 tested=0
@@ -187,6 +191,8 @@ while [ "$walk" -lt "$WALKS" ]; do
     # test (ok false, no counts; the CLI still exits 0). No envelope at all reads as not ok.
     okflag="$(grep -aoE '"ok"[ :]+(true|false)' "$walk_out" | grep -oE '(true|false)' | tail -1)"
     done_steps="$(last_number 'ui-monkey: (completed [0-9]+ steps|stopping after [0-9]+ of)' "$walk_out")"
+    walk_held="$(last_number 'ui-monkey: [0-9]+ app-quit request' "$walk_out")"
+    held_quits=$((held_quits + ${walk_held:-0}))
     echo "ui-monkey-soak: walk $walk tested=$tested passed=$passed failed=$failed ok=${okflag:-none} rc=$rc steps=${done_steps:-none}"
 
     if grep -a -E -q "$SANITIZER_REPORT" "$walk_out"; then
@@ -210,7 +216,11 @@ while [ "$walk" -lt "$WALKS" ]; do
     rm -rf "$home"
 done
 
-echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps finding=$finding kind=$kind seed=$seed"
+echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps held_quits=$held_quits finding=$finding kind=$kind seed=$seed"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+    echo "UI monkey: $passed_walks of $WALKS walk(s) passed, $total_steps steps, $held_quits app-quit request(s) held, finding=$finding (kind=$kind), seeds $seeds" \
+        >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
+fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
     {
         echo "finding=$finding"
@@ -219,6 +229,7 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
         echo "seeds=$seeds"
         echo "walks=$passed_walks"
         echo "steps=$total_steps"
+        echo "held_quits=$held_quits"
         echo "tested=$tested"
         echo "rc=$rc"
     } >> "$GITHUB_OUTPUT" || { echo "ui-monkey-soak: cannot write GITHUB_OUTPUT" >&2; exit 1; }

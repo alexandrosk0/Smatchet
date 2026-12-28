@@ -122,13 +122,18 @@ N/A — two inline workflow scripts move to `scripts/ci/`, but no file under a s
 ## UX Pillar callouts
 
 - **Pillar 1 (perf)**: no product impact; the release perf proof becomes a median of three passes.
-- **Pillar 2 (UI never freezes)**: no impact (no product code).
+- **Pillar 2 (UI never freezes)**: no impact; the one product-source change (below) is compiled only into UI-test builds.
 - **Pillar 3 (never crash)**: this is the pillar's release gate: more sanitizer coverage (Lua, Whisper, the UI under ASan) and a soak that must pass before a release.
 - **Pillar 4 (accessibility)**: no impact.
 
 ## Perf-review-system gates (mandatory when diff touches `Source_Core/`; else `N/A — <reason>`)
 
-N/A — the diff is CI configuration, release tooling, one test-only CMake file and docs; nothing under `Source/Core/`.
+Revised 2026-12-28, after the first run of the UI sanitizer jobs: the diff now touches two files under `Source/Core/src/` (`AppController_HostIntegration.cpp`, `Ui/SmatchetPreferencesUi_General.cpp`), so this section applies.
+
+- **What changes on a hot path**: nothing. `AppController::RequestAppQuit` runs once in a process's life; the Preferences restart button runs on a click. Neither is per-frame or per-row.
+- **Shipped build**: every added statement is inside `#if defined(SMATCHET_BUILD_UI_TESTS)`, which only the `ninja-ui-test-*` presets define. In a shipped build the only additions are `#include <atomic>` and a file-local function that returns `false`; the check is in § Verification (actual).
+- **Scenarios**: `scripts/dev/perf-scenario-map.json` maps `Ui/SmatchetPreferencesUi*.cpp` to `preferences-slider-drag`; `AppController_HostIntegration.cpp` has no row. The PR's Perf PR-fast lane runs that scenario and must stay green; no local Windows perf run was possible from this session.
+- **Budget**: no new `SMATCHET_UI_PERF_SCOPE`, no baseline change.
 
 ## Risks / non-goals
 
