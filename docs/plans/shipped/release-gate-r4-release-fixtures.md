@@ -60,7 +60,7 @@ Capture and fixtures:
 Docs and ledgers:
 
 15. `docs/audits/TESTING_INFRA_AUDIT.md` — mark R4 and finding 17 with what now exists.
-16. `docs/self-improvement/categories/test/2026-12-26-release-fixtures-capture-at-release.md` — new; the release-time hook follow-up.
+16. The release-time hook follow-up — a new `test` backlog entry of 2026-12-26, since done and archived in `docs/self-improvement/categories/applied.md`.
 17. `docs/self-improvement/autonomy-grants.jsonl` — grant rows.
 
 ### File-level changes

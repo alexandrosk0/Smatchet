@@ -4,7 +4,7 @@
 - **Priority**: P2
 - **Date**: 2026-12-27
 - **Status**: open
-- **Last-reviewed**: 2026-12-27
+- **Last-reviewed**: 2026-12-28 (what is left needs a built Windows candidate to try it on)
 
 ## What happened
 
@@ -17,8 +17,6 @@ Four related gaps, all found while answering reviews of the R3 pull request:
 3. **The downgrade row did not look at the Lua hooks script.** Done in the R3 pull request: the row edits the candidate's script, holds a published release after 0.6.9 and the candidate's second install to it, and prints a note for an installer up to 0.6.9. Still open: those checks have run against the stub only until a built candidate goes through the installer lane.
 4. **No row for old build, then candidate, then the old build again.** The candidate copies an old build's cache file and never changes the original, so after the candidate delivered the queued creates the old file still lists them, and an old build installed again may send them a second time (Issue #3454, suspected from the source, not run). The row: the old build queues creates offline, the candidate upgrades and delivers them, the old build is installed again and started with the tracker in reach; the stand-in must receive no create twice. On the pull-request lane the stand-in candidate shares the cache file with 0.6.9, so this needs a built candidate.
 
-Also open from the same reviews: `--min-releases` in `release.yml` is 2 and a fork with one published release cannot pass it; `SIGNING.md` does not say that the floor and its pin in `release-workflow-lint.py` change together.
-
 ## Proposed change
 
-Add the rollback row first (item 4; it needs a built candidate). Then the field edit: give the stand-in the field catalog and edit metadata, try `debug.grid.edit-burst` on an old build, and prove it on the Windows lane before it gates a release. Then the `SIGNING.md` paragraph; the Linear stand-in is its own piece of work.
+Add the rollback row first (item 4; it needs a built candidate). Then the field edit: give the stand-in the field catalog and edit metadata, try `debug.grid.edit-burst` on an old build, and prove it on the Windows lane before it gates a release. The Linear stand-in is its own piece of work.
