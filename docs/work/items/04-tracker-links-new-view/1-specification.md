@@ -43,6 +43,8 @@ saved `Links: …` view, and one message that says what was opened and what was 
 3. The rest of the address is read just as strictly. A key is rebuilt from its checked parts. No other text of the link
    reaches the query, the view's name, a message or the log.
 4. Every other address on those servers (a project, a commit, a Plane address with only ids) is not a tracker link.
+5. A self-hosted Plane that lives under a path, such as `https://<server>/plane/`, is read with the path that
+   Preferences name. A server set up with `http` never matches.
 
 ### B2. Which links are opened
 
@@ -51,10 +53,13 @@ saved `Links: …` view, and one message that says what was opened and what was 
 2. A link to a configured tracker outside its own place is not opened, and nothing is sent for it. The message counts
    such links, says that they are for another repository, workspace or team than the one that is set up, and names the
    place to change it: Preferences > Tracker. It does not repeat the address in the link.
-3. A tracker that is not configured is ignored, as other web addresses are today: pasting a GitHub link in a Jira-only
-   setup shows nothing new.
+   A link on `github.com` or `app.plane.so` also counts as outside when that tracker is set up for another server. Any
+   other server is an ordinary web address.
+3. A tracker that is not configured is ignored, as other web addresses are today: in a Jira-only setup nothing
+   changes.
 4. Linear's workspace address is an optional setting. While it is empty Smatchet cannot tell whose issue a link names, so
-   it does not open Linear links and the message points to that setting.
+   it does not open Linear links and the message points to that setting. The same holds when the settings know the team
+   only by its id: the message points to the team key.
 5. Smatchet never offers to add a repository, workspace or team from a link.
 
 ### B3. One gesture opens one tracker
@@ -65,24 +70,30 @@ saved `Links: …` view, and one message that says what was opened and what was 
 3. Among Jira sites, today's rules decide. A Jira link that would open the Add site dialog does not count as one that can
    be opened, so it loses to a link that can be; alone, it opens the dialog as today.
 4. Bare keys such as `BLOOP-109` stay Jira only. Linear and Plane keys look the same and nothing in the text says which
-   tracker is meant.
+   tracker is meant. When a link opens, bare keys in the same text are left alone.
 
 ### B4. The view
 
-1. The pane shows exactly the named issues, whatever their state, pull requests included when a link names one.
+1. The pane shows exactly the named issues, open or closed, pull requests included when a link names one. Parents and
+   sub-issues are not added (a Jira link view does add them; that stays). An archived Linear issue is reported as not
+   returned until the last step of the plan is in, because reading it needs a new kind of request.
 2. The same set of links, in any order, finds the same saved view again.
 3. The view belongs to the tracker of its links. It works like any other view: refresh, edit, reopen after a restart.
 4. An issue that does not exist or that the account may not see is missing from the pane, and the message says how many of
    the issues came back. A failed request is reported as a failure, never as a missing issue.
+5. An issue that the tracker does not answer for, such as a GitHub issue moved to another repository, is reported as one
+   that could not be read. The others still open.
 
 ### B5. Safety while it runs
 
 1. The settings are read again just before the pane opens. If the tracker's own place changed in the meantime, nothing is
    opened and the message says so.
-2. The limits of the Jira gesture apply: 64 KiB of text, 200 links, 8,192 bytes per link. The number of issues in one view
-   is also limited; the message counts the rest.
+2. The limits of the Jira gesture apply: 64 KiB of text, 200 links, 8,192 bytes per link. One view
+   holds at most 20 issues; the message counts the rest.
 3. Opening links sends only read requests, to the configured server, for the named issues.
-4. Paste and drop are accepted under the same conditions as today: no text field in use, no dialog open, no gesture still
+4. Linear rows that belong to another workspace than the one in Preferences are refused, because that address is typed by
+   hand and may not match the token.
+5. Paste and drop are accepted under the same conditions as today: no text field in use, no dialog open, no gesture still
    running.
 
 ### B6. Wording
@@ -124,10 +135,9 @@ the new addresses.
 ## Open questions handed to design
 
 - **How a view names several issues.** Linear's and GitHub's queries take one key, and Plane's list is filtered after it
-  is read. All three clients can already read a list of keys by another call; design decides whether a view uses it, and
-  sets the limit of B5.2.
+  is read. All three clients can already read a list of keys by another call; design decides whether a view uses it.
 - **Pull requests.** How a view that names one shows it, since a GitHub view leaves them out by default.
-- **Teams known by id only.** The Linear settings can hold a team id without its key.
-- **Shared code.** `jira_links` stays as it is; only its host grammar moves to a shared place.
+- **Shared code.** `jira_links` stays as it is; only its host grammar and the reading of one web
+  address move to a shared place.
 - **Reopened views.** A Linear or Plane key does not name its workspace, so a view reopened after a settings change could
   show another workspace's issue with the same key (compare DEF-03).
