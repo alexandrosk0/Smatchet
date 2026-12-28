@@ -814,8 +814,9 @@ jobs:
     # it on a topic branch before merging via the Actions "Run workflow" button.
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    # Build (~25 min) + the shipped-binary checks below (~20 min).
-    timeout-minutes: 90
+    # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
+    # matrix (three upgrade rows and a downgrade, ~30 min).
+    timeout-minutes: 120
     permissions:
       contents: read
 
@@ -893,6 +894,22 @@ jobs:
             --release-dir out/x64-installer --repo "$GITHUB_REPOSITORY" \
             --skip-light-standalone --skip-source-zip
 
+      # Release gate R3, on every develop commit: each of the newest published
+      # releases is installed, creates data with its own commands, and is
+      # upgraded with the installer built above; one row downgrades and comes
+      # back. The same call as job verify-upgrade of release.yml, minus the
+      # version and latest-release checks a tag adds. It wipes the runner
+      # user's Smatchet install and data between rows, and leaves none behind.
+      - name: Upgrade from the published releases (upgrade-matrix.py)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work out/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
+
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
         env:
@@ -957,6 +974,8 @@ jobs:
             out/x64-installer/*.log
             out/x64-installer/scenario-runs/
             out/x64-installer/screenshots/
+            out/upgrade-matrix/
+            !out/upgrade-matrix/installers/
           if-no-files-found: ignore
           retention-days: 3
 
