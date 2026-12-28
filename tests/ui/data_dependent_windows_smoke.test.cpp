@@ -1103,7 +1103,7 @@ void RegisterRowDiscardQuestionKeys(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: the fixture backend is not running");
             return;
         }
-        s_drawDraftRowHost = true;
+        const DraftRowHostScope host;
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
@@ -1118,7 +1118,6 @@ void RegisterRowDiscardQuestionKeys(ImGuiTestEngine* engine) {
             DeactivateFieldForTest(ctx); // or ImGui hands its copy of the text to the next row's field
         }
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
         ctx->Yield(2);
     };
 }
