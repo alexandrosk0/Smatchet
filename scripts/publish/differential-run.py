@@ -339,7 +339,7 @@ class Driver:
         listed = self.surface.get("commands", {}).get(command, {})
         if spec["class"] == "unconfirmed" and listed.get("destructive") is not True:
             # Sent without confirmation, a command that is NOT destructive here would simply run.
-            entry["answer"] = {differential.NO_ANSWER_KEY: "not sent: this build does not list the command as destructive"}
+            entry["answer"] = {differential.NO_ANSWER_KEY: differential.NOT_SENT_NOT_DESTRUCTIVE}
         else:
             try:
                 arguments = self.resolve(spec["arguments"])
@@ -484,6 +484,8 @@ class Driver:
             if not (isinstance(error, dict) and "rate" in str(error.get("message", "")).lower()):
                 break
             time.sleep(1.0)
+        else:
+            answer = {differential.NO_ANSWER_KEY: "rate-limited %d times in a row" % RATE_LIMIT_RETRIES}
         if isinstance(answer, dict) and isinstance(answer.get("result"), dict):
             # A tool's result carries the command envelope as text: compared as JSON, member by member.
             content = answer["result"].get("content")
@@ -794,7 +796,7 @@ def _names(root, skip=None):
 
 def read_ini(text):
     """imgui.ini as section -> key -> value."""
-    sections, current = {}, None
+    sections, current, repeats = {}, None, {}
     for line in text.splitlines():
         line = line.strip()
         if line.startswith("[") and line.endswith("]"):
@@ -802,11 +804,8 @@ def read_ini(text):
         elif line and current is not None:
             key, _, value = line.partition("=")
             # [Docking][Data] holds one `DockNode ID=...` line per node: a repeated key is kept, numbered.
-            name, number = key, 1
-            while name in current:
-                number += 1
-                name = "%s #%d" % (key, number)
-            current[name] = value
+            count = repeats[(id(current), key)] = repeats.get((id(current), key), 0) + 1
+            current[key if count == 1 else "%s #%d" % (key, count)] = value
     return sections
 
 

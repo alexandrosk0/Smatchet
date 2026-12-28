@@ -1061,6 +1061,15 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
     _fails "COULD NOT BE DRIVEN  step app.version#1 of session reads in v0.7.0 got no answer"
     _compare --draft
     _fails "COULD NOT BE DRIVEN"
+    # "Not sent" excuses one case only: a command the old build does not list as destructive.
+    _records
+    _edit old 'r["steps"][0]["answer"] = {"no_answer": "not sent: view.create has not answered id yet"}'
+    _compare --draft
+    _fails "COULD NOT BE DRIVEN  step app.version#1 of session reads in v0.7.0 got no answer"
+    _records
+    _edit old 'r["steps"][0]["answer"] = {"no_answer": "not sent: this build does not list the command as destructive"}'
+    _compare --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
     # Another outcome than the script expects of the candidate is said, and is a difference like any other.
     _records
     _edit old 'r["steps"][0]["answer"] = {"ok": False, "error": {"code": "handler-error", "message": "no"}}'
@@ -1090,6 +1099,9 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
     _fault tool-summary-schema "surface / tools / ticket.create / properties / summary / type: string -> integer"
     rm -rf "$W/work"
     _fault request-head "requests / reads / reads / " '"method":"HEAD"'
+    rm -rf "$W/work"
+    # A file in a folder of the user-data directory is read like one beside the settings.
+    _fault nested-file-changed "files / setup / json / layouts/default.json / columns: 3 -> 4"
 }
 
 @test "run fault: a Lua binding that is gone; a Lua state that cannot be walked is a failure, not a pass" {

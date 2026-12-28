@@ -254,7 +254,7 @@ SEQUENCES = {
         lua("return tracker.get_type()"),
         lua("local list = smatchet.get_active_tickets() local ids = {} for i, t in ipairs(list) do ids[#ids + 1] = t.id end "
             "table.sort(ids) return table.concat(ids, ',')"),
-        lua("local t, err = smatchet.get_ticket('%s') if not t then return 'none|' .. tostring(err) end "
+        lua("local t, err = smatchet.get_ticket('%s') if not t then error('get_ticket: ' .. tostring(err)) end "
             "return t.id .. '|' .. tostring(t:get_field('summary'))" % FIRST),
         lua("local t, err = smatchet.get_ticket('UPG-999') return tostring(t) .. '|' .. tostring(err)"),
         lua("local v = decode_json('{\"a\":[1,2,3]}') return v.a[2]"),
@@ -290,10 +290,10 @@ SEQUENCES = {
             "return tostring(key) .. '|' .. tostring(err)" % PROJECT),
         lua("local t, err = smatchet.create_issue({project = '%s', summary = 'Differential Lua create'}) "
             "return type(t) .. '|' .. tostring(err)" % PROJECT),
-        lua("local t, e = smatchet.get_ticket('%s') if not t then return 'none|' .. tostring(e) end "
+        lua("local t, e = smatchet.get_ticket('%s') if not t then error('get_ticket: ' .. tostring(e)) end "
             "local ok, err = t:set_field('summary', 'Differential Lua edit') "
             "return tostring(ok) .. '|' .. tostring(err)" % SECOND),
-        lua("local t, e = smatchet.get_ticket('%s') if not t then return 'none|' .. tostring(e) end "
+        lua("local t, e = smatchet.get_ticket('%s') if not t then error('get_ticket: ' .. tostring(e)) end "
             "local ok, err = t:transition('Done') "
             "return tostring(ok) .. '|' .. tostring(err)" % SECOND),
         step("debug.grid.edit-burst", {"count": 1, "issue": "UPG-3", "field": "summary", "value": "Differential grid edit"},

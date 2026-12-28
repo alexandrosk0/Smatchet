@@ -42,7 +42,7 @@ FAULTS = (
     "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
-    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head",
+    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head", "nested-file-changed",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -194,6 +194,9 @@ class App:
               "DockNode  ID=0x00000002 Parent=0x00000001 SizeRef=%d,1009\n"
               "DockNode  ID=0x00000003 Parent=0x00000001 SizeRef=1220,1009\n"
               % (200 if self.fault == "dock-changed" else 700))
+        os.makedirs(os.path.join(USER_DATA, "layouts"), exist_ok=True)
+        write(os.path.join(USER_DATA, "layouts", "default.json"),
+              json.dumps({"columns": 4 if self.fault == "nested-file-changed" else 3}))
         write(os.path.join(USER_DATA, "instance.json"), json.dumps({"pid": os.getpid(), "port": self.port}))
 
     # ----------------------------------------------------------------- the tracker

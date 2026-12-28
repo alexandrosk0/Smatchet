@@ -110,6 +110,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 
 - **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
   GitHub, Linear and Plane clients are not compared.
+- **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a
+  1920x1009 window; on a smaller desktop both builds are clipped alike and what lies outside is
+  not compared. The report prints the size drawn.
 - **Requests to other hosts are not seen.** Only what a build sends to the stand-in is recorded.
   Both builds run with the update check off and no AI provider configured.
 - **Some files are named, not read**: logs, images, crash dumps, and everything under `perf/`,

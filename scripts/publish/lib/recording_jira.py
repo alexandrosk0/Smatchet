@@ -235,8 +235,12 @@ class RecordingJira:
                 query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
                 raw = b""
                 length = int(self.headers.get("Content-Length") or 0)
+                truncated = False
                 if length > 0:
-                    raw = self.rfile.read(length)
+                    try:
+                        raw = self.rfile.read(length)
+                    except OSError:  # the body stalled past the handler's timeout: recorded, as far as it came
+                        truncated = True
                 body = None
                 if raw:
                     try:
@@ -253,6 +257,8 @@ class RecordingJira:
                     # The credential itself is never kept: only whether it was the fixture's.
                     entry["headers"] = dict({name: self.headers.get(name) for name in owner._record_headers},
                                             authorization="<fixture credentials>" if status != 401 else "<other>")
+                if truncated:
+                    entry["truncated"] = True
                 owner._record(entry)
                 payload = b"" if answer is None else json.dumps(answer).encode("utf-8")
                 try:
@@ -282,7 +288,7 @@ class RecordingJira:
             def __getattr__(self, name):
                 # Any other method (HEAD, OPTIONS, one nobody thought of) is recorded and answered like the
                 # rest. The base class would answer 501 and record nothing, and "sent nothing" would be wrong.
-                if name.startswith("do_") and name[3:].isalpha():
+                if name.startswith("do_") and len(name) > 3:
                     return lambda: self._serve(name[3:])
                 raise AttributeError(name)
 

@@ -426,6 +426,9 @@ def script_problems(record):
     return problems
 
 
+NOT_SENT_NOT_DESTRUCTIVE = "not sent: this build does not list the command as destructive"
+
+
 def old_build_problems(record):
     """(failures, notes) for the OLD build's steps. Its outcomes are not held to the script's expectations
     (the script is written for the candidate), but a step that got no answer, or a session that did not end
@@ -435,7 +438,9 @@ def old_build_problems(record):
     for step in record["steps"]:
         answer, outcome = step.get("answer"), outcome_of(step.get("answer"))
         label = "step %s of session %s in %s" % (step.get("id"), step.get("session"), record["meta"]["tag"])
-        not_sent = isinstance(answer, dict) and str(answer.get(NO_ANSWER_KEY, "")).startswith("not sent")
+        # The one unanswered step that is not a failure: a command this build does not list as destructive
+        # is not sent without confirmation (it would run).
+        not_sent = isinstance(answer, dict) and str(answer.get(NO_ANSWER_KEY, "")) == NOT_SENT_NOT_DESTRUCTIVE
         if outcome == "no-answer" and not not_sent:
             failures.append("%s got no answer (%s): the old build was not driven" % (label, short(answer, 200)))
         elif step.get("id") == "exit" and outcome != step.get("expect"):
@@ -463,16 +468,20 @@ def floor_problems(record, scenarios, captures):
             problems.append("%s: scenario %s was not drawn %d times" % (tag, name, captures))
     database = (record.get("database") or {}).get("reads")
     tables = database.get("tables") if isinstance(database, dict) else None
-    if not isinstance(tables, dict) or not any(isinstance(table, dict) and table.get("rows") for table in tables.values()):
-        problems.append("%s: no cache database with rows was found after the session `reads`" % tag)
+    if not isinstance(tables, dict) or not any(isinstance(table, dict) and table.get("rows")
+                                               for name, table in tables.items() if name.startswith("tickets")):
+        problems.append("%s: no cache database with stored tickets was found after the session `reads`" % tag)
     for session in ("writes", "replay"):
         requests = (record.get("requests") or {}).get(session)
         if not isinstance(requests, list) or not any(
                 isinstance(request, dict) and request.get("method") not in READ_METHODS for request in requests):
             problems.append("%s sent the tracker no write in the session `%s`" % (tag, session))
     version = [step for step in record["steps"] if step.get("session") == "cli" and step.get("id") == "cli version"]
-    if not version or not isinstance((version[0].get("answer") or {}).get("stdout"), dict):
-        problems.append("%s: the command-line client printed no envelope for `cmd app.version`; its output was not captured" % tag)
+    answer = version[0].get("answer") if version else None
+    if (not isinstance(answer, dict) or answer.get("exit_code") != 0 or not isinstance(answer.get("stdout"), dict)
+            or answer["stdout"].get("ok") is not True):
+        problems.append("%s: `cmd app.version --spawn` did not exit with 0 and print an ok envelope; the command-line "
+                        "client was not driven" % tag)
     return problems
 
 
@@ -882,6 +891,7 @@ ALSO_KEY = "also_in"  # the later sessions that show the same difference; requir
 # An image entry says how many pixels differ. Two runs of one pair of builds differ by a few antialiased
 # pixels, so the number found may be off by a quarter, or by this many when that is more.
 IMAGE_PIXELS_SLACK = 8
+IMAGE_PIXELS_SLACK_MAX = 200  # and never by more than this, however large the approved change
 KINDS = ("intended", "regression")
 REFERENCE = re.compile(r"^#[1-9]\d*$")
 MIN_WHY = 10
@@ -963,7 +973,7 @@ def _matches(entry, difference):
         box = difference["region"]
         # Every differing pixel inside the region, the region no wider than the change it names, and about
         # as many pixels as the entry says: a box alone would approve anything drawn inside it.
-        slack = max(IMAGE_PIXELS_SLACK, entry["pixels"] // 4)
+        slack = max(IMAGE_PIXELS_SLACK, min(entry["pixels"] // 4, IMAGE_PIXELS_SLACK_MAX))
         return (abs(difference["count"] - entry["pixels"]) <= slack and left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom
                 and box[0] - left <= IMAGE_REGION_MARGIN and box[1] - top <= IMAGE_REGION_MARGIN
                 and right - box[2] <= IMAGE_REGION_MARGIN and bottom - box[3] <= IMAGE_REGION_MARGIN)
@@ -1032,8 +1042,9 @@ def describe(difference):
     if isinstance(before, str) and isinstance(after, str) and ("\n" in before or "\n" in after):
         # Two long texts: the lines only one of them has say more than the first 200 characters of each.
         old_lines, new_lines = before.splitlines(), after.splitlines()
-        gone = [line for line in old_lines if line not in new_lines]
-        come = [line for line in new_lines if line not in old_lines]
+        in_old, in_new = set(old_lines), set(new_lines)
+        gone = [line for line in old_lines if line not in in_new]
+        come = [line for line in new_lines if line not in in_old]
         if gone or come:
             return "%s: lines only before %s -> lines only after %s%s" % (where, short(gone, 400), short(come, 400), also)
     return "%s: %s -> %s%s" % (where, short(before), short(after), also)
