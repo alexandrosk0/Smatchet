@@ -375,6 +375,50 @@ TEST_CASE("CommitBatchOrQueue: the later batches of one bulk edit keep the accou
     }
 }
 
+TEST_CASE("CommitBatchOrQueue: every row waits when the settings name another GitHub server (#3444)") {
+    BatchRig rig(3);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://git.example.com/api/v3";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    cfg.GitHubBaseUrl = "https://api.github.com";
+    ConfigManager::Save(cfg);
+    for (const std::size_t together : {std::size_t(0), std::size_t(3)}) { // as GitHub does now, and in one request
+        CAPTURE(together);
+        rig.Deps.Fake()->BulkLimits.MaxRows = together;
+        std::size_t held = 0;
+        rig.Svc.CommitBatchOrQueue(rig.Batch, nullptr, [&held](std::size_t, FieldEditCommitOutcome&& outcome) {
+            held += outcome.Kind == Kind::QueuedOffline && outcome.HeldForSite ? 1u : 0u;
+        });
+        CHECK(held == 3);
+    }
+    CHECK(rig.BulkCalls() == 0);
+    CHECK(rig.SingleCalls() == 0);
+}
+
+TEST_CASE("CommitBatchOrQueue: a server change after a lost connection is the reason the later rows give (#3444)") {
+    BatchRig rig(3, 0);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://git.example.com/api/v3";
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    ConfigManager::Save(cfg);
+    rig.Batch.Target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.Deps.Fake()->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("timed out"));
+    std::vector<bool> held;
+    rig.Svc.CommitBatchOrQueue(rig.Batch, nullptr, [&](std::size_t, FieldEditCommitOutcome&& outcome) {
+        CHECK(outcome.Kind == Kind::QueuedOffline);
+        held.push_back(outcome.HeldForSite);
+        cfg.GitHubBaseUrl = "https://api.github.com";
+        ConfigManager::Save(cfg);
+    });
+    CHECK(held == std::vector<bool>{false, true, true});
+    CHECK(rig.SingleCalls() == 1);
+}
+
 TEST_CASE("CommitBatchOrQueue queues what the tracker cannot take now") {
     BatchRig rig(100);
     SUBCASE("throttled") { rig.Answer(State::NotApplied, TrackerErrorRateLimited("slow down")); }

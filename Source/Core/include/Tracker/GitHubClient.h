@@ -46,7 +46,12 @@ class GitHubClient : public ITrackerBackend,
     ITrackerIssueMutations* Mutations() override;
     ITrackerCollaboration* Collaboration() override;
     ITrackerActivity* Activity() override;
-    GitHubClient(const std::string& baseUrl, const std::string& pat);
+    /// Whose server and token the requests use: those of the settings at that moment (#979), or the ones passed to the
+    /// constructor, for a repository that is not the tracker's (a bug report, #3451).
+    enum class Account { Settings, Own };
+    GitHubClient(const std::string& baseUrl, const std::string& pat, Account account = Account::Settings);
+    /// Bound to the server `cfg` names: a write is refused, unsent, once the settings name another one (#3444).
+    explicit GitHubClient(const TrackerConfig& cfg);
     ~GitHubClient() override = default;
 
     // === interface overrides ===
@@ -135,6 +140,12 @@ class GitHubClient : public ITrackerBackend,
     bool IssueEditMetaVariesPerIssue(const std::string& issueKeyOrId) const override;
 
     // === ITrackerCollaboration overrides (issue-comments PR-A) ===
+    /// Subscribes the signed-in user to an issue or a pull request.
+    TrackerError AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) override;
+    bool SupportsWatch() const override { return true; }
+    /// Always an InvalidRequest, without a request: GitHub does not say who else watches an issue.
+    Result<std::vector<TrackerUser>, TrackerError> FetchIssueWatchers(const TrackerConfig& cfg,
+                                                                      const std::string& issueKey) override;
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override;
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
@@ -184,6 +195,10 @@ class GitHubClient : public ITrackerBackend,
     /// probe async, and the UI thread).
     smatchet::github::GitHubRequestAuth ResolveAuth(const TrackerConfig* configOverride) const;
 
+    /// What a write needs, from the one configuration it uses throughout. Err, with nothing sent, when `cfg` names
+    /// another server than the one this client was made for, where the same issue key is another issue, or no token.
+    Result<smatchet::github::GitHubRequestAuth, TrackerError> WriteAuth(const TrackerConfig& cfg) const;
+
     /// Gives `assignee`, `labels` and `milestone` in `fields` the choices of the configured repository, whose issues
     /// the rows are (`projectKey` names it when none is configured). A list that cannot be read is taken from the saved
     /// catalog. Without any choices, or with too many for a picker, assignee and milestone stay text boxes.
@@ -223,7 +238,9 @@ class GitHubClient : public ITrackerBackend,
                                     std::vector<CachedTicket>& tickets, const CancelCallback& shouldCancel) const;
 
     std::string baseUrl_; // ctor snapshot fallback for the base URL only (issue #979)
-    std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)
+    std::string pat_;     // ctor snapshot; used for requests by Account::Own only, else for the log (issue #979)
+    Account account_;
+    std::string siteKey_; // cache key of the configuration the client was made with; empty = bound to no server
     mutable std::atomic<std::size_t> lastLoggedPatBytes_; // rotation-visibility log dedup (issue #979)
 
     /// True once ClearUserActivity was called after this call. Hand it to the requests of one User Info read.

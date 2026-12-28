@@ -2,7 +2,7 @@
 
 > **Slug**: `tracker-parity` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13c (#3440) merged, S13a part 3 (#3439) in review (§ Implementation log).
+> **Status**: `active` — approved 2026-12-23; S1 to S4 (#3342), S6 (#3354), S7 (#3357), S8a (#3388), S8b and S8c (#3397) merged, S13a part 1 (#3410) merged, S13b part 1 (#3427) merged, part 2 of both (#3435) merged, S13c (#3440) merged, S13a part 3 (#3439) merged, S9 (#3450) merged (§ Implementation log).
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -295,7 +295,7 @@ Each has a default, so approval of the plan alone is enough to start S1 to S7.
 
 ## Implementation log
 
-One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389, S8c #3391, S13a part 1 #3398.
+One Issue per slice: S1 #2882, S2 #2883, S3 #2884, S4 #2885, S5 #2886, S6 #2887, S7 #3299, S8a #3358, S8b #3389, S8c #3391, S9 #3442, S13a part 1 #3398.
 
 Slices are grouped so that each PR is pushed once; every slice still gets its own review before its commit.
 
@@ -320,6 +320,7 @@ Commits:
 - **S13b, part 1** (#3425): tests on unchanged code, then parents and sub-issues on GitHub, also for a new issue.
 - **S13b, part 2** (#3429): tests on unchanged code, then the ticket monitor on GitHub: keys only, sorted views, and why an issue left. Shares a PR with S13a, part 2, to use fewer CI runs.
 - **S13c** (#3437): tests on unchanged code, then cheaper checks, parents and leaving reasons on Plane.
+- **S9** (#3442): tests on unchanged code, then watching an issue on Linear and GitHub, and the menu item.
 
 ## Deviations from plan
 
@@ -445,7 +446,15 @@ Commits:
 - **S13c**: a repeated row or a new total between two pages means that the list is not complete, as on GitHub. Two changes that cancel each other out are not seen (#3412).
 - **S13c**: an issue that is gone is left out of the history instead of failing it, because the caller then asks whether it still exists. Every other failure is an error.
 - **S13c**, not checked against a live Plane server, and Plane Cloud may differ from the open-source edition.
-- **S9** waits for S5, and needs more than the plan lists: the only place to start watching is the Watchers column, which only Jira fills. Linear can fill it too (`Issue.subscribers`); GitHub has no list, so it needs a control of its own.
+- **S9**: watching starts from a "Watch" item in the right-click menu of a key, on every tracker that supports it, Jira included. The plan did not list it: the Watchers column was the only place, and only Jira fills that column. The item acts on the clicked key alone and names it.
+- **S9**: Linear does not get a Watchers column, although it could (`Issue.subscribers`). Every list of issues would carry up to 100 people per row. `users.watchers` reads them for one issue.
+- **S9**: GitHub's list of watchers is refused with a message of its own, because GitHub only tells a user about their own subscription.
+- **S9**: the GitHub subscription is not sent again after a lost reply within one call. The offline queue may send it again later. It sets a state, and setting it again changes nothing.
+- **S9**, not checked against live accounts: which permission a GitHub token needs for `updateSubscription`. A refusal is shown to the user.
+- **S9**: a watch or comment made in a GitHub pane waits in the offline queue while the settings name another GitHub server. `GitHubClient` sends to the server of the settings, so it could reach an issue with the same key there. Another repository on the same server does not matter, because the key names it. Linear and Plane refuse such a write themselves. Live field edits have the same fault and are #3444.
+- **After S9** (#3444): a field edit made in a GitHub pane waits the same way, and `GitHubClient` itself refuses a write once the settings name another server, as the Linear and Plane clients do. That covers a new issue too.
+- **After S9** (#3451), in the same PR: a direct bug report creates its issue with its own server and token. The client took both from the tracker settings. What is left is #3452: without an address of its own, the report still goes to the tracker's server.
+- **S9** also carries two corrections found while S13c was in review. A gap in Plane's older list of projects keeps the cached issues also when the list names some of the parents. The test of a cancelled read (`tests/Core/TrackerHttpFaults.test.cpp`, #2919) no longer frees what its server thread still waits on.
 - **S8b**, not checked against a live workspace: that a plain profile address becomes a mention comes from Linear's documentation, read as search excerpts because the site could not be opened; the field and filter names come from its published schema. The live write program checks both.
 
 ## Verification (actual)

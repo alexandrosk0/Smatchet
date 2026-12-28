@@ -2341,6 +2341,7 @@ add_executable(SmatchetTests
     Core/LinearActivity.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
+    Core/TrackerWatch.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
     Core/EditableFieldsQueueOffline.test.cpp
     Core/OfflineReplayJiraReread.test.cpp
@@ -2384,6 +2385,8 @@ add_executable(SmatchetTests
     Core/PaneKeysPure.test.cpp
     # INPUT_UX_AUDIT.md #147-#151, #157 — the app-wide action keys' dispatch rules (Ui/ActionKeysPure.h, header-only).
     Core/ActionKeysPure.test.cpp
+    # #3182: the character of a bare shortcut key is not text for the grid (Ui/SpentTypedKeyPure.h, header-only).
+    Core/SpentTypedKeyPure.test.cpp
     # pane-backend-picker Slice 1 — PaneAddRequest struct + ApplyPaneAddAndCloseRequestsCore
     # extended for cross-backend: ResolveNewPaneView resolution order + cross-backend
     # branch (no snapshot inherit). The _detail TU is already linked above.
@@ -2973,10 +2976,20 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # The field-icon resolve orchestration through the grid entry point with the fetch, clock and launcher
         # seams: a dropped or throwing launch releases its in-flight key, and the backoff expires on a fake clock.
         Core/SmatchetFieldIconResolve.posix.test.cpp
+        # The issue of a direct bug report over loopback: its own server and token create it (#3451).
+        Core/BugReportIssue.posix.test.cpp
         # The attachment download over real redirects: which server receives the tracker credentials.
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # Frozen contract surfaces (release gate R6): the snapshot helper's own cases, then one TU per surface.
+        # Each compares what the running code exposes with a checked-in file under tests/contracts/.
+        Commands/ContractSnapshotHelper.posix.test.cpp
+        Commands/CommandContractSnapshot.posix.test.cpp
+        Commands/ConfigContractSnapshot.posix.test.cpp
+        Commands/TrackerRequestContractSnapshot.posix.test.cpp
+        # The MCP tools/list builder. This preset builds without MCP, so the plugin's pure TU is compiled here.
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpJsonRpcPure.cpp"
         # The real Annotate window in a headless ImGui context: no UI-thread wait on a loading file (#3194), a stale
         # day lookup is dropped (#3200), Esc closes only the dialog (#3201).
         Core/AnnotateAnalysisUi.posix.test.cpp
@@ -2987,7 +3000,11 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         # History: "none" only when the tracker answered (#3225).
         Core/HistoryViewer.posix.test.cpp
     )
+    # Where the contract snapshot tests find tests/contracts/ and the role-interface headers they scan.
+    target_compile_definitions(SmatchetCommandsTests PRIVATE
+        "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
     target_include_directories(SmatchetCommandsTests PRIVATE
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp" # McpJsonRpcPure.h
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Sync"

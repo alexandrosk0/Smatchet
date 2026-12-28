@@ -3,10 +3,13 @@
 // that take no paste, plus which cells Delete / Ctrl+X may empty. No ImGui, no network, no SQLite.
 
 #include "CompactDateFormat.h"
+#include "Tracker/TrackerFieldCatalogPure.h"
 #include "Ui/GridPastePure.h"
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
+#include <set>
 #include <string>
 #include <vector>
 
@@ -17,6 +20,8 @@ using smatchet::grid::paste::ExactAt;
 using smatchet::grid::paste::IsBulkFreeValueField;
 using smatchet::grid::paste::IsFreeValueField;
 using smatchet::grid::paste::IsOwnCopy;
+using smatchet::grid::paste::IsRequiredOnType;
+using smatchet::grid::paste::IssueTypeMetaOf;
 using smatchet::grid::paste::PasteValueInput;
 using smatchet::grid::paste::ResolveCellClear;
 using smatchet::grid::paste::ResolveCellText;
@@ -411,6 +416,38 @@ TEST_CASE("ResolveCellClear: a required, read-only or rich-text field keeps its 
     CHECK(ResolveCellClear(readOnly, out) == ClearVerdict::NotClearable);
 }
 
+TEST_CASE("ResolveCellClear: a field the Jira create screen requires for the row's type keeps its value (#2910)") {
+    const nlohmann::json created = {
+        {"projects",
+         {{{"key", "ABC"},
+           {"issuetypes",
+            {{{"id", "1"}, {"name", "Bug"}, {"fields", {{"priority", {{"required", true}, {"name", "Priority"}}}}}},
+             {{"id", "2"},
+              {"name", "Task"},
+              {"fields", {{"priority", {{"required", false}, {"name", "Priority"}}}}}}}}}}}};
+    std::vector<TrackerField> fields = {PriorityField()};
+    std::vector<TrackerComponent> components;
+    std::vector<TrackerIssueTypeCreateMeta> meta;
+    std::set<std::string> types;
+    TrackerFieldCatalogPure::ApplyCreateMetaToCatalog(created, "ABC", {{"priority", 0}}, fields, components, meta,
+                                                      types);
+    REQUIRE(meta.size() == 2);
+    CHECK_FALSE(fields.front().IsRequired); // the field itself does not say so on Jira
+
+    const auto verdictFor = [&](const char* issueId, const char* type) {
+        CachedTicket ticket;
+        ticket.id = issueId;
+        ticket.fieldValues["issuetype"] = type;
+        Values out;
+        return ResolveCellClear(fields.front(), out, IsRequiredOnType(IssueTypeMetaOf(meta, ticket), "priority"));
+    };
+    CHECK(verdictFor("ABC-1", "Bug") == ClearVerdict::Required);
+    CHECK(verdictFor("ABC-1", "1") == ClearVerdict::Required); // a cell written by an edit holds the id
+    CHECK(verdictFor("ABC-1", "Task") == ClearVerdict::Clearable);
+    CHECK(verdictFor("XYZ-1", "Bug") == ClearVerdict::Clearable); // another project: nothing is known
+    CHECK(verdictFor("ABC-1", "") == ClearVerdict::Clearable);
+}
+
 TEST_CASE("CanRestore: an undo writes back a value it can resolve, not a display name it cannot") {
     CHECK(CanRestore(PriorityField(), "High"));
     CHECK_FALSE(CanRestore(PriorityField(), "No such priority"));
@@ -420,4 +457,65 @@ TEST_CASE("CanRestore: an undo writes back a value it can resolve, not a display
     user.Id = "assignee";
     user.IsUserType = true;
     CHECK_FALSE(CanRestore(user, "Ada Lovelace")); // the user list is filled lazily: the name is not an id
+}
+
+TEST_CASE("A name two people share says neither what to restore nor what a cell holds (#3206)") {
+    TrackerField assignee = PriorityField();
+    assignee.Id = "assignee";
+    assignee.IsUserType = true;
+    assignee.AllowedValueOptions[0].Id = "a111";
+    assignee.AllowedValueOptions[0].Value = "John Smith";
+    assignee.AllowedValueOptions[1].Id = "b123";
+    assignee.AllowedValueOptions[1].Value = "John Smith_b123";
+    CHECK(smatchet::grid::paste::IsAmbiguousChoice(assignee, "John Smith"));
+    CHECK_FALSE(smatchet::grid::paste::IsAmbiguousChoice(assignee, "John Smith_b123"));
+    CHECK_FALSE(CanRestore(assignee, "John Smith"));
+    CHECK(CanRestore(assignee, "John Smith_b123"));
+    CHECK_FALSE(smatchet::grid::paste::IsAmbiguousChoice(PriorityField(), "High"));
+}
+
+TEST_CASE("ResolveCellText: an endless list is refused for a choice field (#3205)") {
+    Values out;
+    PasteValueInput in;
+    in.Text = std::string(17 * 1024, ',') + "High";
+    CHECK_FALSE(ResolveCellText(PriorityField(), in, Today(), out));
+}
+
+TEST_CASE("ResolveCellText: a name that two options share is refused, their ids are not (#3206)") {
+    TrackerField sprint = PriorityField();
+    sprint.Id = "customfield_10020";
+    sprint.AllowedValueOptions[0].Id = "11";
+    sprint.AllowedValueOptions[0].Value = "Sprint 1";
+    sprint.AllowedValueOptions[1].Id = "12";
+    sprint.AllowedValueOptions[1].Value = "Sprint 1";
+    PasteValueInput in;
+    Values out;
+    in.Text = "Sprint 1";
+    CHECK_FALSE(ResolveCellText(sprint, in, Today(), out));
+    in.Text = "12";
+    REQUIRE(ResolveCellText(sprint, in, Today(), out));
+    CHECK(out == Values{"12"});
+}
+
+TEST_CASE("ResolveCellText: a person whose name the roster lists twice is refused (#3206)") {
+    TrackerField assignee = PriorityField();
+    assignee.Id = "assignee";
+    assignee.IsUserType = true;
+    assignee.Family = TrackerFieldFamily::UserSingle;
+    assignee.AllowedValueOptions[0].Id = "5b10a2844c20165700ede21g";
+    assignee.AllowedValueOptions[0].Value = "John Smith";
+    assignee.AllowedValueOptions[1].Id = "712020:0e99e87c";
+    assignee.AllowedValueOptions[1].Value = "John Smith_7120"; // the roster's name for the second account
+    PasteValueInput in;
+    Values out;
+    in.Text = "John Smith";
+    CHECK_FALSE(ResolveCellText(assignee, in, Today(), out));
+    in.Text = "John Smith_7120";
+    REQUIRE(ResolveCellText(assignee, in, Today(), out));
+    CHECK(out == Values{"712020:0e99e87c"});
+
+    assignee.AllowedValueOptions[1].Value = "John Smith_QA"; // a name of its own, not the roster's suffix
+    in.Text = "John Smith";
+    REQUIRE(ResolveCellText(assignee, in, Today(), out));
+    CHECK(out == Values{"5b10a2844c20165700ede21g"});
 }

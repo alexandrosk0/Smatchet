@@ -18,7 +18,8 @@
 #include "TicketFieldEditor.h"
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
-#include "Ui/GridPastePure.h" // IsFreeValueField
+#include "Ui/GridPastePure.h"            // IsFreeValueField
+#include "Ui/PendingActionSubmitAsync.h" // WaitsForSiteText
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -156,11 +157,14 @@ bool IsClear(const std::vector<std::string>& values) {
 // recorded only when the old value can be written back. A date is recorded: its stored value is what an undo writes
 // back. A field of an Unsupported kind is otherwise recorded only when it is a free value (text, number, duration): a
 // user, status or select field whose option list is filled lazily is not, its display name is not the value the
-// tracker takes.
+// tracker takes. Nor is a write over a name that two options share: the old value cannot be told from its text.
 bool IsRecordableChange(const TrackerField& field, const std::string& before, const std::vector<std::string>& after) {
     // A clear asks CanRestore, the same question the confirm dialog asks, so the two cannot disagree.
     if (IsClear(after) && !before.empty()) {
         return smatchet::grid::paste::CanRestore(field, before);
+    }
+    if (smatchet::grid::paste::IsAmbiguousChoice(field, before)) {
+        return false;
     }
     // A date's stored value is what the editor writes, so it restores like a free value.
     return field.Type == "date" || field.Type == "datetime" ||
@@ -168,10 +172,15 @@ bool IsRecordableChange(const TrackerField& field, const std::string& before, co
            smatchet::grid::paste::IsFreeValueField(field);
 }
 
-const char* WaitsForKeyText() {
-    return SmatchetLocalization::T(
-        "toast.field_edit_waits_for_key",
-        "Not sent: the API key was changed after this edit was made. It waits in the offline queue.");
+// Why a queued edit waits for a change of the settings and not for the tracker; null when it does not.
+const char* WaitsForSettingsText(bool heldForAccount, bool heldForSite) {
+    if (heldForSite) {
+        return smatchet::ui::WaitsForSiteText();
+    }
+    return heldForAccount ? SmatchetLocalization::T("toast.field_edit_waits_for_key",
+                                                    "Not sent: the API key was changed after this edit was made. It "
+                                                    "waits in the offline queue.")
+                          : nullptr;
 }
 
 // The value an undo of `edit` puts back: what the cell held when the edit was committed.
@@ -274,33 +283,6 @@ std::vector<CellChange> FilterUndoConflicts(AppController& app, const UiDrawSess
             ToastType::Warning);
     }
     return kept;
-}
-
-// An undo writes only to the tracker its edit went to. Entries of `paneId` whose pane shows another tracker or site
-// (on Jira, or another account) since, or is gone, are dropped, so no Ctrl+Z, menu item or toast writes to a tracker
-// the user left. An entry whose pane has the same tracker under another client is bound to that client, so the undo can
-// compare and apply there; while the pane has no client yet, it keeps the one it was written through.
-void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::string& paneId) {
-    const PendingActionTarget now = app.LatchPendingActionTargetForPane(paneId);
-    d.gridUndo.DropIf(paneId, [&d, &now](const smatchet::grid::undo::Entry& entry) {
-        const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entry.Id);
-        if (ctx == d.gridUndoContext.end()) {
-            return true; // nothing says where it was written
-        }
-        PendingActionTarget& latched = ctx->second.Target;
-        const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
-            latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);
-        if (state == smatchet::grid::undo::TargetState::Rebound && now.Backend) {
-            smatchet::grid::undo::Rebind(latched, now);
-        }
-        if (state != smatchet::grid::undo::TargetState::Switched) {
-            return false;
-        }
-        LOG_INFO("GridUndo: pane '%s' switched tracker; entry %llu is dropped", entry.PaneId.c_str(),
-                 static_cast<unsigned long long>(entry.Id));
-        return true;
-    });
-    PruneUndoContext(d);
 }
 
 // Records what an inverse writes as an entry of the other stack, so it can be taken back in turn: the commit results
@@ -427,12 +409,13 @@ void smatchet::grid::commit::ApplyCommitResultOnUiThread(AppController& app, UiD
             SettleUndoChange(app, d, edit, false);
         } else {
             SettleUndoChange(app, d, edit, true);
+            const char* const waits = WaitsForSettingsText(result.HeldForAccount, result.HeldForSite);
             PushUnlessBulk(bulkRow, SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
-                           result.HeldForAccount
-                               ? WaitsForKeyText()
+                           waits != nullptr
+                               ? waits
                                : SmatchetLocalization::T("toast.field_edit_will_sync",
                                                          "Field edit will sync when Tracker is reachable."),
-                           result.HeldForAccount ? ToastType::Warning : ToastType::Info);
+                           waits != nullptr ? ToastType::Warning : ToastType::Info);
             CellWriteFeedback feedback;
             feedback.State = CellWriteState::Success;
             feedback.Message = "Queued";
@@ -495,8 +478,9 @@ void smatchet::grid::commit::ApplyCommitResultOnUiThread(AppController& app, UiD
 
     if (bulkRow) {
         const auto job = d.bulkFieldEditJobs.find(edit.BulkJobId);
-        if (result.HeldForAccount && job != d.bulkFieldEditJobs.end()) {
-            job->second.HeldForAccount = true;
+        if (job != d.bulkFieldEditJobs.end()) {
+            job->second.HeldForAccount = job->second.HeldForAccount || result.HeldForAccount;
+            job->second.HeldForSite = job->second.HeldForSite || result.HeldForSite;
         }
         FoldBulkRowResult(d, edit.BulkJobId, edit.IssueId, bulkState, bulkMessage);
     }
@@ -521,6 +505,7 @@ FieldEditCommitResult smatchet::grid::commit::ToCommitResult(FieldEditCommitOutc
     result.ApplyResult = std::move(o.Apply);
     result.QueuedAfterTransportFailure = o.QueuedAfterTransportFailure;
     result.HeldForAccount = o.HeldForAccount;
+    result.HeldForSite = o.HeldForSite;
     return result;
 }
 
@@ -693,6 +678,33 @@ void QueueLatestPerCell(UiDrawSession& d, std::vector<PendingFieldEdit> incoming
 }
 
 } // namespace
+
+// An undo writes only to the tracker its edit went to. Entries of `paneId` whose pane shows another tracker or site
+// (on Jira, or another account) since, or is gone, are dropped, so no Ctrl+Z, menu item or toast writes to a tracker
+// the user left. An entry whose pane has the same tracker under another client is bound to that client, so the undo can
+// compare and apply there; while the pane has no client yet, it keeps the one it was written through.
+void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::string& paneId) {
+    const PendingActionTarget now = app.LatchPendingActionTargetForPane(paneId);
+    d.gridUndo.DropIf(paneId, [&d, &now](const smatchet::grid::undo::Entry& entry) {
+        const std::map<std::uint64_t, GridUndoContext>::iterator ctx = d.gridUndoContext.find(entry.Id);
+        if (ctx == d.gridUndoContext.end()) {
+            return true; // nothing says where it was written
+        }
+        PendingActionTarget& latched = ctx->second.Target;
+        const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
+            latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);
+        if (state == smatchet::grid::undo::TargetState::Rebound && now.Backend) {
+            smatchet::grid::undo::Rebind(latched, now);
+        }
+        if (state != smatchet::grid::undo::TargetState::Switched) {
+            return false;
+        }
+        LOG_INFO("GridUndo: pane '%s' switched tracker; entry %llu is dropped", entry.PaneId.c_str(),
+                 static_cast<unsigned long long>(entry.Id));
+        return true;
+    });
+    PruneUndoContext(d);
+}
 
 // Enqueue half (called once per visible PANE per frame — review MEDIUM-1 split):
 // folds this pane's freshly committed edits into the session queue. No dispatch,
@@ -1002,9 +1014,9 @@ void PushBulkSummaryToast(UiDrawSession& d, const BulkFieldEditJob& job) {
         // A byte-level resize could cut a UTF-8 character in half; this backs off to a character boundary.
         message += "\n" + TruncateUtf8WithEllipsis(firstError, 160);
     }
-    if (job.HeldForAccount) {
+    if (const char* const waits = WaitsForSettingsText(job.HeldForAccount, job.HeldForSite)) {
         message += "\n";
-        message += WaitsForKeyText();
+        message += waits;
     }
     // Which rows were skipped and why, so nobody has to open the log to find out.
     const std::string skipped = smatchet::grid::bulk::BulkSkippedText(job, kMaxToastSkippedRows);
@@ -1083,12 +1095,13 @@ std::unordered_set<std::string> InFlightIssuesOf(const UiDrawSession* d, const P
 }
 
 // The values of one row that is in the pane and may be edited, or why it is skipped. `queued`: the values a waiting
-// edit of the same cell will write, null when there is none.
+// edit of the same cell will write, null when there is none. `ambiguous`: what the row shows names no single option.
 void ResolveRowValues(BulkFieldKind kind, BulkMode mode, const BulkRowInput& input,
-                      const std::vector<std::string>* queued, BulkRow& row, std::vector<std::string>& newValues) {
+                      const std::vector<std::string>* queued, bool ambiguous, BulkRow& row,
+                      std::vector<std::string>& newValues) {
     const std::vector<std::string>& base = queued != nullptr ? *queued : row.BeforeValues;
     newValues = smatchet::grid::bulk::NewValuesForRow(kind, mode, base, input.Values);
-    if (smatchet::grid::bulk::IsRowUnchanged(kind, base, newValues)) {
+    if (!ambiguous && smatchet::grid::bulk::IsRowUnchanged(kind, base, newValues)) {
         row.State = BulkRowState::Skipped;
         row.Message = SmatchetLocalization::T("grid.bulk.skip_unchanged", "already has this value");
     }
@@ -1153,6 +1166,8 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
             const CachedTicket& ticket = *it->second;
             row.BeforeValue = ticket.GetFieldValue(field.Id);
             row.BeforeValues = smatchet::grid::bulk::BeforeValuesFor(field, kind, row.BeforeValue);
+            // A name two options share does not say which one the row holds: it is neither merged nor "unchanged".
+            const bool ambiguous = smatchet::grid::paste::IsAmbiguousChoice(field, row.BeforeValue);
             // Edit permission is a memory read (EditMetaCacheService, under its own mutex). It is looked up under the
             // job's latched backend key, not the focused pane's, the same as the commit side
             // (CanEditFieldForIssueWithType(target.BackendKey, ...)). The row's own issue type is passed so the check
@@ -1162,15 +1177,15 @@ BulkFieldEditJob PrepareJobCore(AppController& app, const PendingActionTarget& t
                 row.State = BulkRowState::Skipped;
                 row.Message = SmatchetLocalization::T("grid.bulk.skip_not_editable", "not editable on this issue");
             } else if (mode != BulkMode::Replace && kind == BulkFieldKind::MultiChoice &&
-                       !smatchet::grid::bulk::AllEntriesResolve(field, row.BeforeValues)) {
+                       (ambiguous || !smatchet::grid::bulk::AllEntriesResolve(field, row.BeforeValues))) {
                 // Add / Remove merges into the current set; an entry outside the option list (an archived version, a
                 // component of another project) cannot be written back as an id, so this row is left alone.
                 row.State = BulkRowState::Skipped;
                 row.Message =
                     SmatchetLocalization::T("grid.bulk.skip_unresolved", "current value is not in this option list");
             } else if (!preview) {
-                ResolveRowValues(kind, mode, input, queued != queuedValues.end() ? queued->second : nullptr, row,
-                                 newValues);
+                ResolveRowValues(kind, mode, input, queued != queuedValues.end() ? queued->second : nullptr, ambiguous,
+                                 row, newValues);
             }
         }
         job.Rows.push_back(row);

@@ -837,6 +837,12 @@ RequiredFieldSet AppController::GetCreateMetaFieldSet(const std::string& project
     return result; // empty -> hard minimum only
 }
 
+std::vector<TrackerIssueTypeCreateMeta> AppController::CopyIssueTypeCreateMeta() const {
+    const GridContextFieldCatalog& cat = fieldCatalog();
+    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
+    return cat.AvailableIssueTypeMeta;
+}
+
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey) {
@@ -1699,6 +1705,7 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
     result.Error = outcome.Error;
     result.Unconfirmed = outcome.Unconfirmed;
     result.HeldForAccount = outcome.HeldForAccount;
+    result.HeldForSite = outcome.HeldForSite;
     if (outcome.Kind == FieldEditCommitKind::Failed) {
         return result;
     }

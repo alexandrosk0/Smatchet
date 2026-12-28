@@ -49,12 +49,22 @@ namespace {
 
 const char* const kWaitsForKeyMessage =
     "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+const char* const kWaitsForSiteMessage = "not sent: the settings name another server than this ticket's; it waits in "
+                                         "the offline queue until those settings are back";
+
+// Why a queued write waits for a change of the settings and not for the tracker; null when it does not.
+const char* HeldMessage(const PendingActionSubmitResult& result) {
+    if (result.HeldForSite) {
+        return kWaitsForSiteMessage;
+    }
+    return result.HeldForAccount ? kWaitsForKeyMessage : nullptr;
+}
 
 // Success data of a field edit, comment or worklog: {"ok": true}, plus "queued": true and the queue row
 // id as "offlineId" when the tracker was unreachable and the write was saved to send on reconnect
 // (offline queues, Quality Pillar 6), and "needsReview": true when it is NOT resent on its own — a
 // worklog whose send may have landed waits for the user to check the issue. A "message" says when it waits for
-// its API key and not for the tracker.
+// its API key or its server and not for the tracker.
 nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result) {
     nlohmann::json data = {{"ok", true}};
     if (result.K == PendingActionSubmitResult::Kind::Queued) {
@@ -63,8 +73,8 @@ nlohmann::json PendingActionSuccessData(const PendingActionSubmitResult& result)
         if (result.NeedsReview) {
             data["needsReview"] = true;
         }
-        if (result.HeldForAccount) {
-            data["message"] = kWaitsForKeyMessage;
+        if (const char* const held = HeldMessage(result)) {
+            data["message"] = held;
         }
     }
     return data;
@@ -498,8 +508,8 @@ BulkRunTotals RunBulkRows(IAppTicketMutations& app, const PendingActionTarget& t
             if (r.K == PendingActionSubmitResult::Kind::Queued) {
                 entry["state"] = "queued";
                 entry["offlineId"] = r.QueueId;
-                if (r.HeldForAccount) {
-                    entry["message"] = kWaitsForKeyMessage;
+                if (const char* const held = HeldMessage(r)) {
+                    entry["message"] = held;
                 }
                 ++t.Summary.Queued;
             } else {

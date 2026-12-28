@@ -35,6 +35,15 @@
 
 namespace SmatchetViewsDashboardUiDetail {
 
+void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view) {
+    const std::string backendKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+    for (GridPane& pane : d.gridPanes) {
+        if (pane.viewId == view.Id && pane.backendKey == backendKey) {
+            pane.forceApplySortSpecs = true;
+        }
+    }
+}
+
 // Capture the active view state on first access to enable detecting user changes.
 void SnapshotActiveViewIfNeeded(UiDrawSession& d, const ViewDefinition& view) {
     if (d.viewsHasOriginalSnapshot) {

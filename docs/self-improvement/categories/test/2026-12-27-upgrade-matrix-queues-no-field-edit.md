@@ -1,0 +1,24 @@
+# The upgrade matrix queues creates only: no field edit, no Linear row, no rollback after an upgrade
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-27
+- **Status**: open
+- **Last-reviewed**: 2026-12-27
+
+## What happened
+
+Release gate R3 ([plan](../../../plans/shipped/release-gate-r3-upgrade-matrix.md)) has the old build queue two offline creates and checks that the new build keeps and replays them. `develop` then gained `queued_account` on `pending_field_edits` and `pending_field_edits_dead` (#3409), added to an existing cache file with `AddColumnIfMissing`. The matrix reads every `pending_*` table, so it does not break; but the data set leaves those two tables empty, so that column migration is never run on a row an older build wrote.
+
+Four related gaps, all found while answering reviews of the R3 pull request:
+
+1. **No queued field edit.** `ticket.set_field` exists in 0.6.9 and 0.7.0, but there it sends the edit straight to the tracker (`app.SubmitFieldEdit`, `Commands/Builtin/BuiltinCommands_TicketMutations.cpp:60` at both tags) and fails when the tracker is out of reach. In those builds only the grid queues an edit (`SmatchetGridFieldEditPipeline.cpp:50`), so `ticket.set_field` cannot put one in an old build's queue. `debug.grid.edit-burst` (`BuiltinCommands_Perf.cpp`, registered at both tags) goes through the grid path and may queue one with `count=1` once the Jira stand-in serves a field catalog and edit metadata; read in the source, not tried. The data set needs one edit queued with the tracker out of reach; the Jira stand-in (`scripts/publish/lib/recording_jira.py`) needs the field catalog and the edit request; the checks need "the edit is kept" and "the edit is sent once, with the value the old build queued".
+2. **No Linear row.** A row an older build queued for Linear has an empty account mark, and the new build holds it unless the settings name a team id (`QueuedWriteHoldReason`). That hold is intended, but the matrix has only a Jira stand-in, so nothing checks that the row is held and not lost.
+3. **The downgrade row did not look at the Lua hooks script.** Done in the R3 pull request: the row edits the candidate's script, holds a published release after 0.6.9 and the candidate's second install to it, and prints a note for an installer up to 0.6.9. Still open: those checks have run against the stub only until a built candidate goes through the installer lane.
+4. **No row for old build, then candidate, then the old build again.** The candidate copies an old build's cache file and never changes the original, so after the candidate delivered the queued creates the old file still lists them, and an old build installed again may send them a second time (Issue #3454, suspected from the source, not run). The row: the old build queues creates offline, the candidate upgrades and delivers them, the old build is installed again and started with the tracker in reach; the stand-in must receive no create twice. On the pull-request lane the stand-in candidate shares the cache file with 0.6.9, so this needs a built candidate.
+
+Also open from the same reviews: `--min-releases` in `release.yml` is 2 and a fork with one published release cannot pass it; `SIGNING.md` does not say that the floor and its pin in `release-workflow-lint.py` change together.
+
+## Proposed change
+
+Add the rollback row first (item 4; it needs a built candidate). Then the field edit: give the stand-in the field catalog and edit metadata, try `debug.grid.edit-burst` on an old build, and prove it on the Windows lane before it gates a release. Then the `SIGNING.md` paragraph; the Linear stand-in is its own piece of work.

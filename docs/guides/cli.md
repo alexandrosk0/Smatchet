@@ -359,7 +359,7 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 | Command | Params | Notes |
 |---|---|---|
 | `users.search` | `query` *(required)*, `limit?` | Search by display-name substring. Returns `{id, displayName, email}`. |
-| `users.watchers` | `ticketId` *(required)* | List watchers for a ticket |
+| `users.watchers` | `ticketId` *(required)* | List watchers for a ticket (Jira and Linear) |
 | `users.votes` | `ticketId` *(required)* | `{voteCount, voters:[{id, displayName}]}` |
 
 ---
