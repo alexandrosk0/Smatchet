@@ -162,6 +162,8 @@ void CheckEndings(ImGuiTestContext* ctx, AppController& app) {
     using nlohmann::json;
     CheckEnding(ctx, app, json::object(), "Command finished", kDestructive, ToastType::Success);
     CheckEnding(ctx, app, json{{"ok", true}, {"queued", true}}, "Queued", kDestructive, ToastType::Info);
+    CheckEnding(ctx, app, json{{"ok", true}, {"queued", true}, {"message", "Waits for its server."}}, "Queued",
+                "zztest.dispatch.destructive: Waits for its server.", ToastType::Warning);
     CheckEnding(ctx, app, json{{"saved", 1}, {"queued", 0}, {"failed", 2}, {"skipped", 3}}, "Command finished",
                 "zztest.dispatch.destructive: 2 failed, 0 queued, 3 skipped", ToastType::Error);
     json results = json::object(); // ticket.set_fields: one entry per field

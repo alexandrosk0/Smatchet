@@ -259,6 +259,12 @@ void PushCommandFinishedNotice(const std::string& label, const nlohmann::json& d
         } else if (ResultFlag(data, "queued")) {
             title = SmatchetLocalization::T("toolbar.confirm_command.queued", "Queued");
             type = ToastType::Info;
+            const auto held = data.find("message"); // why it is not sent on the next reconnect
+            if (held != data.end() && held->is_string()) {
+                body += ": ";
+                body += held->get_ref<const std::string&>();
+                type = ToastType::Warning;
+            }
         } else if (counts.Failed > 0 || counts.Queued > 0 || counts.Skipped > 0) {
             body += ": ";
             body += SmatchetLocalization::Format("toolbar.confirm_command.counts", "%d failed, %d queued, %d skipped",
