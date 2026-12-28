@@ -266,7 +266,8 @@ jobs:
   sanitizer-nightly-rig:
     name: Sanitizer nightly (MSVC ASan, instrumented rig)
     runs-on: windows-2022
-    timeout-minutes: 60
+    # Longer than setup and build (up to 19 minutes) plus the rig step's own 40, so that step's limit always comes first.
+    timeout-minutes: 75
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -320,10 +321,10 @@ jobs:
       # The step has its own timeout because a direct run has none of ctest's: a
       # deadlocked rig would otherwise sit until the job-level timeout, which
       # CANCELS the job — and a cancelled job files no Issue. A step timeout is a
-      # failure. The rig takes about six minutes.
+      # failure. The rig takes 15 to 30 minutes: 20 stopped it in the middle of its tests.
       - name: Run the instrumented doctest rig (ASan)
         shell: bash
-        timeout-minutes: 20
+        timeout-minutes: 40
         working-directory: build/ninja-msvc-asan
         env:
           ASAN_OPTIONS: abort_on_error=0
