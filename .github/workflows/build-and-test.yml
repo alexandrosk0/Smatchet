@@ -908,7 +908,7 @@ jobs:
           set -euo pipefail
           installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
           python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
-            --repo "$GITHUB_REPOSITORY" --work out/x64-installer/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
+            --repo "$GITHUB_REPOSITORY" --work out/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
@@ -974,8 +974,8 @@ jobs:
             out/x64-installer/*.log
             out/x64-installer/scenario-runs/
             out/x64-installer/screenshots/
-            out/x64-installer/upgrade-matrix/
-            !out/x64-installer/upgrade-matrix/installers/
+            out/upgrade-matrix/
+            !out/upgrade-matrix/installers/
           if-no-files-found: ignore
           retention-days: 3
 

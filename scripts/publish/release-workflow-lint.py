@@ -403,6 +403,9 @@ def lint_presets(presets, problems):
                                 "the preset could never configure" % (name, option))
 
 
+MATRIX_WORK = re.compile(r"--work[=\s]+(\S+)")
+
+
 def lint_lanes(workflows, manifest, problems):
     classes = manifest.get("workflows") or {}
     counted = set(manifest.get("counted_events") or [])
@@ -436,6 +439,17 @@ def lint_lanes(workflows, manifest, problems):
             if cancel not in (False, PR_ONLY_CANCEL):
                 problems.append("%s: `cancel-in-progress: %s` can cancel a run on develop or a dispatched run; "
                                 "only `%s` (or false) is allowed" % (file_name, cancel, PR_ONLY_CANCEL))
+        for job_id, job in (workflow.get("jobs") or {}).items():
+            for step in steps_of(job):
+                script = str(step.get("run", ""))
+                if "upgrade-matrix.py" not in script:
+                    continue
+                for work in MATRIX_WORK.findall(script):
+                    if "installer" in work:
+                        problems.append("%s: job `%s` gives upgrade-matrix.py the work directory `%s`; it downloads "
+                                        "published installers there, and a step that looks for the built "
+                                        "installer under an installer directory could pick one of them"
+                                        % (file_name, job.get("name", job_id), work))
         if class_name != "required":
             continue
         entry = classes["required"][file_name] or {}

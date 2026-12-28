@@ -271,6 +271,13 @@ PY
     _fails_with uninstall-exits-nonzero "v0.7.0 -> candidate: the uninstaller exits with code 0 -- it exited with code 3"
 }
 
+@test "an uninstaller whose second phase ends a little late is waited for, and every row passes" {
+    STUB_FAULT=uninstall-ends-late _matrix
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"upgrade-matrix: OK"* ]]
+    [[ "$output" == *"ok: v0.7.0 -> candidate: the uninstaller ended"* ]]
+}
+
 @test "an uninstaller that stays registered fails" {
     _fails_with uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
 }
@@ -437,7 +444,13 @@ PY
 }
 
 @test "a candidate that leaves cached tickets under two keys as its last session quits fails" {
-    _fails_with second-key-at-last-quit "candidate: after the last quit the cached tickets are under one key -- they are under ["
+    _fails_with second-key-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ["
+}
+
+@test "a candidate that moves every cached ticket to another key as its last session quits fails" {
+    _fails_with rekeyed-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ['Jira@stale'], and were under ["
+    # Ids, summaries and statuses are all still there: only the key says the build cannot read them.
+    [[ "$output" != *"FAIL: candidate: the last quit left every listed ticket in the cache"* ]]
 }
 
 @test "a candidate that saves a setting back at its default as its last session quits fails: the settings file is read" {

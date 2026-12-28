@@ -1036,7 +1036,7 @@ def _saved_settings(raw):
     return {key: value for key, value in settings.items() if not ENCRYPTED_SETTING.search(key)}
 
 
-def check_last_quit(row, machine, label, saved_before, cache_path, listed):
+def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_before):
     """The last session of a row has no session after it to show what its quit saved, so the disk is read
     instead. In that session nothing was changed and nothing was queued: the view and pane files must be the
     bytes they were before it started, every saved setting but the encrypted secrets must have its value, the
@@ -1066,14 +1066,19 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed):
             row.equal("%s: the last quit left every saved setting as it was" % label, settings_before, settings_after,
                       what="the last session's")
     # The tickets a build can show with the tracker out of reach are its cache. `listed`: what the last
-    # session listed, with the tracker in reach. The quit must leave at least those on disk, under one key.
+    # session listed, with the tracker in reach. The quit must leave at least those on disk, under the same key.
     row.check("%s: the last session listed tickets" % label, bool(listed), "it listed none")
     cached, keys = cached_tickets(row, cache_path)
     row.equal("%s: the last quit left every listed ticket in the cache, with its summary and status" % label,
               listed, cached, what="the last session's")
-    # Two keys would let the rows of one stand in for rows lost under the other.
-    row.check("%s: after the last quit the cached tickets are under one key" % label, len(keys) <= 1,
-              "they are under %s" % keys)
+    # A build reads its cache by the key of the account it is set up for (LocalCacheManager_Tickets.cpp), so
+    # rows moved to another key are rows it can no longer show. `keys_before`: the key before this session.
+    # (A cache left with no ticket at all is reported above, once.) One key before: a build re-keys a cache file
+    # once (LocalCacheManager_CacheIdentity.cpp); a later change of the key format would need this looked at again.
+    row.check("%s: before the last session the cached tickets were under one key" % label, len(keys_before) == 1,
+              "they were under %s" % keys_before)
+    row.check("%s: after the last quit the cached tickets are under the key they were under" % label,
+              set(keys) <= set(keys_before), "they are under %s, and were under %s" % (keys, keys_before))
     disk = snapshot_disk(row, machine, label)
     caches = [database for database in disk["databases"] if database["path"] == cache_path]
     queued = sorted(str(key) for database in caches for key in pending_identity(database))
@@ -1192,9 +1197,10 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         after_disk = snapshot_disk(row, machine, "the candidate")
         check_intact(row, label, before, before_disk, after, after_disk, log_text)
         replayed = replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
-        saved = saved_layout_files(machine)
+        saved, cache_path = saved_layout_files(machine), queue_database(after_disk)["path"]
+        keys = cached_tickets(row, cache_path)[1]
         listed = second_start(row, machine, "candidate", backend, options.renderer, replayed)
-        check_last_quit(row, machine, "candidate", saved, queue_database(after_disk)["path"], listed)
+        check_last_quit(row, machine, "candidate", saved, cache_path, listed, keys)
         if hooks:  # three sessions of the candidate have run since the upgrade
             row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
@@ -1290,9 +1296,9 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         remaining = tuple(summary for summary in PENDING_SUMMARIES if summary not in already_sent)
         check_intact(row, label, expected, expected_disk, after, after_disk, log_text)
         replayed = replay_session(row, machine, "candidate again", backend, options.renderer, control, remaining, after)
-        saved = saved_layout_files(machine)
+        saved, keys = saved_layout_files(machine), cached_tickets(row, queue_before["path"])[1]
         listed = second_start(row, machine, "candidate again", backend, options.renderer, replayed)
-        check_last_quit(row, machine, "candidate again", saved, queue_before["path"], listed)
+        check_last_quit(row, machine, "candidate again", saved, queue_before["path"], listed, keys)
         if hooks and hooks_hash:  # three sessions of the candidate have run since it was installed again
             row.check("%s: the candidate left Scripts/SmatchetHooks.lua as it found it" % label,
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,

@@ -24,6 +24,7 @@ import json
 import os
 import shutil
 import sqlite3
+import subprocess
 import sys
 import threading
 import urllib.error
@@ -38,7 +39,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -132,8 +133,12 @@ def uninstall():
             os.remove(path)
         except OSError:
             pass
-    if FAULT == "uninstall-never-ends":  # everything is removed, and the second phase is still there
+    if FAULT in ("uninstall-never-ends", "uninstall-ends-late"):  # all removed, the second phase is still there
         write(REGISTRY + ".second-phase", "running\n")
+    if FAULT == "uninstall-ends-late":  # ...and ends on its own, after this process has returned
+        subprocess.Popen([sys.executable, "-c", "import os, sys, time; time.sleep(1.5); os.remove(sys.argv[1])",
+                          REGISTRY + ".second-phase"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                         stderr=subprocess.DEVNULL, start_new_session=True)
     if FAULT == "uninstall-deletes-scripts":
         shutil.rmtree(os.path.join(INSTALL_DIR, "Scripts"), ignore_errors=True)
     if FAULT == "uninstall-deletes-user-data":
@@ -491,6 +496,10 @@ class App:
                 self.db.commit()
             if settled and FAULT == "second-key-at-last-quit":  # every ticket stays, and one is under a stale key too
                 self.db.execute("INSERT INTO tickets_v2 SELECT 'Jira@stale', id FROM tickets_v2 LIMIT 1")
+                self.db.commit()
+            if settled and FAULT == "rekeyed-at-last-quit":  # every row stays, under a key this build does not read
+                self.db.execute("UPDATE tickets_v2 SET backend_key = 'Jira@stale'")
+                self.db.execute("UPDATE ticket_field_values_v2 SET backend_key = 'Jira@stale'")
                 self.db.commit()
             if settled and FAULT == "ticket-fields-dropped-at-last-quit":  # the ids stay; nothing to show for them
                 self.db.execute("DELETE FROM ticket_field_values_v2")

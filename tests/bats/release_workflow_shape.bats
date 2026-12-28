@@ -477,6 +477,13 @@ PY
     [[ "$output" == *'build-and-test.yml: `cancel-in-progress: True` can cancel a run on develop'* ]]
 }
 
+@test "an upgrade matrix that downloads published installers into an installer directory is refused (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/x64-installer/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gives upgrade-matrix.py the work directory `out/x64-installer/upgrade-matrix`'* ]]
+}
+
 @test "a new workflow nobody classified is refused" {
     printf 'name: New lane\non:\n  push:\n    branches: [develop]\njobs:\n  a:\n    runs-on: ubuntu-latest\n    steps:\n      - run: "true"\n' \
         > "$T/.github/workflows/new-lane.yml"
