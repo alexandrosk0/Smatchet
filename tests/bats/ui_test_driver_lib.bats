@@ -232,6 +232,21 @@ EOF
     grep -qx "SMATCHET_USER_DATA=$pin" "$FIX"/env.*
 }
 
+@test "a relative pinned dir is exported absolute, so a driver may change folder" {
+    _mk_env_stub "$FIX/stub"
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+cd "$FIX"
+ui_test_isolate_home --seed
+STUB_ENV_OUT="$FIX/env" "$FIX/stub" >/dev/null
+EOF
+    SMATCHET_UI_TEST_HOME=relative-pin run bash "$FIX/drv.sh"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [ -f "$FIX/relative-pin/smatchet_config.json" ]
+    grep -qx "SMATCHET_USER_DATA=$FIX/relative-pin" "$FIX"/env.*
+}
+
 @test "pinned --seed keeps an existing config instead of overwriting it" {
     local pin="$FIX/pinned"
     mkdir -p "$pin"

@@ -197,8 +197,9 @@ ui_test_isolate_home() {
         shift
     done
     if [ -n "${SMATCHET_UI_TEST_HOME:-}" ]; then
-        UI_TEST_HOME="$SMATCHET_UI_TEST_HOME"
-        mkdir -p "$UI_TEST_HOME"
+        mkdir -p "$SMATCHET_UI_TEST_HOME"
+        # Absolute: a driver may start the app from another folder.
+        UI_TEST_HOME="$(cd "$SMATCHET_UI_TEST_HOME" && pwd)"
         echo "[$tag] user-data dir pinned to $UI_TEST_HOME (kept on exit)"
         echo "[$tag] profile state (imgui.ini, config, views, panes, SQLite cache) persists across pinned runs — a red here may be"
         echo "[$tag] stale state; re-run unpinned to confirm before believing it."
