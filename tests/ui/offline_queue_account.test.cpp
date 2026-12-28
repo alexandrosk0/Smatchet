@@ -454,6 +454,8 @@ void RegisterNeverHalfShown(ImGuiTestEngine* engine) {
         const std::int64_t create =
             queue.Cache().EnqueuePendingCreate(LinearQueue::OlderKey(), IssueDraftHelpers::ToJson(draft));
         queue.Show([&] { return queue.Hold(SyncQueue::Creates, create) == QueuedHold::UnknownAccount; });
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ctx->ItemExists("**/Send...##held")); // in view, so that the check below means something
         IM_CHECK_NO_RET(queue.Cache().ClaimPendingCreate(create));
         queue.Show([&] { return queue.Hold(SyncQueue::Creates, create) == QueuedHold::None; });
         ctx->Yield(2);
