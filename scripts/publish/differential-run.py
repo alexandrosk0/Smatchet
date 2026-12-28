@@ -96,7 +96,10 @@ MAX_FILE_BYTES = 8 * 1024 * 1024
 MAX_OUTPUT_BYTES = 1024 * 1024
 # Settings a profile starts with, the same for both builds: writes allowed, no call to github.com for the
 # update check (v0.6.9 reads no environment variable for it), Lua over the local endpoint.
-SEED_CONFIG = {"read_only_mode": False, "update_check_enabled": False, "mcp_allow_lua_execution": True}
+# The ticket-change monitor is off: it asks the tracker "what changed in the last N minutes" on a timer of its
+# own, with N from the time since the last poll, so its requests depend on how long a session took.
+SEED_CONFIG = {"read_only_mode": False, "update_check_enabled": False, "mcp_allow_lua_execution": True,
+               "ticket_change_monitor_enabled": False}
 CONFIG_NAME = "smatchet_config.json"
 # Files whose presence is timing (a lock, the instance file, a rotated log, SQLite's journal): not named.
 VOLATILE_NAME = re.compile(r"(\.lock$|^instance\.json$|\.log\.\d+$|\.sqlite-(wal|shm)$)")
@@ -548,9 +551,12 @@ class Driver:
                 arguments.append("--mcp-port=%d" % self.ports["cli"])
             # --pretty is about the text itself: kept as printed, not parsed.
             answer = self.run_process(arguments, CLI_TIMEOUT_S, raw="--pretty" in arguments)
-            self.steps.append({"id": "cli " + spec["id"], "session": "cli", "command": None, "class": "call",
-                               "arguments": {"argv": spec["arguments"]}, "expect": spec["expect"],
-                               "answer": kept(spec["arguments"][1], answer)})
+            entry = {"id": "cli " + spec["id"], "session": "cli", "command": None, "class": "call",
+                     "arguments": {"argv": spec["arguments"]}, "expect": spec["expect"],
+                     "answer": kept(spec["arguments"][1], answer)}
+            if spec.get("layout"):
+                entry["layout"] = True
+            self.steps.append(entry)
 
     def screenshots(self, scenarios):
         self.session = "screenshots"
@@ -973,7 +979,8 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         "proposed_entries": [differential.proposed_entry(item) for item in unapproved],
         "limits": {"read_requests_counted_differently": notes.get("read_requests_counted_differently", 0),
                    "shape_only_steps": notes.get("shape_only_steps", []), "listing_steps": notes.get("listing_steps", []),
-                   "timing_steps": notes.get("timing_steps", []),
+                   "timing_steps": notes.get("timing_steps", []), "layout_steps": notes.get("layout_steps", []),
+                   "branches": notes.get("branches", []), "log_files": notes.get("log_files", []),
                    "not_compared_new_command": notes.get("not_compared_new_command", []),
                    "images": notes.get("images", {}),
                    "old_build_steps_unlike_the_script": old_notes,
@@ -1002,6 +1009,17 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     if sizes:
         say("  images: drawn at %s; the scenarios ask for a 1920x1009 window, and a smaller desktop clips both builds alike"
             % ", ".join(sizes))
+    branches = notes.get("branches") or []
+    if len(branches) == 2 and branches != [None, None]:
+        say("  built from: the old build reports the branch %s, the candidate %s (printed, not compared)"
+            % tuple(json.dumps(branch) for branch in branches))
+    logs = notes.get("log_files") or []
+    if len(logs) == 2:
+        say("  logs: %d per-process log file(s) from the old build, %d from the candidate (printed, not compared: "
+            "Windows may give two processes one id)" % tuple(sum(count.values()) for count in logs))
+    if notes.get("layout_steps"):
+        say("  layout: %d pretty-printed answer(s) compared by layout, values left to the one-line form"
+            % len(notes["layout_steps"]))
     for request in new_writes:
         say("  note: a step only the candidate has sent the tracker a write, with no old build to compare it with: %s %s"
             % (request.get("method"), request.get("path")))

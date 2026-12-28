@@ -70,10 +70,14 @@ itself, the build's own version, the value of a credential setting (whether it i
 kept), three columns of the queue tables that move with each replay tick, the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
-the commit and build time that the build's own `app.version` reports (the branch is not
-replaced: a release built from another ref is a difference), and a process id, a clock time or a
-memory address inside a name (`Smatchet-<pid>.log`, `perf-snapshot-<time>.json`,
-`sol.gc@<address>`; how many there were stays in the name). The surface stream also holds the
+the commit, build time and branch that the build's own `app.version` reports (the branch only as
+the value of a member named `branch`; the report prints both branches, because a draft build is
+stamped with its branch and the release build of the same commit with its tag), and a process
+id, a clock time or a memory address inside a name (`Smatchet-<pid>.log`,
+`perf-snapshot-<time>.json`, `sol.gc@<address>`; how many there were stays in the name, except
+for the logs, whose number is printed: Windows may give two processes one id). The
+pretty-printed version answer is compared by its layout (indentation, line breaks, names); its
+values are compared by the one-line form. The surface stream also holds the
 names of the files the installer put beside the program. Each rule is a function in `scripts/publish/lib/differential.py` with
 a test for what it replaces and a test for what it must not hide
 (`tests/bats/release_differential.bats`).
@@ -128,6 +132,13 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
   run in `release.yml` does (`--expect-latest`).
 - **A request body the stand-in could not read to its end** is recorded without the body and is
   not yet a failure of its own.
+- **The ticket-change monitor.** It is switched off in the run's settings: it polls the tracker
+  on a timer of its own, so what it sends depends on how long a session took.
+- **Which ref a build was made from, and how many logs it wrote**, are printed and not compared.
+  A candidate that reports a wrong but well-formed 40-digit commit shows no difference.
+- **A setting whose name ends in `token`, `pat`, `secret`, `password` or `api_key`** has its
+  value replaced even when it is not a credential (a `next_page_token`); only whether it is
+  empty is compared.
 - **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
   GitHub, Linear and Plane clients are not compared.
 - **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a

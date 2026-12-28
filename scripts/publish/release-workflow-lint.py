@@ -58,7 +58,7 @@ ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "ve
 STORE_JOB = "store-fixtures"
 PROVEN_SHA = "${{ needs.prove-commit.outputs.sha }}"
 PR_ONLY_CANCEL = "${{ github.event_name == 'pull_request' }}"
-STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(")
+STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(", re.IGNORECASE)  # GitHub ignores case here
 PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 UNDRAFT = re.compile(r"--draft=false|\"draft\"\s*:\s*false|-[fF]\s+draft=false")
 # job -> lines that must be in one of its `run:` scripts, whole (indentation aside) and in this

@@ -29,7 +29,9 @@ each a function with its own tests, including a case it must not hide:
                      build time (the compiler's format) that the build's own `app.version`
                      reports -> <build ...>, wherever those exact values stand; anything else
                      it reports there ("unknown", a cut commit) stays and differs; the branch
-                     is NOT replaced; two builds that report one commit fail the run
+                     it reports -> <build branch>, only as the whole value of a member named
+                     `branch` (a draft build says its branch, the release build its tag), and
+                     the report prints both; two builds that report one commit fail the run
   run-identity-name  a process id, a clock time or a memory address inside a NAME (a file the
                      build wrote, a key of the Lua surface): Smatchet-<pid>.log,
                      perf-snapshot-<time>.json, sol.gc@<address>; how many there were stays
@@ -165,6 +167,7 @@ class Context:
         self._version = (re.compile(r"(?<![0-9.])" + re.escape(self.version) + r"(?![0-9.])")
                          if re.match(r"^\d+(\.\d+)+$", self.version) else None)
         self.identity = build_identity(record)
+        self.branch = build_branch(record)
 
     def in_window(self, epoch_seconds):
         return self.start <= epoch_seconds <= self.end
@@ -230,13 +233,8 @@ def build_identity(record):
     """build-identity, what to replace: what this build's own `app.version` answer gives as its commit (40 hex
     digits), the short form of that same commit, and its build time in the compiler's own format. Anything
     else it reports there ("unknown", a cut commit, a short form of another commit, other text) is left as it
-    is and shows as a difference. Longest first, so the short commit never eats the start of the long one.
-    The branch is left alone: which ref a release was built from is something a reviewer must see."""
-    for step in record.get("steps") or []:
-        answer = step.get("answer") if isinstance(step, dict) else None
-        data = answer.get("data") if isinstance(answer, dict) and step.get("command") == "app.version" else None
-        if not isinstance(data, dict):
-            continue
+    is and shows as a difference. Longest first, so the short commit never eats the start of the long one."""
+    for data in _version_answers(record):
         git = data.get("git") if isinstance(data.get("git"), dict) else {}
         build = data.get("build") if isinstance(data.get("build"), dict) else {}
         found = []
@@ -251,6 +249,30 @@ def build_identity(record):
             found.append((stamp, "<build time>"))
         return sorted(found, key=lambda item: -len(item[0]))
     return []
+
+
+def _version_answers(record):
+    for step in record.get("steps") or []:
+        answer = step.get("answer") if isinstance(step, dict) else None
+        data = answer.get("data") if isinstance(answer, dict) and step.get("command") == "app.version" else None
+        if isinstance(data, dict):
+            yield data
+
+
+BRANCH_KEY = "branch"
+BUILD_BRANCH = "<build branch>"
+
+
+def build_branch(record):
+    """build-identity, the branch: what this build's own `app.version` gives as `git.branch`. It is replaced
+    only as the whole value of a member named `branch`, and printed in the report, never compared: a draft
+    run's candidate is stamped with the branch it was built from and the release build of the same commit
+    with its tag, so an entry approved for one could never match the other."""
+    for data in _version_answers(record):
+        git = data.get("git") if isinstance(data.get("git"), dict) else {}
+        branch = git.get(BRANCH_KEY)
+        return branch if isinstance(branch, str) and branch else None
+    return None
 
 
 def same_build(old_context, new_context):
@@ -270,21 +292,27 @@ def build_identity_text(text, context):
 _PID_LOG = re.compile(r"^((?:.*/)?Smatchet-)\d+(\.log)$")
 _SNAPSHOT = re.compile(r"^((?:.*/)?perf-snapshot-)\d{8}-\d{6}(\.json)$")
 _ADDRESS_KEY = re.compile(r"^(sol\.gc@)(?:0x[0-9a-fA-F]+|\d+)$")  # sol2's finaliser entries, keyed by address
-FILE_NAME_PATTERNS = ((_PID_LOG, r"\1<pid>\2"), (_SNAPSHOT, r"\1<time>\2"))
-LUA_KEY_PATTERNS = ((_ADDRESS_KEY, r"\1<address>"),)
+# (pattern, replacement, whether the number of names that become one is compared)
+FILE_NAME_PATTERNS = ((_PID_LOG, r"\1<pid>\2", False), (_SNAPSHOT, r"\1<time>\2", True))
+LUA_KEY_PATTERNS = ((_ADDRESS_KEY, r"\1<address>", True),)
 
 
 def run_identity_names(mapping, patterns):
     """run-identity-name: the same mapping with the process id, the clock time or the memory address in a
-    name replaced, and nothing else of the name. Names that become one keep the first value and how many
-    there were (`Smatchet-<pid>.log x15`): a build that stops writing a log, or writes one more, differs."""
+    name replaced, and nothing else of the name. Names that become one keep how many there were
+    (`perf-snapshot-<time>.json x3`), so one more or one fewer differs. The per-process logs are the
+    exception: Windows may give two of a build's processes the same id, which makes one log of two, so
+    their number is printed in the report and only "there is such a log" is compared."""
     if not isinstance(mapping, dict):
         return mapping
-    out, merged = {}, {}
+    out, merged, uncounted = {}, {}, set()
     for key in sorted(mapping):
         name = key
-        for pattern, replacement in patterns:
-            name = pattern.sub(replacement, name)
+        for pattern, replacement, counted in patterns:
+            renamed = pattern.sub(replacement, name)
+            if renamed != name and not counted:
+                uncounted.add(renamed)
+            name = renamed
         if name == key:
             out[key] = mapping[key]
         else:
@@ -296,8 +324,18 @@ def run_identity_names(mapping, patterns):
                 distinct.append(value)
         # One value when they all agree; every distinct one when they do not (a finaliser that became a function).
         value = distinct[0] if len(distinct) == 1 else sorted(distinct, key=canonical)
-        out[name if len(values) == 1 else "%s x%d" % (name, len(values))] = value
+        out[name if len(values) == 1 or name in uncounted else "%s x%d" % (name, len(values))] = value
     return out
+
+
+def log_files(record):
+    """How many per-process logs each session of a record left: printed, not compared."""
+    counts = {}
+    for session, parts in sorted((record.get("files") or {}).items()):
+        names = parts.get("names") if isinstance(parts, dict) else None
+        if isinstance(names, dict):
+            counts[session] = sum(1 for name in names if _PID_LOG.match(name))
+    return counts
 
 
 def build_version_text(text, context):
@@ -309,7 +347,8 @@ def normalise(value, context):
     """Applies build-identity, run-clock and build-version to every string and number of a JSON value. Keys
     are left alone."""
     if isinstance(value, dict):
-        return {key: normalise(item, context) for key, item in value.items()}
+        return {key: BUILD_BRANCH if key == BRANCH_KEY and item == context.branch and item is not None
+                else normalise(item, context) for key, item in value.items()}
     if isinstance(value, list):
         return [normalise(item, context) for item in value]
     if isinstance(value, str):
@@ -484,11 +523,36 @@ def _answer(step, context):
     answer = step.get("answer")
     if isinstance(answer, dict) and "stderr" in answer:
         answer = dict(answer, stderr=spawn_chatter(answer["stderr"]))
+    if step.get("layout") is True and isinstance(answer, dict) and isinstance(answer.get("stdout"), str):
+        answer = dict(answer, stdout=layout_of(answer["stdout"]))
     answer = secret_settings(answer)
     # Shape first: after the rules a number inside the run's window reads as text.
     if step.get("class") == "shape" or step.get("shape") is True:
         return shape_of(answer)
     return normalise(_timings_by_type(answer, step.get("timings") or ()), context)
+
+
+_LAYOUT_LINE = re.compile(r'''^(\s*)("(?:[^"\\]|\\.)*": )?(?:("(?:[^"\\]|\\.)*")|(true|false)|(null)|(-?\d[0-9.eE+-]*))(,?)$''')
+
+
+def layout_of(text):
+    """How a pretty-printed JSON answer is laid out, without its values: every line as printed, with a text,
+    number, flag or null replaced by its type. The values are compared, member by member, by the step that
+    prints the same answer on one line; this one is about the indentation, the line breaks and the order of
+    the names. Text that is not JSON is kept as it is."""
+    try:
+        json.loads(text)
+    except ValueError:
+        return text
+    lines = []
+    for line in text.splitlines():
+        match = _LAYOUT_LINE.match(line)
+        if match is None:
+            lines.append(line)
+            continue
+        kind = "<text>" if match.group(3) else "<flag>" if match.group(4) else "<null>" if match.group(5) else "<number>"
+        lines.append("%s%s%s%s" % (match.group(1), match.group(2) or "", kind, match.group(7)))
+    return "\n".join(lines)
 
 
 def _timings_by_type(value, names):
@@ -622,6 +686,8 @@ def _compare_answers(old, new, contexts, out, notes):
             notes["shape_only_steps"].append(new_step["id"])
         elif new_step.get("timings") or old_step.get("timings"):
             notes["timing_steps"].append(new_step["id"])
+        if new_step.get("layout") is True:
+            notes["layout_steps"].append(new_step["id"])
         diff_values(_answer(old_step, contexts[0]), _answer(new_step, contexts[1]),
                     ["answers", str(new_step.get("session")), new_step["id"]], [False, False, False], out)
 
@@ -968,7 +1034,8 @@ def compare(old, new, picture_dir=None):
     """Every difference between two loaded records, in stream order, and the notes a report must carry."""
     contexts = (Context(old), Context(new))
     notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [], "timing_steps": [],
-             "read_requests_counted_differently": 0, "images": {}, "failures": []}
+             "layout_steps": [], "read_requests_counted_differently": 0, "images": {}, "failures": [],
+             "branches": [contexts[0].branch, contexts[1].branch], "log_files": [log_files(old), log_files(new)]}
     out = []
     if same_build(*contexts):
         notes["failures"].append("both builds report the commit %s: the candidate is the old build, and comparing a "

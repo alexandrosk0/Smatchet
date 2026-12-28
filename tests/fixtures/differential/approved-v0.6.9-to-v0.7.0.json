@@ -129,21 +129,6 @@
       "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
     },
     {
-      "from": "develop",
-      "kind": "intended",
-      "ref": "#2116",
-      "to": "v<version>",
-      "where": [
-        "answers",
-        "reads",
-        "app.version#1",
-        "data",
-        "git",
-        "branch"
-      ],
-      "why": "Not a change in the program: v0.6.9 was published from a run on develop and v0.7.0 from a run on its tag, and the build stamps the ref it was built from."
-    },
-    {
       "from": "<absent>",
       "kind": "intended",
       "ref": "#2035",
@@ -177,25 +162,6 @@
       "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
     },
     {
-      "from": "develop",
-      "kind": "intended",
-      "ref": "#2116",
-      "to": "v<version>",
-      "where": [
-        "answers",
-        "reads",
-        "rpc call app.version#1",
-        "result",
-        "content",
-        "0",
-        "text",
-        "data",
-        "git",
-        "branch"
-      ],
-      "why": "Not a change in the program: v0.6.9 was published from a run on develop and v0.7.0 from a run on its tag, and the build stamps the ref it was built from."
-    },
-    {
       "from": "<absent>",
       "kind": "intended",
       "ref": "#2081",
@@ -212,33 +178,17 @@
       "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
     },
     {
-      "from": "develop",
-      "kind": "intended",
-      "ref": "#2116",
-      "to": "v<version>",
-      "where": [
-        "answers",
-        "cli",
-        "cli version",
-        "stdout",
-        "data",
-        "git",
-        "branch"
-      ],
-      "why": "Not a change in the program: v0.6.9 was published from a run on develop and v0.7.0 from a run on its tag, and the build stamps the ref it was built from."
-    },
-    {
-      "from": "{\n  \"command\": \"app.version\",\n  \"data\": {\n    \"build\": {\n      \"buildTag\": \"standalone\",\n      \"cmakeVersion\": \"3.31.6\",\n      \"compilerId\": \"MSVC\",\n      \"compilerVersion\": \"19.44.35228.0\",\n      \"config\": \"Release\",\n      \"dateTime\": \"<build time>\",\n      \"imguiVersion\": \"1.92.8 WIP\",\n      \"targetArch\": \"x86_64\"\n    },\n    \"deps\": [\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Dear ImGui\",\n        \"url\": \"https://github.com/ocornut/imgui\",\n        \"version\": \"v1.92.7-docking\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"nlohmann/json\",\n        \"url\": \"https://github.com/nlohmann/json\",\n        \"version\": \"v3.11.3\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"SQLiteCpp\",\n        \"url\": \"https://github.com/SRombauts/SQLiteCpp\",\n        \"version\": \"3.3.1\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpp-httplib\",\n        \"url\": \"https://github.com/yhirose/cpp-httplib\",\n        \"version\": \"v0.49.0\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"md4c\",\n        \"url\": \"https://github.com/mity/md4c\",\n        \"version\": \"0.5.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ghc::filesystem\",\n        \"url\": \"https://github.com/gulrak/filesystem\",\n        \"version\": \"v1.5.14\"\n      },\n      {\n        \"license\": \"zlib\",\n        \"name\": \"IconFontCppHeaders\",\n        \"url\": \"https://github.com/juliettef/IconFontCppHeaders\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ImGuiColorTextEdit\",\n        \"url\": \"https://github.com/BalazsJako/ImGuiColorTextEdit\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT / Public Domain\",\n        \"name\": \"stb\",\n        \"url\": \"https://github.com/nothings/stb\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"SIL OFL 1.1\",\n        \"name\": \"Font Awesome 6 Free Solid\",\n        \"url\": \"https://fontawesome.com\",\n        \"version\": \"6.x\"\n      },\n      {\n        \"license\": \"Zlib\",\n        \"name\": \"GLFW\",\n        \"url\": \"https://github.com/glfw/glfw\",\n        \"version\": \"3.3.8\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpr\",\n        \"url\": \"https://github.com/libcpr/cpr\",\n        \"version\": \"1.9.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Lua\",\n        \"url\": \"https://www.lua.org\",\n        \"version\": \"5.3.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"sol2\",\n        \"url\": \"https://github.com/ThePhD/sol2\",\n        \"version\": \"v2.20.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"whisper.cpp\",\n        \"url\": \"https://github.com/ggerganov/whisper.cpp\",\n        \"version\": \"v1.7.4\"\n      }\n    ],\n    \"git\": {\n      \"branch\": \"develop\",\n      \"dirty\": false,\n      \"sha\": \"<build commit>\",\n      \"shaShort\": \"<build commit, short>\",\n      \"shallow\": false\n    },\n    \"releaseRepo\": \"alexandrosk0/Smatchet\",\n    \"repoUrl\": \"https://github.com/alexandrosk0/Smatchet\",\n    \"runtime\": {\n      \"arch\": \"x86_64\",\n      \"configPath\": \"C:/Users/runneradmin/AppData/Local/Smatchet/smatchet_config.json\",\n      \"emulated\": false,\n      \"nativeArch\": \"x86_64\",\n      \"os\": \"Windows\",\n      \"tracker\": \"Jira\",\n      \"userDataDir\": \"C:/Users/runneradmin/AppData/Local/Smatchet/\"\n    },\n    \"version\": \"<version>\"\n  },\n  \"ok\": true\n}\n",
+      "from": "{\n  \"command\": <text>,\n  \"data\": {\n    \"build\": {\n      \"buildTag\": <text>,\n      \"cmakeVersion\": <text>,\n      \"compilerId\": <text>,\n      \"compilerVersion\": <text>,\n      \"config\": <text>,\n      \"dateTime\": <text>,\n      \"imguiVersion\": <text>,\n      \"targetArch\": <text>\n    },\n    \"deps\": [\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      }\n    ],\n    \"git\": {\n      \"branch\": <text>,\n      \"dirty\": <flag>,\n      \"sha\": <text>,\n      \"shaShort\": <text>,\n      \"shallow\": <flag>\n    },\n    \"releaseRepo\": <text>,\n    \"repoUrl\": <text>,\n    \"runtime\": {\n      \"arch\": <text>,\n      \"configPath\": <text>,\n      \"emulated\": <flag>,\n      \"nativeArch\": <text>,\n      \"os\": <text>,\n      \"tracker\": <text>,\n      \"userDataDir\": <text>\n    },\n    \"version\": <text>\n  },\n  \"ok\": <flag>\n}",
       "kind": "intended",
       "ref": "#2081",
-      "to": "{\n  \"command\": \"app.version\",\n  \"data\": {\n    \"build\": {\n      \"agentDebug\": false,\n      \"buildTag\": \"standalone\",\n      \"cmakeVersion\": \"3.31.6\",\n      \"compilerId\": \"MSVC\",\n      \"compilerVersion\": \"19.44.35228.0\",\n      \"config\": \"Release\",\n      \"dateTime\": \"<build time>\",\n      \"imguiVersion\": \"1.92.8 WIP\",\n      \"targetArch\": \"x86_64\"\n    },\n    \"deps\": [\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Dear ImGui\",\n        \"url\": \"https://github.com/ocornut/imgui\",\n        \"version\": \"v1.92.7-docking\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"nlohmann/json\",\n        \"url\": \"https://github.com/nlohmann/json\",\n        \"version\": \"v3.11.3\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"SQLiteCpp\",\n        \"url\": \"https://github.com/SRombauts/SQLiteCpp\",\n        \"version\": \"3.3.1\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpp-httplib\",\n        \"url\": \"https://github.com/yhirose/cpp-httplib\",\n        \"version\": \"v0.49.0\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"md4c\",\n        \"url\": \"https://github.com/mity/md4c\",\n        \"version\": \"0.5.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ghc::filesystem\",\n        \"url\": \"https://github.com/gulrak/filesystem\",\n        \"version\": \"v1.5.14\"\n      },\n      {\n        \"license\": \"zlib\",\n        \"name\": \"IconFontCppHeaders\",\n        \"url\": \"https://github.com/juliettef/IconFontCppHeaders\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"ImGuiColorTextEdit\",\n        \"url\": \"https://github.com/BalazsJako/ImGuiColorTextEdit\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"MIT / Public Domain\",\n        \"name\": \"stb\",\n        \"url\": \"https://github.com/nothings/stb\",\n        \"version\": \"vendored\"\n      },\n      {\n        \"license\": \"SIL OFL 1.1\",\n        \"name\": \"Font Awesome 6 Free Solid\",\n        \"url\": \"https://fontawesome.com\",\n        \"version\": \"6.x\"\n      },\n      {\n        \"license\": \"Zlib\",\n        \"name\": \"GLFW\",\n        \"url\": \"https://github.com/glfw/glfw\",\n        \"version\": \"3.3.8\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"cpr\",\n        \"url\": \"https://github.com/libcpr/cpr\",\n        \"version\": \"1.9.2\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"Lua\",\n        \"url\": \"https://www.lua.org\",\n        \"version\": \"5.3.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"sol2\",\n        \"url\": \"https://github.com/ThePhD/sol2\",\n        \"version\": \"v2.20.6\"\n      },\n      {\n        \"license\": \"MIT\",\n        \"name\": \"whisper.cpp\",\n        \"url\": \"https://github.com/ggerganov/whisper.cpp\",\n        \"version\": \"v1.7.4\"\n      }\n    ],\n    \"git\": {\n      \"branch\": \"v<version>\",\n      \"dirty\": false,\n      \"sha\": \"<build commit>\",\n      \"shaShort\": \"<build commit, short>\",\n      \"shallow\": false\n    },\n    \"releaseRepo\": \"alexandrosk0/Smatchet\",\n    \"repoUrl\": \"https://github.com/alexandrosk0/Smatchet\",\n    \"runtime\": {\n      \"arch\": \"x86_64\",\n      \"configPath\": \"C:/Users/runneradmin/AppData/Local/Smatchet/smatchet_config.json\",\n      \"emulated\": false,\n      \"nativeArch\": \"x86_64\",\n      \"os\": \"Windows\",\n      \"tracker\": \"Jira\",\n      \"userDataDir\": \"C:/Users/runneradmin/AppData/Local/Smatchet/\"\n    },\n    \"version\": \"<version>\"\n  },\n  \"ok\": true\n}\n",
+      "to": "{\n  \"command\": <text>,\n  \"data\": {\n    \"build\": {\n      \"agentDebug\": <flag>,\n      \"buildTag\": <text>,\n      \"cmakeVersion\": <text>,\n      \"compilerId\": <text>,\n      \"compilerVersion\": <text>,\n      \"config\": <text>,\n      \"dateTime\": <text>,\n      \"imguiVersion\": <text>,\n      \"targetArch\": <text>\n    },\n    \"deps\": [\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      }\n    ],\n    \"git\": {\n      \"branch\": <text>,\n      \"dirty\": <flag>,\n      \"sha\": <text>,\n      \"shaShort\": <text>,\n      \"shallow\": <flag>\n    },\n    \"releaseRepo\": <text>,\n    \"repoUrl\": <text>,\n    \"runtime\": {\n      \"arch\": <text>,\n      \"configPath\": <text>,\n      \"emulated\": <flag>,\n      \"nativeArch\": <text>,\n      \"os\": <text>,\n      \"tracker\": <text>,\n      \"userDataDir\": <text>\n    },\n    \"version\": <text>\n  },\n  \"ok\": <flag>\n}",
       "where": [
         "answers",
         "cli",
         "cli pretty",
         "stdout"
       ],
-      "why": "Two lines of the printed app.version: the new build.agentDebug member (#2081), and the branch the build was made from (develop for v0.6.9, the tag for v0.7.0; see the entries for git / branch)."
+      "why": "The pretty-printed version answer has one more line, `agentDebug` (whether the build has the agent debug commands). Compared by layout: the values are in the one-line form's entries."
     },
     {
       "also_in": [

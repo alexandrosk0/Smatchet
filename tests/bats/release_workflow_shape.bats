@@ -260,6 +260,13 @@ open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
     [[ "$output" == *"status function"* ]]
 }
 
+@test "a status function in another letter case is still refused (GitHub ignores the case)" {
+    _swap "$RELEASE" "if: \${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}" "if: \${{ (Success() || FAILURE ()) && needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"status function"* ]]
+}
+
 @test "making the release public from the build job is refused" {
     _swap "$RELEASE" '          bash scripts/publish/release-github.sh "${release_args[@]}"' '          bash scripts/publish/release-github.sh "${release_args[@]}"
           gh release edit "$PARAM_TAG" --draft=false'

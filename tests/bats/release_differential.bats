@@ -387,7 +387,7 @@ d["startedAt"] = d["startedAt"].replace(".000Z", "Z")'
     _fails "answers / reads / app.version#1 / data / version: <version> -> 0.7.0"
 }
 
-@test "rule build-identity: the commit and build time a build reports about itself are not differences; its branch is" {
+@test "rule build-identity: the commit and build time a build reports about itself are not differences; its branch is printed" {
     _records
     _edit old 'd = r["steps"][0]["answer"]["data"]
 d["git"] = {"sha": "84799bf62ceaf92f65e086ded99738fe71b3c397", "shaShort": "84799bf62cea", "branch": "develop"}
@@ -398,8 +398,65 @@ d["git"] = {"sha": "dd8c2a3e20f973cdace8c637efd80bc60d7b0f0e", "shaShort": "dd8c
 d["build"] = {"dateTime": "Aug 18 2026 16:22:48"}
 d["origin"] = "built from dd8c2a3e20f9 on develop"'
     _compare
-    # The branch is not replaced: which ref a release was built from is for a reviewer to see.
-    _fails "1 difference(s)" "answers / reads / app.version#1 / data / git / branch: develop -> v<version>"
+    # A draft build is stamped with its branch and the release build of the same commit with its tag: printed.
+    _passes
+    [[ "$output" == *'built from: the old build reports the branch "develop", the candidate "v1.0.0" (printed, not compared)'* ]]
+    # Only the build's own branch, and only as the value of a member named `branch`.
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"]["branch"] = "v1.0.0"; d["default"] = "v1.0.0"; d["branch"] = "main"'
+    _edit old 'd = r["steps"][0]["answer"]["data"]; d["default"] = "develop"; d["branch"] = "trunk"'
+    _compare
+    _fails "2 difference(s)" "data / branch: trunk -> main" "data / default: develop -> v<version>"
+}
+
+@test "draft to release: entries completed from a draft run on a branch build approve the tag build of the same code" {
+    _records
+    local pretty='import json
+d = r["steps"][0]["answer"]["data"]
+r["steps"].append({"id": "cli pretty", "session": "cli", "command": None, "class": "call", "layout": True,
+                   "arguments": {"argv": ["cmd", "app.version", "--spawn", "--pretty"]}, "expect": "exit 0",
+                   "answer": {"exit_code": 0, "stdout": json.dumps({"data": d}, indent=2, sort_keys=True) + "\n", "stderr": ""}})'
+    _edit old 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "v0.7.0"}; d["sqlite"] = "3.3.1"'
+    _edit old "$pretty"
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "develop"}; d["sqlite"] = "3.4.0"; d["agentDebug"] = False'
+    _edit new "$pretty"
+    _compare --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"3 difference(s)"* && "$output" == *"layout: 1 pretty-printed answer(s)"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/report/proposed-entries.json" "$W/approved.json" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))
+assert sorted(entry["where"][-1] for entry in entries) == ["agentDebug", "sqlite", "stdout"], entries
+layout = [entry for entry in entries if entry["where"][-1] == "stdout"][0]
+assert "3.4.0" not in layout["to"] and "develop" not in layout["to"] and '"agentDebug": <flag>' in layout["to"], layout
+for entry in entries:
+    entry.update(kind="intended", why="a newer SQLite and the agent debug flag", ref="#77")
+json.dump({"baseline": "v0.7.0", "entries": entries}, open(sys.argv[2], "w"))
+PY
+    # The release run: the same code, stamped with its tag.
+    _edit new 'r["steps"][0]["answer"]["data"]["git"]["branch"] = "v1.0.0"'
+    _edit new 'import json
+r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": r["steps"][0]["answer"]["data"]}, indent=2, sort_keys=True) + "\n"'
+    _compare
+    _passes
+    # The layout itself is still compared: another indentation is a difference.
+    _edit new 'import json
+r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": r["steps"][0]["answer"]["data"]}, indent=4, sort_keys=True) + "\n"'
+    _compare
+    _fails "NOT APPROVED  answers / cli / cli pretty / stdout" "matches no difference"
+}
+
+@test "the committed approved-changes files load, and the one release.yml reads names a release" {
+    run "$PY" - "$REPO_ROOT" <<'PY'
+import os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts", "publish", "lib"))
+import differential
+for name in ("scripts/publish/differential-approved.json", "tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json"):
+    baseline, entries = differential.load_approved(os.path.join(sys.argv[1], name))
+    assert re.match(r"^v\d+\.\d+\.\d+$", baseline), (name, baseline)
+    print(name, baseline, len(entries))
+PY
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 73"* ]] || { echo "$output"; false; }
 }
 
 @test "rule build-identity: a commit that is not the build's own, and the branch as a word in a sentence, stay" {
@@ -468,9 +525,10 @@ r["surface"]["lua_main"]["sol.gc@140700056772322"] = "userdata"
 r["surface"]["lua_main"]["sol.gc@140700056772328"] = "userdata"
 r["surface"]["lua_main"]["handle@7654321"] = "userdata"'
     _compare
-    _fails "files / writes / names / Smatchet-<pid>.log x2: true -> <absent>" \
-        "files / writes / names / Smatchet-<pid>.log: <absent> -> true" \
-        "files / writes / names / Smatchet-notes.log: true -> <absent>" \
+    # The logs are not counted (Windows may give two processes one id): 2 against 1 is printed, not a difference.
+    [[ "$output" != *"Smatchet-<pid>.log"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"logs: 2 per-process log file(s) from the old build, 1 from the candidate"* ]] || { echo "$output"; false; }
+    _fails "6 difference(s)" "files / writes / names / Smatchet-notes.log: true -> <absent>" \
         "files / writes / names / Smatchet-other.log: <absent> -> true" \
         "surface / lua_main / sol.gc@<address>: userdata -> <absent>" \
         "surface / lua_main / sol.gc@<address> x2: <absent> -> userdata" \
