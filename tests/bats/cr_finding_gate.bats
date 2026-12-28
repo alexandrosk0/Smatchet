@@ -3420,7 +3420,7 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
     body() { printf '<!-- actionable-findings-layout:v1 -->\n\n%s\n\n%s\n' "$1" "$extra" | v1_file; }
     [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
     # A comment in a suggested diff or in the fix prompt is no heading.
-    extra+=$'\n<details>\n<summary>Proposed fix (a.sh, outside this diff)</summary>\n\n<pre><code class="language-diff"> # Stage a fixture.\n-x\n</code></pre>\n</details>\n\n```\n# Another comment\n```'
+    extra+=$'\n<details>\n<summary>Proposed fix (a.sh, outside this diff)</summary>\n\n<pre><code class="language-diff">-x\n # Stage a fixture.\n</code></pre>\n</details>\n\n```\n# Another comment\n```'
     [ "$(cs_verdict "$(cs_payload "$(body $'## Review comments\n\n#### Inline Comments')" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
     while IFS= read -r b; do
         [ -n "$b" ] || continue
@@ -3438,11 +3438,12 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ## Review comments\n\n<details>\n<summary>Major comments (2)</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>&nbsp;&nbsp;<strong>Security</strong> · 2</summary>\n\nText.\n</details>
 ## Review comments\n\n# Security Findings\n\nText.
+## Review comments\n\n#### Inline Comments\n\n```\nnever closed\n\n#### Security Findings\n\nText.
 ## Review comments\n\n<pre>never closed\n\n#### Security Findings\n\nText.
 ## Review comments\n\n<details>\n<summary>Files with findings: 3</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>Security-2: 2</summary>\n\nText.\n</details>
 CASES
-    [ "$n" -eq 13 ]
+    [ "$n" -eq 14 ]
     # The real bodies with markers and badges renamed.
     for b in "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
         b=$(sed -e 's/<!-- actionable-\(inline\|architecture-row\):[0-9a-z]* -->//' -e 's#badges-v1/compact-v1/\(major\|minor\)#labels/\1#g' \
@@ -3528,8 +3529,33 @@ QUOTES
     # Two findings, one marker written twice.
     b=$( { printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n'
            # shellcheck disable=SC2059
-           printf "$sum" 2 '<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>\n<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>'; } | v1_file)
+           printf "$sum" 2 '<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>'$'\n''<li><a href="https://x#finding-aa11">a</a><!-- actionable-inline:ff00 --></li>'; } | v1_file)
     [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads "$(cs_thread true HEAD aa11)")" 7)")" = "$(v1_unthreaded_fail 2)" ]
+}
+
+@test "v1 change-stack: a real review that lost any one marker never passes" {
+    setup_decide
+    local f ids thr ans i total n=0 b got
+    ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b\ncr-arch-disposition: 7#3 c')"
+    for f in "$CS_FIXTURE" "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
+        mapfile -t ids < <(sed -n 's/.*#finding-\([0-9a-f]*\)">.*<!-- actionable-inline:.*/\1/p' "$REPO_ROOT/$f")
+        thr="$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")"
+        # Whole, it is settled ...
+        case "$(cs_verdict "$(cs_payload "$REPO_ROOT/$f" "$thr" 7 "$ans")")" in success:*) ;; *) return 1 ;; esac
+        # ... and with one marker gone it is not. The row that belongs to an inline
+        # finding stands for no finding of its own, so it is left out.
+        total=$(grep -c '<!-- actionable-\(inline:\|architecture-row:start\)' "$REPO_ROOT/$f")
+        [ "$f" != "$CTX_FIXTURE" ] || total=3
+        for ((i = 1; i <= total; i++)); do
+            echo "case: $f, marker $i"
+            b=$(awk -v i="$i" '/<!-- actionable-(inline:|architecture-row:start)/ && ++c == i {
+                    gsub(/<!-- actionable-(inline:[0-9a-f]+|architecture-row:start) -->/, "") } 1' "$REPO_ROOT/$f" | v1_file)
+            got="$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")"
+            case "$got" in failure:*) ;; *) echo "$got"; return 1 ;; esac
+            n=$((n + 1))
+        done
+    done
+    [ "$n" -eq 10 ]
 }
 
 @test "v1 change-stack: a settled finding of every severity passes" {
