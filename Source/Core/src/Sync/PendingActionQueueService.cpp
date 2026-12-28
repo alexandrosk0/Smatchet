@@ -315,10 +315,13 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     const std::string account = AccountOf(cfg, target);
     // Another account can have an issue with the same key: the row waits until the first one is back.
     const bool otherAccount = smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, account);
-    if (route == smatchet::offline::WriteRoute::QueueImmediately || otherAccount ||
+    // The Plane and Linear clients refuse another site themselves; GitHub's sends to the server of the settings.
+    const bool otherSite = smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, target.BackendKey);
+    if (route == smatchet::offline::WriteRoute::QueueImmediately || otherAccount || otherSite ||
         IsOffSiteUpload(kind, target.BackendKey)) {
         out = Enqueue(account, kind, target.BackendKey, issueKey, payloadJson, PendingActionState::kPending);
         out.HeldForAccount = otherAccount && out.K == SubmitOutcome::Kind::Queued;
+        out.HeldForSite = otherSite && out.K == SubmitOutcome::Kind::Queued;
         return out;
     }
     const TrackerError err = Dispatch(collab, mutations, deps_, cfg, kind, target.BackendKey, issueKey, payloadJson);
@@ -423,6 +426,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     std::vector<std::string> awaited;
     bool networkFailure = false;
     bool heldForAccount = false;
+    bool heldForSite = false;
     PendingActionTarget fileTarget = target;
     const std::string account = AccountOf(ConfigManager::Load(), target); // read before the uploads
     for (std::size_t i = 0; i < files.size(); ++i) {
@@ -443,6 +447,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
         if (sent.K == SubmitOutcome::Kind::Queued) {
             awaited.push_back(files[i].StagedId);
             heldForAccount = heldForAccount || sent.HeldForAccount;
+            heldForSite = heldForSite || sent.HeldForSite;
             if (sent.QueuedAfterNetworkFailure) {
                 networkFailure = true;
                 fileTarget.Connectivity = TrackerConnectivityState::TransportDown; // no timeout per remaining file
@@ -457,6 +462,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
                   PendingActionState::kPending);
     out.QueuedAfterNetworkFailure = networkFailure && out.K == SubmitOutcome::Kind::Queued;
     out.HeldForAccount = heldForAccount && out.K == SubmitOutcome::Kind::Queued;
+    out.HeldForSite = heldForSite && out.K == SubmitOutcome::Kind::Queued;
     return out;
 }
 

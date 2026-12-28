@@ -74,6 +74,7 @@ struct BulkFieldEditJob {
     bool IsRedo = false;           ///< a redo's job: its toast reads "Redone" and offers Undo like a first-time job
     std::uint64_t UndoEntryId = 0; ///< the grid history entry of this job (0 = none); its summary toast offers Undo
     bool HeldForAccount = false;   ///< a queued row waits for the account it was written with, not for the tracker
+    bool HeldForSite = false;      ///< a queued row waits until the settings name its GitHub server again
     bool Reported = false;         ///< the summary toast of this job was shown (it is shown once)
 };
 

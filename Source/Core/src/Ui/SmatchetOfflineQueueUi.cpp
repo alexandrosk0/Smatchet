@@ -96,14 +96,6 @@ static std::string BuildPayloadPreview(const std::string& payload, size_t maxCha
     return out;
 }
 
-static float OfflineAuxTableOuterHeight(size_t rowCount) {
-    const int visibleDataRows = static_cast<int>((std::min)(rowCount, size_t(10)));
-    const ImGuiStyle& st = ImGui::GetStyle();
-    const float headerH = ImGui::GetFrameHeightWithSpacing();
-    const float rowH = ImGui::GetTextLineHeightWithSpacing();
-    return headerH + static_cast<float>(visibleDataRows) * rowH + st.CellPadding.y * 2.0f + 2.0f;
-}
-
 static std::string ExtractBetweenKeys(const std::string& s, const std::string& startKey, const std::string& endKey) {
     const size_t p = s.find(startKey);
     if (p == std::string::npos) {
@@ -1172,7 +1164,7 @@ static void DrawOfflineQueueTableRow(OfflineDrawCtx& ctx, const UnifiedOfflineRo
 static void DrawOfflineQueueTable(OfflineDrawCtx& ctx) {
     std::vector<UnifiedOfflineRow>& rows = ctx.rows;
 
-    const float tblH = OfflineAuxTableOuterHeight(rows.size());
+    const float tblH = SmatchetOfflineQueueActionsUi::TableOuterHeight(rows.size());
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     const ImGuiTableFlags flags = ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
                                   ImGuiTableFlags_ScrollY | ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings;

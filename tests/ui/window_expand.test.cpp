@@ -31,7 +31,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Logger.h" // splitter-drag case reports its phases to the app log
 #include "SmatchetDockNodeIds.h"
-#include "SmatchetUI.h" // selectDockedTab — SetNextWindowFocus cannot raise a docked tab (imgui#2304)
+#include "SmatchetUI.h" // selectDockedTab — SetNextWindowFocus alone may not raise a docked tab (imgui#2304)
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 
@@ -938,7 +938,7 @@ void RegisterScriptingWindowHasToggle(ImGuiTestEngine* engine) {
         if (win == nullptr || win->DockNode == nullptr) {
             return;
         }
-        // Being open is not being SELECTED: SetNextWindowFocus cannot raise a docked tab
+        // Being open is not being SELECTED: SetNextWindowFocus alone may not raise a docked tab
         // (imgui#2304), and only the selected tab's Begin returns true, so an unselected
         // Scripting would bail in DrawToggle on SkipItems and fail this case on layout
         // rather than on regression. Drive the selection explicitly, then assert it.

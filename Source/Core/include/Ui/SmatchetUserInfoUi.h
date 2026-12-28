@@ -80,6 +80,11 @@ class SmatchetUserInfoUi {
 
     // Lifecycle + fetch plumbing (SmatchetUserInfoUi.cpp).
     void adoptPendingRequest(AppController& app, UiDrawSession& d);
+    /// The window's person was opened from the rows of a Linear user the settings no longer name (ADR 0028).
+    bool isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const;
+    /// Drops the person and everything loaded for them, also what is still on its way.
+    void forgetTarget(AppController& app, UiDrawSession& d);
+    void clearLists();
     /// Reloads the sections whose load a close cut short.
     void resumeInterruptedFetches(AppController& app, UiDrawSession& d);
     /// Launch now, or once the worker still winding down has drained.
@@ -116,9 +121,11 @@ class SmatchetUserInfoUi {
 
     // Target identity (adopted from the session request).
     std::string paneId_;
+    std::string siteKey_; // the cache key of that pane when the person was opened
     std::string displayName_;
     std::string email_;
     std::string accountId_;
+    std::string gitAuthor_; // for the commit feed; empty when nobody is known on GitHub
     bool supportsActivity_ = false;
     /// Bumped on every retarget and close; stale worker payloads (older Gen) are dropped.
     int generation_ = 0;

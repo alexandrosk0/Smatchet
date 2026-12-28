@@ -212,6 +212,7 @@ struct BulkEditPopupRequest {
     std::vector<std::string> Picked;        ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues; ///< the values waiting for the confirm step
     bool Clear = false;                     ///< the pending apply clears the field
+    bool RequiredOnRows = false;            ///< a row's issue type requires the field, so it cannot be cleared
     std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
     smatchet::ui::DialogScopeState Scope;   ///< the picker dialog's keyboard state (Esc cancels, the caret returns)
     smatchet::ui::DialogScopeState ConfirmScope; ///< the confirm step's, a dialog of its own
@@ -263,6 +264,7 @@ struct FieldEditCommitResult {
     /// Failed only: the tracker may have applied the edit, or may still (FieldEditCommitOutcome::Unconfirmed).
     bool Unconfirmed = false;
     bool HeldForAccount = false; ///< QueuedOffline only: see FieldEditCommitOutcome
+    bool HeldForSite = false;    ///< QueuedOffline only: see FieldEditCommitOutcome
 };
 
 struct FieldCatalogFetchResult {
@@ -1182,7 +1184,7 @@ struct UiDrawSession {
     /// steady-state pane↔view sync rebound the survivor to the CLOSED pane's view
     /// and persisted the loss (review HIGH-2 / MEDIUM-3).
     bool gridPaneFocusReassigned = false;
-    /// Kinds for the one-frame deferred pane action latch below (multi-grid Slice 3,
+    /// Kinds for the deferred pane action latch below (multi-grid Slice 3,
     /// plan item 19 — extends Slice 2's refresh-only latch, review MEDIUM-2).
     enum class PaneDeferredActionKind {
         None,
@@ -1193,7 +1195,7 @@ struct UiDrawSession {
         GridSearchRevert, ///< Clear or Esc in the search box: also take back the query its Enter applied
         GridFacetApply,
     };
-    /// One-frame deferred toolbar action from a not-yet-focused pane ({paneId, kind}):
+    /// Deferred action from a not-yet-focused pane ({paneId, kind}):
     /// acting on the click frame would target the still-focused pane's live context /
     /// active view. The host consumes this AFTER applying the focus/view switch;
     /// consume-once (a request whose pane didn't gain focus drops).
@@ -1208,8 +1210,8 @@ struct UiDrawSession {
     /// still shows that view and the live view still holds that query.
     std::string paneDeferredFacetSource;
     std::string paneDeferredFacetViewId;
-    /// Frames a GridFacetApply has waited for its pane's focus switch to be adopted (the drain holds it a few).
-    int paneDeferredFacetWaitFrames = 0;
+    /// Frames an edit of a pane's query has waited for its pane's focus switch to be adopted (at most a few).
+    int paneDeferredWaitFrames = 0;
     /// The facet picker open in a grid pane's chip row (SmatchetGridFacetChipsUi.cpp). One popup is open at a time,
     /// so one picker serves every pane. Built once when the popup opens: the chip it edits (-1 = a new condition from
     /// "+ Filter"), the view and query it was read from, and the options. A tick-box list applies when it closes.
@@ -1218,6 +1220,7 @@ struct UiDrawSession {
         bool Multi = false;
         bool Dirty = false; ///< a tick-box list was changed since it opened
         bool Negated = false;
+        bool NoPeople = false; ///< a person field whose lists name nobody but the signed-in user
         int ChipIndex = -1;
         int Dialect = 0; ///< query_facets::FacetDialect the pane's query was read in
         std::string PaneId;
@@ -1233,6 +1236,9 @@ struct UiDrawSession {
         std::vector<char> Checked;
     };
     GridFacetPicker gridFacetPicker;
+    /// People the person pickers listed this session, by cache backend key and field: a filter on one person takes
+    /// everybody else's rows away, and those rows are the only list of people a GitHub pane has.
+    std::unordered_map<std::string, std::vector<std::string>> gridFacetPeopleSeen;
     std::string focusedPaneId;
     /// ticket-change-monitor: one-shot "scroll this ticket into view" latch. Set by
     /// FocusTicketInGrid (a Notification Center row click) alongside a focus reassignment to the

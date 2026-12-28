@@ -113,6 +113,8 @@ struct FieldEditCommitOutcome {
     /// Queued only: the settings name another account than the edit was made with, or one that is not known yet, so it
     /// waits whether the tracker is reachable or not.
     bool HeldForAccount = false;
+    /// Queued only: the settings name another GitHub server now, so it waits until they name its own again.
+    bool HeldForSite = false;
     std::string Error;
 };
 
@@ -197,6 +199,8 @@ class FieldEditPipelineService {
     static void StampAccount(PendingActionTarget& target);
     /// `cfg` names another account than the target's. Its issues can have the same keys, so nothing may be sent.
     static bool AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
+    /// AccountChanged, or `cfg` names another GitHub server than the target's.
+    static bool TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
 
     /// The audit pair of one edit: AuditBegin returns the operation id that AuditEnd takes.
     static std::string AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey);
@@ -231,8 +235,9 @@ class FieldEditPipelineService {
     FieldEditCommitOutcome QueuePreparedEdit(const FieldEditCommitRequest& req, const PendingActionTarget& target,
                                              bool afterTransportFailure);
 
-    /// An edit whose account the settings no longer name: queued for that account, or refused with the reason.
-    FieldEditCommitOutcome HoldForAccount(const FieldEditCommitRequest& req, const PendingActionTarget& target);
+    /// An edit whose account or server the settings no longer name: queued until they do, or refused with the reason.
+    FieldEditCommitOutcome HoldForTarget(const TrackerConfig& cfg, const FieldEditCommitRequest& req,
+                                         const PendingActionTarget& target);
 
     /// SubmitFieldEditNetworkOnly helper — push the built payload, retrying once after a 400 with
     /// a refreshed editmeta + edit-permission re-check. Returns true on a successful update.

@@ -9,6 +9,7 @@
 #include "RecentSelections.h"             // the box records an applied query for its recents list
 #include "Tracker/JqlQueryValidatePure.h" // a malformed query is refused with its reason (#63)
 #include "Tracker/JqlUserDisplayPure.h"   // RenderQueryWithAccountIds (Jira name→accountId)
+#include "Config/CacheBackendKeyPure.h"   // LiveJiraDomain
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -85,6 +86,11 @@ void PushViewUnavailableToast() {
 
 } // namespace
 
+static bool IsLinkToAnotherSite(const TrackerConfig& cfg, const std::string& input, gs::GridSearchBackend backend) {
+    return gs::IsIssueLinkToAnotherSite(
+        input, backend, gs::IssueLinkHost(backend, smatchet::cache_keys::LiveJiraDomain(cfg), cfg.GitHubBaseUrl));
+}
+
 bool GridSearchFiltersRows(const GridPane& pane) {
     // Steady state is an empty box: skip the classifier (and its two trims) entirely.
     if (pane.gridSearchBuf[0] == '\0') {
@@ -94,14 +100,19 @@ bool GridSearchFiltersRows(const GridPane& pane) {
         gs::ClassifyGridSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey)));
 }
 
-std::string GridSearchRowFilterText(const GridPane& pane) {
+std::string GridSearchRowFilterText(const GridPane& pane, const TrackerConfig& cfg) {
     if (!GridSearchFiltersRows(pane)) {
         return std::string();
     }
     // The same trimmed text the classification read: a pasted key with a trailing space must not
     // become a needle its own row fails to contain. A pasted issue link filters by the key inside it,
-    // because no row contains the link's text.
-    return gs::TicketKeyFromSearchInput(pane.gridSearchBuf, gs::GridSearchBackendFromKey(pane.backendKey));
+    // because no row contains the link's text. A link to another site keeps its text, so it matches no row here.
+    const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(pane.backendKey);
+    const std::string input = TrimCopyAsciiWhitespace(pane.gridSearchBuf);
+    if (IsLinkToAnotherSite(cfg, input, backend)) {
+        return input;
+    }
+    return gs::TicketKeyFromSearchInput(input, backend);
 }
 
 TrackerParseExplain::ParseMessage ValidateGridSearchQuery(const AppController& app, const GridPane& pane,
@@ -127,6 +138,14 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     const gs::GridSearchBackend backend = gs::GridSearchBackendFromKey(target.backendKey);
     switch (gs::ClassifyGridSearchInput(input, backend)) {
     case gs::GridSearchInputKind::TicketKey:
+        if (IsLinkToAnotherSite(d.cfg, input, backend)) {
+            SmatchetToastManager::Instance().Push(
+                SmatchetLocalization::T("toast.search", "Search"),
+                SmatchetLocalization::T("gridsearch.other_site",
+                                        "This link is to an issue on another site, not in this grid."),
+                ToastType::Warning);
+            return;
+        }
         GridSearchJumpToTicket(app, d, target, gs::TicketKeyFromSearchInput(input, backend));
         return;
     case gs::GridSearchInputKind::TitleSearch:
@@ -149,8 +168,8 @@ void SmatchetUI::applyGridSearchEnter(AppController& app, UiDrawSession& d, Grid
     // take names and logins as typed, so only a Jira pane is rewritten.
     //
     // Resolve against the PANE's catalog and roster, never the focused-pane accessors: this commit
-    // can replay on the first frame of a focus switch, while the previous pane is still the focused
-    // one. When this pane's box owns the shared suggestion state, the names its user search resolved
+    // can run while another pane is still the focused one (the drain waits only a few frames for the
+    // switch). When this pane's box owns the shared suggestion state, the names its user search resolved
     // count too (a name picked from a search row maps back to its id); that state is cleared whenever
     // another pane takes it, so it never holds names from another tracker. Otherwise the pure mapper
     // reads the catalog and roster alone.
@@ -236,6 +255,10 @@ void SmatchetUI::applyGridFacetEdit(AppController& app, UiDrawSession& d, GridPa
 SmatchetUI::ApplyQueryResult SmatchetUI::applyQueryToPaneView(AppController& app, UiDrawSession& d, GridPane& target,
                                                               const std::string& query,
                                                               const std::string* expectedQuery) {
+    if (!target.backendKey.empty() && target.backendKey != ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType)) {
+        // The loaded views are another tracker's: one of them can have the same id, and it must not get this query.
+        return ApplyQueryResult::ViewUnavailable;
+    }
     const ViewDefinition* active = ViewState.GetActiveView();
     if (active == nullptr || active->Id != target.viewId) {
         viewsActivateView(app, d, target.viewId, /*kickSync=*/false);

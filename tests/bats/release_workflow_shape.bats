@@ -45,17 +45,212 @@ _lint() { run python3 "$LINT" --root "$T"; }
 }
 
 @test "publish no longer waiting for the shipped-package tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests]" "needs: [prove-commit, release, verify-release-tests]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [prove-commit, release, verify-release-tests, verify-upgrade]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` does not need `verify-shipped`'* ]]
 }
 
 @test "publish no longer waiting for prove-commit or the Release/LTO tests is refused" {
-    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests]" "needs: [release, verify-shipped]"
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [release, verify-shipped]"
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'`prove-commit`'*'`verify-release-tests`'* ]]
+}
+
+@test "publish no longer waiting for the upgrade matrix is refused (R3)" {
+    _swap "$RELEASE" "needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "needs: [prove-commit, release, verify-shipped, verify-release-tests]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `publish` does not need `verify-upgrade`'* ]]
+}
+
+@test "an upgrade matrix that can be skipped, or whose failure is ignored, is refused (R3)" {
+    _swap "$RELEASE" "    name: Upgrade from the published releases" "    name: Upgrade from the published releases
+    if: \${{ needs.prove-commit.outputs.publish == 'true' }}"
+    _swap "$RELEASE" "      - name: Upgrade from each published release, then downgrade once" "      - name: Upgrade from each published release, then downgrade once
+        continue-on-error: true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gate job `verify-upgrade` has an `if`'* ]]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has `continue-on-error`'* ]]
+}
+
+@test "an upgrade matrix replaced by a no-op, or whose verdict is thrown away, is refused (R3)" {
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}" || true'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `python scripts/publish/upgrade-matrix.py'* ]]
+}
+
+@test "an upgrade matrix shrunk to fewer releases is refused (R3)" {
+    _swap "$RELEASE" '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine' '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 1 --disposable-machine'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `matrix_args=(run --candidate-installer'* ]]
+}
+
+@test "an upgrade matrix that treats the release candidate as a published release is refused (R3)" {
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          matrix_args+=(--candidate-is-published)
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` passes `--candidate-is-published`'* ]]
+}
+
+@test "an upgrade matrix whose arguments are changed after the pinned line is refused (R3)" {
+    # argparse takes the last value, so this would shrink the matrix to one release with every pinned line in place.
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          matrix_args+=(--releases 1 --min-releases 1)
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has a line that is not pinned: `matrix_args+=(--releases 1 --min-releases 1)`'* ]]
+}
+
+@test "an upgrade matrix step with a changed environment, an added key or a second run of the script is refused (R3)" {
+    # PARAM_PUBLISH decides --expect-latest; a constant here would drop it on a publishing run.
+    _swap "$RELEASE" '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test' '          PARAM_PUBLISH: "false"
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"
+          # The installer under test'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once`: its `env` is not the pinned one'* ]]
+    [[ "$output" == *'has `working-directory`; the step is pinned whole'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order'* ]]
+}
+
+@test "an upgrade matrix step with a condition of its own is refused (R3)" {
+    _swap "$RELEASE" '      - name: Upgrade from each published release, then downgrade once
+        shell: bash' '      - name: Upgrade from each published release, then downgrade once
+        if: github.event_name != '"'"'workflow_dispatch'"'"'
+        shell: bash'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has an `if`'* ]]
+    [[ "$output" == *'has `if`; the step is pinned whole'* ]]
+}
+
+@test "an upgrade matrix step whose shell could hide its exit status is refused (R3)" {
+    # The step's own `shell: bash` is the last one before the line that runs the matrix.
+    python3 -c '
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at = text.index("upgrade-matrix.py", text.index("  verify-upgrade:"))
+old = "        shell: bash\n"
+shell = text.rindex(old, 0, at)
+text = text[:shell] + "        shell: bash -c \"bash {0}; exit 0\"\n" + text[shell + len(old):]
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+' "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade`, step `'*'must run with `shell: bash`'* ]]
+    [[ "$output" == *'only `bash` and `pwsh` are known to end with the script'* ]]
+}
+
+@test "defaults for the whole release workflow are refused (R3)" {
+    printf '\ndefaults:\n  run:\n    shell: bash -c "bash {0}; exit 0"\n' >> "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'the workflow sets `defaults`'* ]]
+}
+
+@test "defaults or an environment for the whole upgrade job are refused (R3)" {
+    _swap "$RELEASE" "  verify-upgrade:
+" "  verify-upgrade:
+    defaults:
+      run:
+        shell: bash
+    env:
+      SHELLOPTS: noexec
+"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` sets `defaults`'* ]]
+    # With noexec bash reads the pinned script, runs none of it and ends with 0.
+    [[ "$output" == *'job `verify-upgrade` sets `env`; the step that runs the matrix is pinned whole and inherits nothing'* ]]
+}
+
+@test "a gate job or step that sets a variable bash acts on by itself is refused (R3)" {
+    # noexec: bash reads every script of the job, runs none of it and ends with 0.
+    _swap "$RELEASE" "  verify-shipped:
+" "  verify-shipped:
+    env:
+      SHELLOPTS: noexec
+"
+    _swap "$RELEASE" '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test' '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          BASH_ENV: ./first.sh
+        run: |
+          set -euo pipefail
+          # The installer under test'
+    printf '\nenv:\n  PYTHONPATH: .\n' >> "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-shipped` sets an `env` beyond `SMATCHET_NO_CCACHE`'* ]]
+    [[ "$output" == *'job `verify-upgrade`, step `Upgrade from each published release, then downgrade once` has an `env` that is not a plain list of names, or sets a variable bash or python acts on by itself'* ]]
+    [[ "$output" == *'the workflow sets `env`'* ]]
+}
+
+@test "an upgrade job in a container is refused (R3)" {
+    _swap "$RELEASE" "  verify-upgrade:
+" "  verify-upgrade:
+    container: example.invalid/any:latest
+"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` sets `container`'* ]]
+}
+
+@test "an upgrade matrix step whose run line hides behind a carriage return in a comment is refused (R3)" {
+    # The step's script rewritten as a quoted scalar: bash reads "# the matrix:<CR>python ..." as one comment.
+    python3 -c '
+import json, sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at = text.index("upgrade-matrix.py", text.index("  verify-upgrade:"))
+start = text.rindex("        run: |\n", 0, at)
+body = start + len("        run: |\n")
+end = body
+while text.startswith("          ", end) or text.startswith("\n", end):
+    end = text.index("\n", end) + 1
+script = "".join(line.strip() + "\n" for line in text[body:end].splitlines())
+script = script.replace("python scripts/publish/upgrade-matrix.py", "# the matrix:\rpython scripts/publish/upgrade-matrix.py")
+text = text[:start] + "        run: " + json.dumps(script) + "\n" + text[end:]
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+' "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'its script holds a control or separator character'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order'* ]]
+}
+
+@test "an upgrade matrix that no longer insists on the latest release on a publishing run is refused (R3)" {
+    _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi' '          if false; then matrix_args+=(--expect-latest); fi'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi`'* ]]
+}
+
+@test "an upgrade matrix run on another installer than the one built, or without the build, is refused (R3)" {
+    _swap "$RELEASE" "          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          installer=" "          installer="
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` no longer has the line `(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" "    name: Upgrade from the published releases
+    needs: [prove-commit, release]" "    name: Upgrade from the published releases
+    needs: [prove-commit]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` does not need `release`'* ]]
 }
 
 @test "publish running after a failed gate (always()) is refused" {
@@ -164,9 +359,9 @@ _lint() { run python3 "$LINT" --root "$T"; }
 
 @test "write-all permissions on a job is a finding, not a crash" {
     _swap "$RELEASE" "    name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]" "    name: Make the release public
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]" "    name: Make the release public
     permissions: write-all
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]"
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade]"
     run python3 - "$RELEASE" <<'PY'
 import sys
 path = sys.argv[1]
@@ -280,6 +475,13 @@ PY
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'build-and-test.yml: `cancel-in-progress: True` can cancel a run on develop'* ]]
+}
+
+@test "an upgrade matrix that downloads published installers into an installer directory is refused (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/x64-installer/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gives upgrade-matrix.py the work directory `out/x64-installer/upgrade-matrix`'* ]]
 }
 
 @test "a new workflow nobody classified is refused" {

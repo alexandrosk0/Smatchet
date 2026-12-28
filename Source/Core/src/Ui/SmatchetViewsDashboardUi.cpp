@@ -833,6 +833,7 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
             dir = (dir + 1) % 3; // cycle —, Asc, Desc
             mutableActive->SortSpecs[static_cast<size_t>(i)].Direction = dir;
             ViewState.BumpRevision();
+            SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
             d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
         }
         ImGui::SameLine();
@@ -841,6 +842,7 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
             mutableActive->SortSpecs.erase(mutableActive->SortSpecs.begin() + i);
             keyOrder.erase(keyOrder.begin() + i);
             ViewState.BumpRevision();
+            SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
             d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
             erased = true;
         }
@@ -872,6 +874,7 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
         }
         mutableActive->SortSpecs = std::move(rebuilt);
         ViewState.BumpRevision();
+        SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
         d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
     }
 }
@@ -903,6 +906,7 @@ void SmatchetUI::drawViewsAddSortKeyPopup(ViewsDashboardDrawCtx& ctx, ViewDefini
                     spec.Direction = 1; // Asc by default
                     mutableActive->SortSpecs.push_back(spec);
                     ViewState.BumpRevision();
+                    SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
                     d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
                     ImGui::CloseCurrentPopup();
                 }

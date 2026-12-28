@@ -4,6 +4,7 @@
 #include "Ui/SmatchetUserInfoUi.h"
 
 #include "AppController.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Logger.h"
 #include "P4Annotate.h"
@@ -13,6 +14,7 @@
 #include "Ui/P4ClPreview.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetLayoutBreakpoints.h"
+#include "Ui/UserInfoTargetPure.h"
 #include "Vcs/GitHubCommits.h"
 
 #include "imgui.h"
@@ -69,6 +71,12 @@ void SmatchetUserInfoUi::Open(UiDrawSession& d, const std::string& sourcePaneId,
 void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* open) {
     // Always poll, even hidden: in-flight workers must drain (and relaunch
     // flags fire) regardless of window visibility.
+    if (isForAnotherLinearUser(app, d)) {
+        forgetTarget(app, d); // before the poll: an answer for that user is dropped with it
+        if (open != nullptr) {
+            *open = false;
+        }
+    }
     pollFutures(app, d);
     if (open == nullptr || !*open) {
         if (wasOpen_) {
@@ -107,21 +115,34 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     }
 }
 
-void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& d) {
+bool SmatchetUserInfoUi::isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const {
+    const auto isOther = [&d](const std::string& key) {
+        return !key.empty() && !smatchet::cache_keys::ShowsRowsOf(d.shownLinearRows, key);
+    };
+    return isOther(siteKey_) || (d.userInfoRequestPending && isOther(app.PaneCacheBackendKey(d.userInfoSourcePaneId)));
+}
+
+void SmatchetUserInfoUi::forgetTarget(AppController& app, UiDrawSession& d) {
+    if (wasOpen_) {
+        closeCleanup(app);
+        wasOpen_ = false;
+    }
+    clearLists();
+    siteKey_.clear();
+    paneId_.clear();
+    displayName_.clear();
+    email_.clear();
+    accountId_.clear();
+    gitAuthor_.clear();
+    supportsActivity_ = false;
     d.userInfoRequestPending = false;
-    appForShutdownCancel_ = &app;
-    LatchShutdownCancelHook();
-    // WS-A: signal any abandoned workers from the previous target (cooperative flag
-    // + the backend's in-scan IO cancel for the OLD pane), then hand the new workers
-    // a fresh (un-cancelled) flag. Workers still holding the OLD token copy keep
-    // observing the cancelled flag and stop; the relaunched ones run against the new
-    // flag.
-    cancelGate_.SignalAndReset();
-    paneId_ = d.userInfoSourcePaneId;
-    displayName_ = d.userInfoDisplayName;
-    email_ = d.userInfoEmail;
-    accountId_ = d.userInfoAccountId;
-    ++generation_;
+    d.userInfoSourcePaneId.clear();
+    d.userInfoDisplayName.clear();
+    d.userInfoEmail.clear();
+    d.userInfoAccountId.clear();
+}
+
+void SmatchetUserInfoUi::clearLists() {
     vcsInterrupted_ = false;
     activityInterrupted_ = false;
     groupsInterrupted_ = false;
@@ -133,6 +154,27 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     groupsLoaded_ = false;
     membersCache_.clear();
     membersErrors_.clear();
+}
+
+void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& d) {
+    d.userInfoRequestPending = false;
+    appForShutdownCancel_ = &app;
+    LatchShutdownCancelHook();
+    // WS-A: signal any abandoned workers from the previous target (cooperative flag
+    // + the backend's in-scan IO cancel for the OLD pane), then hand the new workers
+    // a fresh (un-cancelled) flag. Workers still holding the OLD token copy keep
+    // observing the cancelled flag and stop; the relaunched ones run against the new
+    // flag.
+    cancelGate_.SignalAndReset();
+    paneId_ = d.userInfoSourcePaneId;
+    siteKey_ = app.PaneCacheBackendKey(paneId_);
+    displayName_ = d.userInfoDisplayName;
+    email_ = d.userInfoEmail;
+    accountId_ = d.userInfoAccountId;
+    gitAuthor_ =
+        smatchet::ui::GitAuthorOf(email_, accountId_, smatchet::cache_keys::CacheBackendKeyKind(siteKey_) == "GitHub");
+    ++generation_;
+    clearLists();
     annotateCfg_ = ConfigManager::LoadAnnotateAnalysis();
     supportsActivity_ = app.PaneSupportsActivity(paneId_);
     activityDayFilter_ = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
@@ -192,9 +234,7 @@ void SmatchetUserInfoUi::launchVcsFetch(UiDrawSession& d) {
     const int dayWindow = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
     const std::string cutoff = IsoDateUtcDaysAgo(dayWindow);
     const std::string email = email_;
-    // GitHub's ?author= accepts an email or a login — fall back to the account
-    // id (the login on GitHub panes) when the tracker has no email.
-    const std::string gitAuthor = email_.empty() ? accountId_ : email_;
+    const std::string gitAuthor = gitAuthor_;
     const AnnotateAnalysisConfig annotateCfg = annotateCfg_;
     const TrackerConfig cfg = d.cfg;
     const smatchet::ui::CancelToken cancel = cancelGate_.Token();

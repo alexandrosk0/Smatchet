@@ -6,8 +6,8 @@
 // as one-line delegators.
 // Lifetime: owned by AppController::Impl and built in the AppController constructor — NOT in
 // WireCoreServices — because plugin OnEarlyInit resolves and lists scripts before Initialize (#2144).
-// Never reset. Its only state besides the deps reference is the held-back fingerprints, guarded by their own
-// leaf mutex; config reads and writes are serialised by ConfigManager.
+// Never reset. Its only state besides the deps reference is the held-back and editor-loaded fingerprints, guarded
+// by their own leaf mutex; config reads and writes are serialised by ConfigManager.
 // Threading: see ILuaScriptLibraryDeps.h.
 
 #include "LuaScriptConsent.h"
@@ -54,7 +54,7 @@ class LuaScriptLibraryService {
     /// bytes checked are exactly the bytes that run, and a check on the UI thread does not touch disk.
     bool IsLuaScriptBytesConsented(const std::string& resolvedPath, const std::string& bytes, bool interactive,
                                    std::string& outReason);
-    /// The approve command: approves the script's bytes on disk now.
+    /// The approve command: approves the script's bytes on disk now. Every approve refuses a script with a NUL byte.
     VoidResult ApproveLuaScript(const std::string& scriptName);
     /// The Approve and run button: approves only the version the user could review when they clicked, and
     /// hands back the resolved path and the exact bytes it fingerprinted and approved, so a caller can run
@@ -64,8 +64,8 @@ class LuaScriptLibraryService {
     /// drops the held-back version. When the editor shows it under another spelling, the click is
     /// refused unless the file system says both are one file.
     /// Script not open there: only `heldBackVersion`, the version held back at the click (HeldBackVersion).
-    /// A script that changed since, or one with nothing held back in this process, is refused once and its
-    /// current bytes become the version to approve.
+    /// A script that changed since, or one with nothing held back in this process, is refused and its current bytes
+    /// are held back instead; if the editor showed another version of it before, they stay refused until it shows them.
     /// Also refuses (and stores nothing) when a revoke overlapped or followed `revokeSnapshot` (see
     /// RevokeSnapshot), so an approve that started before a revoke cannot put the revoked approval back.
     /// Reads and hashes the file: call it off the UI thread.
@@ -73,10 +73,22 @@ class LuaScriptLibraryService {
                                               const smatchet::lua_consent::EditorScriptVersion& editor,
                                               const std::string& heldBackVersion, std::uint64_t revokeSnapshot,
                                               std::string& outResolvedPath, std::string& outBytes);
-    /// Fingerprint of the version of `scriptName` held back now; empty when none is. Taken at the click,
+    /// Fingerprint of the version of `scriptName` held back now; empty when none is, or when it is not the version the
+    /// Scripting editor last showed (NoteVersionInEditor). Taken at the click,
     /// so a reload that holds a newer version back before the worker runs cannot change what the click
     /// approves. Thread-safe, no file I/O.
     std::string HeldBackVersion(const std::string& scriptName) const;
+    /// Whether `sha256` is the version of `scriptName` held back now, whatever the editor showed. Thread-safe, no file
+    /// I/O.
+    bool IsHeldBack(const std::string& scriptName, const std::string& sha256) const;
+    /// The Scripting editor showed the version of `scriptName` with fingerprint `sha256`, as loaded from disk. Call it
+    /// when the text is visible, not when it is loaded. From then on a click made after the user moved to another
+    /// script approves only that version, whatever a reload or a refused click holds back later. Empty: it showed text
+    /// that is no loaded version (no file, or edited or saved since the load); that keeps the version recorded before,
+    /// and with none recorded no held-back version is approved. Names match without case, as in the editor.
+    /// Where two such names are two files, opening one can block the other until it is opened again; the version last
+    /// shown decides. Thread-safe, no file I/O.
+    void NoteVersionInEditor(const std::string& scriptName, const std::string& sha256);
     /// The setup gate: IsLuaScriptBytesConsented (non-interactive), and on a refusal records `bytes` as
     /// the version held back for the user to review, replacing any earlier one. Approve and run
     /// approves only that version while the script is not open in the Scripting editor. Thread-safe.
@@ -107,6 +119,7 @@ class LuaScriptLibraryService {
 
     ILuaScriptLibraryDeps& deps_;
     smatchet::lua_consent::RevokeGate revokeGate_;
-    mutable std::mutex heldBackMutex_;            // leaf: guards heldBack_ only
-    std::map<std::string, std::string> heldBack_; // resolved path -> fingerprint of the version held back
+    mutable std::mutex heldBackMutex_;                // leaf: guards heldBack_ and editorLoaded_ only
+    std::map<std::string, std::string> heldBack_;     // resolved path -> fingerprint of the version held back
+    std::map<std::string, std::string> editorLoaded_; // LuaScriptBasenameKey -> fingerprint the editor last showed
 };

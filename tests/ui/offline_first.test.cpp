@@ -16,11 +16,14 @@
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
 #include "DataFreshnessCue.h"
 #include "PendingActionTypes.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
+#include "GridContextDepsAdapter.h"
+#include "LinearAccount.h"
 #include "LocalCacheManager.h"               // enqueue rows for another site directly
 #include "LookupPayloadsPure.h"              // SerializeUsers — the saved roster payload
 #include "SmatchetCommentsModalUi.h"         // OpenCommentsModal + GetCommentsModalSnapshotForTests
@@ -33,7 +36,8 @@
 #include "Types/TransitionsTypes.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // HeldRowsDrawnForTests
 #include "Ui/SmatchetToast.h"                 // SmatchetToastManager — clear live toasts before a click
-#include "UiTestWriteScope.h"                 // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
+#include "Ui/SmatchetUserInfoUi.h"
+#include "UiTestWriteScope.h" // BucketE::UiTestWriteScope — the fresh profile defaults to read-only
 
 #include "imgui.h"
 #include "imgui_internal.h" // FindWindowByName — the real-window probe
@@ -953,6 +957,86 @@ bool ItemPresent(ImGuiTestContext* ctx, const char* ref) {
 
 } // namespace
 
+// OfflineFirst/UserInfo_ForgetsThePersonOfAnotherLinearUser: a person opened from the rows of one Linear user, and what
+// the tracker said about them, is gone once the settings name another user: from the open window, from a closed one
+// that is opened again, and from a request the window has not taken yet (ADR 0028).
+static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "UserInfo_ForgetsThePersonOfAnotherLinearUser");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (!app) {
+            IM_CHECK_NO_RET(app != nullptr);
+            return;
+        }
+        UserInfoSessionGuard guard;
+        const TrackerConfig savedCfg = g_ui.cfg;
+        GridContextDepsAdapter deps(*app); // the fixture's pane, as if its rows were the first user's
+        const std::string savedKey = deps.CacheBackendKey();
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        g_ui.cfg.LinearTeamKey = "ENG";
+        const auto account = [](const char* apiKey, const char* user) {
+            smatchet::linear_account::LinearAccount known;
+            known.KeyHash = smatchet::linear_account::KeyHashOf(apiKey);
+            known.Host = "api.linear.app";
+            known.WorkspaceHash = smatchet::linear_account::IdHashOf("workspace", "org-1");
+            known.UserHash = smatchet::linear_account::IdHashOf("user", user);
+            return known;
+        };
+        g_ui.cfg.LinearAccounts = {account("uitest-key", "user-1"), account("uitest-other", "user-2")};
+        const char* const group = "//User Info/$$0/offline-devs";
+        const auto open = [] {
+            SmatchetUserInfoUi::Open(g_ui, g_ui.focusedPaneId, "Offline User", "offline.user@example.com",
+                                     "acc-offline-user");
+        };
+        const auto showWindow = [ctx] {
+            return YieldUntil(ctx, 300, [] {
+                g_ui.showUserInfo = true;
+                g_ui.requestUserInfoFocus = true;
+                return WindowIsLive("User Info");
+            });
+        };
+        for (const bool closedFirst : {false, true}) {
+            g_ui.cfg.LinearApiKey = "uitest-key";
+            deps.SetCacheBackendKey(smatchet::cache_keys::ResolvePaneCacheKey(g_ui.cfg, "Linear"));
+            ctx->Yield(2);
+            open();
+            IM_CHECK_NO_RET(YieldUntil(ctx, 300, [ctx, group] {
+                g_ui.requestUserInfoFocus = true;
+                return ItemPresent(ctx, group);
+            }));
+            if (closedFirst) {
+                g_ui.showUserInfo = false;
+                ctx->Yield(3);
+                IM_CHECK_NO_RET(showWindow());
+                IM_CHECK_NO_RET(ItemPresent(ctx, group)); // the same user finds it again
+                g_ui.showUserInfo = false;
+                ctx->Yield(3);
+            }
+            g_ui.cfg.LinearApiKey = "uitest-other";
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.showUserInfo);
+            IM_CHECK_NO_RET(g_ui.userInfoDisplayName.empty());
+            IM_CHECK_NO_RET(showWindow());
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!ItemPresent(ctx, group));
+            g_ui.showUserInfo = false;
+            ctx->Yield(3);
+        }
+        open(); // the pane still has the first user's key
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!g_ui.showUserInfo && !g_ui.userInfoRequestPending);
+        IM_CHECK_NO_RET(g_ui.userInfoDisplayName.empty());
+
+        g_ui.cfg = savedCfg;
+        deps.SetCacheBackendKey(savedKey);
+        ctx->Yield(2);
+    };
+}
+
 // OfflineFirst/UserInfo_GroupsOfflineOfferRetry: opened offline, the User Info window sends no tracker
 // request for groups or activity; the Groups section says why and offers Retry, which loads the groups
 // once the tracker is back. A group expanded offline gets the same reason and Retry for its members.
@@ -1531,6 +1615,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstProjectPickerOfflineShowsSavedProjects(engine);
     RegisterOfflineFirstWatchersOfflineKeepsSavedList(engine);
     RegisterOfflineFirstUserInfoGroupsOfflineOfferRetry(engine);
+    RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(engine);
     RegisterOfflineFirstQueueHeldForAnotherSiteIsNeverSent(engine);
     RegisterOfflineFirstQueueDiscardOffersUndoAndNeverSends(engine);
     RegisterOfflineFirstUpdateTicketShowsNowAndSavesInOrder(engine);

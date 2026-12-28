@@ -11,6 +11,7 @@
 #include "Ui/ImGuiHotkey.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetUserInfoUi.h"
+#include "Ui/SpentTypedKeyPure.h"
 #include "Ui/StatusBarAutoHidePure.h"
 #include "Views.h"
 
@@ -251,6 +252,7 @@ class SmatchetUI {
     // once per whole notch (|delta| >= 1), so a touchpad or high-resolution wheel that sends a small
     // delta every frame does not fire on every frame. Reset when no wheel binding matches.
     float wheelBindingAccum_ = 0.0f;
+    smatchet::ui::SpentTypedKey spentTypedKey_; ///< a bare shortcut key whose character no cell may read as text
     // Ctrl+Shift+V is held over a text field: this frame's windows see Ctrl+V, until EndFrame puts Shift back.
     bool shiftHiddenForPaste_ = false;
     // Per-action frame stamp of the last dispatch, sized at cache-rebuild time (never
@@ -710,8 +712,8 @@ class SmatchetUI {
     static void repairTopLevelWindow(UiDrawSession& d, const char* layoutKey, float minW, float minH);
 
   public:
-    // Activate a window's tab inside its dock node. SetNextWindowFocus() alone does NOT
-    // do this — see the implementation comment (upstream ImGui #2304). Call it alongside
+    // Activate a window's tab inside its dock node. SetNextWindowFocus() alone can
+    // lose to the tab bar's own selection — see the implementation comment (upstream ImGui #2304). Call it alongside
     // the focus request for any window that can share a dock node with a sibling.
     // Public because the bucket-E regression guard (tests/ui/docked_tab_focus.test.cpp)
     // drives the real implementation rather than a replica — the imgui#2304 workaround

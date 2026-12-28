@@ -16,6 +16,7 @@
 #include "LinearAccount.h"
 #include "PendingActionPolicyPure.h"
 #include "SmatchetCommentsModalUi.h"
+#include "SmatchetGridUiSupport.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUI.h"
@@ -679,6 +680,70 @@ void RegisterGridFollowsTheUser(ImGuiTestEngine* engine) {
     };
 }
 
+/// The key of a pane that shows the first user's rows from before Linear named the account of their API key.
+std::string EarlyKey() {
+    return smatchet::cache_keys::UnidentifiedLinearCacheKey(g_ui.cfg,
+                                                            smatchet::linear_account::KeyHashOf("uitest-key"));
+}
+
+/// Linear naming the user of the API key is no change of user: undo, redo and an open cell editor stay. Another user's
+/// key drops them.
+void RegisterIdentifiedUserKeepsEdits(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "IdentifiedUser_KeepsUndoRedoAndTheOpenEditor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        GridContextDepsAdapter deps(queue.App());
+        const std::string before = deps.CacheBackendKey();
+        deps.SetCacheBackendKey(EarlyKey());
+        ctx->Yield(3);
+        const std::string paneId = g_ui.focusedPaneId;
+        const auto pane = [&paneId]() -> GridPane& { return *FindGridPaneById(g_ui.gridPanes, paneId); };
+        const auto push = [&](smatchet::grid::undo::Stack stack) {
+            smatchet::grid::undo::Entry entry;
+            entry.PaneId = paneId;
+            entry.Changes.emplace_back();
+            const std::uint64_t id = g_ui.gridUndo.Push(std::move(entry), stack);
+            GridUndoContext context;
+            context.Target = queue.App().LatchPendingActionTargetForPane(paneId);
+            g_ui.gridUndoContext[id] = std::move(context);
+            return id;
+        };
+        // Redo last: a pushed undo entry ends the redo chain.
+        const std::uint64_t undo = push(smatchet::grid::undo::Stack::Undo);
+        const std::uint64_t redo = push(smatchet::grid::undo::Stack::Redo);
+        IM_CHECK_NO_RET(g_ui.gridUndo.Contains(undo) && g_ui.gridUndo.Contains(redo));
+        const bool hasRows = pane().ticketsSnapshot && !pane().ticketsSnapshot->empty();
+        IM_CHECK_NO_RET(hasRows);
+        const std::string issue = hasRows ? pane().ticketsSnapshot->front().id : std::string();
+        pane().gridState.StartEditingFieldWithText(issue, "summary", "old", "text the user typed");
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(pane().gridState.IsEditingField(issue, "summary"));
+
+        deps.SetCacheBackendKey(LinearQueue::WorkspaceKey()); // Linear answered: the same user
+        ctx->Yield(3);
+        ReconcileUndoTargets(queue.App(), g_ui, paneId);
+        IM_CHECK_STR_EQ_NO_RET(pane().gridState.BoundBackendKey.c_str(), LinearQueue::WorkspaceKey().c_str());
+        IM_CHECK_NO_RET(pane().gridState.IsEditingField(issue, "summary"));
+        IM_CHECK_STR_EQ_NO_RET(pane().gridState.EditText.c_str(), "text the user typed");
+        IM_CHECK_NO_RET(g_ui.gridUndo.Contains(undo));
+        IM_CHECK_NO_RET(g_ui.gridUndo.Contains(redo));
+
+        LinearQueue::ShowKey("uitest-other");
+        deps.SetCacheBackendKey(LinearQueue::WorkspaceKey());
+        ctx->Yield(3);
+        ReconcileUndoTargets(queue.App(), g_ui, paneId);
+        IM_CHECK_NO_RET(!g_ui.gridUndo.Contains(undo));
+        IM_CHECK_NO_RET(!g_ui.gridUndo.Contains(redo));
+        LinearQueue::ShowKey("uitest-key");
+        pane().gridState.ClearEditing(); // never left open for the next test
+        deps.SetCacheBackendKey(before);
+        ctx->Yield(2);
+    };
+}
+
 /// Saving another user's key takes the notifications of the first one away, but not those the save itself raises.
 void RegisterSaveKeepsItsOwnNotices(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "SavingAnotherUsersKey_KeepsTheNoticeOfTheSave");
@@ -744,6 +809,7 @@ extern "C" void SmatchetRegisterOfflineQueueAccountTests(ImGuiTestEngine* engine
     RegisterNotice(engine);
     RegisterOtherUserSeesNothing(engine);
     RegisterGridFollowsTheUser(engine);
+    RegisterIdentifiedUserKeepsEdits(engine);
     RegisterSaveKeepsItsOwnNotices(engine);
     RegisterPendingCommentsOfThePane(engine);
 }

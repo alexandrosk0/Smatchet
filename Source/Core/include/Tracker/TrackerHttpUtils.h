@@ -81,7 +81,7 @@ cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, 
 /// A POST that only reads (a GraphQL query): a reply cut off inside its body comes back as a lost connection (status 0,
 /// no text), never as a 200 with half a document. With `cancelled` it is retried and can be stopped on the way like a
 /// GET; without, like any POST, only when it never left this machine, so that closing the app does not wait for more
-/// attempts. Never for a mutation.
+/// attempts. A mutation may use it only when it sets a state, so that a second send changes nothing.
 cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                      const std::string& body, const std::function<bool()>& cancelled = nullptr);
 /// The same as a quick check: one attempt within its own time limits, like the GET overload that takes them.

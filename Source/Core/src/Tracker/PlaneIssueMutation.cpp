@@ -1,6 +1,7 @@
 #include "PlaneClient.h"
 #include "PlaneClient_Internal.h"
 #include "PlaneCommentMappingPure.h"
+#include "PlaneHistoryPure.h"
 #include "PlaneIssueMappingPure.h"
 
 #include "BackendAuditTrail.h"
@@ -142,13 +143,14 @@ void PlaneClient::SetMutationCancelToken(std::shared_ptr<std::atomic<bool>> toke
 }
 
 Result<nlohmann::json, TrackerError> PlaneClient::FetchWorkItemByKey(const TrackerConfig& cfg,
-                                                                     const std::string& visualKey) const {
+                                                                     const std::string& visualKey,
+                                                                     const CancelCallback& shouldCancel) const {
     const std::string url = NormalizePlaneApiBase(cfg.PlaneUrl) + "/api/v1/workspaces/" + cfg.PlaneWorkspaceSlug +
                             "/work-items/" + UrlEncode(visualKey) + "/";
     cpr::Parameters params;
-    params.Add({"expand", "assignees,labels,state"});
+    params.Add({"expand", "assignees,labels,state,parent"});
     const cpr::Response response =
-        TrackerGetLogged("PlaneClient", url, ToHeader(BuildPlaneHeaders(cfg)), params, CancelCheck());
+        TrackerGetLogged("PlaneClient", url, ToHeader(BuildPlaneHeaders(cfg)), params, CancelCheckOr(shouldCancel));
     const std::string what = "Looking up Plane issue " + visualKey;
     if (response.status_code != 200) {
         return Result<nlohmann::json, TrackerError>::Err(
@@ -161,7 +163,8 @@ Result<nlohmann::json, TrackerError> PlaneClient::FetchWorkItemByKey(const Track
 }
 
 Result<PlaneClient::IssueTarget, TrackerError> PlaneClient::ResolveIssueTarget(const TrackerConfig& cfg,
-                                                                               const std::string& issueKey) {
+                                                                               const std::string& issueKey,
+                                                                               const CancelCallback& shouldCancel) {
     using TargetResult = Result<IssueTarget, TrackerError>;
     TrackerError site = CheckSite(cfg);
     if (!site.IsOk()) {
@@ -189,7 +192,7 @@ Result<PlaneClient::IssueTarget, TrackerError> PlaneClient::ResolveIssueTarget(c
         if (viewProject.value().empty()) {
             return TargetResult::Err(ProjectNotKnownYet(issueKey));
         }
-        const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, viewProject.value());
+        const Result<ProjectRef, TrackerError> project = ResolveProject(cfg, viewProject.value(), shouldCancel);
         if (!project) {
             return TargetResult::Err(project.error());
         }
@@ -200,16 +203,12 @@ Result<PlaneClient::IssueTarget, TrackerError> PlaneClient::ResolveIssueTarget(c
         return TargetResult::Err(NotSent(TrackerErrorInvalidRequest("'" + issueKey + "' is not a Plane issue key.")));
     }
     // Not among the loaded rows: an edit replayed after a restart, or an issue outside the view.
-    const Result<nlohmann::json, TrackerError> item = FetchWorkItemByKey(cfg, issueKey);
+    const Result<nlohmann::json, TrackerError> item = FetchWorkItemByKey(cfg, issueKey, shouldCancel);
     if (!item) {
         return TargetResult::Err(NotSent(item.error()));
     }
     target.IssueId = JsonFieldToString(item.value(), "id");
-    // `project` is an id, or an object when the server expands it.
-    const auto project = item.value().is_object() ? item.value().find("project") : item.value().end();
-    target.ProjectId = project != item.value().end() && project->is_object()
-                           ? JsonFieldToString(*project, "id")
-                           : JsonFieldToString(item.value(), "project");
+    target.ProjectId = smatchet::plane::PlaneProjectIdOf(item.value());
     if (target.IssueId.empty() || target.ProjectId.empty()) {
         return TargetResult::Err(
             NotSent(TrackerErrorParse("Plane's answer for " + issueKey + " names no issue id or no project.")));
@@ -401,6 +400,52 @@ Result<bool, TrackerError> PlaneClient::ProbeIssueExists(const TrackerConfig& cf
     const std::string url = WorkItemUrl(cfg, target.value().ProjectId, target.value().IssueId);
     return TrackerHttpPure::ClassifyIssueExistsProbe(
         TrackerGetLogged("PlaneClient", url, ToHeader(BuildPlaneHeaders(cfg))).status_code);
+}
+
+Result<std::vector<TrackerFieldChange>, TrackerError>
+PlaneClient::FetchIssueFieldChanges(const TrackerConfig& cfg, const std::vector<std::string>& issueKeys,
+                                    const CancelCallback& shouldCancel) {
+    using ChangesResult = Result<std::vector<TrackerFieldChange>, TrackerError>;
+    std::vector<smatchet::plane::UserDisplayLookup> users;
+    {
+        std::lock_guard<std::recursive_mutex> lock(planeCacheMutex_);
+        users.reserve(cachedUsers_.size());
+        for (const TrackerUser& user : cachedUsers_) {
+            users.push_back(smatchet::plane::UserDisplayLookup{user.AccountId, user.DisplayName});
+        }
+    }
+    const cpr::Header headers = ToHeader(BuildPlaneHeaders(cfg));
+    const cpr::Parameters params{{"per_page", std::to_string(smatchet::plane::kMaxPlaneHistoryEntries)},
+                                 {"order_by", "-created_at"}};
+    std::vector<TrackerFieldChange> changes;
+    const std::size_t count = (std::min)(issueKeys.size(), smatchet::plane::kMaxPlaneHistoryIssues);
+    for (std::size_t i = 0; i < count; ++i) {
+        if (shouldCancel && shouldCancel()) {
+            return ChangesResult::Err(TrackerErrorCancelled());
+        }
+        const Result<IssueTarget, TrackerError> target = ResolveIssueTarget(cfg, issueKeys[i], shouldCancel);
+        const auto answer =
+            target ? TrackerGetJson("PlaneClient",
+                                    WorkItemUrl(cfg, target.value().ProjectId, target.value().IssueId) + "activities/",
+                                    headers, "issue history", params, shouldCancel)
+                   : Result<nlohmann::json, TrackerError>::Err(target.error());
+        if (!answer) {
+            const TrackerErrorKind kind = answer.error().Kind;
+            if (kind == TrackerErrorKind::NotFound || kind == TrackerErrorKind::InvalidRequest) {
+                continue; // about this issue alone, so the others keep their history; the caller compares its row
+            }
+            return ChangesResult::Err(shouldCancel && shouldCancel() ? TrackerErrorCancelled() : answer.error());
+        }
+        const auto results = answer.value().find("results");
+        if (results == answer.value().end() || !results->is_array()) {
+            return ChangesResult::Err(TrackerErrorParse("Plane's issue history had no results array."));
+        }
+        for (TrackerFieldChange& change :
+             smatchet::plane::FieldChangesFromPlaneActivities(*results, issueKeys[i], users)) {
+            changes.push_back(std::move(change));
+        }
+    }
+    return ChangesResult::Ok(std::move(changes));
 }
 
 Result<std::vector<std::string>> PlaneClient::ResolveMemberIds(const TrackerField* field,

@@ -45,6 +45,9 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 # (the Offline Queue test enqueues + deletes a synthetic SQLite create row).
 ui_test_isolate_home
 
+# A live local cache, so the Offline Queue test draws the panel with a row in it; without one it skips.
+export SMATCHET_UITEST_WITH_LOCAL_CACHE=1
+
 echo "[test-ui-data-dependent-windows] launching ephemeral Smatchet (port $TEST_PORT)..."
 # ui_test_capture (lib/ui-test-driver.sh): output goes to a FILE under `timeout -k5`, so a --spawn
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra

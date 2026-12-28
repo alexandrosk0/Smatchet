@@ -79,7 +79,7 @@ jobs:
         with:
           path: |
             .fetchcontent-src
-          key: ${{ runner.os }}-fuzzer-fetchcontent-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fuzzer-fetchcontent-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fuzzer-fetchcontent-
 

@@ -771,7 +771,7 @@ void ApplyCommentPostResult(AppController& app, const std::string& issueId, int 
                 result,
                 SmatchetLocalization::T("comments.queued_body", "Saved offline; it will be posted when the tracker is "
                                                                 "reachable.")),
-            result.HeldForAccount ? ToastType::Warning : ToastType::Info);
+            result.HeldForAccount || result.HeldForSite ? ToastType::Warning : ToastType::Info);
         break;
     case PendingActionSubmitResult::Kind::Failed:
         SmatchetToastManager::Instance().Push(
