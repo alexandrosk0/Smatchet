@@ -17,16 +17,19 @@
 #include "Commands/BuiltinCommands.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
+#include "Commands/ViewCommands.h"
 #include "ConfigManager.h"        // dump_self path test pins the user-data join
 #include "Diagnostics/SelfDump.h" // dump_self path test installs a stub provider
 #include "Logger.h"               // debug.log_tail round-trip drives the Logger ring directly
 #include "ToolbarConfig.h"        // toolbar-defaults-resolve test
+#include "Views.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <limits>
 #include <set>
 #include <string>
 #include <thread>
@@ -60,12 +63,12 @@ struct BuiltinsFixture {
 };
 
 // Dispatch from a worker, as MCP does, while this thread acts as the UI thread and drains what the handler posts.
-CommandResult DispatchFromWorker(BuiltinsFixture& fx, const std::string& name, const nlohmann::json& args,
-                                 const CommandContext& ctx) {
+CommandResult DispatchFromWorker(BuiltinsFixture& fx, CommandRegistry& reg, const std::string& name,
+                                 const nlohmann::json& args, const CommandContext& ctx) {
     std::atomic<bool> done{false};
     CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
     std::thread worker([&] {
-        result = fx.Reg.Dispatch(name, args, ctx);
+        result = reg.Dispatch(name, args, ctx);
         done.store(true);
     });
     for (int i = 0; i < 5000 && !done.load(); ++i) {
@@ -78,6 +81,11 @@ CommandResult DispatchFromWorker(BuiltinsFixture& fx, const std::string& name, c
     }
     worker.join();
     return result;
+}
+
+CommandResult DispatchFromWorker(BuiltinsFixture& fx, const std::string& name, const nlohmann::json& args,
+                                 const CommandContext& ctx) {
+    return DispatchFromWorker(fx, fx.Reg, name, args, ctx);
 }
 
 const ParamSpec* FirstRequired(const Command& c) {
@@ -270,6 +278,27 @@ TEST_CASE("builtins — destructive-confirm gate fires for automation sources") 
         }
     }
     CHECK(gateChecked + validationFirst >= 3); // the registry carries real destructive commands
+}
+
+TEST_CASE("builtins — a limit or offset beyond int wraps (current behaviour, #3446)") {
+    BuiltinsFixture fx;
+    Views views;
+    smatchet::cmd::RegisterViewCommands(fx.App, views); // into the app's own registry
+
+    const CommandResult limit = fx.Reg.Dispatch("commands.list", {{"limit", 4294967297LL}}, fx.Ctx);
+    REQUIRE(limit.Ok);
+    CHECK((*limit.Data)["limit"] == 1);
+    CHECK((*limit.Data)["items"].size() == 1);
+    const CommandResult offset = fx.Reg.Dispatch("commands.list", {{"offset", 4294967297LL}}, fx.Ctx);
+    REQUIRE(offset.Ok);
+    CHECK((*offset.Data)["offset"] == 1);
+    const CommandResult view =
+        DispatchFromWorker(fx, fx.App.Commands(), "view.list", {{"limit", 4294967297LL}}, fx.Ctx);
+    REQUIRE(view.Ok);
+    CHECK((*view.Data)["limit"] == 1);
+    constexpr int kIntMin = (std::numeric_limits<int>::min)();
+    constexpr int kIntMax = (std::numeric_limits<int>::max)();
+    CHECK(fx.Reg.Dispatch("commands.list", {{"limit", kIntMax}, {"offset", kIntMin}}, fx.Ctx).Ok);
 }
 
 TEST_CASE("builtins — unknown command gets fuzzy suggestions, never a handler") {

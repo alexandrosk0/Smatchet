@@ -10,6 +10,8 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Commands/BuiltinCommands.h"
+#include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
 #include "LeftViewHistoryService.h"
@@ -20,11 +22,14 @@
 
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <ghc/filesystem.hpp>
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -293,6 +298,25 @@ TEST_CASE("startup cache open: the left-view history saved by an earlier run sho
     CHECK(PumpUntil(app, [&]() { return !app.LeftViewHistory()->Rows().empty(); }));
     REQUIRE(app.LeftViewHistory()->Rows().size() == 1);
     CHECK(app.LeftViewHistory()->Rows()[0].issueKey == "ABC-1");
+
+    smatchet::cmd::CommandRegistry reg;
+    smatchet::cmd::RegisterBuiltinCommands(reg, app);
+    smatchet::cmd::CommandContext ctx;
+    ctx.Threading = &app;
+    // From a worker, as MCP does: the command waits for the UI thread, which is this one.
+    const auto rowsFor = [&](const nlohmann::json& limit) {
+        std::future<smatchet::cmd::CommandResult> pending =
+            std::async(std::launch::async, [&]() { return reg.Dispatch("left_view.list", {{"limit", limit}}, ctx); });
+        CHECK(PumpUntil(app, [&]() { return pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        const smatchet::cmd::CommandResult r = pending.get();
+        REQUIRE(r.Ok);
+        return (*r.Data)["rows"].size();
+    };
+    CHECK(rowsFor(4294967296LL) == 0); // current behaviour (#3446): it wraps to 0
+    CHECK(rowsFor((std::numeric_limits<unsigned long long>::max)()) == 1);
+    CHECK(rowsFor(1) == 1);
+    CHECK(rowsFor(-1) == 1);
+    CHECK(rowsFor(0) == 0);
 }
 
 TEST_CASE("startup cache open: the saved user roster is seeded once the cache is published") {
