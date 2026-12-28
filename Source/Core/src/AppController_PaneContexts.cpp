@@ -688,6 +688,9 @@ AppController::GetPaneTicketsSnapshot(const std::string& paneId) const {
     if (it == gridContexts_.end()) {
         return nullptr;
     }
+    if (!ShowsRowsOf_(it->second->CacheBackendKeyCopy())) {
+        return std::make_shared<const std::vector<CachedTicket>>();
+    }
     std::lock_guard<std::mutex> lock(it->second->activeTicketsMutex_);
     return it->second->activeTicketsPublished_;
 }
@@ -1010,7 +1013,7 @@ void AppController::applyChangeProbeOnMainThread_(const std::string& paneId, std
     if (anyFieldUpdated || !plan.residentRemovals.empty()) {
         NotifyLuaTicketDataChanged();
     }
-    if (!changes.empty()) {
+    if (!changes.empty() && ShowsRowsOf_(backendKey)) { // a probe of the previous Linear user may still answer
         NotifyTicketChanges(changes, paneId);
     }
     ctx.monitorState.Absorb(notes);

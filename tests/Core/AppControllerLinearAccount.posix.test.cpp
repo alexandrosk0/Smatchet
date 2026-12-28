@@ -15,11 +15,15 @@
 #include "GridLiveContext.h"
 #include "ISyncCache.h"
 #include "ITrackerBackendFactory.h"
+#include "LeftViewHistoryService.h"
 #include "LinearAccount.h"
 #include "LocalCacheManager.h"
+#include "SmatchetToast.h"
+#include "Sync/SyncTypes.h"
 
 #include <ghc/filesystem.hpp>
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -37,6 +41,12 @@ namespace {
 /// What every client of one test shares: how often Linear was asked, and the answer, held until it is let go.
 struct Question {
     std::atomic<int> Asked{0};
+    std::atomic<bool> IssuesFail{false};     ///< a sync gets no issues, as offline; otherwise Linear has none
+    std::atomic<bool> StreamsOnePage{false}; ///< a sync brings ENG-1, "fresh", and ends once EndSync is set
+    std::atomic<bool> EndSync{false};
+    std::atomic<bool> ListsSecondIssue{false}; ///< that page also has ENG-2
+    std::atomic<int> Probes{0};                ///< how often the change monitor asked what changed
+    std::atomic<bool> AnswerProbe{false};      ///< it is told then that ENG-1 has another summary
     std::promise<TrackerReachabilityProbeResult> Reply;
     std::shared_future<TrackerReachabilityProbeResult> Answer{Reply.get_future().share()};
 };
@@ -54,6 +64,46 @@ class AskedLinear : public smatchet_tests::FakeTrackerClient {
         return question_->Answer.get();
     }
 
+    TrackerIssueFetchSummary FetchIssuesStreamed(const BatchCallback& onBatch, const CancelCallback& shouldCancel,
+                                                 const TrackerConfig* cfg, const ViewsStore* views) override {
+        if (!question_->StreamsOnePage.load()) {
+            return FakeTrackerClient::FetchIssuesStreamed(onBatch, shouldCancel, cfg, views);
+        }
+        std::vector<CachedTicket> page(1);
+        page[0].id = "ENG-1";
+        page[0].fieldValues["summary"] = "fresh";
+        if (question_->ListsSecondIssue.load()) {
+            page.resize(2);
+            page[1].id = "ENG-2";
+        }
+        onBatch(std::move(page));
+        while (!question_->EndSync.load() && !shouldCancel()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        TrackerIssueFetchSummary summary;
+        summary.FetchedCount = 1;
+        summary.FullSyncCompleted = question_->EndSync.load();
+        return summary;
+    }
+
+    Result<std::vector<CachedTicket>, TrackerError>
+    FetchIssuesChangedSince(const TrackerConfig& /*cfg*/, const ViewsStore& /*views*/, std::chrono::seconds /*window*/,
+                            const std::vector<std::string>& /*salientFields*/) override {
+        ++question_->Probes;
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!question_->AnswerProbe.load() && std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        std::vector<CachedTicket> changed(1);
+        changed[0].id = "ENG-1";
+        changed[0].fieldValues["summary"] = "renamed";
+        return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(changed));
+    }
+    Result<std::vector<std::string>, TrackerError> FetchIssueKeysForView(const TrackerConfig& /*cfg*/,
+                                                                         const ViewsStore& /*views*/) override {
+        return Result<std::vector<std::string>, TrackerError>::Ok({"ENG-1", "ENG-2"});
+    }
+
   private:
     std::shared_ptr<Question> question_;
 };
@@ -67,6 +117,9 @@ class AskedLinearFactory : public ITrackerBackendFactory {
         catalog.Fields.resize(1);
         catalog.Fields[0].Id = "summary";
         client->SetFieldCatalogResult(catalog);
+        if (question_->IssuesFail.load()) {
+            client->SetFetchIssuesResult({}, /*fullSyncCompleted=*/false, "not reachable");
+        }
         return client;
     }
 
@@ -210,7 +263,8 @@ TEST_CASE("Linear workspace (#3421): panes sync again once the workspace of the 
         return ctx;
     };
     GridLiveContext* const older = shown("older", smatchet::cache_keys::UnprovenLinearCacheKey(cfg));
-    cfg.LinearAccounts = {known("key", "org-1"), known("second key", "org-1"), known("elsewhere", "org-9")};
+    cfg.LinearAccounts = {smatchet_tests::ReadOlderRows(known("key", "org-1")), known("second key", "org-1"),
+                          known("elsewhere", "org-9")};
     GridLiveContext* const current = shown("current", smatchet::cache_keys::TrackerCacheBackendKey(cfg));
 
     CHECK(app.ResyncPanesOffActiveSite(cfg, /*skipFocused=*/true) == 1u);
@@ -235,7 +289,7 @@ TEST_CASE("Linear workspace (#3421): a pane whose workspace became known syncs a
     const std::string keys[] = {
         smatchet::cache_keys::UnprovenLinearCacheKey(cfg),
         smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, smatchet::linear_account::KeyHashOf("key"))};
-    cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")};
+    cfg.LinearAccounts = {smatchet_tests::ReadOlderRows(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1"))};
     for (const std::string& key : keys) {
         CAPTURE(key);
         GridLiveContext* const pane = app.EnsurePaneContextLive("pane " + key, "Linear");
@@ -330,7 +384,8 @@ TEST_CASE("Linear workspace (#3421): a pane opened with a new API key gets its c
 TEST_CASE("Linear workspace (#3421): rows of an older version stay in view until the first sync of a known workspace") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TrackerConfig cfg = SavedLinearSettings();
-    smatchet::linear_account::LinearAccount known = smatchet_tests::KnownLinearAccount("key", "org-1", "user-1");
+    smatchet::linear_account::LinearAccount known =
+        smatchet_tests::ReadOlderRows(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1"));
     known.WorkspaceUrlName = "acme";
     REQUIRE(ConfigManager::RememberLinearAccount(known));
     cfg = ConfigManager::Load();
@@ -404,4 +459,273 @@ TEST_CASE("Linear workspace (#3421): rows of a cache file that names no site are
     const std::vector<PendingFieldEditRecord> rows = GridContextDepsAdapter(app).CacheShared()->LoadPendingFieldEdits();
     REQUIRE(rows.size() == 1u);
     CHECK(rows[0].BackendKey == smatchet::cache_keys::UnprovenLinearCacheKey(cfg));
+}
+
+TEST_CASE("Linear account: each user of a workspace sees their own saved rows, offline too, and nothing is deleted") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("renewed", "org-1", "user-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("second", "org-1", "user-2")));
+    TrackerConfig live = ConfigManager::Load();
+    const std::string firstKey = smatchet::cache_keys::TrackerCacheBackendKey(live);
+    const auto question = std::make_shared<Question>(); // an unknown key's question ends without an answer
+    TrackerReachabilityProbeResult offline;
+    offline.Kind = TrackerReachabilityProbeKind::TransportDown;
+    question->Reply.set_value(offline);
+    AppController app;
+    StartWithOneCachedRow(app, live, question);
+    GridLiveContext* const pane = app.EnsurePaneContextLive("second", "Linear");
+    REQUIRE(pane != nullptr);
+
+    // What the frame loop does after the API key in the settings changed.
+    const auto useKey = [&](const std::string& apiKey) {
+        live.LinearApiKey = apiKey;
+        ConfigManager::Save(live);
+        app.ResyncPanesOffActiveSite(live, /*skipFocused=*/false);
+        const std::string siteKey = smatchet::cache_keys::TrackerCacheBackendKey(live);
+        return FramesUntil(app, [&]() {
+            app.EnsurePaneLiveSyncStarted("second", live, "");
+            return pane->CacheBackendKeyCopy() == siteKey && std::atomic_load(&pane->Backend) != nullptr;
+        });
+    };
+    REQUIRE(useKey("key"));
+    CHECK(FramesUntil(app, [&]() { return RowCount(*pane) == 1u; }));
+    for (const char* other : {"second", "nobody knows"}) {
+        CAPTURE(other);
+        REQUIRE(useKey(other));
+        for (int frame = 0; frame < 20; ++frame) { // nor does a later read of the cache bring them back
+            app.mainThreadDispatcher.Drain();
+            app.TickAllContexts();
+            CHECK(RowCount(*pane) == 0u);
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        }
+        CHECK(GridContextDepsAdapter(app).CacheShared()->GetAllTickets(firstKey).size() == 1u);
+    }
+    for (const char* own : {"renewed", "key"}) {
+        CAPTURE(own);
+        REQUIRE(useKey(own));
+        CHECK(pane->CacheBackendKeyCopy() == firstKey);
+        CHECK(FramesUntil(app, [&]() { return RowCount(*pane) == 1u; }));
+    }
+}
+
+TEST_CASE("Linear account: saving a known user's key brings their saved rows to the focused pane, offline too") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("second", "org-1", "user-2")));
+    const TrackerConfig first = ConfigManager::Load();
+    TrackerConfig live = first;
+    live.LinearApiKey = "second";
+    ConfigManager::Save(live);
+    const auto question = std::make_shared<Question>();
+    question->IssuesFail = true;
+    AppController app;
+    StartWithOneCachedRow(app, first, question);
+    GridContextDepsAdapter deps(app);
+    REQUIRE(deps.CacheBackendKey() == smatchet::cache_keys::TrackerCacheBackendKey(live));
+    CHECK(app.GetActiveTicketsSnapshot()->empty());
+
+    // What the preferences do when they are saved.
+    ConfigManager::Save(first);
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(first));
+    app.SyncWithBackend(&first, nullptr);
+    app.ResyncPanesOffActiveSite(first, /*skipFocused=*/true);
+    CHECK(FramesUntil(app, [&]() { return app.GetActiveTicketsSnapshot()->size() == 1u; }));
+}
+
+TEST_CASE("Linear account: the issues that left a view are listed for the configured user from the start") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    const TrackerConfig cfg = ConfigManager::Load();
+    AppController app;
+    StartWithOneCachedRow(app, cfg, std::make_shared<Question>());
+    REQUIRE(app.LeftViewHistory() != nullptr);
+    smatchet::LeftViewCapture capture;
+    capture.backendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    capture.paneId = "main";
+    capture.viewId = "view";
+    capture.cfg = cfg;
+    app.LeftViewHistory()->RecordListing(capture, {"ENG-1", "ENG-2"}, {}, {});
+    CHECK(FramesUntil(app, [&]() { // the first listing is stored on a worker
+        app.LeftViewHistory()->RecordListing(capture, {"ENG-1"}, {}, {});
+        return app.LeftViewHistory()->Rows().size() == 1u;
+    }));
+}
+
+TEST_CASE("Linear account: once the settings name another user, no reader gets the first user's rows from a pane") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    TrackerConfig cfg = ConfigManager::Load();
+    const auto question = std::make_shared<Question>();
+    question->IssuesFail = true;
+    AppController app;
+    StartWithOneCachedRow(app, cfg, question);
+    app.RefreshLocalData();
+    REQUIRE(app.EnsurePaneContextLive("second", "Linear") != nullptr);
+    app.EnsurePaneLiveSyncStarted("second", cfg, "");
+    const auto rowsRead = [&app]() {
+        const std::shared_ptr<const std::vector<CachedTicket>> second = app.GetPaneTicketsSnapshot("second");
+        return app.GetActiveTicketsSnapshot()->size() + app.GetActiveTickets().size() + (second ? second->size() : 0u);
+    };
+    REQUIRE(FramesUntil(app, [&]() { return rowsRead() == 3u; }));
+    cfg.LinearApiKey = "nobody knows"; // no sync has started for it yet
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
+    CHECK(rowsRead() == 0u);
+    cfg.LinearApiKey = "key";
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
+    CHECK(rowsRead() == 3u);
+}
+
+TEST_CASE("Linear account: a slow read of the saved rows does not undo what the first sync brought") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("second", "org-1", "user-2")));
+    const TrackerConfig first = ConfigManager::Load();
+    TrackerConfig live = first;
+    live.LinearApiKey = "second";
+    ConfigManager::Save(live);
+    bool syncEndsFirst = false;
+    SUBCASE("while that sync runs") {}
+    SUBCASE("after it ended") { syncEndsFirst = true; }
+
+    const auto question = std::make_shared<Question>();
+    question->StreamsOnePage = true;
+    std::atomic<int> reads{0};
+    std::atomic<bool> letLand{false};
+    AppController app;
+    app.SetPaneRereadHookForTest([&reads, &letLand](const std::string& /*paneId*/) {
+        ++reads;
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        while (!letLand.load() && std::chrono::steady_clock::now() < end) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    });
+    StartWithOneCachedRow(app, first, question);
+    GridContextDepsAdapter deps(app);
+    CachedTicket closed; // Linear no longer lists it
+    closed.id = "ENG-2";
+    deps.CacheShared()->SaveTicket(smatchet::cache_keys::TrackerCacheBackendKey(first), closed);
+
+    ConfigManager::Save(first);
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(first));
+    app.SyncWithBackend(&first, nullptr);
+    // The read holds both saved rows by now; the sync's page may land.
+    const auto summaryOf = [&app](const std::string& id) {
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = app.GetActiveTicketsSnapshot();
+        for (const CachedTicket& row : *rows) {
+            if (row.id == id) {
+                return row.GetFieldValue("summary");
+            }
+        }
+        return std::string("not listed");
+    };
+    REQUIRE(FramesUntil(app, [&]() { return reads.load() == 1 && summaryOf("ENG-1") == "fresh"; }));
+    if (syncEndsFirst) {
+        question->EndSync = true;
+        REQUIRE(FramesUntil(app, [&]() { return !app.IsSyncPendingOrActive(); }));
+        letLand = true;
+        CHECK(FramesUntil(app, [&]() { return reads.load() == 2; })); // the first was too old
+    } else {
+        letLand = true;
+        CHECK(FramesUntil(app, [&]() { return summaryOf("ENG-2") != "not listed"; })); // saved rows show meanwhile
+        CHECK(summaryOf("ENG-1") == "fresh");
+        question->EndSync = true;
+        REQUIRE(FramesUntil(app, [&]() { return !app.IsSyncPendingOrActive(); }));
+    }
+    for (int frame = 0; frame < 20; ++frame) {
+        app.mainThreadDispatcher.Drain();
+        app.TickAllContexts();
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    CHECK(summaryOf("ENG-1") == "fresh");
+    CHECK(summaryOf("ENG-2") == "not listed");
+}
+
+TEST_CASE("Linear account: news of an issue that arrives after a change of user raises no notification") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    SavedLinearSettings();
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(smatchet_tests::KnownLinearAccount("second", "org-1", "user-2")));
+    const TrackerConfig first = ConfigManager::Load();
+    TrackerConfig second = first;
+    second.LinearApiKey = "second";
+    const auto question = std::make_shared<Question>();
+    question->StreamsOnePage = true;
+    question->EndSync = true;
+    question->ListsSecondIssue = true;
+    TrackerReachabilityProbeResult online;
+    online.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
+    question->Reply.set_value(online);
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
+    const auto told = [&toasts](const std::string& issue) {
+        return std::any_of(toasts.History().begin(), toasts.History().end(), [&issue](const ToastHistoryEntry& entry) {
+            return entry.Message.find(issue) != std::string::npos;
+        });
+    };
+
+    AppController app;
+    StartWithOneCachedRow(app, first, question);
+    app.SyncWithBackendMode(&first, nullptr, smatchet::sync::SyncMode::Full);
+    REQUIRE(FramesUntil(app, [&]() { return !app.IsSyncPendingOrActive() && app.GetActiveTickets().size() == 2u; }));
+    REQUIRE(app.LeftViewHistory()->Flush(std::chrono::seconds(20)));
+
+    bool userChanged = false;
+    // In this order: a pane's news equal to its last is dropped, so news for the same user first would hide a leak.
+    SUBCASE("another user is not told") { userChanged = true; }
+    SUBCASE("the same user is") {}
+    const auto changeUser = [&]() {
+        app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(userChanged ? second : first));
+    };
+
+    // The change monitor asks; the user changes; Linear answers.
+    GridLiveContext* const pane = app.EnsurePaneContextLive("main", "Linear");
+    REQUIRE(pane != nullptr);
+    {
+        std::vector<TrackerField> fields(1);
+        fields[0].Id = "summary";
+        fields[0].Name = "Summary";
+        std::lock_guard<std::mutex> lock(pane->fieldCatalog.availableFieldsMutex_);
+        pane->fieldCatalog.AvailableFields = std::make_shared<const std::vector<TrackerField>>(std::move(fields));
+    }
+    TrackerConfig monitored = first;
+    monitored.TicketChangeMonitorEnabled = true;
+    REQUIRE(FramesUntil(app, [&]() {
+        app.TickTrackerConnectivityMonitor(monitored);
+        pane->nextChangePollAt = std::chrono::steady_clock::time_point();
+        if (question->Probes.load() == 0) {
+            app.TickChangeMonitors(monitored);
+        }
+        return question->Probes.load() > 0; // a busy machine may start two
+    }));
+    changeUser();
+    question->AnswerProbe = true;
+    REQUIRE(FramesUntil(app, [&]() { // the row itself is updated: it stays the first user's
+        std::lock_guard<std::mutex> lock(pane->activeTicketsMutex_);
+        return std::any_of(pane->ActiveTickets.begin(), pane->ActiveTickets.end(),
+                           [](const CachedTicket& row) { return row.GetFieldValue("summary") == "renamed"; });
+    }));
+    CHECK(told("ENG-1") == !userChanged);
+
+    // A reload that no longer lists ENG-2 ends after the change.
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(first));
+    question->ListsSecondIssue = false;
+    question->EndSync = false;
+    app.SyncWithBackendMode(&first, nullptr, smatchet::sync::SyncMode::Full);
+    changeUser();
+    question->EndSync = true;
+    REQUIRE(FramesUntil(app, [&]() { return !app.IsSyncPendingOrActive(); }));
+    REQUIRE(app.LeftViewHistory()->Flush(std::chrono::seconds(20)));
+    app.mainThreadDispatcher.Drain();
+    CHECK(told("ENG-2") == !userChanged);
+    app.ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(first));
+    CHECK(FramesUntil(app, [&]() { return app.LeftViewHistory()->Rows().size() == 1u; })); // recorded all the same
+    toasts.DismissAllLive();
+    toasts.ClearHistory();
 }

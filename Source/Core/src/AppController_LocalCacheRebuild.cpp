@@ -728,6 +728,27 @@ void AppController::LaunchPaneReread_(GridLiveContext& ctx) {
     }
 }
 
+void AppController::LaunchRereadAfterSiteChange_(GridLiveContext& ctx) {
+    GridLiveContext* const ctxPtr = &ctx;
+    const std::uint64_t generation = ctx.backendGeneration_.load();
+    try {
+        LaunchBackgroundTask([this, ctxPtr, generation]() {
+            bool landed = false;
+            // A sync that ends during a read makes it stale. One end is what to expect; the bound is for safety.
+            for (int attempt = 0; attempt < 3 && !landed; ++attempt) {
+                std::uint64_t rosters = 0;
+                {
+                    std::lock_guard<std::mutex> lock(ctxPtr->activeTicketsMutex_);
+                    rosters = ctxPtr->syncRostersRecorded_;
+                }
+                landed = RefreshLocalDataCheckedImpl_(*ctxPtr, &generation, std::string(), &rosters);
+            }
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("AppController: reading the saved rows of pane '%s' did not start: %s", ctx.PaneId.c_str(), ex.what());
+    }
+}
+
 void AppController::RereadOtherPanesFromCache_() {
     GridLiveContext* const focused = &focusedContext();
     for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();

@@ -151,8 +151,9 @@ TEST_SUITE("LocalCacheIdentityRekey") {
             cache.SaveTicket(key, t);
         };
         const auto edit = [&cache](const std::string& key, const std::string& issue, bool hasBase,
-                                   const std::string& richBase = std::string()) {
-            return cache.EnqueuePendingFieldEdit(key, issue, "title", "{}", richBase, "", hasBase);
+                                   const std::string& richBase = std::string(),
+                                   const std::string& account = "a1:acme:me") {
+            return cache.EnqueuePendingFieldEdit(key, issue, "title", "{}", richBase, "", hasBase, account);
         };
         cached(from, "ENG-1", prefix + "issue/ENG-1/a");
         cached(from, "ENG-2", "https://linear.app/acme-two/issue/ENG-2/a");
@@ -175,20 +176,26 @@ TEST_SUITE("LocalCacheIdentityRekey") {
         quoting.fieldValues["description"] = prefix + "issue/ENG-1/a";
         cache.SaveTicket(from, quoting);
         stay.push_back(edit(from, "ENG-6", true));
+        // The address proves the workspace, not the writer.
+        stay.push_back(edit(from, "ENG-1", true, "", "a1:acme:someone else"));
+        stay.push_back(edit(from, "ENG-1", true, "", ""));
+        moved.push_back(edit(from, "ENG-1", true, "", "my key"));
+        const std::vector<std::string> marks = {"a1:acme:me", "my key"};
         // The same issue key in another namespace is another issue: only rows under `from` move.
         const std::int64_t elsewhere = edit("Linear@other/eng", "ENG-1", true);
         const std::int64_t comment = cache.EnqueuePendingAction(from, "comment_add", "ENG-1", "{}", "pending");
         const std::int64_t create = cache.EnqueuePendingCreate(from, "{}");
 
         // Nothing is proven by an address that names no whole workspace, or for the empty namespace.
-        CHECK(cache.AdoptProvenFieldEdits(from, to, "") == 0u);
-        CHECK(cache.AdoptProvenFieldEdits(from, to, "/") == 0u);
-        CHECK(cache.AdoptProvenFieldEdits(from, to, "https://linear.app/acme") == 0u);
-        CHECK(cache.AdoptProvenFieldEdits("", to, prefix) == 0u);
-        CHECK(cache.AdoptProvenFieldEdits(from, "", prefix) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, "", marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, "/", marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, "https://linear.app/acme", marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix, {}) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits("", to, prefix, marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, "", prefix, marks) == 0u);
 
-        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix) == 3u);
-        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix) == 0u); // the second run finds nothing to do
+        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix, marks) == 4u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix, marks) == 0u); // the second run finds nothing to do
 
         const std::vector<PendingFieldEditRecord> rows = cache.LoadPendingFieldEdits();
         REQUIRE(rows.size() == moved.size() + stay.size() + 1u);

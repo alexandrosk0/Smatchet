@@ -524,7 +524,7 @@ bool TicketSyncService::DiscardSupersededSessionIfNeeded() {
     // new session's saves, so the request stays pending until StartPendingSyncIfIdle sees the service idle.
     if (hasPendingSyncRequest_ && !deleteInFlight_->load()) {
         hasPendingSyncRequest_ = false;
-        StartStreamingSync(pendingConfig_, pendingViews_, pendingMode_, pendingAccountUnreachable_);
+        StartStreamingSync(pendingConfig_, pendingViews_, pendingMode_);
         pendingMode_ = smatchet::sync::SyncMode::Delta;
     }
     return true;
@@ -536,7 +536,7 @@ bool TicketSyncService::StartPendingSyncIfIdle(bool /*isSessionBusy*/) {
     }
     if (hasPendingSyncRequest_) {
         hasPendingSyncRequest_ = false;
-        StartStreamingSync(pendingConfig_, pendingViews_, pendingMode_, pendingAccountUnreachable_);
+        StartStreamingSync(pendingConfig_, pendingViews_, pendingMode_);
         pendingMode_ = smatchet::sync::SyncMode::Delta;
         return true;
     }
@@ -1027,7 +1027,7 @@ void TicketSyncService::SyncWithBackend(const TrackerConfig* configOverride, con
 }
 
 void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                                            smatchet::sync::SyncMode mode, AccountQuestion account) {
+                                            smatchet::sync::SyncMode mode, bool accountAsked) {
     if (startsBlocked_.load()) {
         LOG_INFO("TicketSyncService::SyncWithBackend held back: the local cache is being recreated; it runs when the "
                  "recreate finishes.");
@@ -1044,7 +1044,7 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
     LOG_INFO("TicketSyncService::SyncWithBackend started (asynchronous streaming refresh).");
 
     if (configOverride == nullptr || viewsOverride == nullptr ||
-        (account == AccountQuestion::NotAsked && smatchet::sync::NeedsAccountIdentification(*configOverride))) {
+        (!accountAsked && smatchet::sync::NeedsAccountIdentification(*configOverride))) {
         // A new Linear key is asked for its account before anything is read with it. The config file and the views file
         // are read on a worker (Pillar 2): a recreate's follow-up, sync.full and the view.* commands pass no config (or
         // no views), and parsing them here would run on the frame.
@@ -1053,7 +1053,6 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
     }
     TrackerConfig cfgCopy = *configOverride;
     ViewsStore viewsCopy = *viewsOverride;
-    const bool accountUnreachable = account == AccountQuestion::Unreachable;
 
     const bool isWorkerActive = activeStreamingSync_.Active.load();
     const bool isSessionBusy = isWorkerActive || activeStreamingSync_.ActiveSessionRunning || isDeletingStale_.load() ||
@@ -1071,13 +1070,12 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
         hasPendingSyncRequest_ = true;
         pendingConfig_ = cfgCopy;
         pendingViews_ = viewsCopy;
-        pendingAccountUnreachable_ = accountUnreachable;
         LOG_INFO("TicketSyncService: Active sync/apply/cleanup session busy. New sync request "
                  "deferred to avoid UI thread block.");
         return;
     }
 
-    StartStreamingSync(cfgCopy, viewsCopy, mode, accountUnreachable);
+    StartStreamingSync(cfgCopy, viewsCopy, mode);
 }
 
 namespace {
@@ -1123,19 +1121,16 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
         // A missing config file loads as the defaults, the same as sync.full.
         TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
         ViewsStore views = haveViews ? viewsGiven : ConfigManager::LoadViewsOrBootstrap(cfg);
-        AccountQuestion account = AccountQuestion::Settled;
         if (alive->load()) { // a destroyed service has nothing to sync, and its deps may be gone
             try {
-                if (!deps->IdentifyTrackerAccount(cfg)) { // may wait for the network
-                    account = AccountQuestion::Unreachable;
-                }
+                // May wait for the network. Without an answer the sync goes ahead under the API key's own cache key.
+                (void)deps->IdentifyTrackerAccount(cfg);
             } catch (const std::exception& ex) {
-                account = AccountQuestion::Unreachable;
                 LOG_WARN("TicketSyncService: asking for the API key's account failed: %s", ex.what());
             }
         }
         if (alive->load()) {
-            deps->PostToMainThread([self, alive, cfg, views, mode, seq, counted, account]() {
+            deps->PostToMainThread([self, alive, cfg, views, mode, seq, counted]() {
                 if (!alive->load()) {
                     return; // the pane's service was destroyed while the files were read
                 }
@@ -1146,7 +1141,8 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
                     self->FoldDroppedRequest_(mode, seq);
                     return;
                 }
-                self->SyncWithBackendNow_(&cfg, &views, mode, account); // not a new request: it keeps its place
+                self->SyncWithBackendNow_(&cfg, &views, mode,
+                                          /*accountAsked=*/true); // not a new request: it keeps its place
             });
         }
     });
@@ -1241,6 +1237,9 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
     if (!firstClientOfSite) {
         DropRowsOfPreviousSite_(cfgCopy, previousKey);
     }
+    if (siteChange) {
+        deps_.RereadPaneRows(); // what this site or account saved earlier: offline the sync brings none
+    }
     return true;
 }
 
@@ -1252,9 +1251,9 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
 // under their own key — switching back later re-populates ActiveTickets via the cache
 // hydrate path.
 void TicketSyncService::DropRowsOfPreviousSite_(const TrackerConfig& cfg, const std::string& previousKey) {
-    // Empty for every other tracker, and while the workspace is not known: then no row is proven to be of this site.
-    const std::string sameWorkspace =
-        EqualsIgnoreCaseAscii(cfg.TrackerType, "Linear") && smatchet::cache_keys::IsSameLinearTeam(cfg, previousKey)
+    // Only a Linear pane whose own user became known keeps rows: those whose address names the user's workspace.
+    const std::string keptUrlPrefix =
+        smatchet::cache_keys::IsSameLinearSiteIdentified(cfg, previousKey, deps_.CacheBackendKey())
             ? smatchet::cache_keys::LinearIssueUrlPrefix(cfg)
             : std::string();
     std::size_t kept = 0;
@@ -1268,9 +1267,9 @@ void TicketSyncService::DropRowsOfPreviousSite_(const TrackerConfig& cfg, const 
         std::lock_guard<std::mutex> lk(deps_.ActiveTicketsMutex());
         std::vector<CachedTicket>& rows = deps_.ActiveTickets();
         rows.erase(std::remove_if(rows.begin(), rows.end(),
-                                  [&sameWorkspace](const CachedTicket& row) {
-                                      return sameWorkspace.empty() || row.GetFieldValue("url").compare(
-                                                                          0, sameWorkspace.size(), sameWorkspace) != 0;
+                                  [&keptUrlPrefix](const CachedTicket& row) {
+                                      return keptUrlPrefix.empty() || row.GetFieldValue("url").compare(
+                                                                          0, keptUrlPrefix.size(), keptUrlPrefix) != 0;
                                   }),
                    rows.end());
         kept = rows.size();
@@ -1285,16 +1284,12 @@ void TicketSyncService::DropRowsOfPreviousSite_(const TrackerConfig& cfg, const 
 }
 
 void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy,
-                                           smatchet::sync::SyncMode mode, bool accountUnreachable) {
+                                           smatchet::sync::SyncMode mode) {
     if (activeStreamingSync_.WorkerThread.joinable()) {
         activeStreamingSync_.WorkerThread.join();
     }
 
-    const bool keepsClient = accountUnreachable && deps_.BackendConnectivity() != nullptr &&
-                             smatchet::cache_keys::IsSameLinearTeam(cfgCopy, deps_.CacheBackendKey());
-    if (keepsClient) {
-        LOG_INFO("TicketSyncService: the account of the Linear API key is not known yet; the pane keeps its rows.");
-    } else if (!SwapBackendIfTrackerChanged(cfgCopy)) {
+    if (!SwapBackendIfTrackerChanged(cfgCopy)) {
         return; // no backend to sync against: the warning is set, and no session starts
     }
 

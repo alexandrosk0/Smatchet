@@ -1171,8 +1171,10 @@ const TranslationEntry kEntries[] = {
      "discard it.",
      u8"Smatchet ne peut pas afficher ce que cette modification écrirait et ne l'envoie donc pas. Ouvrez une vue de "
      u8"son espace de travail ou abandonnez-la."},
-    {"offline.account.checking", "Checking which Linear workspace this API key belongs to.",
-     u8"Vérification de l'espace de travail Linear auquel appartient cette clé API."},
+    {"offline.account.checking", "Checking which Linear account this API key belongs to.",
+     u8"Vérification du compte Linear auquel appartient cette clé API."},
+    {"offline.account.hidden", "Saved issues are hidden until then.",
+     u8"Les tickets enregistrés sont masqués d'ici là."},
     {"offline.account.wait", "Your changes wait until Linear answers.",
      u8"Vos modifications attendent la réponse de Linear."},
     {"offline.hold.waiting", "Waiting", u8"En attente"},

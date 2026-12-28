@@ -289,7 +289,7 @@ void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::strin
         }
         PendingActionTarget& latched = ctx->second.Target;
         if (smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, latched.BackendKey, now.BackendKey)) {
-            latched.BackendKey = now.BackendKey; // the same workspace, known by now
+            latched.BackendKey = now.BackendKey; // the same user, known by now
         }
         const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
             latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);

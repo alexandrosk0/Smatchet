@@ -10,6 +10,7 @@
 //
 // Threading: public methods are UI-thread only, except Flush.
 
+#include "CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ITrackerIssueReader.h"
 #include "LeftViewRecord.h"
@@ -101,11 +102,15 @@ class LeftViewHistoryService {
     void RecordListingAdditions(const std::string& backendKey, const std::string& viewId, const std::string& query,
                                 std::vector<std::string> keys);
 
-    const std::vector<LeftViewRecord>& Rows() const { return rows_; }
+    /// The rows the current user may see: a row of another Linear user stays saved, for when they are back (ADR 0028).
+    const std::vector<LeftViewRecord>& Rows() const { return hidesRows_ ? shownRows_ : rows_; }
+    /// Whose Linear rows Rows() has. None until this was called. Cheap enough for every frame.
+    void ShowRowsFor(const cache_keys::ShownLinearRows& shown);
     /// Bumped on every change to Rows(), so a filtered projection can be cached.
     std::uint64_t Revision() const { return revision_; }
 
     void Dismiss(std::int64_t id);
+    /// Every row of Rows().
     void ClearAll();
 
     /// Shows `record` in the details view and reads its live values, unless offline or not connected.
@@ -137,10 +142,14 @@ class LeftViewHistoryService {
                      std::uint64_t generation);
     void SettleUnavailable_(const std::vector<LookupJob>& jobs, std::uint64_t generation);
     void ApplyLookupResult_(LeftViewRecord updated, std::uint64_t generation);
+    void RowsChanged_(); ///< after every change to rows_ or shownLinear_
 
     Deps deps_;
     SerialTaskQueue io_;
-    std::vector<LeftViewRecord> rows_;
+    std::vector<LeftViewRecord> rows_;      ///< of every user
+    std::vector<LeftViewRecord> shownRows_; ///< filled only while hidesRows_
+    bool hidesRows_ = false;
+    cache_keys::ShownLinearRows shownLinear_;
     std::uint64_t revision_ = 0;
     std::uint64_t generation_ = 0; ///< Moved by a cache recreate: completions of older work are dropped.
     LeftViewDetails details_;

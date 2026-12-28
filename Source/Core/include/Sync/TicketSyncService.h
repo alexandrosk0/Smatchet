@@ -267,11 +267,7 @@ class TicketSyncService {
         smatchet::sync::TrackerTrafficSample TrafficAtStart;
     };
 
-    /// `accountUnreachable`: Linear could not be asked whose API key `cfgCopy` holds. A pane that shows the same team
-    /// then keeps its rows and its client. That client refuses the unknown API key, so nothing is sent and the session
-    /// ends like any that could not reach the tracker, and is tried again.
-    void StartStreamingSync(const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy, smatchet::sync::SyncMode mode,
-                            bool accountUnreachable = false);
+    void StartStreamingSync(const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy, smatchet::sync::SyncMode mode);
 
     // StartStreamingSync phases. Each mutates the member FSM state in place; lock scopes match
     // the original inline body (same mutexes, same points).
@@ -429,10 +425,9 @@ class TicketSyncService {
                                       smatchet::sync::SyncMode mode);
     /// The body of SyncWithBackend, without counting a new request (the UI-thread post of a finished files read is
     /// the request it was made for).
-    /// `account` other than NotAsked: the worker has asked for the API key's account, so do not go back to it.
-    enum class AccountQuestion { NotAsked, Settled, Unreachable };
+    /// `accountAsked`: the worker has asked for the API key's account, so do not go back to it.
     void SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                             smatchet::sync::SyncMode mode, AccountQuestion account = AccountQuestion::NotAsked);
+                             smatchet::sync::SyncMode mode, bool accountAsked = false);
     /// A files read finished after a newer request was made: its sync is not started. A Full mode is kept (queued
     /// behind a running session, else folded into the next request) so dropping it never downgrades to Delta, unless a
     /// newer request already applied a Full (that one covers it; keeping it would turn the next request into a second
@@ -487,7 +482,6 @@ class TicketSyncService {
     std::string LoadSessionMeta();
     TrackerConfig pendingConfig_;
     ViewsStore pendingViews_;
-    bool pendingAccountUnreachable_ = false; ///< StartStreamingSync's argument for the pending request
 
     /// The sync request that arrived while the cache-recreate gate was up, replayed by `EndCacheTeardown`. Latest
     /// config and views win (a null override stays null: the saved ones are read at replay); the mode combines, so

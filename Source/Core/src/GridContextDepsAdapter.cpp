@@ -185,6 +185,8 @@ void GridContextDepsAdapter::RefreshLocalData(std::uint64_t capturedBackendGener
     app_.RefreshLocalDataCheckedImpl_(ctx(), &capturedBackendGeneration);
 }
 
+void GridContextDepsAdapter::RereadPaneRows() { app_.LaunchRereadAfterSiteChange_(ctx()); }
+
 void GridContextDepsAdapter::ShowCreatedIssues(const LatchedReplayBackend& latched,
                                                const std::vector<std::string>& issueKeys) {
     PendingActionTarget pane;
@@ -350,6 +352,8 @@ smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffi
 void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string>& ids) {
     GridLiveContext& c = ctx();
     app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
+    std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+    ++c.syncRostersRecorded_;
 }
 
 void GridContextDepsAdapter::ResetSyncAppliedIds() {

@@ -52,13 +52,13 @@ A queued Linear write is marked with a hash of the API key (#2922), so replacing
 **Alternatives rejected.**
 - *Identity in SQLite:* the key would not be known before the cache opens, and Recreate would lose it.
 - *A process-wide lookup inside the key functions:* a key could change in the middle of a sync. A config copy cannot.
-- *User id in the cache key:* a new user in the same workspace would lose all cached rows.
+- *Workspace alone in the cache key:* the first design, because a new user of the workspace starts without cached rows otherwise. The product owner decided for separate rows on 2026-12-28 (ADR 0028, point 2), so the key names the user too.
 - *Moving or deleting all old rows:* moving keeps #3421's mixture; deleting breaks offline-first.
 
 ### Where the idea breaks, and the answer
 
 - **Old rows with unknown workspace.** On the first session with an identified key, tickets whose `url` names that workspace move. A queued edit or comment moves only if its issue has such a ticket under the old key. The rest stay under the old key: tickets are not shown again and age out after the existing 90 days; queue rows are never deleted and show the button.
-- **Between "key saved" and "key identified".** The pane keeps its rows and its old client, which refuses the new key, so nothing can be sent to the wrong place. Edits are queued under the row's own workspace key.
+- **Between "key saved" and "key identified".** The pane shows no rows (ADR 0028) and keeps its old client, which refuses the new key, so nothing can be sent to the wrong place. Edits are queued under the row's own workspace key.
   - It turns out to be the same workspace and user: they are sent.
   - Another workspace: they are held and the grid is cleared.
 - **Offline restart with an unidentified new key.** The grid is empty with an explanation. The old rows stay in the cache.
@@ -307,14 +307,15 @@ Test-first: commit 1, plus the failing test of each behaviour before its change.
 None left open. Decided on the recommended side in autonomous mode; the product owner can still change them:
 
 1. **Old queued writes with the hash of a key that can be identified, whose issue is proven to be in that workspace:** sent automatically. Everything unproven asks.
-2. **New key saved while offline:** the old rows stay visible with the notice, and edits wait.
-3. **Another user of the same workspace on this computer:** sees the rows cached there, because rows belong to the workspace. They can include issues of private teams that this user cannot open. **To be confirmed by the product owner before the PR merges.**
+2. **New key saved while offline:** the grid is empty with the notice until Linear says whose key it is, and edits wait (changed with decision 3).
+3. **Another user of the same workspace on this computer:** sees none of the first user's cached rows. The first design shared them; the product owner decided "Keep them separate" on 2026-12-28.
 
 ## Out of scope (flagged, not designed)
 
 - Sending several held rows with one confirmation: follow-up if users ask.
-- Passing the checked config into `UpdateIssueFields`, which would close the remaining gap: follow-up, since it changes a shared interface for all trackers.
+- Passing the checked config into `UpdateIssueFields`: follow-up, since it changes a shared interface for all trackers. No write goes to another account without it, because the Linear client refuses every key but its own.
 - Treating team id and team key as the same site: existing behaviour, no action.
+- Reading the saved rows after a change of tracker, not only of site: offline, a switch to another tracker and back leaves the grid empty until a sync. Existing behaviour; follow-up.
 
 ## Implementation log
 
@@ -327,6 +328,9 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 7: `ClassifyQueuedWrite` decides every queued write, and `HoldsLiveWrite` a write whose settings changed while it waited. New: a live create is checked right before it is sent. The team-id exceptions and `QueuedCreateAccountMark` / `QueuedCreateHoldReason` are gone. The three "waits in the offline queue" texts no longer promise that only the old key helps.
 - Row 8: `HeldRowSend` offers and applies "Send with the current key" on one queued row; `SmatchetOfflineQueueUi_Account.cpp` draws the button, the row menu item, the confirmation and the reasons, and the notice above the grid.
 - After the first CI run of the pull request: the table "Other queued changes" has a height of its own; before, a small pane left it 4 pixels, so queued comments and their "Send..." could not be seen. The UI cases scroll to what a 1024-pixel desktop cuts off. The thread sanitizer target links `LinearMutationPure.cpp` and also runs `TrackerAccountService.test.cpp` and `HeldRowSend.test.cpp`.
+- Each user keeps their own rows (product owner, 2026-12-28: "Keep them separate"): the cache key names the user too, so issues, field lists, people, recent items, suggestions and drafts follow. "Issues That Left Views" hides and keeps the rows of other Linear users (`LeftViewHistoryService::ShowRowsFor`). `AddProvenLinearRows` and `AdoptProvenFieldEdits` ask for this user, not only the workspace. The cache schema did not change, and no released version wrote the key with the workspace alone. ADR 0028 points 2, 3 and 5 say the rest.
+- `AppController::ShowLinearRowsOf` applies that to every reader of a pane's rows at once (grids, export, the assistant, scripts, commands), because a pane drops its rows only when its next sync starts. `ForgetRowsOfOtherLinearUsers` empties the copies the panes hold, drawn or not.
+- After a change of site or account, of any tracker, the pane reads the rows saved for the new one (`ITicketSyncDeps::RereadPaneRows`), so they are there offline. A sync that runs or ends during that read wins.
 
 ## Deviations from plan
 
@@ -337,7 +341,8 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 5: the planned `AdoptProvenLinearRows` is two functions, so that "move without proof" can never be reached with an empty address by mistake. Only field edits can be proven; comments, other actions and creates of an older version ask, as decided in the stress-test. `ReassignPendingRow` compares and writes the payload of a field edit too, so a row that was changed while the confirmation is open is not sent.
 
 - Row 6: while the account of a new key is unknown because Linear cannot be reached, the sync still starts and the client refuses to send for the unknown key. The planned "skip the fetch" would have needed a second way to end a session. The hook is `AdoptProvenQueuedWrites(cfg)`, run by the worker of each sync, and `IdentifyTrackerAccount` changes `cfg` in place and returns whether the question is settled.
-- Row 6: tests that switched between two unknown API keys under one cache key now use two known users of one workspace, the only case where the key stays the same.
+- Row 6 changed: a pane no longer keeps its rows and client while Linear cannot say whose key it is. It moves to the key's own, empty cache key, since the rows could be another user's. An edit that an older version queued without a note of its writer no longer moves by itself. The user confirms it, as `ClassifyQueuedWrite` (`Source/Core/src/Config/CacheBackendKeyPure.cpp:377`) asks for every unknown writer (#3421).
+- Row 6: tests that switched between two unknown API keys under one cache key now use two known users of one workspace, whose keys differ as well since each user keeps their own rows.
 - Row 6: cached rows are not moved, but until the first sync of a workspace that became known has saved its own, the grid also reads the rows of the older key whose address names the workspace (`AddProvenLinearRows`). Without it, a failed first sync would leave an empty grid after a refresh or an offline restart.
 - Row 6: a client without a team also checks that the API key is the one it was made with, because its cache key `Linear` names no site.
 - Row 6: each sync with a known key puts its account last in the saved list when another one is there, so that a cleared key shows the rows of the account used last.
@@ -357,10 +362,10 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 
 ## Verification (actual)
 
-Run in the Linux container (clang 18, Ninja) on the tree of `438b960d5`, after the merge with develop:
+Run in the Linux container (clang 18, Ninja) on the last change of this branch:
 
-- `SmatchetTests`: 6445 of 6446 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 349 of 349.
-- UI suites under `xvfb-run`, none skipped: bulk field edit 55 of 55, grid spreadsheet 46 of 46, attachment draft row 39 of 39, offline conflict and queue account 41 of 41.
+- `SmatchetTests`: 6455 of 6456 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 356 of 356.
+- UI suites under `xvfb-run`, none skipped: bulk field edit 55 of 55, grid spreadsheet 46 of 46, attachment draft row 39 of 39, offline conflict and queue account 45 of 45, offline first 54 of 54, issues that left views 1 of 1.
 - Lint gates, the narrowing check of the strict zones and `test-docs.sh`: clean.
 - Reviews by separate contexts: a code review of every commit and of the merge, and a security review of the whole diff. Their findings are fixed, listed under § Deviations, or left open as Low: the hold text for another user does not say that an unproven row still asks, further lines of a field edit are not indented, and no test pins the queue name in the audit entry, the text for a team known by its id only, the account ids of the fixture backend, or the first of the two hold checks of a create.
 

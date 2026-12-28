@@ -14,8 +14,8 @@ namespace smatchet {
 namespace sync {
 
 /// Copies the tracker secrets of `globalCfg` over `sessionCfg` when both have the same cache key (#2268): the same
-/// site and, for Jira, the same account (its key hashes the account email); for Plane, GitHub and Linear the key
-/// names the site and workspace / repository / team and workspace only. The Jira and Plane readers (and GitHub's
+/// site and, for Jira and Linear, the same account (their keys hash it); for Plane and GitHub the key names the site
+/// and workspace / repository only. The Jira and Plane readers (and GitHub's
 /// per-request auth) build their auth from the config of each request, and a session config keeps the secrets it was
 /// latched with: without this, a token saved after a pane's last sync left that pane's probes failing with 401 until it
 /// synced again. Copying is safe because a pane's config is the global one with its TrackerType overridden - there are
@@ -32,7 +32,7 @@ inline void RefreshSessionSecretsFromGlobal(const TrackerConfig& globalCfg, Trac
     sessionCfg.PlaneApiKey = globalCfg.PlaneApiKey;
     sessionCfg.GitHubPat = globalCfg.GitHubPat;
     sessionCfg.LinearApiKey = globalCfg.LinearApiKey;
-    sessionCfg.LinearAccounts = globalCfg.LinearAccounts; // says that the replaced API key is of the same workspace
+    sessionCfg.LinearAccounts = globalCfg.LinearAccounts; // says that the replaced API key is of the same user
 }
 
 /// Picks the config a monitor cycle probes a pane with.

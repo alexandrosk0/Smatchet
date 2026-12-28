@@ -123,6 +123,7 @@ TEST_CASE("Linear accounts: a file of an older version names the key it was used
     REQUIRE(cfg.LinearAccounts.size() == 1u);
     REQUIRE(Listed(cfg, "old-key") != nullptr);
     CHECK_FALSE(Listed(cfg, "old-key")->IsIdentified());
+    CHECK(Listed(cfg, "old-key")->ReadOlderRows);
 
     // The next key is not that one, also when it is saved before the first list is written.
     cfg.LinearApiKey = "new-key";
@@ -150,6 +151,20 @@ TEST_CASE("Linear accounts: a token from the environment is not the older versio
     CHECK(cfg.LinearApiKey == "env-key");
     CHECK(Listed(cfg, "file-key") != nullptr);
     CHECK(Listed(cfg, "env-key") == nullptr);
+}
+
+TEST_CASE("Linear accounts: only the key of an older file is marked as the reader of its rows, and it stays marked") {
+    smatchet_tests::TestEnvGuard env;
+    WriteFile(OlderFile("old-key"));
+    REQUIRE(ConfigManager::RememberLinearAccount(Identified("old-key", "w-1", "u-1")));
+    REQUIRE(ConfigManager::RememberLinearAccount(Identified("new-key", "w-1", "u-2")));
+    ConfigManager::InvalidateCache();
+    const TrackerConfig cfg = ConfigManager::Load();
+    REQUIRE(Listed(cfg, "old-key") != nullptr);
+    REQUIRE(Listed(cfg, "new-key") != nullptr);
+    CHECK(Listed(cfg, "old-key")->IsIdentified());
+    CHECK(Listed(cfg, "old-key")->ReadOlderRows);
+    CHECK_FALSE(Listed(cfg, "new-key")->ReadOlderRows);
 }
 
 // Files of an older version whose stored key no load can read.
@@ -203,6 +218,7 @@ TEST_CASE("Linear accounts: a key can be identified while the stored one cannot 
         const TrackerConfig cfg = ConfigManager::Load();
         REQUIRE(cfg.LinearAccounts.size() == 1u);
         CHECK(cfg.LinearAccounts[0].IsIdentified());
+        CHECK_FALSE(cfg.LinearAccounts[0].ReadOlderRows); // whose rows that version left is not known
     }
 }
 

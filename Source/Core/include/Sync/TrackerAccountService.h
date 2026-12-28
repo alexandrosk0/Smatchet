@@ -32,16 +32,17 @@ bool NeedsAccountIdentification(const TrackerConfig& cfg);
 /// Saves the account a reachability check with the key in `cfg` named. False when it named none. Blocking file write.
 bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account);
 
-/// Gives the queued writes of the Linear team `cfg` names the cache key of its workspace, where that is proven: all of
-/// them under an API key that is known to belong to it by now, and the field edits of an older version whose issue's
-/// saved address names it. The rest stay and wait for the user. Nothing while the workspace is not known. Also notes
-/// the account as the one used last (a settings write when another one was). Worker: a database write. Logs a failure
-/// and returns the rows moved until then; the next sync tries again.
+/// Gives the queued writes of the Linear team `cfg` names the cache key of its account, where that is proven: all of
+/// them under an API key that is known to be this user's by now, and this user's field edits of an older version whose
+/// issue's saved address names the workspace. The rest stay and wait. Nothing while the account is not known. Also
+/// notes the account as the one used last (a settings write when another one was). Worker: a database write. Logs a
+/// failure and returns the rows moved until then; the next sync tries again.
 std::size_t AdoptProvenLinearWrites(LocalCacheManager& cache, const TrackerConfig& cfg);
 
 /// Adds the rows an older version saved for the Linear team `cfg` names whose saved address proves they are of its
 /// workspace, unless `rows` has them. `cacheKey` is the key `rows` were read with: nothing is added for any other key
-/// than the one of `cfg`'s known workspace. Keeps the grid filled until the first sync saves rows under that key.
+/// than the one of `cfg`'s known account, nor once an API key of anybody else is known here, since the older rows do
+/// not say who read them. Keeps the grid filled until the first sync saves rows under that key.
 /// Worker: a database read, which may throw.
 void AddProvenLinearRows(LocalCacheManager& cache, const TrackerConfig& cfg, const std::string& cacheKey,
                          std::vector<CachedTicket>& rows);

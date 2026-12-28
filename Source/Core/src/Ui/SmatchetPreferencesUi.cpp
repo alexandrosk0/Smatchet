@@ -971,8 +971,12 @@ void DrawTrackerRecentProjects(UiDrawSession& d, int currentItem) {
         endpoint = std::string(d.githubBaseUrlBuf) + std::string("|") + std::string(d.githubOwnerBuf) +
                    std::string("/") + std::string(d.githubRepoBuf);
     } else if (currentItem == 3) {
-        backendKind = "Linear";
-        endpoint = std::string(d.linearBaseUrlBuf) + std::string("|") + std::string(d.linearTeamIdBuf);
+        backendKind = "Linear"; // its entries name the account too, which the settings know for the saved key only
+        TrackerConfig linear = d.cfg;
+        linear.TrackerType = backendKind;
+        linear.LinearBaseUrl = d.linearBaseUrlBuf;
+        linear.LinearTeamId = d.linearTeamIdBuf;
+        endpoint = FieldCatalogCache::BuildFieldCatalogIndexIdentity(linear).endpoint;
     } else {
         backendKind = "Jira";
         endpoint = std::string(d.domainBuf);
@@ -1747,6 +1751,7 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     const std::string previousLinearSiteKey = smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear");
     CopyTrackerBuffersToConfig(d, d.cfg);
     smatchet::jira_backends::ApplyActiveLiveFields(d.cfg);
+    FollowLinearUser(app, d); // before the notices below, which are for the new user
     const bool siteChanged = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg) != previousJiraSiteKey ||
                              smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear") != previousLinearSiteKey;
     const std::size_t acceptedExtras = d.cfg.JiraBackends.size() > 0 ? d.cfg.JiraBackends.size() - 1 : 0;

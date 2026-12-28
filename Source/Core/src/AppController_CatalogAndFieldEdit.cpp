@@ -457,24 +457,30 @@ bool ResolvePaneFetchConfig(const std::string& paneKey, const TrackerConfig& cfg
 namespace {
 
 // The rows the running (or last) sync put in the grid that `latest`, a read of the ids the sync BEFORE it recorded,
-// does not hold: moved over, so replacing the grid with `latest` does not drop them (#2987). `active` is about to be
-// replaced. Call under the roster's lock.
+// does not hold: moved over, so replacing the grid with `latest` does not drop them (#2987). With `syncIsNewer` the
+// sync's rows also replace the copies `latest` holds. `active` is about to be replaced. Call under the roster's lock.
 void KeepSyncAppliedRows(std::vector<CachedTicket>& active, const std::unordered_set<std::string>& syncApplied,
-                         std::vector<CachedTicket>& latest) {
+                         bool syncIsNewer, std::vector<CachedTicket>& latest) {
     if (syncApplied.empty() || active.empty()) {
         return;
     }
-    std::unordered_set<std::string> held;
+    std::unordered_map<std::string, std::size_t> held;
     held.reserve(latest.size());
-    for (const CachedTicket& row : latest) {
-        held.insert(row.id);
+    for (std::size_t i = 0; i < latest.size(); ++i) {
+        held.emplace(latest[i].id, i);
     }
     for (CachedTicket& row : active) {
-        if (syncApplied.count(row.id) != 0 && held.count(row.id) == 0) {
-            const std::string id = row.id;
-            latest.push_back(std::move(row));
-            row.id = id; // the caller still reads the shown order from `active`
+        const auto at = held.find(row.id);
+        if (syncApplied.count(row.id) == 0 || (at != held.end() && !syncIsNewer)) {
+            continue;
         }
+        const std::string id = row.id;
+        if (at == held.end()) {
+            latest.push_back(std::move(row));
+        } else {
+            latest[at->second] = std::move(row);
+        }
+        row.id = id; // the caller still reads the shown order from `active`
     }
 }
 
@@ -495,8 +501,8 @@ void AppController::RefreshLocalDataAsync() {
     }
 }
 
-void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
-                                                 const std::string& admitId) {
+bool AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
+                                                 const std::string& admitId, const std::uint64_t* rostersBeforeRead) {
     // Latched once: worker callers (offline replay, UpdateTicket's queued saves) must not race the UI
     // thread's atomic_store in StartRecreateLocalCacheDatabase.
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
@@ -523,6 +529,9 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         PaneRosterReadResult read = ReadPaneRosterFromCache_(*cache, cacheKey, ctx.PaneId, admitId);
         std::vector<CachedTicket> latestTickets = std::move(read.Rows);
         const bool hasOwned = read.HadOwnedSet;
+        if (rostersBeforeRead != nullptr && paneRereadForTest_) {
+            paneRereadForTest_(ctx.PaneId);
+        }
         {
             std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
             // Capture-then-check (issue #1081): the caller latched ctx's backend generation
@@ -536,13 +545,17 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                          "(issue #1081): key='%s' captured=%llu current=%llu",
                          cacheKey.c_str(), static_cast<unsigned long long>(*capturedBackendGeneration),
                          static_cast<unsigned long long>(ctx.backendGeneration_.load()));
-                return;
+                return true;
+            }
+            if (rostersBeforeRead != nullptr && ctx.syncRostersRecorded_ != *rostersBeforeRead) {
+                return false; // a sync ended meanwhile: this read may hold rows that sync removed
             }
             if (ctx.localRefreshGate_.ClaimWholesale(refreshTicket)) {
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
                 const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
                     latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
-                KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, latestTickets);
+                KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, rostersBeforeRead != nullptr,
+                                    latestTickets);
                 // A sync may have filled the pane while this read ran, in the tracker's order: keep the shown order.
                 smatchet::OrderTicketsLikeRoster(latestTickets, ctx.ActiveTickets);
                 LOG_TRACE("cache.rows: refresh of pane '%s' applied: ticket=%llu rows=%zu owned_set=%d overlay=%d",
@@ -578,6 +591,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
         // a no-op.
         NotifyLuaTicketDataChanged();
     }
+    return true;
 }
 
 void AppController::UpdateTicket(const CachedTicket& ticket) {
@@ -785,6 +799,12 @@ std::shared_ptr<const std::vector<CachedTicket>>
 AppController::TicketsSnapshotForTarget_(const PendingActionTarget& target) const {
     const GridLiveContext* ctx = liveContextForTarget_(target);
     return ctx != nullptr ? ctx->ActiveTicketsSnapshot() : nullptr;
+}
+
+std::shared_ptr<const std::vector<CachedTicket>>
+AppController::TicketsSnapshotForScript_(const PendingActionTarget& target) const {
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = TicketsSnapshotForTarget_(target);
+    return !rows || ShowsRowsOf_(target.BackendKey) ? rows : std::make_shared<const std::vector<CachedTicket>>();
 }
 
 void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket) {

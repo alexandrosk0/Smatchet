@@ -7,11 +7,12 @@
 //   Jira    Jira@<host>#<acct>              acct = first 12 hex of SHA-256 of the lower-cased account email
 //   Plane   Plane@<host>/<workspace>
 //   GitHub  GitHub@<host>/<owner>/<repo>
-//   Linear  Linear@<host>/<team>#<ws>       ws = first 12 hex of a digest of the workspace id (LinearAccount.h)
-//           Linear@<host>/<team>#k<key>     an API key whose workspace is not known yet; key = 12 hex of its digest
-//           Linear@<host>/<team>            the API key the settings of an older version held, until it is known
+//   Linear  Linear@<host>/<team>#<ws>.<user>  first 12 hex of the digests of the two ids (LinearAccount.h)
+//           Linear@<host>/<team>#k<key>       an API key whose account is not known yet; key = 12 hex of its digest
+//           Linear@<host>/<team>              the API key the settings of an older version held, until it is known
 // Two Linear workspaces can have the same team key and issue keys, so only a key that names the workspace proves
-// where a row is from (#3421). Without a team the "/<team>" is left out.
+// where a row is from (#3421). The user is in it because each user keeps their own saved rows (ADR 0028). Without a
+// team the "/<team>" is left out.
 // A tracker whose identity is not configured keeps the bare kind ("Jira", "Plane", ...), which is also
 // the legacy key shape, so an unconfigured tracker and the fixture backends are unaffected.
 
@@ -37,8 +38,8 @@ std::string JiraSiteCacheKey(const TrackerConfig& cfg, const std::string& domain
 /// The host of the Linear API `cfg` names; the public one when it names none.
 std::string LinearApiHost(const TrackerConfig& cfg);
 
-/// The Linear key of `cfg` without its workspace: "Linear@<host>/<team>", or "Linear" without a team. Rows of older
-/// versions are under it, and nothing says which workspace they are from.
+/// The Linear key of `cfg` without its account: "Linear@<host>/<team>", or "Linear" without a team. Rows of older
+/// versions are under it, and nothing says which workspace they are from or who read them.
 std::string UnprovenLinearCacheKey(const TrackerConfig& cfg);
 /// The key for rows of a cache file that names no site: `resolvedKey`, but for Linear the unproven one, since nothing
 /// tells which workspace they were read from.
@@ -51,15 +52,36 @@ std::string UnidentifiedLinearCacheKey(const TrackerConfig& cfg, const std::stri
 /// The start of the web address of every issue of the workspace whose Linear key `cfg` holds; "" while it is not known.
 std::string LinearIssueUrlPrefix(const TrackerConfig& cfg);
 
-/// True when `key` is any Linear key of the host and team `cfg` names, whatever its workspace part says.
+/// True when `key` is any Linear key of the host and team `cfg` names, whatever its account part says.
 bool IsSameLinearTeam(const TrackerConfig& cfg, const std::string& key);
 
-/// True when `newKey` is what `cfg` names now and `oldKey` is the same Linear team before its workspace was known, so
-/// that a move from one to the other is no change of site: the undo history, the field list and the edits not sent yet
-/// stay valid. For what one run of the app holds in memory: the saved rows of older versions need their own proof.
-/// False when an API key of this host that is known to belong elsewhere, or not known yet, may have been used under
-/// `oldKey`.
+/// True when `newKey` is what `cfg` names now and `oldKey` is the same Linear team of the same user before their
+/// account was known, so that a move from one to the other is no change of site: the undo history, the field list, the
+/// rows on screen and the edits not sent yet stay valid. An `oldKey` that names no API key is an older version's: it is
+/// this user's only when that version's settings held a key of theirs and no key of anybody else, or of an unknown
+/// account, is known for this host.
 bool IsSameLinearSiteIdentified(const TrackerConfig& cfg, const std::string& oldKey, const std::string& newKey);
+
+/// Whose Linear rows may be shown. Shows none until it is filled in.
+struct ShownLinearRows {
+    std::vector<std::string> Owners; ///< account parts of the keys of the current user
+    bool OlderVersions = false;      ///< the rows of an older version, which name no account
+    /// In a list of every site only the older rows whose web address starts with this, when the user is known.
+    std::string OlderUrlPrefix;
+    bool UserIsKnown = false;
+
+    bool operator==(const ShownLinearRows& other) const {
+        return Owners == other.Owners && OlderVersions == other.OlderVersions &&
+               OlderUrlPrefix == other.OlderUrlPrefix && UserIsKnown == other.UserIsKnown;
+    }
+};
+ShownLinearRows LinearRowsToShow(const TrackerConfig& cfg);
+/// Whether a pane under the cache key `key` may show its rows; always true for the other trackers.
+bool ShowsRowsOf(const ShownLinearRows& shown, const std::string& key);
+/// The same for one row of a list that holds the rows of every site. `browseUrl` is the row's web address.
+bool ListsRowOf(const ShownLinearRows& shown, const std::string& key, const std::string& browseUrl);
+/// True when `now` is for an API key that is not known to be of the user `before` was for.
+bool IsAnotherLinearUser(const ShownLinearRows& before, const ShownLinearRows& now);
 
 /// The one-time move from the legacy kind keys ("Jira", "Jira:<host>", "Plane", "GitHub", "Linear") to the
 /// site keys `cfg` gives them, as (legacy key, site key) pairs. Covers every configured tracker, not only the

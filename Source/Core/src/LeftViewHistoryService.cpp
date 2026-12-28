@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <exception>
+#include <iterator>
 #include <map>
 #include <unordered_map>
 #include <utility>
@@ -125,7 +126,7 @@ void LeftViewHistoryService::Load() {
             std::stable_sort(rows_.begin(), rows_.end(), [](const LeftViewRecord& a, const LeftViewRecord& b) {
                 return a.leftAtUnixSec != b.leftAtUnixSec ? a.leftAtUnixSec > b.leftAtUnixSec : a.id > b.id;
             });
-            ++revision_;
+            RowsChanged_();
         });
     });
 }
@@ -135,7 +136,7 @@ void LeftViewHistoryService::ResetForCacheRecreate() {
     rows_.clear();
     details_ = LeftViewDetails();
     ++detailsRequestSeq_;
-    ++revision_;
+    RowsChanged_();
     Load();
 }
 
@@ -300,7 +301,7 @@ void LeftViewHistoryService::CommitDepartures_(const std::shared_ptr<const LeftV
         if (rows_.size() > maxRows) {
             rows_.resize(maxRows);
         }
-        ++revision_;
+        RowsChanged_();
     });
     LaunchLookups_(capture, std::move(jobs), generation);
 }
@@ -359,7 +360,7 @@ void LeftViewHistoryService::RetryUnavailable_(const LeftViewCapture& capture) {
     if (count == 0) {
         return;
     }
-    ++revision_;
+    RowsChanged_();
     for (auto& entry : jobsByQuery) {
         std::shared_ptr<LeftViewCapture> forQuery = std::make_shared<LeftViewCapture>(capture);
         forQuery->query = entry.first;
@@ -506,7 +507,7 @@ void LeftViewHistoryService::ApplyLookupResult_(LeftViewRecord updated, std::uin
     if (it->kind == LeftViewKind::Deleted) {
         it->browseUrl.clear();
     }
-    ++revision_;
+    RowsChanged_();
     const LeftViewRecord toStore = *it;
     io_.Post([this, toStore]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: one single-row UPDATE - off the UI thread
@@ -517,13 +518,37 @@ void LeftViewHistoryService::ApplyLookupResult_(LeftViewRecord updated, std::uin
     });
 }
 
+void LeftViewHistoryService::ShowRowsFor(const cache_keys::ShownLinearRows& shown) {
+    if (shown == shownLinear_) {
+        return;
+    }
+    shownLinear_ = shown;
+    RowsChanged_();
+    if (std::none_of(Rows().begin(), Rows().end(),
+                     [this](const LeftViewRecord& row) { return row.id == details_.recordId; })) {
+        CloseDetails();
+    }
+}
+
+void LeftViewHistoryService::RowsChanged_() {
+    const auto isShown = [this](const LeftViewRecord& row) {
+        return cache_keys::ListsRowOf(shownLinear_, row.backendKey, row.browseUrl);
+    };
+    shownRows_.clear();
+    hidesRows_ = !std::all_of(rows_.begin(), rows_.end(), isShown);
+    if (hidesRows_) {
+        std::copy_if(rows_.begin(), rows_.end(), std::back_inserter(shownRows_), isShown);
+    }
+    ++revision_;
+}
+
 void LeftViewHistoryService::Dismiss(std::int64_t id) {
     rows_.erase(std::remove_if(rows_.begin(), rows_.end(), [id](const LeftViewRecord& row) { return row.id == id; }),
                 rows_.end());
     if (details_.recordId == id) {
         CloseDetails();
     }
-    ++revision_;
+    RowsChanged_();
     io_.Post([this, id]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: one single-row DELETE - off the UI thread
         const std::shared_ptr<LocalCacheManager> cache = deps_.GetCache();
@@ -534,14 +559,21 @@ void LeftViewHistoryService::Dismiss(std::int64_t id) {
 }
 
 void LeftViewHistoryService::ClearAll() {
-    rows_.clear();
+    const cache_keys::ShownLinearRows shown = shownLinear_;
+    const auto isShown = [shown](const std::string& backendKey, const std::string& browseUrl) {
+        return cache_keys::ListsRowOf(shown, backendKey, browseUrl);
+    };
+    rows_.erase(
+        std::remove_if(rows_.begin(), rows_.end(),
+                       [&isShown](const LeftViewRecord& row) { return isShown(row.backendKey, row.browseUrl); }),
+        rows_.end());
     CloseDetails();
-    ++revision_;
-    io_.Post([this]() {
+    RowsChanged_();
+    io_.Post([this, isShown]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: one bounded DELETE - off the UI thread
         const std::shared_ptr<LocalCacheManager> cache = deps_.GetCache();
         if (cache) {
-            cache->ClearLeftViewRows();
+            cache->ClearLeftViewRows(isShown);
         }
     });
 }

@@ -682,7 +682,8 @@ std::string EffectiveLinearBaseUrl(const TrackerConfig& cfg) {
 namespace FieldCatalogCache {
 
 namespace {
-/// The team id and, once it is known, the workspace: another workspace can have a team with the same key (#3421).
+/// The team id and, once it is known, the account: another workspace can have a team with the same key (#3421), and
+/// each user has their own lists (ADR 0028).
 std::string LinearCatalogTeam(const TrackerConfig& cfg) {
     const std::string site = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
     const std::string::size_type workspace = site.find('#');

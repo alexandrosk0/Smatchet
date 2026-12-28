@@ -153,9 +153,9 @@ Result<smatchet::linear::LinearRequestAuth, TrackerError> LinearClient::SiteAuth
     const bool otherKey = siteKey_ == "Linear" && smatchet::linear_account::KeyHashOf(cfg.LinearApiKey) !=
                                                       smatchet::linear_account::KeyHashOf(apiKey_);
     if (otherKey || !smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
-        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team or workspace.",
+        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team or account.",
                  smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-        TrackerError other = TrackerErrorTransport("The configured Linear team or workspace has changed, or its API "
+        TrackerError other = TrackerErrorTransport("The configured Linear team or account has changed, or its API "
                                                    "key is not checked yet; nothing was sent.");
         other.RequestNotSent = true;
         return AuthResult::Err(std::move(other));

@@ -15,6 +15,7 @@
 // clang-format on
 #include "AppControllerImpl.h"
 #include "FileTimeSeconds.h"
+#include "LeftViewHistoryService.h"
 #include "GridContextDepsAdapter.h"
 #include "Persistence/LocalCacheDbPathPure.h"
 #include "LocalCacheManager.h" // direct: AppController.h fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
@@ -470,6 +471,7 @@ std::string AppController::InitBackends(TrackerConfig& cfgOut) {
     // Re-stamp the cache namespace with the RESOLVED tracker — an env fixture hook above may
     // have overridden the configured type (multi-grid Slice 1b).
     ctx.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+    ShowLinearRowsOf(smatchet::cache_keys::LinearRowsToShow(cfg));
     std::atomic_store(&ctx.Backend, std::shared_ptr<ITrackerBackend>(backendFactory_->Create(activeTracker, cfg)));
     if (!ctx.Backend) {
         LOG_ERROR("AppController: tracker backend factory returned null for type '%s'.", activeTracker.c_str());

@@ -24,6 +24,7 @@ namespace {
 using smatchet::linear_account::LinearAccount;
 
 const char* const kAccountsKey = "linear_accounts";
+const char* const kReadOlderRowsKey = "read_older_rows";
 // A longer name or address is not one Linear gives: it is left out, and the account stays usable.
 constexpr std::size_t kMaxTextBytes = 256;
 
@@ -96,6 +97,8 @@ std::vector<LinearAccount> AccountsFromJson(const nlohmann::json& j) {
         for (const Field& field : kFields) {
             account.*field.Member = field.IsShown ? ShortTextOf(entry, field.Key) : TextOf(entry, field.Key);
         }
+        const nlohmann::json::const_iterator olderRows = entry.find(kReadOlderRowsKey);
+        account.ReadOlderRows = olderRows != entry.end() && olderRows->is_boolean() && olderRows->get<bool>();
         if (IsUsable(account)) {
             smatchet::linear_account::Remember(accounts, std::move(account));
         }
@@ -109,6 +112,9 @@ nlohmann::json AccountsToJson(const std::vector<LinearAccount>& accounts) {
         nlohmann::json entry = nlohmann::json::object();
         for (const Field& field : kFields) {
             entry[field.Key] = account.*field.Member;
+        }
+        if (account.ReadOlderRows) {
+            entry[kReadOlderRowsKey] = true;
         }
         list.push_back(std::move(entry));
     }
@@ -177,6 +183,7 @@ void LoadLinearAccounts(const nlohmann::json& j, TrackerConfig& cfg) {
     LinearAccount account;
     account.KeyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
     account.Host = cache_keys::LinearApiHost(cfg);
+    account.ReadOlderRows = true;
     if (IsUsable(account)) {
         cfg.LinearAccounts.push_back(std::move(account));
     }

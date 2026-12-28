@@ -26,6 +26,7 @@ struct LinearAccount {
     std::string UserHash;
     std::string WorkspaceName;    ///< to show to the user
     std::string WorkspaceUrlName; ///< the workspace's part of an issue's web address
+    bool ReadOlderRows = false;   ///< the settings of an older version held this key: its rows were read with it
 
     bool IsIdentified() const noexcept { return !WorkspaceHash.empty() && !UserHash.empty(); }
 };
@@ -56,6 +57,11 @@ inline const LinearAccount* Find(const std::vector<LinearAccount>& accounts, con
     return it == accounts.end() ? nullptr : &*it;
 }
 
+/// True when both keys are known to be of one user of one workspace, used with the same host.
+inline bool IsSameUser(const LinearAccount& a, const LinearAccount& b) {
+    return a.IsIdentified() && a.Host == b.Host && a.WorkspaceHash == b.WorkspaceHash && a.UserHash == b.UserHash;
+}
+
 /// The identified entry of a host that was used last, or null.
 inline const LinearAccount* LastIdentified(const std::vector<LinearAccount>& accounts, const std::string& host) {
     const auto it = std::find_if(accounts.rbegin(), accounts.rend(), [&host](const LinearAccount& account) {
@@ -76,6 +82,9 @@ inline std::string IssueUrlPrefix(const LinearAccount& account) {
 
 /// Puts `account` last, in place of an older entry of the same key, and drops the oldest entries over the limit.
 inline void Remember(std::vector<LinearAccount>& accounts, LinearAccount account) {
+    if (const LinearAccount* const before = Find(accounts, account.KeyHash, account.Host)) {
+        account.ReadOlderRows = account.ReadOlderRows || before->ReadOlderRows;
+    }
     accounts.erase(std::remove_if(accounts.begin(), accounts.end(),
                                   [&account](const LinearAccount& other) {
                                       return other.KeyHash == account.KeyHash && other.Host == account.Host;

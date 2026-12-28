@@ -112,10 +112,16 @@ std::size_t LocalCacheManager::MoveQueuedRows(const std::string& from, const std
 }
 
 std::size_t LocalCacheManager::AdoptProvenFieldEdits(const std::string& from, const std::string& to,
-                                                     const std::string& urlPrefix) {
+                                                     const std::string& urlPrefix,
+                                                     const std::vector<std::string>& accountMarks) {
     // Without the closing slash "https://linear.app/acme" would also prove the rows of "https://linear.app/acme-two".
-    if (!CanMove(from, to) || urlPrefix.size() < 2 || urlPrefix.back() != '/') {
+    if (!CanMove(from, to) || urlPrefix.size() < 2 || urlPrefix.back() != '/' || accountMarks.empty()) {
         return 0;
+    }
+    constexpr std::size_t kFirstMark = 4; // ?1 to ?3 are the keys and the prefix
+    std::string marks;
+    for (std::size_t i = 0; i < accountMarks.size(); ++i) {
+        marks += (i == 0 ? "?" : ", ?") + std::to_string(kFirstMark + i);
     }
     return lcm_detail::LoggedQueueOp("AdoptProvenFieldEdits", 0, [&]() {
         return RunTxn_("AdoptProvenFieldEdits", [&](const ConnGuard&, SQLite::Database& db) -> std::size_t {
@@ -123,13 +129,17 @@ std::size_t LocalCacheManager::AdoptProvenFieldEdits(const std::string& from, co
             for (const char* table : {"pending_field_edits", "pending_field_edits_dead"}) {
                 SQLite::Statement move(
                     db, std::string("UPDATE ") + table +
-                            " SET backend_key = ?1 WHERE backend_key = ?2 AND (COALESCE(has_original_value, 0) <> 0 OR "
+                            " SET backend_key = ?1 WHERE backend_key = ?2 AND queued_account IN (" + marks +
+                            ") AND (COALESCE(has_original_value, 0) <> 0 OR "
                             "COALESCE(original_rich_value, '') <> '') AND issue_key IN (SELECT ticket_id FROM "
                             "ticket_field_values_v2 WHERE backend_key = ?2 AND field_key = 'url' AND "
                             "substr(field_value, 1, length(?3)) = ?3)");
                 move.bind(1, to);
                 move.bind(2, from);
                 move.bind(3, urlPrefix);
+                for (std::size_t i = 0; i < accountMarks.size(); ++i) {
+                    move.bind(static_cast<int>(kFirstMark + i), accountMarks[i]);
+                }
                 const int changed = move.exec();
                 rows += changed > 0 ? static_cast<std::size_t>(changed) : 0u;
             }

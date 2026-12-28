@@ -84,10 +84,15 @@ const linear_account::LinearAccount* CurrentLinearAccount(const TrackerConfig& c
                            : linear_account::Find(cfg.LinearAccounts, keyHash, host);
 }
 
+// What follows the '#' in the key of a known account. The dot tells the two hashes apart.
+std::string AccountPart(const linear_account::LinearAccount& account) {
+    return account.WorkspaceHash + "." + account.UserHash;
+}
+
 std::string LinearKey(const TrackerConfig& cfg) {
     const linear_account::LinearAccount* const account = CurrentLinearAccount(cfg);
     if (account != nullptr && account->IsIdentified()) {
-        return LinearTeamSite(cfg) + "#" + account->WorkspaceHash;
+        return LinearTeamSite(cfg) + "#" + AccountPart(*account);
     }
     const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
     return account != nullptr || keyHash.empty() ? UnprovenLinearCacheKey(cfg)
@@ -136,25 +141,81 @@ bool IsSameLinearTeam(const TrackerConfig& cfg, const std::string& key) {
 
 bool IsSameLinearSiteIdentified(const TrackerConfig& cfg, const std::string& oldKey, const std::string& newKey) {
     const linear_account::LinearAccount* const now = CurrentLinearAccount(cfg);
-    if (now == nullptr || !now->IsIdentified() || newKey != LinearTeamSite(cfg) + "#" + now->WorkspaceHash) {
+    if (now == nullptr || !now->IsIdentified() || newKey != LinearTeamSite(cfg) + "#" + AccountPart(*now)) {
         return false;
     }
     const std::string host = LinearApiHost(cfg);
-    const auto sameWorkspace = [&](const linear_account::LinearAccount& account) {
-        return account.WorkspaceHash == now->WorkspaceHash;
-    };
     if (oldKey == UnprovenLinearCacheKey(cfg)) {
-        // The key names no API key, so every one that is known on this host must be of this workspace.
-        return std::all_of(cfg.LinearAccounts.begin(), cfg.LinearAccounts.end(),
-                           [&](const linear_account::LinearAccount& account) {
-                               return account.Host != host || sameWorkspace(account);
-                           });
+        // The key names no API key. That nobody else is known proves nothing by itself: the older version's own key may
+        // have been unreadable or gone.
+        bool isTheirs = false;
+        for (const linear_account::LinearAccount& account : cfg.LinearAccounts) {
+            if (account.Host != host) {
+                continue;
+            }
+            if (!linear_account::IsSameUser(*now, account)) {
+                return false;
+            }
+            isTheirs = isTheirs || account.ReadOlderRows;
+        }
+        return isTheirs;
     }
     return std::any_of(cfg.LinearAccounts.begin(), cfg.LinearAccounts.end(),
                        [&](const linear_account::LinearAccount& account) {
-                           return account.Host == host && sameWorkspace(account) &&
+                           return linear_account::IsSameUser(*now, account) &&
                                   oldKey == UnidentifiedLinearCacheKey(cfg, account.KeyHash);
                        });
+}
+
+ShownLinearRows LinearRowsToShow(const TrackerConfig& cfg) {
+    ShownLinearRows shown;
+    const std::string key = ResolvePaneCacheKey(cfg, "Linear");
+    const std::string::size_type owner = key.find('#');
+    if (owner == std::string::npos) {
+        shown.OlderVersions = true;
+        const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+        if (!keyHash.empty()) {
+            shown.Owners.push_back("k" + keyHash);
+        }
+        return shown;
+    }
+    shown.Owners.push_back(key.substr(owner + 1));
+    shown.OlderVersions = IsSameLinearSiteIdentified(cfg, UnprovenLinearCacheKey(cfg), key);
+    shown.OlderUrlPrefix = LinearIssueUrlPrefix(cfg);
+    shown.UserIsKnown = true;
+    const linear_account::LinearAccount* const now = CurrentLinearAccount(cfg);
+    for (const linear_account::LinearAccount& account : cfg.LinearAccounts) {
+        if (now != nullptr && linear_account::IsSameUser(*now, account)) {
+            shown.Owners.push_back("k" + account.KeyHash); // rows from before this key's account was known
+        }
+    }
+    return shown;
+}
+
+bool ShowsRowsOf(const ShownLinearRows& shown, const std::string& key) {
+    if (CacheBackendKeyKind(key) != "Linear") {
+        return true;
+    }
+    const std::string::size_type owner = key.find('#');
+    return owner == std::string::npos
+               ? shown.OlderVersions
+               : std::find(shown.Owners.begin(), shown.Owners.end(), key.substr(owner + 1)) != shown.Owners.end();
+}
+
+bool ListsRowOf(const ShownLinearRows& shown, const std::string& key, const std::string& browseUrl) {
+    if (!ShowsRowsOf(shown, key)) {
+        return false;
+    }
+    if (!shown.UserIsKnown || CacheBackendKeyKind(key) != "Linear" || key.find('#') != std::string::npos) {
+        return true;
+    }
+    return !shown.OlderUrlPrefix.empty() &&
+           browseUrl.compare(0, shown.OlderUrlPrefix.size(), shown.OlderUrlPrefix) == 0;
+}
+
+bool IsAnotherLinearUser(const ShownLinearRows& before, const ShownLinearRows& now) {
+    return !before.Owners.empty() && std::find_first_of(before.Owners.begin(), before.Owners.end(), now.Owners.begin(),
+                                                        now.Owners.end()) == before.Owners.end();
 }
 
 std::string LiveJiraDomain(const TrackerConfig& cfg) {
@@ -267,15 +328,21 @@ MarkedAccount AccountOfMark(const TrackerConfig& cfg, const std::string& mark) {
     return out;
 }
 
-// The workspace a Linear cache key names, "" while it names none or an API key nobody was asked about.
-std::string WorkspaceOfKey(const TrackerConfig& cfg, const std::string& key) {
+// Whose rows are under a Linear cache key; nobody's while it names none or an API key nobody was asked about.
+MarkedAccount AccountOfKey(const TrackerConfig& cfg, const std::string& key) {
+    MarkedAccount out;
     const std::string::size_type hash = key.find('#');
     if (hash == std::string::npos) {
-        return std::string();
+        return out;
     }
     const std::string part = key.substr(hash + 1);
-    // Hashes are hexadecimal, so none starts with a 'k'.
-    return part.compare(0, 1, "k") == 0 ? AccountOfMark(cfg, part.substr(1)).Workspace : part;
+    if (part.compare(0, 1, "k") == 0) { // hashes are hexadecimal, so none starts with a 'k'
+        return AccountOfMark(cfg, part.substr(1));
+    }
+    const std::string::size_type dot = part.find('.');
+    out.Workspace = part.substr(0, dot);
+    out.User = dot == std::string::npos ? std::string() : part.substr(dot + 1);
+    return out;
 }
 
 QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key, const std::string& mark) {
@@ -287,7 +354,7 @@ QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key,
         return QueuedHold::NoApiKey;
     }
     // Once more is known about the API key, the pane's client refuses the settings until the next sync has moved the
-    // pane and its rows to the workspace. A send before that would only cost an attempt.
+    // pane and its rows to the account. A send before that would only cost an attempt.
     const bool clientSends = ConfigNamesCacheKeySite(cfg, key);
     if (clientSends && mark == keyHash && key == UnidentifiedLinearCacheKey(cfg, keyHash)) {
         return QueuedHold::None; // only this API key read and wrote under that cache key
@@ -296,7 +363,8 @@ QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key,
     if (now == nullptr || !now->IsIdentified()) {
         return QueuedHold::NotIdentifiedYet;
     }
-    const std::string workspace = WorkspaceOfKey(cfg, key);
+    const MarkedAccount reader = AccountOfKey(cfg, key);
+    const std::string& workspace = reader.Workspace;
     if (!workspace.empty() && workspace != now->WorkspaceHash) {
         return QueuedHold::OtherWorkspace;
     }
@@ -312,6 +380,11 @@ QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key,
     }
     if (workspace.empty()) {
         return QueuedHold::UnknownAccount; // written by this account, but perhaps on a row of another workspace
+    }
+    if (reader.User != now->UserHash) {
+        // Written on another user's row before the pane followed the new API key. No sync moves it, so the user is
+        // asked.
+        return QueuedHold::UnknownAccount;
     }
     return clientSends ? QueuedHold::None : QueuedHold::NotIdentifiedYet;
 }
@@ -398,9 +471,15 @@ std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
     add(TrackerCacheBackendKey(cfg));
     const std::vector<std::pair<std::string, std::string>> rekeys = LegacyCacheKeyRekeys(cfg);
     for (std::size_t i = 0; i < rekeys.size(); ++i) {
-        // Rows of a Linear team from before its workspace was known are only used until it is.
+        // Rows of a Linear team from before its account was known are only used until it is.
         add(rekeys[i].first == "Linear" ? ResolvePaneCacheKey(cfg, "Linear") : rekeys[i].second);
         add(rekeys[i].first); // a row still under the legacy kind key belongs to a tracker that is configured
+    }
+    // Each Linear user keeps their saved rows while another one's API key is in the settings.
+    for (const linear_account::LinearAccount& account : cfg.LinearAccounts) {
+        if (account.IsIdentified() && account.Host == LinearApiHost(cfg)) {
+            add(LinearTeamSite(cfg) + "#" + AccountPart(account));
+        }
     }
     for (std::size_t i = 0; i < paneKeys.size(); ++i) {
         add(ResolvePaneCacheKey(cfg, paneKeys[i]));

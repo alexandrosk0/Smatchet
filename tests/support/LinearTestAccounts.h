@@ -1,7 +1,7 @@
 #pragma once
 
-// Two users of one Linear workspace in the settings: their API keys share the workspace's cache key, while a queued
-// write still belongs to the user who wrote it.
+// Two users of one Linear workspace in the settings: each has a cache key of their own, and a queued write belongs to
+// the user who wrote it.
 
 #include "ConfigManager.h"
 #include "LinearAccount.h"
@@ -19,6 +19,12 @@ KnownLinearAccount(const std::string& apiKey, const std::string& workspaceId, co
     account.Host = "api.linear.app";
     account.WorkspaceHash = smatchet::linear_account::IdHashOf("workspace", workspaceId);
     account.UserHash = smatchet::linear_account::IdHashOf("user", userId);
+    return account;
+}
+
+/// The settings of an older version held this account's key, so its user read the rows that name no account.
+inline smatchet::linear_account::LinearAccount ReadOlderRows(smatchet::linear_account::LinearAccount account) {
+    account.ReadOlderRows = true;
     return account;
 }
 

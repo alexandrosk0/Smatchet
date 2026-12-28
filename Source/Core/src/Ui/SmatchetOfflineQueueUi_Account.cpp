@@ -72,7 +72,7 @@ struct Question {
     std::string Workspace;
 };
 Question s_question;
-bool s_noticeDrawn = false;
+std::string s_notice;
 smatchet::ui::DialogScopeState s_dialog;
 
 bool IsLinear(const std::string& cacheKey) { return smatchet::cache_keys::CacheBackendKeyKind(cacheKey) == "Linear"; }
@@ -440,7 +440,7 @@ void DrawConfirmation(IAppPendingActions& app, const TrackerConfig& cfg) {
 }
 
 void DrawAccountNotice(const TrackerConfig& cfg, const std::string& paneKey, TrackerConnectivityState state) {
-    s_noticeDrawn = false;
+    s_notice.clear();
     if (state == TrackerConnectivityState::ReachableAuthOrConfigError) {
         return; // Linear refuses the key: the connection banner says so, and waiting changes nothing
     }
@@ -453,13 +453,18 @@ void DrawAccountNotice(const TrackerConfig& cfg, const std::string& paneKey, Tra
         return; // Linear works with the key and does not name its account: nothing left to wait for
     }
     std::string text =
-        SmatchetLocalization::T("offline.account.checking", "Checking which Linear workspace this API key belongs to.");
+        SmatchetLocalization::T("offline.account.checking", "Checking which Linear account this API key belongs to.");
+    if (smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear") !=
+        smatchet::cache_keys::UnprovenLinearCacheKey(cfg)) { // the key an older version held still shows its rows
+        text += ' ';
+        text += SmatchetLocalization::T("offline.account.hidden", "Saved issues are hidden until then.");
+    }
     if (smatchet::offline::IsOfflineState(state)) {
         text += ' ';
         text += SmatchetLocalization::T("offline.account.wait", "Your changes wait until Linear answers.");
     }
     ImGui::TextWrapped("%s", text.c_str());
-    s_noticeDrawn = true;
+    s_notice = std::move(text);
 }
 
 QuestionShown QuestionForTest() {
@@ -467,6 +472,6 @@ QuestionShown QuestionForTest() {
                            : QuestionShown();
 }
 
-bool NoticeDrawnForTest() { return s_noticeDrawn; }
+std::string NoticeForTest() { return s_notice; }
 
 } // namespace SmatchetOfflineQueueAccountUi

@@ -147,8 +147,12 @@ class TokenKeepingClient : public smatchet_tests::FakeTrackerClient {
 class RecordingJiraFactory : public ITrackerBackendFactory {
   public:
     std::vector<TokenKeepingClient*> Built;
+    bool IssuesFail = false; ///< the clients built from now on get no issues, as offline
     std::unique_ptr<ITrackerBackend> Create(const std::string& /*trackerType*/, const TrackerConfig& /*cfg*/) override {
         std::unique_ptr<TokenKeepingClient> client = std::make_unique<TokenKeepingClient>();
+        if (IssuesFail) {
+            client->SetFetchIssuesResult({}, /*fullSyncCompleted=*/false, "not reachable");
+        }
         Built.push_back(client.get());
         return std::unique_ptr<ITrackerBackend>(std::move(client));
     }
@@ -190,6 +194,38 @@ TEST_CASE("Jira site switch (#2734): a switch before the first sync replaces the
     const ViewsStore views;
     app.SyncWithBackend(&live, &views);
     CHECK(factory->Built.size() == expected);
+}
+
+TEST_CASE("Jira site switch: offline, the pane shows the saved rows of the site it switched to, both ways") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    AppController app;
+    RecordingJiraFactory* const factory = StartOnFirstSite(app);
+    factory->IssuesFail = true;
+    const TrackerConfig first = ConfigManager::Load();
+    TrackerConfig second = first;
+    second.Domain = "second.atlassian.net";
+    GridContextDepsAdapter deps(app);
+    for (const TrackerConfig* cfg : {&first, static_cast<const TrackerConfig*>(&second)}) {
+        CachedTicket row;
+        row.id = cfg == &first ? "ONE-1" : "TWO-1";
+        deps.CacheShared()->SaveTicket(smatchet::cache_keys::TrackerCacheBackendKey(*cfg), row);
+    }
+    const ViewsStore views;
+    for (const TrackerConfig* cfg : {static_cast<const TrackerConfig*>(&second), &first}) {
+        const std::string expected = cfg == &first ? "ONE-1" : "TWO-1";
+        CAPTURE(expected);
+        app.SyncWithBackend(cfg, &views);
+        std::shared_ptr<const std::vector<CachedTicket>> rows;
+        const auto end = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+        do {
+            app.mainThreadDispatcher.Drain();
+            app.TickAllContexts();
+            std::this_thread::sleep_for(std::chrono::milliseconds(2));
+            rows = app.GetActiveTicketsSnapshot();
+        } while (rows->empty() && std::chrono::steady_clock::now() < end);
+        REQUIRE(rows->size() == 1u);
+        CHECK((*rows)[0].id == expected);
+    }
 }
 
 TEST_CASE("Jira site switch: after it, a write target names the new client and the new site") {

@@ -1929,7 +1929,8 @@ TEST_CASE("ticket.revert_bulk (#3421) — a Linear job written before its worksp
     REQUIRE(rig.Set("Done").Ok);
     rig.Mut.SentIds.clear();
 
-    const smatchet::linear_account::LinearAccount known = smatchet_tests::KnownLinearAccount("key", "org-1", "user-1");
+    const smatchet::linear_account::LinearAccount known =
+        smatchet_tests::ReadOlderRows(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1"));
     cfg.LinearAccounts = {known};
     ConfigManager::Save(cfg);
     REQUIRE(ConfigManager::RememberLinearAccount(known));

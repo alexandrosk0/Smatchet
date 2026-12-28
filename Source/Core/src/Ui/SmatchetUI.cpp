@@ -44,6 +44,8 @@
 #include "SmatchetAiAssistantUi.h"
 #endif
 #include "SmatchetToast.h"
+#include "Ui/GridPaneRows.h"
+#include "LeftViewHistoryService.h"
 #include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
@@ -602,6 +604,18 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
     d.triggerCatalogRefetch = true;
 }
 
+void FollowLinearUser(AppController& app, UiDrawSession& d) {
+    smatchet::cache_keys::ShownLinearRows shown = smatchet::cache_keys::LinearRowsToShow(d.cfg);
+    if (smatchet::cache_keys::IsAnotherLinearUser(d.shownLinearRows, shown)) {
+        SmatchetToastManager::Instance().ForgetAll(); // they name issues, and say nothing of the site
+    }
+    d.shownLinearRows = std::move(shown);
+    app.ShowLinearRowsOf(d.shownLinearRows);
+    for (GridPane& pane : d.gridPanes) {
+        smatchet::ui::ForgetRowsOfOtherLinearUsers(d.shownLinearRows, pane); // also of a pane that is not drawn now
+    }
+}
+
 // ViewState load + backend-key change reset, view-command registration, connectivity
 // monitor tick, first-launch unlock latch, stale-banner clears, dispatcher drain,
 // catalog/initial-sync, and the per-frame catalog+column cache rebuild.
@@ -709,6 +723,7 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
     if (ConfigManager::AdoptLinearAccounts(g_ui.cfg)) {
         app.ResyncPanesOffActiveSite(g_ui.cfg, /*skipFocused=*/false); // the panes of the key that is known now
     }
+    FollowLinearUser(app, d);
     // After the drain (dictation post-backs splice there) and before the panels draw (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
     {

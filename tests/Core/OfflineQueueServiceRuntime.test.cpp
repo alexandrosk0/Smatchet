@@ -2916,9 +2916,9 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear create queued by team key waits 
     OfflineQueueService svc(deps);
     REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
 
-    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace: the queue key is the same
+    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace, whom the pane has not followed yet
     ConfigManager::Save(cfg);
-    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
+    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) != deps.CacheBackendKeyImpl);
     ReplayQueuedNow(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
@@ -2962,9 +2962,9 @@ TEST_CASE("OfflineQueueServiceRuntime: a Linear field edit waits when the API ke
     REQUIRE(svc.QueueFieldEditOffline("ENG-1", "summary", payload, err, std::string()) > 0);
     const std::string firstAccount = smatchet::cache_keys::QueuedAccountMark(cfg, deps.CacheBackendKeyImpl);
 
-    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace: the queue key is the same
+    cfg.LinearApiKey = "lin_api_second_user"; // another user of the workspace, whom the pane has not followed yet
     ConfigManager::Save(cfg);
-    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == deps.CacheBackendKeyImpl);
+    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) != deps.CacheBackendKeyImpl);
     // An edit sent before the switch whose failure is queued after it.
     REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", payload, err, std::string(), std::string(), false,
                                       deps.CacheBackendKeyImpl, firstAccount) > 0);
@@ -3065,6 +3065,7 @@ TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no 
     ConfigManager::Save(cfg);
     std::size_t sent = 0;
     SUBCASE("a send failed: its backoff stands") {
+        deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
         REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
         deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connection reset"));
         ReplayQueuedNow(svc);
@@ -3072,6 +3073,7 @@ TEST_CASE("OfflineQueueServiceRuntime: settings saved during an outage spend no 
     }
     SUBCASE("the tracker is known to be down") {
         ReplayQueuedNow(svc); // only holds
+        deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
         REQUIRE(svc.QueueFieldEditOffline("ENG-2", "summary", R"({"title":"x"})", err, std::string()) > 0);
         svc.PushReplayTimersForward(std::chrono::steady_clock::now() + std::chrono::hours(1));
     }
@@ -3671,7 +3673,6 @@ TEST_CASE("OfflineQueueServiceRuntime: a replayed create hands the new issue to 
     CHECK(deps.RefreshLocalDataCalls == 1);
 }
 
-// Two users of one workspace share a cache key.
 TEST_CASE("OfflineQueueServiceRuntime: a queued Linear create is not sent once the account changed (#2882)" *
           doctest::test_suite("[high-risk]")) {
     OfflineQueueTestEnvGuard guard;
@@ -3738,11 +3739,20 @@ TEST_CASE("OfflineQueueServiceRuntime: a queued Linear create is not sent once t
         TrackerConfig other = cfg;
         other.LinearApiKey = "second-user";
         ConfigManager::Save(other);
-        REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(other) == deps.CacheBackendKeyImpl);
+        bool followed = false;
+        SUBCASE("the pane has followed it") {
+            followed = true;
+            deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(other);
+        }
+        SUBCASE("the pane has not followed it yet") {}
         ReplayCreatesAgain(svc);
         REQUIRE(deps.CacheImpl->LoadPendingCreates().size() == 1u);
         const PendingCreate waiting = deps.CacheImpl->LoadPendingCreates()[0];
-        CHECK(waiting.LastError.find("API key") != std::string::npos);
+        // A pass only looks at the rows of its pane's cache key; the queue window works out the reason itself.
+        CHECK((waiting.LastError.find("API key") != std::string::npos) == !followed);
+        CHECK(smatchet::cache_keys::ClassifyQueuedWrite(
+                  other, waiting.BackendKey, smatchet::cache_keys::QueuedAccountMark(cfg, waiting.BackendKey)) ==
+              smatchet::cache_keys::QueuedHold::OtherUser);
         CHECK(waiting.Attempts == 0);
         CHECK(waiting.ClaimedAtEpochSec == 0); // never claimed: no later pass takes it for a send that was cut off
         deps.CacheImpl->ArchivePendingCreate(waiting.Id, "max_attempts", "x");
@@ -3751,6 +3761,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a queued Linear create is not sent once t
         CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
         CHECK(deps.CacheImpl->LoadPendingCreates().size() == 1u);
         ConfigManager::Save(cfg);
+        deps.CacheBackendKeyImpl = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
     }
     ReplayCreatesAgain(svc);
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);

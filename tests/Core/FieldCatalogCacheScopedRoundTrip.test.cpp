@@ -593,7 +593,7 @@ TEST_CASE("FieldCatalogCache: saved components and issue types stand in only for
     }
 }
 
-TEST_CASE("FieldCatalogCache (#3421): teams of the same name in two Linear workspaces have their own catalogs") {
+TEST_CASE("FieldCatalogCache (#3421): each Linear workspace and each of its users has a catalog of their own") {
     const auto identified = [](const std::string& apiKey, const std::string& workspace) {
         return smatchet_tests::KnownLinearAccount(apiKey, workspace, "user-1");
     };
@@ -601,16 +601,20 @@ TEST_CASE("FieldCatalogCache (#3421): teams of the same name in two Linear works
     first.TrackerType = "Linear";
     first.LinearTeamKey = "ENG";
     first.LinearApiKey = "first";
-    first.LinearAccounts = {identified("first", "org-1"), identified("rotated", "org-1"),
-                            identified("second", "org-2")};
+    first.LinearAccounts = {identified("first", "org-1"), identified("rotated", "org-1"), identified("second", "org-2"),
+                            smatchet_tests::KnownLinearAccount("colleague", "org-1", "user-2")};
     TrackerConfig rotated = first;
     rotated.LinearApiKey = "rotated";
     TrackerConfig second = first;
     second.LinearApiKey = "second";
+    TrackerConfig colleague = first; // a private team or its people must not show for another user
+    colleague.LinearApiKey = "colleague";
     using FieldCatalogCache::BuildFieldCatalogCacheKey;
     using FieldCatalogCache::BuildFieldCatalogIndexIdentity;
     CHECK(BuildFieldCatalogCacheKey(first, "") == BuildFieldCatalogCacheKey(rotated, ""));
     CHECK(BuildFieldCatalogCacheKey(first, "") != BuildFieldCatalogCacheKey(second, ""));
     CHECK(BuildFieldCatalogIndexIdentity(first).endpoint == BuildFieldCatalogIndexIdentity(rotated).endpoint);
     CHECK(BuildFieldCatalogIndexIdentity(first).endpoint != BuildFieldCatalogIndexIdentity(second).endpoint);
+    CHECK(BuildFieldCatalogCacheKey(first, "") != BuildFieldCatalogCacheKey(colleague, ""));
+    CHECK(BuildFieldCatalogIndexIdentity(first).endpoint != BuildFieldCatalogIndexIdentity(colleague).endpoint);
 }

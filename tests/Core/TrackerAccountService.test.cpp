@@ -19,6 +19,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <fstream>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -302,12 +303,19 @@ account::LinearAccount Known(const std::string& apiKey, const std::string& works
 
 TEST_CASE("Linear workspace (#3421): a key that turns out to be of the shown workspace keeps its rows on screen") {
     ShownPane pane("Linear@api.linear.app/eng"); // the key of older versions
+    {
+        std::ofstream olderFile(ConfigManager::GetConfigPath(), std::ios::binary | std::ios::trunc);
+        olderFile << R"({"tracker_type":"Linear","linear_team_key":"ENG","linear_api_key":"key"})";
+    }
+    ConfigManager::InvalidateCache();
+    pane.Cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+    REQUIRE(pane.Cfg.LinearAccounts.size() == 1u);
     pane.Deps.Answers.Account = Someone();
     pane.SyncOnce();
     CHECK(pane.Shown() == std::vector<std::string>{"ENG-1"}); // only what is proven to be of this workspace
     CHECK(pane.Deps.CacheBackendKeyImpl == smatchet::cache_keys::TrackerCacheBackendKey([&pane] {
               TrackerConfig known = pane.Cfg;
-              known.LinearAccounts = {Known("key", "org-1", "acme")};
+              known.LinearAccounts = {smatchet_tests::ReadOlderRows(Known("key", "org-1", "acme"))};
               return known;
           }()));
     CHECK_FALSE(pane.SameClient());
@@ -315,7 +323,7 @@ TEST_CASE("Linear workspace (#3421): a key that turns out to be of the shown wor
     CHECK(pane.Deps.AdoptedFor == std::vector<std::string>{pane.Deps.CacheBackendKeyImpl});
 }
 
-TEST_CASE("Linear workspace (#3421): a new API key of the same workspace keeps the client and all rows") {
+TEST_CASE("Linear workspace (#3421): a new API key of the same user keeps the client and all rows") {
     TrackerConfig before = LinearConfig("old key");
     before.LinearAccounts = {Known("old key", "org-1", "acme")};
     ShownPane pane(smatchet::cache_keys::TrackerCacheBackendKey(before));
@@ -327,14 +335,17 @@ TEST_CASE("Linear workspace (#3421): a new API key of the same workspace keeps t
     pane.Sync.CancelAndJoinActiveStreamingSync();
 }
 
-TEST_CASE("Linear workspace (#3421): a key of another workspace takes the rows off the grid") {
+TEST_CASE("Linear account: a key of another workspace or another user takes the rows off the grid") {
     TrackerConfig before = LinearConfig("old key");
     before.LinearAccounts = {Known("old key", "org-1", "acme")};
     ShownPane pane(smatchet::cache_keys::TrackerCacheBackendKey(before));
     pane.Cfg.LinearAccounts = before.LinearAccounts;
     pane.Deps.Answers.Account = Someone();
-    pane.Deps.Answers.Account.WorkspaceId = "org-9";
-    pane.Deps.Answers.Account.WorkspaceUrlName = "nine";
+    SUBCASE("another workspace") {
+        pane.Deps.Answers.Account.WorkspaceId = "org-9";
+        pane.Deps.Answers.Account.WorkspaceUrlName = "nine";
+    }
+    SUBCASE("another user of the workspace") { pane.Deps.Answers.Account.UserId = "user-2"; }
     pane.SyncOnce();
     CHECK(pane.Shown().empty());
     CHECK_FALSE(pane.SameClient());
@@ -342,8 +353,7 @@ TEST_CASE("Linear workspace (#3421): a key of another workspace takes the rows o
     pane.Sync.CancelAndJoinActiveStreamingSync();
 }
 
-TEST_CASE(
-    "Linear workspace (#3421): while nobody knows whose key it is, the pane keeps its rows but not a refused key") {
+TEST_CASE("Linear account: while nobody knows whose key it is, the pane shows no rows of another key") {
     TrackerConfig before = LinearConfig("old key");
     before.LinearAccounts = {Known("old key", "org-1", "acme")};
     const std::string shownKey = smatchet::cache_keys::TrackerCacheBackendKey(before);
@@ -352,20 +362,21 @@ TEST_CASE(
     SUBCASE("not reachable") {
         pane.Deps.Answers.Kind = TrackerReachabilityProbeKind::TransportDown;
         pane.SyncOnce();
-        CHECK(pane.SameClient());
-        CHECK(pane.Deps.CacheBackendKeyImpl == shownKey);
-        CHECK(pane.Shown().size() == 3u);
+        CHECK_FALSE(pane.SameClient());
+        CHECK(pane.Deps.CacheBackendKeyImpl ==
+              smatchet::cache_keys::UnidentifiedLinearCacheKey(pane.Cfg, account::KeyHashOf("key")));
+        CHECK(pane.Shown().empty());
         // The next sync asks again, and then the answer counts.
         REQUIRE(WaitFor([&] {
             pane.Sync.TickStreamingApply();
             return !pane.Sync.HasPendingWork();
         }));
-        CHECK(pane.Shown().size() == 3u);
         pane.Deps.Answers.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
         pane.Deps.Answers.Account = Someone();
         pane.SyncOnce();
         CHECK(pane.Deps.KeysAsked.size() == 2u);
-        CHECK(pane.SameClient()); // the same workspace after all
+        CHECK(pane.Deps.CacheBackendKeyImpl ==
+              shownKey); // the same user after all: the next read of the cache finds their rows
     }
     SUBCASE("not reachable, and the settings name another team") {
         pane.Cfg.LinearTeamKey = "OPS";
@@ -390,17 +401,20 @@ TEST_CASE("Linear workspace (#3421): queued writes move to their workspace once 
     LocalCacheManager cache(":memory:");
     TrackerConfig cfg = LinearConfig("key");
     const std::string mine = smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("key"));
-    const std::string sameWorkspace =
+    const std::string sameUser =
         smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("second key"));
+    const std::string colleague =
+        smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("colleague"));
     const std::string elsewhere = smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("other"));
     const std::string unknown = smatchet::cache_keys::UnidentifiedLinearCacheKey(cfg, account::KeyHashOf("unknown"));
-    for (const std::string& key : {mine, sameWorkspace, elsewhere, unknown}) {
+    for (const std::string& key : {mine, sameUser, colleague, elsewhere, unknown}) {
         REQUIRE(cache.EnqueuePendingCreate(key, "{}") > 0);
     }
     CHECK(smatchet::sync::AdoptProvenLinearWrites(cache, cfg) == 0u); // not known yet
 
     cfg.LinearAccounts = {Known("key", "org-1", "acme"), Known("second key", "org-1", "acme"),
-                          Known("other", "org-9", "nine")};
+                          Known("other", "org-9", "nine"),
+                          smatchet_tests::KnownLinearAccount("colleague", "org-1", "user-2")};
     TrackerConfig jira = cfg;
     jira.TrackerType = "Jira";
     CHECK(smatchet::sync::AdoptProvenLinearWrites(cache, jira) == 0u);
@@ -410,7 +424,7 @@ TEST_CASE("Linear workspace (#3421): queued writes move to their workspace once 
     for (const PendingCreate& row : cache.LoadPendingCreates()) {
         keys.push_back(row.BackendKey);
     }
-    CHECK(keys == std::vector<std::string>{workspace, workspace, elsewhere, unknown});
+    CHECK(keys == std::vector<std::string>{workspace, workspace, colleague, elsewhere, unknown});
     CHECK(smatchet::sync::AdoptProvenLinearWrites(cache, cfg) == 0u);
 }
 
@@ -425,13 +439,15 @@ TEST_CASE("Linear workspace (#3421): the change monitor takes a new API key over
     CHECK(rotated.LinearApiKey == "key");
     CHECK(smatchet::cache_keys::ConfigNamesCacheKeySite(rotated, shown)); // so the pane's client accepts it
 
+    saved.LinearAccounts[1] = smatchet_tests::KnownLinearAccount("key", "org-1", "user-2");
+    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "").LinearApiKey == "old key");
     saved.LinearAccounts[1] = Known("key", "org-9", "nine");
     CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "").LinearApiKey == "old key");
     saved.LinearAccounts.pop_back(); // not known yet
     CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "").LinearApiKey == "old key");
 }
 
-TEST_CASE("Linear workspace (#3421): a sync queued behind a running one keeps the pane when Linear is not reachable") {
+TEST_CASE("Linear workspace (#3421): a sync queued behind a running one shows no rows of the older key either") {
     TrackerConfig before = LinearConfig("old key");
     before.LinearAccounts = {Known("old key", "org-1", "acme")};
     const std::string shownKey = smatchet::cache_keys::TrackerCacheBackendKey(before);
@@ -446,9 +462,9 @@ TEST_CASE("Linear workspace (#3421): a sync queued behind a running one keeps th
         pane.Sync.TickStreamingApply();
         return !pane.Sync.HasPendingWork();
     }));
-    CHECK(pane.SameClient());
-    CHECK(pane.Deps.CacheBackendKeyImpl == shownKey);
-    CHECK(pane.Shown().size() == 3u);
+    CHECK(pane.Deps.CacheBackendKeyImpl ==
+          smatchet::cache_keys::UnidentifiedLinearCacheKey(pane.Cfg, account::KeyHashOf("key")));
+    CHECK(pane.Shown().empty());
     pane.Sync.CancelAndJoinActiveStreamingSync();
 }
 
@@ -459,11 +475,19 @@ TEST_CASE("Linear workspace (#3421): an edit of an older version moves when its 
     const std::string older = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
     cache.SaveTicket(older, ShownPane::Row("ENG-1", "https://linear.app/acme/issue/ENG-1"));
     cache.SaveTicket(older, ShownPane::Row("ENG-2", "https://linear.app/nine/issue/ENG-2"));
-    for (const char* issue : {"ENG-1", "ENG-2"}) {
-        REQUIRE(cache.EnqueuePendingFieldEdit(older, issue, "title", "{}", "", "", /*hasOriginalValue=*/true) > 0);
-    }
-    cfg.LinearAccounts = {Known("key", "org-1", "acme")};
+    const auto edit = [&cache, &older](const std::string& issue, const std::string& mark) {
+        REQUIRE(cache.EnqueuePendingFieldEdit(older, issue, "title", "{}", "", "", /*hasOriginalValue=*/true, mark) >
+                0);
+    };
+    const std::string mine = smatchet::cache_keys::QueuedAccountMark(cfg, older); // before the account was known
+    edit("ENG-1", mine);
+    edit("ENG-2", mine);
+    edit("ENG-1", account::KeyHashOf("colleague"));
+    edit("ENG-1", ""); // an older version did not note who wrote it
+    cfg.LinearAccounts = {Known("key", "org-1", "acme"),
+                          smatchet_tests::KnownLinearAccount("colleague", "org-1", "user-2")};
     CHECK(smatchet::sync::AdoptProvenLinearWrites(cache, cfg) == 1u);
+    CHECK(smatchet::sync::AdoptProvenLinearWrites(cache, cfg) == 0u);
 }
 
 TEST_CASE("Linear workspace (#3421): queued writes for another API host stay where they are") {
@@ -503,6 +527,9 @@ TEST_CASE("Linear workspace (#3421): rows of an older version are added only whe
     CHECK(rows.size() == 1u);
     cfg.LinearAccounts = {Known("key", "org-1", "acme")};
     const std::string workspace = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    smatchet::sync::AddProvenLinearRows(cache, cfg, workspace, rows);
+    CHECK(rows.size() == 1u); // nothing says that this user read them
+    cfg.LinearAccounts[0].ReadOlderRows = true;
     for (const std::string& other : {older, notKnown, std::string("Jira@a.example.com")}) {
         smatchet::sync::AddProvenLinearRows(cache, cfg, other, rows);
         CHECK(rows.size() == 1u);
@@ -511,6 +538,15 @@ TEST_CASE("Linear workspace (#3421): rows of an older version are added only whe
     REQUIRE(rows.size() == 2u);
     CHECK(rows[0].GetFieldValue("url") == "newer");
     CHECK(rows[1].id == "ENG-2");
+
+    // An older version read them, for whichever key it held: with two users known, nobody can tell for whom.
+    cfg.LinearAccounts.push_back(smatchet_tests::KnownLinearAccount("colleague", "org-1", "user-2"));
+    for (const char* user : {"key", "colleague"}) {
+        cfg.LinearApiKey = user;
+        std::vector<CachedTicket> none;
+        smatchet::sync::AddProvenLinearRows(cache, cfg, smatchet::cache_keys::TrackerCacheBackendKey(cfg), none);
+        CHECK(none.empty());
+    }
 }
 
 TEST_CASE("Tracker account: a known account that is used again becomes the one used last") {

@@ -199,9 +199,11 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// issue's cached ticket under `from` has a `url` that starts with `urlPrefix` (the whole address of the
     /// workspace, closing slash included), and the edit recorded the value it was changing, so that the send still
     /// checks for a conflict. Every other row stays. An empty prefix, or one without its closing slash, proves
-    /// nothing. The address proves where the issue is, not who wrote the edit: its account mark stays as it is and
-    /// still decides whether it may be sent. Can run at any time and again. @return rows moved.
-    std::size_t AdoptProvenFieldEdits(const std::string& from, const std::string& to, const std::string& urlPrefix);
+    /// nothing. The address proves where the issue is, not who wrote the edit, so its account mark must be one of
+    /// `accountMarks`: the edits of anybody else are not shown among the rows of `to`. Can run at any time and again.
+    /// @return rows moved.
+    std::size_t AdoptProvenFieldEdits(const std::string& from, const std::string& to, const std::string& urlPrefix,
+                                      const std::vector<std::string>& accountMarks);
 
     /// What the corrupt-file rebuild of THIS open did (`Rebuilt` is false when the file opened normally).
     const smatchet::persistence::LocalCacheRecoveryReport& RecoveryReport() const noexcept { return recovery_; }
@@ -352,7 +354,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Writes the reason columns plus kind, browse URL and summary of the row with `row.id`.
     bool UpdateLeftViewReason(const smatchet::LeftViewRecord& row);
     bool DeleteLeftViewRow(std::int64_t id);
-    bool ClearLeftViewRows();
+    /// Deletes the rows `isCleared` accepts, given their backend key and web address.
+    bool ClearLeftViewRows(const std::function<bool(const std::string&, const std::string&)>& isCleared);
 
 #if defined(SMATCHET_WITH_AI)
     // ---------------- AI chat persistence (Phase 3 of ai-chat-claude-desktop-parity) ----------------

@@ -227,4 +227,8 @@ class ITicketSyncDeps {
     /// `NotifyLuaTicketDataChanged` once at session end.
     virtual bool GetPendingLuaWindowBump() const = 0;
     virtual void SetPendingLuaWindowBump(bool value) = 0;
+
+    /// Read the pane's saved rows of its present cache key from the local cache, on a worker. The rows of a
+    /// sync that runs or ends meanwhile are newer and stay. UI thread. Defaulted to nothing so test fakes need no stub.
+    virtual void RereadPaneRows() {}
 };

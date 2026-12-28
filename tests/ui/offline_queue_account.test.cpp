@@ -8,29 +8,42 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/CacheBackendKeyPure.h"
+#include "GridContextDepsAdapter.h"
+#include "GridPane.h"
 #include "ISyncCache.h"
 #include "IssueDraft.h"
+#include "LeftViewHistoryService.h"
 #include "LinearAccount.h"
 #include "PendingActionPolicyPure.h"
+#include "SmatchetCommentsModalUi.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
+#include "SmatchetUI.h"
 #include "SmatchetUiSession.h"
 #include "Sync/HeldRowSend.h"
 #include "Ui/SmatchetOfflineQueueAccountUi.h"
+#include "ToastHistoryTestHelpers.h"
 #include "UiTestWriteScope.h"
 
+#include "prefs_test_fixture.h"
+#include <nlohmann/json.hpp>
 #include "imgui.h"
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <future>
 #include <memory>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace {
 
@@ -181,6 +194,7 @@ class LinearQueue {
 
     bool Ready() const { return m_live; }
     ISyncCache& Cache() { return *m_cache; }
+    AppController& App() { return *m_app; }
 
     /// The key in the settings file, which a worker reads.
     static void SaveKey(const std::string& key) {
@@ -537,13 +551,20 @@ void RegisterNotice(ImGuiTestEngine* engine) {
         const TrackerConnectivityState offline = TrackerConnectivityState::TransportDown;
         const auto drawn = [&cfg](const std::string& paneKey, TrackerConnectivityState state) {
             account_ui::DrawAccountNotice(cfg, paneKey, state);
-            return account_ui::NoticeDrawnForTest();
+            return !account_ui::NoticeForTest().empty();
         };
         const std::string own = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
         const std::string older = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
         IM_CHECK_NO_RET(drawn(older, online)); // still the rows of before
         IM_CHECK_NO_RET(drawn(own, offline));  // offline: changes wait
-        IM_CHECK_NO_RET(!drawn(own, online));  // Linear works and does not name the account
+        IM_CHECK_STR_EQ_NO_RET(account_ui::NoticeForTest().c_str(),
+                               "Checking which Linear account this API key belongs to. Saved issues are hidden until "
+                               "then. Your changes wait until Linear answers.");
+        SmatchetLocalization::SetLanguageWithoutOverrides("fr");
+        IM_CHECK_NO_RET(drawn(own, offline));
+        IM_CHECK_NO_RET(account_ui::NoticeForTest().find("Saved issues") == std::string::npos);
+        SmatchetLocalization::SetLanguageWithoutOverrides("en");
+        IM_CHECK_NO_RET(!drawn(own, online)); // Linear works and does not name the account
         IM_CHECK_NO_RET(!drawn("Jira@a.example.com#0123456789ab", offline));
         IM_CHECK_NO_RET(!drawn(older, TrackerConnectivityState::ReachableAuthOrConfigError)); // the key is refused
         cfg.LinearAccounts = {Account("key", "Acme", "user-1")};
@@ -551,6 +572,163 @@ void RegisterNotice(ImGuiTestEngine* engine) {
         ImGui::End();
     };
     t->TestFunc = [](ImGuiTestContext* ctx) { ctx->Yield(2); };
+}
+
+/// What the windows show of one Linear user is gone when the settings name another, and is back with the first.
+void RegisterOtherUserSeesNothing(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "AnotherLinearUser_SeesNoIssuesOfTheFirst");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        smatchet::LeftViewHistoryService* const history = queue.App().LeftViewHistory();
+        IM_CHECK_NO_RET(history != nullptr);
+        if (history == nullptr) {
+            return;
+        }
+        smatchet::LeftViewCapture capture;
+        capture.backendKey = LinearQueue::WorkspaceKey();
+        capture.paneId = "account-test";
+        capture.viewId = "account-test-view";
+        capture.cfg = g_ui.cfg;
+        history->RecordListing(capture, {"ENG-71", "ENG-72"}, {}, {});
+        const auto listed = [history] {
+            return std::any_of(history->Rows().begin(), history->Rows().end(),
+                               [](const smatchet::LeftViewRecord& row) { return row.issueKey == "ENG-72"; });
+        };
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] {
+            history->RecordListing(capture, {"ENG-71"}, {}, {});
+            return listed();
+        }));
+        const std::string notice = "ENG-72 changed for the first user";
+        SmatchetToastManager::Instance().Push("Issue changed", notice);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(toast_ui_test::CountToasts(notice) == 1u);
+        IM_CHECK_NO_RET(listed());
+
+        LinearQueue::ShowKey("uitest-other");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!listed());
+        IM_CHECK_NO_RET(toast_ui_test::CountToasts(notice) == 0u);
+        IM_CHECK_NO_RET(!SmatchetToastManager::Instance().HasLive("Issue changed", notice.c_str()));
+
+        LinearQueue::ShowKey("uitest-key");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(listed());
+    };
+}
+
+/// The grid itself: rows of a Linear user go in the frame after the settings name another, in a pane that is not drawn
+/// too, and are back with the user.
+void RegisterGridFollowsTheUser(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "Grid_HidesTheRowsOfAnotherLinearUser");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        GridContextDepsAdapter deps(queue.App()); // the fixture's rows, under the first user's key
+        const std::string before = deps.CacheBackendKey();
+        const std::string firstUser = LinearQueue::WorkspaceKey();
+        deps.SetCacheBackendKey(firstUser);
+        CachedTicket saved;
+        saved.id = "ENG-74";
+        queue.Cache().SaveTicket(firstUser, saved);
+        const auto scriptFinds = [ctx, &queue] { // as a script does that an assistant runs: not on the UI thread
+            std::string error;
+            std::future<std::string> found = std::async(std::launch::async, [&queue, &error] {
+                return queue.App().ExecuteLuaSnippetForMcp(
+                    "local one = smatchet.get_ticket('ENG-74') and 'found' or 'not found'; "
+                    "return one .. (#smatchet.get_active_tickets() > 0 and ', listed' or ', none listed')",
+                    nlohmann::json::object(), error);
+            });
+            YieldUntil(ctx, [&found] { return found.wait_for(std::chrono::seconds(0)) == std::future_status::ready; });
+            const std::string answer = found.get();
+            return error.empty() ? answer : error;
+        };
+        const auto pane = []() -> GridPane& { return *FindGridPaneById(g_ui.gridPanes, g_ui.focusedPaneId); };
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(!pane().ticketsSnapshot->empty());
+        IM_CHECK_STR_EQ_NO_RET(pane().snapshotCacheKey.c_str(), firstUser.c_str()); // the rows say whose they are
+        IM_CHECK_STR_EQ_NO_RET(scriptFinds().c_str(), "found, listed");
+
+        LinearQueue::ShowKey("uitest-other");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(pane().ticketsSnapshot->empty());
+        IM_CHECK_NO_RET(queue.App().GetActiveTicketsSnapshot()->empty());
+        IM_CHECK_STR_EQ_NO_RET(scriptFinds().c_str(), "not found, none listed");
+        LinearQueue::ShowKey("uitest-key");
+        ctx->Yield(2);
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = pane().ticketsSnapshot;
+        IM_CHECK_NO_RET(!rows->empty());
+
+        GridPane hidden; // has rows and is not drawn: no frame runs while it is in the list
+        hidden.id = "account-test-hidden";
+        hidden.ticketsSnapshot = rows;
+        hidden.snapshotCacheKey = firstUser;
+        g_ui.gridPanes.push_back(std::move(hidden));
+        LinearQueue::ShowKey("uitest-other");
+        FollowLinearUser(queue.App(), g_ui);
+        IM_CHECK_NO_RET(g_ui.gridPanes.back().ticketsSnapshot->empty());
+        g_ui.gridPanes.pop_back();
+        LinearQueue::ShowKey("uitest-key");
+        queue.Cache().DeleteTicket(firstUser, saved.id);
+        deps.SetCacheBackendKey(before);
+        ctx->Yield(2);
+    };
+}
+
+/// Saving another user's key takes the notifications of the first one away, but not those the save itself raises.
+void RegisterSaveKeepsItsOwnNotices(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "SavingAnotherUsersKey_KeepsTheNoticeOfTheSave");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        prefs_test::DescribeLiveMcpServerInConfig(&queue.App());
+        IM_CHECK_NO_RET(prefs_test::OpenPreferences(ctx));
+        const std::string before = "ENG-72 changed for the first user";
+        SmatchetToastManager::Instance().Push("Issue changed", before);
+        std::snprintf(g_ui.linearApiKeyBuf, sizeof(g_ui.linearApiKeyBuf), "%s", "uitest-other");
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.cfg.LinearApiKey == "uitest-other"; }));
+        ctx->Yield(3);
+        const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+        IM_CHECK_NO_RET(std::any_of(history.begin(), history.end(),
+                                    [](const ToastHistoryEntry& entry) { return entry.Title == "Settings saved"; }));
+        IM_CHECK_NO_RET(toast_ui_test::CountToasts(before) == 0u);
+        IM_CHECK_NO_RET(
+            YieldUntil(ctx, [&queue] { return !queue.App().IsSyncPendingOrActive() && !g_ui.prefsDirty; }, 1200));
+        g_ui.showPreferences = false;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.prefsDirty; }, 600));
+    };
+}
+
+/// The comments window lists the comments that wait in the queue for this issue of this site and account only.
+void RegisterPendingCommentsOfThePane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineQueueAccount", "CommentsWindow_ListsNoQueuedCommentOfAnotherUser");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        LinearQueue queue(ctx);
+        if (!queue.Ready()) {
+            return;
+        }
+        const char* const issue = "ENG-73";
+        for (const std::string& key : {LinearQueue::WorkspaceKey(), queue.App().FocusedCacheBackendKey()}) {
+            const std::int64_t id = queue.Cache().EnqueuePendingAction(
+                key, "comment_add", issue, smatchet::pendingaction::BuildCommentActionPayload("a comment", 1),
+                PendingActionState::kAmbiguous); // no replay sends it meanwhile
+            queue.Show([&queue, id] { return queue.ListsAction(id); });
+        }
+        OpenCommentsModal(queue.App(), issue);
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(static_cast<int>(GetCommentsModalSnapshotForTests().PendingCommentCount), 1);
+        ctx->KeyPress(ImGuiKey_Escape);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !GetCommentsModalSnapshotForTests().Active; }, 60));
+    };
 }
 
 } // namespace
@@ -564,6 +742,10 @@ extern "C" void SmatchetRegisterOfflineQueueAccountTests(ImGuiTestEngine* engine
     RegisterUpdateByMenu(engine);
     RegisterFrench(engine);
     RegisterNotice(engine);
+    RegisterOtherUserSeesNothing(engine);
+    RegisterGridFollowsTheUser(engine);
+    RegisterSaveKeepsItsOwnNotices(engine);
+    RegisterPendingCommentsOfThePane(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

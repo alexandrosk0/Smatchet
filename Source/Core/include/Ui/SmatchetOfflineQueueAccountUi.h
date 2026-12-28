@@ -54,6 +54,6 @@ struct QuestionShown {
     std::string Value;
 };
 QuestionShown QuestionForTest();
-bool NoticeDrawnForTest(); ///< by the last DrawAccountNotice
+std::string NoticeForTest(); ///< what the last DrawAccountNotice drew
 
 } // namespace SmatchetOfflineQueueAccountUi

@@ -545,7 +545,7 @@ void AppController::Impl::RunAutomationAutoScript(sol::state& state, const AppCo
         return;
     }
 
-    const std::shared_ptr<const std::vector<CachedTicket>> snap = app_.TicketsSnapshotForTarget_(job.target);
+    const std::shared_ptr<const std::vector<CachedTicket>> snap = app_.TicketsSnapshotForScript_(job.target);
     if (!snap) {
         logErr("[LUA auto] ", "the pane this run was started from was closed or switched tracker; nothing was run");
         return;

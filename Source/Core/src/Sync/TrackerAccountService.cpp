@@ -73,19 +73,21 @@ std::size_t AdoptProvenLinearWrites(LocalCacheManager& cache, const TrackerConfi
     NoteAccountInUse(cfg); // every sync runs this, while only one that lacks the account asks for it
     const std::string to = cache_keys::TrackerCacheBackendKey(cfg);
     std::size_t moved = 0;
+    std::vector<std::string> marks{cache_keys::QueuedAccountMark(cfg, to)};
     try {
         for (const linear_account::LinearAccount& account : cfg.LinearAccounts) {
-            if (account.Host == now->Host && account.WorkspaceHash == now->WorkspaceHash) {
+            if (linear_account::IsSameUser(*now, account)) {
+                marks.push_back(account.KeyHash);
                 moved += cache.MoveQueuedRows(cache_keys::UnidentifiedLinearCacheKey(cfg, account.KeyHash), to);
             }
         }
         moved += cache.AdoptProvenFieldEdits(cache_keys::UnprovenLinearCacheKey(cfg), to,
-                                             linear_account::IssueUrlPrefix(*now));
+                                             linear_account::IssueUrlPrefix(*now), marks);
     } catch (const std::exception& ex) {
-        LOG_WARN("TrackerAccountService: moving queued writes to their workspace failed: %s", ex.what());
+        LOG_WARN("TrackerAccountService: moving queued writes to their account failed: %s", ex.what());
     }
     if (moved > 0) {
-        LOG_INFO("TrackerAccountService: %zu queued write(s) belong to the workspace of the current API key.", moved);
+        LOG_INFO("TrackerAccountService: %zu queued write(s) belong to the account of the current API key.", moved);
     }
     return moved;
 }
@@ -94,14 +96,16 @@ void AddProvenLinearRows(LocalCacheManager& cache, const TrackerConfig& cfg, con
                          std::vector<CachedTicket>& rows) {
     const std::string prefix =
         cache_keys::CacheBackendKeyKind(cacheKey) == "Linear" ? cache_keys::LinearIssueUrlPrefix(cfg) : std::string();
-    if (prefix.empty() || cacheKey != cache_keys::ResolvePaneCacheKey(cfg, "Linear")) {
+    const std::string older = cache_keys::UnprovenLinearCacheKey(cfg);
+    // The address proves the workspace, not the user: only while no other user is known here are the rows theirs.
+    if (prefix.empty() || !cache_keys::IsSameLinearSiteIdentified(cfg, older, cacheKey)) {
         return;
     }
     std::unordered_set<std::string> known;
     for (const CachedTicket& row : rows) {
         known.insert(row.id);
     }
-    for (CachedTicket& row : cache.GetAllTickets(cache_keys::UnprovenLinearCacheKey(cfg))) {
+    for (CachedTicket& row : cache.GetAllTickets(older)) {
         if (row.GetFieldValue("url").compare(0, prefix.size(), prefix) == 0 && known.count(row.id) == 0) {
             rows.push_back(std::move(row));
         }

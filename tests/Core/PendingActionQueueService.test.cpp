@@ -888,16 +888,27 @@ TEST_CASE("PendingActionQueueService replay checks the account for each row and 
                                    "ENG-1", CommentPayload(body))
                     .K == PendingActionSubmitResult::Kind::Queued);
     };
-    queue("first account");
-    SwitchLinearKey("lin_api_second_user");
-    queue("second account");
-    SwitchLinearKey("lin_api_first_user");
-    rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_second_user"); };
-    rig.ReplayNow(); // the switch lands while the first row is being sent
-    REQUIRE(rig.Tracker().AddCommentCalls().size() == 2u);
+    REQUIRE(ConfigManager::RememberLinearAccount(
+        smatchet_tests::KnownLinearAccount("lin_api_first_user_renewed", "org-1", "user-1")));
+    queue("first");
+    queue("second");
+    // The switch lands while the first row is being sent.
+    SUBCASE("a new API key of the same user sends the rest") {
+        rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_first_user_renewed"); };
+        rig.ReplayNow();
+        REQUIRE(rig.Tracker().AddCommentCalls().size() == 2u);
+        CHECK(rig.Tracker().AddCommentCalls()[1].Body == "second");
+        CHECK(rig.Tracker().AddCommentCalls()[1].LinearApiKey == "lin_api_first_user_renewed");
+    }
+    SUBCASE("another user sends none of it") {
+        rig.Tracker().OnAddComment = [] { SwitchLinearKey("lin_api_second_user"); };
+        rig.ReplayNow();
+        REQUIRE(rig.Tracker().AddCommentCalls().size() == 1u);
+        REQUIRE(rig.Cache().LoadPendingActions().size() == 1u);
+        CHECK(rig.Cache().LoadPendingActions()[0].Attempts == 0);
+    }
+    CHECK(rig.Tracker().AddCommentCalls()[0].Body == "first");
     CHECK(rig.Tracker().AddCommentCalls()[0].LinearApiKey == "lin_api_first_user");
-    CHECK(rig.Tracker().AddCommentCalls()[1].Body == "second account");
-    CHECK(rig.Tracker().AddCommentCalls()[1].LinearApiKey == "lin_api_second_user");
 }
 
 TEST_CASE("PendingActionQueueService replay leaves another backend's rows queued") {
