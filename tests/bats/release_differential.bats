@@ -24,6 +24,8 @@ setup() {
     if [ -n "${DIFFERENTIAL_SHARD:-}" ]; then
         [ $(( BATS_TEST_NUMBER % ${DIFFERENTIAL_SHARD#*/} )) -eq "${DIFFERENTIAL_SHARD%/*}" ] || skip "runs in another shard"
     fi
+    # A report of these stub runs does not belong on the summary page of the job that runs the tests.
+    unset GITHUB_STEP_SUMMARY
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     RUN="$REPO_ROOT/scripts/publish/differential-run.py"
     STUB="$REPO_ROOT/tests/support/differential_stub.py"
@@ -118,6 +120,9 @@ else:
 GH
     chmod +x "$W/bin/gh"
 }
+
+# The commit the stub build of 1.0.0 says it was built from.
+_stub_commit() { "$PY" -c 'import hashlib; print(hashlib.sha1(b"stub 1.0.0").hexdigest())'; }
 
 _run() {
     run "$PY" "$RUN" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --approved "$W/approved.json" \
@@ -406,10 +411,20 @@ d["origin"] = "built from dd8c2a3e20f9 on develop"'
     _edit old 'd = r["steps"][0]["answer"]["data"]; d["default"] = "develop"; d["branch"] = "trunk"'
     _compare
     _fails "2 difference(s)" "data / branch: trunk -> main" "data / default: develop -> v<version>"
+    # A member named `branch` anywhere else keeps its value, also when it is the build's own branch.
+    _edit old 'd = r["steps"][0]["answer"]["data"]; d["default"] = "x"; d["branch"] = "develop"'
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["default"] = "x"; d["branch"] = "v1.0.0"'
+    _compare
+    _fails "1 difference(s)" "data / branch: develop -> v<version>"
+    _edit old 'd = r["steps"][0]["answer"]["data"]; d["default"] = "develop"; d["branch"] = "trunk"'
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["default"] = "v1.0.0"; d["branch"] = "main"'
     # What a build writes when it could not ask git is not a ref, and stays.
     _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"]["branch"] = "unknown"; d["default"] = "develop"; d["branch"] = "trunk"'
     _compare
     _fails "1 difference(s)" "data / git / branch: <build branch> -> unknown"
+    _edit new 'r["steps"][0]["answer"]["data"]["git"]["branch"] = "(detached)"'
+    _compare
+    _fails "1 difference(s)" "data / git / branch: <build branch> -> (detached)"
 }
 
 @test "draft to release: entries completed from a draft run on a branch build approve the tag build of the same code" {
@@ -424,6 +439,8 @@ r["steps"].append({"id": "cli on lines", "session": "cli", "command": None, "cla
                    "answer": {"exit_code": 0, "stdout": json.dumps({"data": d}, indent=2, sort_keys=True) + "\n", "stderr": ""}})'
     _edit old 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "v0.7.0"}; d["sqlite"] = "3.3.1"'
     _edit old "$pretty"
+    local pretty_again='import json
+r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": r["steps"][0]["answer"]["data"]}, indent=2, sort_keys=True) + chr(10)'
     _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "develop"}; d["sqlite"] = "3.4.0"; d["agentDebug"] = False'
     _edit new "$pretty"
     _compare --draft
@@ -452,6 +469,11 @@ r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": d}, indent=INDENT, sort
 r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": dict(r["steps"][0]["answer"]["data"], sqlite="9.9.9")}, indent=2, sort_keys=True) + chr(10)'
     _compare
     _fails "candidate: step cli on lines prints other values than step cli one line" "COULD NOT BE DRIVEN"
+    _edit old 'import json
+r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": dict(r["steps"][0]["answer"]["data"], sqlite="9.9.9")}, indent=2, sort_keys=True) + chr(10)'
+    _compare
+    _fails "v0.7.0: step cli on lines prints other values than step cli one line"
+    _edit old "$pretty_again"
     # A final newline that is gone is a change of the layout.
     _edit new "INDENT, END = 2, str(); $stamped"
     _compare
@@ -855,6 +877,26 @@ PY
     _fails "NOT APPROVED  answers / reads / app.version#1 / data / items / UPG-2 / summary: two -> Two"
 }
 
+@test "approved: an intended change at a place where the old build answers in two ways passes in both kinds of run" {
+    local where='"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"]'
+    local entries="[{$where, \"from\": \"two\", \"to\": \"THREE\", \"kind\": \"intended\", \"why\": \"the summary is renamed on purpose\", \"ref\": \"#77\"},
+      {$where, \"from\": \"tw\", \"to\": \"THREE\", \"kind\": \"old-build-defect\", \"why\": \"the old build cuts the summary in some runs\", \"ref\": \"#78\", \"sometimes\": \"a race in the old build\"}]"
+    # The run in which the old build behaves: the intended entry matches, the other is printed.
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "THREE"'
+    _approve "$entries"
+    _compare
+    _passes
+    # The run in which it does not: the same change shows from the other value, and the intended entry is not stale.
+    _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "tw"'
+    _compare
+    _passes
+    # It stands in only for the same place and the same new value.
+    _approve "${entries/\"to\": \"THREE\", \"kind\": \"intended\"/\"to\": \"FOUR\", \"kind\": \"intended\"}"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference"
+}
+
 @test "approved: sometimes is refused on an intended change, needs a reason, and old-build-defect needs it" {
     _one_difference
     local base='"where": ["answers", "reads", "app.version#1", "data", "items", "UPG-2", "summary"], "from": "two", "to": "TWO", "why": "the summary is now in capital letters", "ref": "#77"'
@@ -867,6 +909,9 @@ PY
     _approve "[{$base, \"kind\": \"old-build-defect\"}]"
     _compare
     _fails "kind old-build-defect needs \`sometimes\`"
+    _approve "[{\"where\": [\"answers\", \"reads\", \"app.version#1\", \"data\", \"items\", \"*\", \"summary\"], \"from\": \"two\", \"to\": \"TWO\", \"count\": 1, \"why\": \"the summary is now in capital letters\", \"ref\": \"#77\", \"kind\": \"old-build-defect\", \"sometimes\": \"it shows in some runs only\"}]"
+    _compare
+    _fails "names one difference; \`*\` is not accepted with it"
     # A regression entry with it is still a regression: not in a run that decides a release.
     _approve "[{$base, \"kind\": \"regression\", \"sometimes\": \"it shows in some runs only\"}]"
     _compare
@@ -1047,7 +1092,7 @@ _dot() {
 
 @test "run: two builds that behave the same pass, every stream recorded, nothing left installed" {
     _builds
-    _run --expect-latest
+    _run --expect-latest --candidate-commit "$(_stub_commit)" --candidate-ref v1.0.0
     _passes
     [[ "$output" == *"v0.7.0 (old) against the candidate"* && "$output" == *"0 difference(s)"* ]]
     "$PY" - "$W/work" <<'PY'
@@ -1104,7 +1149,7 @@ PY
     [ "$status" -ne 0 ]
     [[ "$output" == *"v0.6.8 is not a published release older than the candidate"* ]] || { echo "$output"; false; }
     printf '{"baseline": "v0.6.9", "entries": []}\n' > "$W/approved.json"
-    _run --expect-latest
+    _run --expect-latest --candidate-commit "$(_stub_commit)" --candidate-ref v1.0.0
     [ "$status" -ne 0 ]
     [[ "$output" == *"the newest published release is v0.7.0, but the approved-changes file is for v0.6.9"* ]] || { echo "$output"; false; }
 }
@@ -1460,6 +1505,14 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
         --renderer '' --disposable-machine --expect-latest
     [ "$status" -eq 2 ]
     [[ "$output" == *"names the version the candidate must report"* ]] || { echo "$output"; false; }
+    # Nor without the commit and the ref it was built from: an empty value would switch the check off.
+    rm -rf "$W/work"
+    _run --expect-latest --candidate-ref v1.0.0
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--candidate-commit"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _run --expect-latest --candidate-commit "$(_stub_commit)" --candidate-ref ""
+    [ "$status" -eq 2 ]
 }
 
 @test "run: an OLD build that draws a scenario two ways is drawn again and said; the candidate doing so fails" {

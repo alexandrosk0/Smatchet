@@ -1267,8 +1267,8 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
         for index in hits:
             counts[index] += 1
     for index, entry in enumerate(entries):
-        if counts[index] == 0 and SOMETIMES_KEY in entry:
-            pass  # printed in every report as "matched nothing"
+        if counts[index] == 0 and (SOMETIMES_KEY in entry or _stands_in(entry, entries, counts)):
+            pass  # printed in every report as "matched nothing", or its place was taken (below)
         elif counts[index] == 0:
             problems.append("entry %d (%s, %s) matches no difference: remove it"
                             % (index + 1, " / ".join(entry["where"]), entry["ref"]))
@@ -1280,6 +1280,16 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
             problems.append("entry %d (%s) approves a regression (%s): a candidate about to be published cannot ship one"
                             % (index + 1, " / ".join(entry["where"]), entry["ref"]))
     return unapproved, problems, counts
+
+
+def _stands_in(entry, entries, counts):
+    """Whether a `sometimes` entry matched in this run at the same place and with the same `to` as `entry`.
+    A change made on purpose at a place where the old build answers in two ways shows as one of two
+    differences (5 -> 8 in the runs where the old build misbehaves, 7 -> 8 in the others): the intended
+    entry is not stale in the runs that show the other one."""
+    return any(SOMETIMES_KEY in other and count > 0 and other is not entry and other["where"] == entry["where"]
+               and "to" in entry and "to" in other and same(other["to"], entry["to"])
+               for other, count in zip(entries, counts))
 
 
 def proposed_entry(difference):

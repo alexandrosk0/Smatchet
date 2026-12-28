@@ -1147,9 +1147,10 @@ def run(options):
         print("differential-run: the candidate installer IS the installer of %s (same sha256); a build compared "
               "with itself shows nothing" % old_tag, file=sys.stderr)
         return 1
-    if options.expect_latest and not options.candidate_version:
+    if options.expect_latest and not (options.candidate_version and options.candidate_commit and options.candidate_ref):
         print("differential-run: a publishing run (--expect-latest) names the version the candidate must report "
-              "(--candidate-version)", file=sys.stderr)
+              "(--candidate-version), and the commit and the ref it was built from (--candidate-commit, "
+              "--candidate-ref)", file=sys.stderr)
         return 2
 
     started = time.time()

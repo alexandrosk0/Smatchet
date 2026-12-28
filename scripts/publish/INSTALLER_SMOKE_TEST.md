@@ -121,6 +121,9 @@ one entry for each intended difference:
   an `intended` entry and with `*`. `old-build-defect` is the kind for the release run: the OLD
   build misbehaves in some runs and the candidate does not; it must carry `sometimes`. Every run
   prints each such entry with `matched` or `matched nothing`, and the job summary counts them.
+  An ordinary entry at the same place and with the same `to` is not stale in a run where the
+  `sometimes` entry matched instead (an intended change on top of such a defect shows as one of
+  two differences). A publishing run must be given the version, the commit and the ref.
   They belong to one pair of releases: when the next release becomes the old build, each is
   justified again or left out, never carried over.
 
