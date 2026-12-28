@@ -188,6 +188,34 @@ TEST_CASE("PendingActionQueueService::SubmitOrQueue offline never queues for a b
     CHECK(rig.Cache().LoadPendingActions().empty());
 }
 
+TEST_CASE("PendingActionQueueService::SubmitOrQueue refuses a worklog or a watch the tracker cannot take (#2886)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.Tracker().SetSupportsWorklog(false);
+    rig.Tracker().SetSupportsWatch(false);
+    PendingActionKind kind = PendingActionKind::WorklogAdd;
+    std::string payload = R"({"timeSpent":"1h"})";
+    std::string named = "worklog";
+    SUBCASE("worklog") {}
+    SUBCASE("watch") {
+        kind = PendingActionKind::WatchAdd;
+        payload = smatchet::pendingaction::kWatchActionPayload;
+        named = "watch";
+    }
+    for (const TrackerConnectivityState state :
+         {TrackerConnectivityState::TransportDown, TrackerConnectivityState::AuthenticatedReachable}) {
+        const PendingActionSubmitResult r = rig.svc.SubmitOrQueue(kind, rig.Target(state), "ABC-1", payload);
+        CHECK(r.K == PendingActionSubmitResult::Kind::Failed); // never "saved": no replay could send it
+        CHECK(r.Error.find(named) != std::string::npos);
+    }
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    // A comment has its own support flag: the tracker still takes it.
+    CHECK(rig.svc
+              .SubmitOrQueue(PendingActionKind::CommentAdd, rig.Target(TrackerConnectivityState::TransportDown),
+                             "ABC-1", CommentPayload("x"))
+              .K == PendingActionSubmitResult::Kind::Queued);
+}
+
 TEST_CASE("PendingActionQueueService::SubmitOrQueue uses the latched target, not the focused pane") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
@@ -338,6 +366,30 @@ TEST_CASE("PendingActionQueueService replay archives a rejected comment") {
     CHECK(dead[0].TerminalReason == "replay_rejected");
     CHECK(dead[0].Row.LastError == "Issue is closed");
     CHECK(rig.svc.Snapshot()->Dead.size() == 1);
+}
+
+TEST_CASE("PendingActionQueueService a comment whose lookup was unreadable is queued and tried again up to the cap") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    TrackerError unread = TrackerErrorParse("the answer is not JSON");
+    unread.RequestNotSent = true;
+    rig.Tracker().EnqueueAddCommentResult(unread);
+    const PendingActionSubmitResult r = rig.svc.SubmitOrQueue(
+        PendingActionKind::CommentAdd, rig.Target(TrackerConnectivityState::AuthenticatedReachable), "ABC-1",
+        CommentPayload("x"));
+    CHECK(r.K == PendingActionSubmitResult::Kind::Queued);
+    for (int attempt = 1; attempt < OfflineQueueReplayPolicy::kMaxReplayAttempts; ++attempt) {
+        rig.Tracker().EnqueueAddCommentResult(unread);
+        rig.ReplayNow();
+        const std::vector<PendingActionRecord> rows = rig.Cache().LoadPendingActions();
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].State == PendingActionState::kPending);
+        CHECK(rows[0].Attempts == attempt);
+    }
+    rig.Tracker().EnqueueAddCommentResult(unread);
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    CHECK(rig.Cache().LoadDeadPendingActions().size() == 1);
 }
 
 TEST_CASE("PendingActionQueueService replay keeps an ambiguous comment ambiguous when the check fails") {
@@ -528,6 +580,23 @@ TEST_CASE("PendingActionQueueService replay keeps a comment and archives an unkn
     const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
     REQUIRE(dead.size() == 1);
     CHECK(dead[0].TerminalReason == "unknown_kind");
+}
+
+TEST_CASE("PendingActionQueueService replay archives a worklog and a watch the tracker can never take (#2886)") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    rig.Tracker().SetSupportsWorklog(false);
+    rig.Tracker().SetSupportsWatch(false);
+    for (const PendingActionKind kind : {PendingActionKind::WorklogAdd, PendingActionKind::WatchAdd}) {
+        rig.Cache().EnqueuePendingAction("Jira", PendingActionKindWire(kind), "ABC-1", "{}",
+                                         PendingActionState::kPending); // queued before the check existed
+    }
+    rig.ReplayNow();
+    CHECK(rig.Cache().LoadPendingActions().empty());
+    const std::vector<DeadPendingAction> dead = rig.Cache().LoadDeadPendingActions();
+    REQUIRE(dead.size() == 2u);
+    CHECK(dead[0].TerminalReason == "unsupported_action");
+    CHECK(dead[1].TerminalReason == "unsupported_action");
 }
 
 TEST_CASE("PendingActionQueueService replay never resends an interrupted worklog; it asks for review") {
@@ -779,6 +848,58 @@ TEST_CASE("PendingActionQueueService a comment written for another account is ke
         rig.svc.SubmitOrQueueCommentWithAttachments(target, "ENG-2", "see the log", {file}, nullptr);
     CHECK(withFile.K == PendingActionSubmitResult::Kind::Queued);
     CHECK(withFile.HeldForAccount);
+}
+
+TEST_CASE("PendingActionQueueService a GitHub action while the settings name another place" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard env;
+    const auto useGitHub = [](const char* url, const char* repo) {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "GitHub";
+        cfg.GitHubBaseUrl = url;
+        cfg.GitHubOwner = "octo";
+        cfg.GitHubRepo = repo;
+        ConfigManager::Save(cfg);
+    };
+    useGitHub("https://git.example.com/api/v3", "one");
+    Rig rig;
+    PendingActionTarget target = rig.Target(TrackerConnectivityState::AuthenticatedReachable);
+    target.BackendKey = smatchet::cache_keys::TrackerCacheBackendKey(ConfigManager::Load());
+    rig.deps.CacheBackendKeyImpl = target.BackendKey;
+    const auto comment = [&]() {
+        return rig.svc.SubmitOrQueue(PendingActionKind::CommentAdd, target, "octo/one#7", CommentPayload("hello"));
+    };
+    const auto watch = [&]() {
+        return rig.svc.SubmitOrQueue(PendingActionKind::WatchAdd, target, "octo/one#7",
+                                     smatchet::pendingaction::kWatchActionPayload);
+    };
+
+    SUBCASE("another repository of the same server: sent, because the key names the repository") {
+        useGitHub("https://git.example.com/api/v3", "two");
+        CHECK(comment().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(watch().K == PendingActionSubmitResult::Kind::Sent);
+        CHECK(rig.Cache().LoadPendingActions().empty());
+    }
+    SUBCASE("another server: kept for the one it was made for") {
+        useGitHub("https://api.github.com", "one");
+        for (const PendingActionSubmitResult& held : {comment(), watch()}) {
+            CHECK(held.K == PendingActionSubmitResult::Kind::Queued);
+            CHECK(held.HeldForSite);
+            CHECK_FALSE(held.HeldForAccount);
+        }
+        PendingAttachmentRef file; // a comment that waits for its file says so too
+        file.StagedId = "staged-1";
+        file.FileName = "log.txt";
+        CHECK(rig.svc.SubmitOrQueueCommentWithAttachments(target, "octo/one#7", "see the log", {file}, nullptr)
+                  .HeldForSite);
+        rig.ReplayNow();
+        CHECK(rig.Tracker().AddCommentCalls().empty());
+        CHECK(rig.Tracker().AddWatcherCalls().empty());
+        useGitHub("https://git.example.com/api/v3", "one");
+        rig.ReplayNow();
+        CHECK(rig.Tracker().AddWatcherCalls().size() == 1u);
+        CHECK_FALSE(rig.Tracker().AddCommentCalls().empty());
+    }
 }
 
 TEST_CASE("PendingActionQueueService an account switch during the already-posted check sends nothing" *
@@ -1484,7 +1605,9 @@ TEST_CASE("PendingActionQueueService::QueueCreateLeftovers queues, archives or n
     rig.Cache().EnqueuePendingActionThrows = true;
     IssueCreateResult one;
     one.AttachmentLeftovers = {retry};
-    CHECK(rig.svc.QueueCreateLeftovers("Jira", "ABC-9", one).Lost == std::vector<std::string>{"b.png"});
+    const CreateLeftoverOutcome locked = rig.svc.QueueCreateLeftovers("Jira", "ABC-9", one);
+    CHECK(locked.Unsaved == std::vector<std::size_t>{0u}); // its copy is still there: the caller can queue it again
+    CHECK(locked.Queued + locked.Rejected + locked.NeedsReview + locked.Lost.size() == 0u);
 }
 
 TEST_CASE("PendingActionQueueService attachments: a quit between uploads keeps every file queued") {

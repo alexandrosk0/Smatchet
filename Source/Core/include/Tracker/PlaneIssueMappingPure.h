@@ -28,6 +28,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -46,22 +47,30 @@ struct UserDisplayLookup {
     std::string DisplayName;
 };
 
+/// The identifier ("SMT") of the project with this id, or empty when it is not known.
+using ProjectIdentifierLookup = std::function<std::string(const std::string& projectId)>;
+
 /// Per-issue JSON → CachedTicket mapper. `projectIdentifier` is the Plane
 /// project's short identifier (e.g. "SMT"); when empty, the synthesised key
 /// falls back to `#<sequence_id>` then UUID. `users` resolves assignee account
 /// ids that the payload didn't already expand via `assignee_details`. Throws
 /// nlohmann::json::exception on malformed input — the array variant catches.
+/// `parent` becomes the parent's key: Plane does not send its title. The field is left out when the
+/// answer has no parent field or `identifierOf` does not know the parent's project; it is empty when there is none.
 CachedTicket MapPlaneWorkItemJsonToCachedTicket(const nlohmann::json& issue, const std::string& projectIdentifier,
-                                                const std::vector<UserDisplayLookup>& users);
+                                                const std::vector<UserDisplayLookup>& users,
+                                                const ProjectIdentifierLookup& identifierOf = {});
+
+/// The id of the project `issue` is in: `project` is an id, or an object when the server expands it.
+std::string PlaneProjectIdOf(const nlohmann::json& issue);
 
 /// Batch wrapper around MapPlaneWorkItemJsonToCachedTicket. Skips items whose
 /// mapping throws (production code logs via LOG_WARN; pure-logic helper stays
 /// logger-free). When `outKeyToId` is non-null, fills it with the visual-key →
 /// uuid associations for the caller's cache.
-std::vector<CachedTicket>
-MapPlaneWorkItemsArrayToCachedTickets(const nlohmann::json& results, const std::string& projectIdentifier,
-                                      const std::vector<UserDisplayLookup>& users,
-                                      std::unordered_map<std::string, std::string>* outKeyToId);
+std::vector<CachedTicket> MapPlaneWorkItemsArrayToCachedTickets(
+    const nlohmann::json& results, const std::string& projectIdentifier, const std::vector<UserDisplayLookup>& users,
+    std::unordered_map<std::string, std::string>* outKeyToId, const ProjectIdentifierLookup& identifierOf = {});
 
 /// The visual key Plane work items are shown under: `<projectIdentifier>-<sequenceId>` when both are
 /// known, `#<sequenceId>` with the sequence only, else `uuid`. The one rule for every Plane surface
@@ -78,6 +87,10 @@ std::unordered_map<std::string, std::string> BuildPlaneAuthHeaders(const std::st
 /// signals end-of-list). Reads both `next_page_results` (bool) and
 /// `next_cursor` (string) from a Plane list-endpoint payload.
 std::string NextPaginationCursor(const nlohmann::json& listPayload);
+
+/// True when a Plane list payload says that no page follows it: `next_page_results` is false, or the payload is a plain
+/// array, which has no pages. An object that does not say so may be cut short, so the list it ends is not complete.
+bool SaysNoPageFollows(const nlohmann::json& listPayload);
 
 /// Pull a `key` string member from a Plane structured-query JSON blob (mirror of
 /// the production `ExtractProjectFromPlaneQuery`). "" sentinel covers "no key

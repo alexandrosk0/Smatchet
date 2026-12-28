@@ -21,8 +21,12 @@ permissions:
 # SMATCHET_NO_CCACHE=1.
 # Only develop saves these caches and the FetchContent sources; PR runs restore them
 # (.github/actions/develop-cache says why). The Windows jobs share one copy of the
-# sources, saved by windows-msvc, and fetch what it lacks. Each lane's object key must
-# not start with another lane's restore prefix: tests/bats/workflow_build_caches.bats.
+# sources, saved by windows-msvc, and fetch what it lacks. A sources key hashes only the
+# files that pin dependencies. The test lists change in every third merge, and a new key
+# saves four copies of 0.5 to 0.6 GB, which evicts objects. doctest's pin is in such a
+# list: when it moves alone, every run fetches doctest until one of the hashed files changes.
+# Each lane's object key must not start with another lane's restore prefix. Both rules:
+# tests/bats/workflow_build_caches.bats.
 env:
   # Agent-layer indirection: the layer is the agent-layer/ submodule (every checkout
   # here uses `submodules: recursive`); the project is the checkout root.
@@ -285,7 +289,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -308,7 +312,7 @@ jobs:
 
       # The only save of the sources every Windows job shares, so it does not wait for the
       # build: develop runs are often cancelled by the next merge. The key is the restore
-      # step's, because hashFiles would now also hash the CMakeLists.txt of the sources.
+      # step's, so that nothing the build writes can change it.
       - name: Save FetchContent _deps (msvc)
         if: github.ref == 'refs/heads/develop' && steps.deps.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -434,7 +438,7 @@ jobs:
         with:
           path: .fetchcontent-src
           # Sources are arch-independent, so this leg restores the x64 job's copy.
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -524,7 +528,7 @@ jobs:
           # on the C:-drive ARM runner with "CMakeCache.txt directory is different".
           # Keep this cache in a `winarm64native` namespace that no D:-drive lane
           # restores from (and that never restores a D:-drive cache).
-          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-winarm64native-fetchcontent-
 
@@ -726,7 +730,7 @@ jobs:
           # D:-drive windows-2022 FetchContent cache (baked-in absolute subbuild
           # paths fail cmake configure). Shared with the native leg so the two
           # ARM64 legs reuse each other's already-fetched sources.
-          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-winarm64native-fetchcontent-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-winarm64native-fetchcontent-
 
@@ -810,8 +814,9 @@ jobs:
     # it on a topic branch before merging via the Actions "Run workflow" button.
     if: ${{ (github.event_name == 'push' || github.event_name == 'workflow_dispatch') && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    # Build (~25 min) + the shipped-binary checks below (~20 min).
-    timeout-minutes: 90
+    # Build (~25 min) + the shipped-binary checks below (~20 min) + the upgrade
+    # matrix (three upgrade rows and a downgrade, ~30 min).
+    timeout-minutes: 120
     permissions:
       contents: read
 
@@ -847,7 +852,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -888,6 +893,22 @@ jobs:
           bash scripts/publish/verify-shipped-binaries.sh \
             --release-dir out/x64-installer --repo "$GITHUB_REPOSITORY" \
             --skip-light-standalone --skip-source-zip
+
+      # Release gate R3, on every develop commit: each of the newest published
+      # releases is installed, creates data with its own commands, and is
+      # upgraded with the installer built above; one row downgrades and comes
+      # back. The same call as job verify-upgrade of release.yml, minus the
+      # version and latest-release checks a tag adds. It wipes the runner
+      # user's Smatchet install and data between rows, and leaves none behind.
+      - name: Upgrade from the published releases (upgrade-matrix.py)
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          installer="$(find out/x64-installer/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work out/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
 
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
@@ -953,6 +974,8 @@ jobs:
             out/x64-installer/*.log
             out/x64-installer/scenario-runs/
             out/x64-installer/screenshots/
+            out/upgrade-matrix/
+            !out/upgrade-matrix/installers/
           if-no-files-found: ignore
           retention-days: 3
 
@@ -993,7 +1016,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -1514,7 +1537,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -1907,7 +1930,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2225,7 +2248,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2437,7 +2460,8 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # The build takes 5 to 20 minutes and the instrumented unit tests 18 to 27: 45 cancelled the job in the middle of its tests.
+    timeout-minutes: 70
 
     steps:
       - name: Checkout
@@ -2467,7 +2491,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2623,7 +2647,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2724,7 +2748,7 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
@@ -2885,7 +2909,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-posixcheck-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-posixcheck-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
@@ -3028,7 +3052,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 
@@ -3159,7 +3183,7 @@ jobs:
         uses: ./.github/actions/develop-cache
         with:
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt') }}
+          key: ${{ runner.os }}-fetchcontent-android-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
             ${{ runner.os }}-fetchcontent-
 

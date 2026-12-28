@@ -1,0 +1,62 @@
+{
+    "backends": {
+        "Linear": {
+            "active_view_id": "release_fixture_view",
+            "views": [
+                {
+                    "column_order": [
+                        "id",
+                        "field:summary",
+                        "field:description",
+                        "field:status",
+                        "field:assignee",
+                        "field:labels",
+                        "field:priority",
+                        "field:project",
+                        "field:created",
+                        "field:updated"
+                    ],
+                    "column_widths": {
+                        "field:assignee": 180.0,
+                        "field:created": 180.0,
+                        "field:description": 180.0,
+                        "field:labels": 180.0,
+                        "field:priority": 180.0,
+                        "field:project": 180.0,
+                        "field:status": 180.0,
+                        "field:summary": 180.0,
+                        "field:updated": 180.0,
+                        "id": 90.0
+                    },
+                    "fields": [
+                        "summary",
+                        "description",
+                        "status",
+                        "assignee",
+                        "labels",
+                        "priority",
+                        "project",
+                        "created",
+                        "updated"
+                    ],
+                    "id": "linear_default_view",
+                    "jql": "assignee=currentUser()",
+                    "name": "Default Linear View",
+                    "sort_specs": []
+                },
+                {
+                    "column_order": [
+                        "id"
+                    ],
+                    "column_widths": {},
+                    "fields": [],
+                    "id": "release_fixture_view",
+                    "jql": "assignee=currentUser()",
+                    "name": "Release fixture view",
+                    "sort_specs": []
+                }
+            ]
+        }
+    },
+    "version": 2
+}

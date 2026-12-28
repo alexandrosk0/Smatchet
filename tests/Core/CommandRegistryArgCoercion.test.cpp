@@ -15,6 +15,8 @@
 
 #include <cstdint>
 #include <fstream>
+#include <limits>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -74,6 +76,49 @@ TEST_CASE("CommandRegistry: an Int argument given as an out-of-range float is a 
         const CommandResult r = reg.Dispatch("test.int_echo", {{"n", v}}, CliCtx());
         CHECK_FALSE(r.Ok);
         CHECK(r.Error.Code == ErrorCode::ValidationError);
+    }
+}
+
+TEST_CASE("CommandRegistry: an Int argument keeps the largest and smallest signed 64-bit values") {
+    CommandRegistry reg;
+    RegisterIntEcho(reg);
+    const nlohmann::json good[] = {nlohmann::json((std::numeric_limits<long long>::min)()),
+                                   nlohmann::json((std::numeric_limits<long long>::max)()),
+                                   nlohmann::json(9223372036854775807ULL)};
+    for (const nlohmann::json& v : good) {
+        CAPTURE(v.dump());
+        const CommandResult r = reg.Dispatch("test.int_echo", {{"n", v}}, CliCtx());
+        REQUIRE(r.Ok);
+        REQUIRE(r.Data != nullptr);
+        CHECK((*r.Data)["n"] == v);
+    }
+}
+
+// Read as signed, 2^64 - 1 is -1: it used to pass a declared maximum and reach the handler.
+TEST_CASE("CommandRegistry: an Int argument above the signed 64-bit range is a validation error") {
+    CommandRegistry reg;
+    RegisterIntEcho(reg);
+    Command bounded;
+    bounded.Name = "test.bounded";
+    ParamSpec n;
+    n.Name = "n";
+    n.Type = ParamType::Int;
+    n.MinInt = std::make_shared<long long>(-5);
+    n.MaxInt = std::make_shared<long long>(10);
+    bounded.Params = {n};
+    bounded.Handler = [](const nlohmann::json&, const CommandContext&) {
+        return CommandResult::Success(nlohmann::json::object());
+    };
+    reg.Register(bounded);
+    const nlohmann::json bad[] = {nlohmann::json(9223372036854775808ULL),
+                                  nlohmann::json((std::numeric_limits<unsigned long long>::max)())};
+    for (const nlohmann::json& v : bad) {
+        CAPTURE(v.dump());
+        for (const char* name : {"test.int_echo", "test.bounded"}) {
+            const CommandResult r = reg.Dispatch(name, {{"n", v}}, CliCtx());
+            CHECK_FALSE(r.Ok);
+            CHECK(r.Error.Code == ErrorCode::ValidationError);
+        }
     }
 }
 

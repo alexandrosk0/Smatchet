@@ -8,7 +8,7 @@
 
 ## Context
 
-`docs/audits/INPUT_UX_AUDIT.md` § 9 lists 30 findings that are Partly done or Open. The user asked for all of them. The scope below was checked against the code on 2026-12-23; about half the findings are smaller than the audit text says. After this lands, § 9 has one open finding, #102 (see § Deviations from plan).
+`docs/audits/INPUT_UX_AUDIT.md` § 9 lists 30 findings that are Partly done or Open. The user asked for all of them. The scope below was checked against the code on 2026-12-23; about half the findings are smaller than the audit text says. Once #102 has landed too, in a pull request of its own (see § Deviations from plan), § 9 has no open finding.
 
 ### Decisions (the user, 2026-12-23: "Yes, all 11")
 
@@ -105,13 +105,13 @@ None.
 
 ## Implementation log
 
-- **A** (assistant and dictation): #100, #101, #103, #104 and #106 are done. #102 has its size rules only (see Deviations).
+- **A** (assistant and dictation): #100, #101, #102, #103, #104 and #106 are done; the box of #102 came later, in a PR of its own (see Deviations).
 - **B** (grid, field editors, issue creation, keys): #2, #10, #34, #35, #36, #42, #44, #46, #47, #52, #55 and #91 are done, #2, #10 and #34 in the scope that audit § 9 states.
 - **C** (views, queries, dialogs, offline queue, other screens): #1, #9, #11, #64, #70, #90, #94, #95, #114 and #140 are done, one commit series per group. Issues #3281 and #3282 are fixed with #64.
 
 ## Deviations from plan
 
-- **A, #102**: only the height and counter helper (`AiComposerSizePure.h`) and its tests. Wiring it into the box waits for the paste fixes of #3187 and #3226, which change the same callback; tracked in [`2026-12-24-assistant-box-height-not-wired.md`](../../self-improvement/categories/debt/2026-12-24-assistant-box-height-not-wired.md).
+- **A, #102**: the height and counter helper (`AiComposerSizePure.h`) shipped with PR A; the box uses it since the paste fixes of #3187 and #3226 landed. It grows inside `SmatchetAiComposerUi.cpp` (`AiComposerBeginFrame` returns the extra height), so the panel's own layout did not change. A long line does not wrap and counts as one line.
 - **C, #57 and #107**: a separate batch had them on `develop` first (#3347), so part C has no code for them.
 - **C, #64 and #70**: a query that was run and not saved lives in the view itself, so any save of the views wrote it. The app now puts the saved query back before it leaves a view, and says nothing about the lost one; keeping it per view is tracked in [`2026-12-25-unsaved-view-query-dropped-without-asking.md`](../../self-improvement/categories/debt/2026-12-25-unsaved-view-query-dropped-without-asking.md). A pane that shows the same view, or stays on screen after losing the focus, asks for the query its header shows.
 - **C, #90**: "Discard changes?" in the Views editor, tracker deletes and the database wipe still ask.

@@ -91,6 +91,7 @@
       "mobile-security.yml": {},
       "perf-pr-fast.yml": {},
       "pillar2-scan.yml": {},
+      "release-upgrade-matrix.yml": {},
       "scorecard.yml": {},
       "shell-lint.yml": {}
     },
@@ -112,7 +113,8 @@
       "lock-staleness.yml": {"reason": "Reports stale plan locks."},
       "locks-render.yml": {"reason": "Renders the plan-lock table."},
       "plan-lock-gate.yml": {"reason": "Checks a pull request against plan locks; does not test the commit."},
-      "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."}
+      "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."},
+      "release-fixtures-capture.yml": {"reason": "Runs builds that are already published to record the data they write; does not test the commit."}
     }
   }
 }

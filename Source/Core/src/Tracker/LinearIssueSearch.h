@@ -9,9 +9,11 @@
 // GitHubIssueSearch.h thin-adapter/pure-TU split.
 
 #include "CachedTicketTypes.h"
+#include "ITrackerActivity.h"
 #include "LinearClientHelpers.h" // LinearRequestAuth
 #include "SmatchetResult.h"
 #include "TrackerError.h"
+#include "TrackerFieldChange.h"
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
@@ -73,6 +75,40 @@ FetchIssuesForKeysViaGraphQl(const LinearRequestAuth& auth, const std::vector<st
 Result<std::vector<CachedTicket>, TrackerError>
 FetchChildrenOfKeysViaGraphQl(const LinearRequestAuth& auth, const std::vector<std::string>& parentKeys,
                               const std::function<bool()>& cancelled, bool& truncated);
+
+/// The view's issues, all of them or an Err: a list cut short would make the ticket monitor remove rows. `updatedSince`
+/// (ISO 8601, empty for all) leaves out those not updated since; with `keysOnly` a row has nothing but its id.
+Result<std::vector<CachedTicket>, TrackerError>
+FetchWholeViewViaGraphQl(const LinearRequestAuth& auth, const std::string& teamId, const std::string& teamKey,
+                         const std::string& viewQuery, const std::string& updatedSince, bool keysOnly);
+
+/// False only for an issue in Linear's trash. Linear answers a deleted issue and one the user may not see with the same
+/// error, so both are an Err.
+Result<bool, TrackerError> IssueExistsViaGraphQl(const LinearRequestAuth& auth, const std::string& issueKey);
+
+/// The latest history entries (25 at most) of each of these issues. An issue Linear does not show has none.
+Result<std::vector<TrackerFieldChange>, TrackerError>
+FetchFieldChangesViaGraphQl(const LinearRequestAuth& auth, const std::vector<std::string>& issueKeys,
+                            const std::function<bool()>& cancelled);
+
+/// Whose changes, on which team's issues (the key, else the id), and on which days (YYYY-MM-DD, both included).
+struct ActivityQuery {
+    std::string TeamId;
+    std::string TeamKey;
+    std::string AccountId;
+    std::string DayFrom;
+    std::string DayTo;
+};
+
+/// One person's changes, newest first. Linear has no such list, so it is read from the latest history entries of the
+/// issues updated since the first day, most recently updated first, up to limits::LinearActivityMaxPages pages. Any
+/// failure is an Err: a part would pass for all of it.
+/// An issue that is edited while the pages are read can move to one already read; its changes then show at the next
+/// load.
+Result<std::vector<TrackerActivityEntry>, TrackerError> FetchActivityViaGraphQl(const LinearRequestAuth& auth,
+                                                                                const ActivityQuery& wanted,
+                                                                                TrackerActivityProgress& progress,
+                                                                                const std::function<bool()>& cancelled);
 
 } // namespace linear
 } // namespace smatchet

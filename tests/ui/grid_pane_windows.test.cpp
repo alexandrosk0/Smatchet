@@ -31,7 +31,8 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
-#include "FakeNetworkSwitch.h" // the offline two-site case
+#include "FakeNetworkSwitch.h"       // the offline two-site case
+#include "SmatchetGridPaneWindows.h" // MarkPanesDirty, FlushPanesSave
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -60,6 +61,7 @@
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -1175,6 +1177,101 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
     };
 }
 
+// GridPanes / SortReachesTheOtherPaneOnTheSameView (#3246): a header sort in one pane is applied by the other pane that
+// shows the same view, so that pane's next header click does not write its older rules over it.
+static void RegisterSortReachesOtherPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "SortReachesTheOtherPaneOnTheSameView");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->ItemClick("+##PaneAdd");
+        IM_CHECK(
+            YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2 && !g_ui.gridPanes[1].cachedWindowName.empty(); }));
+        const std::string twoId = g_ui.gridPanes[1].id;
+        const std::string twoName = g_ui.gridPanes[1].cachedWindowName;
+        ctx->DockInto(("//" + twoName).c_str(), (std::string("//") + kPrimary).c_str(), ImGuiDir_Right);
+        const bool both = YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(twoName.c_str()); });
+        IM_CHECK_NO_RET(both);
+        const auto fingerprint = [](const std::string& id) {
+            const GridPane* pane = FindGridPaneById(g_ui.gridPanes, id);
+            return pane != nullptr ? pane->cachedSortFingerprint : std::string();
+        };
+        if (both) {
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint("main") == fingerprint(twoId); }));
+            const std::string before = fingerprint(twoId);
+            const std::string table = std::string("//") + kPrimary + "/TicketGrid";
+            ctx->TableClickHeader(table.c_str(), "ID");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint("main") != before; }));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint(twoId) == fingerprint("main"); }, 60));
+        }
+        if (GridPane* two = FindGridPaneById(g_ui.gridPanes, twoId)) {
+            two->open = false;
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
+// GridPanes / PaneSaveWaitingAtExitIsWritten (#3244): a change younger than the save delay reaches the file.
+static void RegisterPaneSaveAtExit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "PaneSaveWaitingAtExitIsWritten");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        GridPane& pane = g_ui.gridPanes.front();
+        const std::string title = pane.title;
+        const bool overridden = pane.titleOverridden;
+        pane.titleOverridden = true;
+        pane.title = "Closed right after the rename";
+        g_ui.gridPanesDirty = false;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+        // What ~SmatchetUI does; no frame ran since the change.
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
+        IM_CHECK_NO_RET(!g_ui.gridPanesDirty);
+        // The save worker writes it (at exit it is stopped, and the write is made at once).
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+            const PersistentPanesFile disk = ConfigManager::LoadPanesFromDisk();
+            return !disk.Panes.empty() && disk.Panes.front().Title == "Closed right after the rename";
+        }));
+        pane.title = title;
+        pane.titleOverridden = overridden;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
+    };
+}
+
+// GridPanes / MovingAColumnKeepsTheNewIssueRow (#3248): only another view or another query closes the row.
+static void RegisterColumnChangeKeepsDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "MovingAColumnKeepsTheNewIssueRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->Yield(3);
+        std::vector<std::string> keys = g_ui.gridPanes.front().lastDrawnColumnKeys;
+        IM_CHECK(keys.size() > 2);
+        const nlohmann::json original = {{"columns", keys}};
+        std::swap(keys[1], keys[2]);
+        const nlohmann::json moved = {{"columns", keys}};
+        g_ui.newIssueDraft = IssueDraft{};
+        g_ui.newIssueDraft.ProjectKey = "SMAT";
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", moved).Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.front().lastDrawnColumnKeys == keys; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        g_ui.newIssueDraftActive = false;
+        g_ui.newIssueDraft = IssueDraft{};
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", original).Ok);
+        ctx->Yield(3);
+    };
+}
+
 // ---------------------------------------------------------------------------
 // GridPanes / UnsavedQuery* — whose rows a grid shows once an applied, unsaved query ends.
 // ---------------------------------------------------------------------------
@@ -1311,6 +1408,39 @@ static void RegisterUnsavedQueryPaneSwitch(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
         ctx->Yield(10);
         IM_CHECK_NO_RET(MarkOf(app, "main").request == settled.request);
+    };
+}
+
+// Enter in a pane's search box in the very frame the pane gets the keyboard, before it is the focused one: the query
+// runs in that pane, and the pane being left goes back to its saved one.
+static void RegisterUnsavedQueryEarlySearch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_EarlySearchRunsInItsOwnPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        guard.created.push_back(CreateView(ctx, app, "zz pane left", saved.c_str()));
+        IM_CHECK(!guard.created.back().empty());
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz pane right");
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxdropped");
+        const PaneSyncMark other = MarkOf(app, second);
+
+        g_ui.paneDeferredSearchText = "summary ~ zqxearly"; // what Enter in the second pane's box leaves
+        g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
+        g_ui.paneDeferredActionPaneId = second;
+        ImGui::FocusWindow(ImGui::FindWindowByName(g_ui.gridPanes[1].cachedWindowName.c_str()));
+        ctx->Yield();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPaneId.c_str(), "main"); // else the search was not early
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, saved));
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, second, other, "summary ~ zqxearly"));
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == second; }));
+        IM_CHECK_NO_RET(g_ui.viewsDirty && g_ui.cfg.JqlQuery == "summary ~ zqxearly");
+        IM_CHECK_EQ_NO_RET(MarkOf(app, "main").request, typed.request + 1); // asked for its saved query only
     };
 }
 
@@ -1759,9 +1889,13 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterCloseKeepsLog(engine);
     RegisterAddReplacesLatch(engine);
     RegisterHiddenPaneRetires(engine);
+    RegisterSortReachesOtherPane(engine);
+    RegisterPaneSaveAtExit(engine);
+    RegisterColumnChangeKeepsDraft(engine);
     RegisterCatalogCue(engine);
     RegisterSecondTrackerCreate(engine);
     RegisterUnsavedQueryPaneSwitch(engine);
+    RegisterUnsavedQueryEarlySearch(engine);
     RegisterUnsavedQuerySameView(engine);
     RegisterUnsavedQueryNewPane(engine);
     RegisterUnsavedQueryOffline(engine);

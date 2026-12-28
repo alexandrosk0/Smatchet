@@ -12,6 +12,7 @@
 
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <string>
 #include <unordered_set>
 #include <utility>
@@ -136,6 +137,31 @@ void MapPlaneIdentityFields(const nlohmann::json& issue, const std::string& proj
     ticket.fieldValues["summary"] = PlaneWorkItemTitleForDisplay(issue);
 }
 
+// The key of the expanded parent, which can be in another project of the workspace. A parent that cannot be named
+// leaves the field out: empty would say that there is none.
+void MapPlaneParent(const nlohmann::json& issue, const ProjectIdentifierLookup& identifierOf, CachedTicket& ticket) {
+    const auto parent = issue.find("parent");
+    if (parent == issue.end()) {
+        return;
+    }
+    if (parent->is_null()) {
+        ticket.fieldValues["parent"] = std::string();
+        return;
+    }
+    const std::string number = JsonFieldToString(*parent, "sequence_id");
+    const std::string project = JsonFieldToString(*parent, "project_id");
+    if (!identifierOf || project.empty() || number.empty() ||
+        number.find_first_not_of("0123456789") != std::string::npos) {
+        return;
+    }
+    const std::string identifier = identifierOf(project);
+    // Plane allows 12 characters. The value is copied into every row, so a huge one is not taken.
+    constexpr std::size_t kMaxIdentifierBytes = 64;
+    if (!identifier.empty() && identifier.size() <= kMaxIdentifierBytes) {
+        ticket.fieldValues["parent"] = identifier + "-" + number;
+    }
+}
+
 // Description (stripped + rich HTML round-trip) and created/updated timestamps.
 void MapPlaneDescriptionAndTimestamps(const nlohmann::json& issue, CachedTicket& ticket) {
     ticket.fieldValues["created"] = JsonFieldToString(issue, "created_at");
@@ -152,6 +178,12 @@ void MapPlaneDescriptionAndTimestamps(const nlohmann::json& issue, CachedTicket&
 
 } // namespace
 
+std::string PlaneProjectIdOf(const nlohmann::json& issue) {
+    const auto project = issue.find("project");
+    return project != issue.end() && project->is_object() ? JsonFieldToString(*project, "id")
+                                                          : JsonFieldToString(issue, "project");
+}
+
 std::string PlaneVisualIssueKey(const std::string& projectIdentifier, const std::string& sequenceId,
                                 const std::string& uuid) {
     if (!projectIdentifier.empty() && !sequenceId.empty()) {
@@ -164,7 +196,8 @@ std::string PlaneVisualIssueKey(const std::string& projectIdentifier, const std:
 }
 
 CachedTicket MapPlaneWorkItemJsonToCachedTicket(const nlohmann::json& issue, const std::string& projectIdentifier,
-                                                const std::vector<UserDisplayLookup>& users) {
+                                                const std::vector<UserDisplayLookup>& users,
+                                                const ProjectIdentifierLookup& identifierOf) {
     CachedTicket ticket;
 
     MapPlaneIdentityFields(issue, projectIdentifier, ticket);
@@ -175,14 +208,14 @@ CachedTicket MapPlaneWorkItemJsonToCachedTicket(const nlohmann::json& issue, con
     ticket.fieldValues["labels"] = ResolvePlaneLabelsString(issue);
     MapPlaneDescriptionAndTimestamps(issue, ticket);
     ticket.fieldValues["issuetype"] = NestedDetailValue(issue, "type_detail", "type", "name");
+    MapPlaneParent(issue, identifierOf, ticket);
 
     return ticket;
 }
 
-std::vector<CachedTicket>
-MapPlaneWorkItemsArrayToCachedTickets(const nlohmann::json& results, const std::string& projectIdentifier,
-                                      const std::vector<UserDisplayLookup>& users,
-                                      std::unordered_map<std::string, std::string>* outKeyToId) {
+std::vector<CachedTicket> MapPlaneWorkItemsArrayToCachedTickets(
+    const nlohmann::json& results, const std::string& projectIdentifier, const std::vector<UserDisplayLookup>& users,
+    std::unordered_map<std::string, std::string>* outKeyToId, const ProjectIdentifierLookup& identifierOf) {
     std::vector<CachedTicket> out;
     if (!results.is_array()) {
         return out;
@@ -190,7 +223,7 @@ MapPlaneWorkItemsArrayToCachedTickets(const nlohmann::json& results, const std::
     out.reserve(results.size());
     for (const auto& issue : results) {
         try {
-            CachedTicket t = MapPlaneWorkItemJsonToCachedTicket(issue, projectIdentifier, users);
+            CachedTicket t = MapPlaneWorkItemJsonToCachedTicket(issue, projectIdentifier, users, identifierOf);
             if (t.id.empty()) {
                 continue;
             }
@@ -234,6 +267,14 @@ std::string NextPaginationCursor(const nlohmann::json& listPayload) {
         return listPayload["next_cursor"].get<std::string>();
     }
     return std::string();
+}
+
+bool SaysNoPageFollows(const nlohmann::json& listPayload) {
+    if (!listPayload.is_object()) {
+        return listPayload.is_array();
+    }
+    const auto more = listPayload.find("next_page_results");
+    return more != listPayload.end() && more->is_boolean() && !more->get<bool>();
 }
 
 std::string ExtractKeyFromPlaneQuery(const std::string& planeQueryJson) {

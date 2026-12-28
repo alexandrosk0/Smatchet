@@ -157,3 +157,50 @@ SH
     [ "$status" -eq 1 ]
     [[ "$output" == *"latest published release is v0.8.0"* ]]
 }
+
+# A `gh` that answers the release list: a draft, a prerelease and three releases, deliberately out of order.
+_gh_release_list() {
+    mkdir -p "$W/bin"
+    cat > "$W/bin/releases.json" <<'JSON'
+[{"tag_name":"v0.6.9","draft":false,"published_at":"2026-08-05T00:00:00Z"},
+ {"tag_name":"v9.9.9","draft":true,"published_at":null},
+ {"tag_name":"v0.8.0-rc1","draft":false,"prerelease":true,"published_at":"2027-01-02T00:00:00Z"},
+ {"tag_name":"v0.7.0","draft":false,"published_at":"2026-08-18T00:00:00Z"},
+ {"tag_name":"v0.6.8","draft":false,"published_at":"2026-07-01T00:00:00Z"}]
+JSON
+    cat > "$W/bin/gh" <<'SH'
+#!/usr/bin/env bash
+if [ -n "${GH_STUB_BODY:-}" ]; then printf '%s' "$GH_STUB_BODY"; else cat "$(dirname "$0")/releases.json"; fi
+exit "${GH_STUB_RC:-0}"
+SH
+    chmod +x "$W/bin/gh"
+}
+
+@test "releases prints the newest published tags first, drafts left out, prereleases kept" {
+    _gh_release_list
+    PACKAGE_CONTENTS_GH="$W/bin/gh" run python3 "$PC" releases --repo o/r --count 3
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$output" = "v0.8.0-rc1"$'\n'"v0.7.0"$'\n'"v0.6.9" ]
+}
+
+@test "releases leaves the candidate tag out and prints fewer when fewer exist" {
+    _gh_release_list
+    PACKAGE_CONTENTS_GH="$W/bin/gh" run python3 "$PC" releases --repo o/r --count 9 --candidate-tag v0.8.0-rc1
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ "$output" = "v0.7.0"$'\n'"v0.6.9"$'\n'"v0.6.8" ]
+}
+
+@test "releases fails on an empty list, an unreadable list, a failed call and a count below one" {
+    _gh_release_list
+    GH_STUB_BODY='[]' PACKAGE_CONTENTS_GH="$W/bin/gh" run python3 "$PC" releases --repo o/r --count 3
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"no published release"* ]]
+    GH_STUB_BODY='{"message":"rate limited"}' PACKAGE_CONTENTS_GH="$W/bin/gh" run python3 "$PC" releases --repo o/r --count 3
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"not a list"* ]]
+    GH_STUB_RC=1 PACKAGE_CONTENTS_GH="$W/bin/gh" run python3 "$PC" releases --repo o/r --count 3
+    [ "$status" -eq 1 ]
+    PACKAGE_CONTENTS_GH="$W/bin/gh" run python3 "$PC" releases --repo o/r --count 0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"at least 1"* ]]
+}

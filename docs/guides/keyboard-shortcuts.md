@@ -484,6 +484,7 @@ No row is highlighted until you press a key:
 | `Down` / `Up` | Highlight the next / previous row |
 | `Enter` | With a row highlighted, take it (a recent query is applied at once); with none, run the box as typed (filter titles, open a key, or apply a query) |
 | `Tab` | Take the highlighted row; with none, move on |
+| Click | Take the row clicked, as `Enter` does on a highlighted one |
 | `Esc` | Close the list and keep the text; with no list showing, clear the search and leave the box. A query this box applied and you have not saved goes too: the view runs its saved query again. **Clear** does the same |
 
 The Views editor's query field lists the same recent queries while it is empty; picking
@@ -551,7 +552,7 @@ While a text cell is being edited:
 
 A cell you cannot edit shows the not-allowed cursor under the mouse and says why in its tooltip, and a column the tracker or the grid never lets you edit has a lock on its header. Moving after a save skips such cells and opens no editor: press `Enter`, `F2` or just type to edit the next cell. With nothing editable that way, the active cell stays. Saving an unchanged value writes nothing and still moves. On a duration cell `Tab` keeps its old behaviour (it leaves the cell and saves), and the picker of a date cell opens on `F2` / `Enter` / typing without taking the typed text.
 
-Every saved grid edit also shows a toast with an **Undo** button (about 6 seconds). Edits you save while it is still up update that one toast: it counts them and names the edit its Undo takes back, which is always the last one. `Ctrl+Z` on the grid undoes this pane's newest edit and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it).
+Every saved grid edit also shows a toast with an **Undo** button (about 6 seconds). Edits you save while it is still up update that one toast: it counts them and names the edit its Undo takes back, which is always the last one. `Ctrl+Z` on the grid undoes this pane's newest edit and never undoes a toast from another pane or window; the 50 newest edits of the pane stay undoable after the toast is gone. An edit that has not finished saving answers "Still saving" and stays undoable, and so does the next one while your last undo or redo is being saved. An undo that finds the field changed meanwhile (by someone else, or by sync) reports a conflict instead of overwriting it. The cell's right-click menu has the same action as "Undo <field> on <issue> (Ctrl+Z)". Cascading fields and option lists the editors write as text are not recorded. A cell whose save the tracker rejected reopens with the value you typed and the tracker's message under it (`Esc` drops it); the text of a rejected description comes back when you open its editor again.
 
 ### Columns and sort rules
 

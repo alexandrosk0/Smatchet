@@ -453,6 +453,32 @@ bool ResolvePaneFetchConfig(const std::string& paneKey, const TrackerConfig& cfg
 
 } // namespace
 
+namespace {
+
+// The rows the running (or last) sync put in the grid that `latest`, a read of the ids the sync BEFORE it recorded,
+// does not hold: moved over, so replacing the grid with `latest` does not drop them (#2987). `active` is about to be
+// replaced. Call under the roster's lock.
+void KeepSyncAppliedRows(std::vector<CachedTicket>& active, const std::unordered_set<std::string>& syncApplied,
+                         std::vector<CachedTicket>& latest) {
+    if (syncApplied.empty() || active.empty()) {
+        return;
+    }
+    std::unordered_set<std::string> held;
+    held.reserve(latest.size());
+    for (const CachedTicket& row : latest) {
+        held.insert(row.id);
+    }
+    for (CachedTicket& row : active) {
+        if (syncApplied.count(row.id) != 0 && held.count(row.id) == 0) {
+            const std::string id = row.id;
+            latest.push_back(std::move(row));
+            row.id = id; // the caller still reads the shown order from `active`
+        }
+    }
+}
+
+} // namespace
+
 void AppController::RefreshLocalData() { RefreshLocalDataCheckedImpl_(focusedContext(), nullptr); }
 
 void AppController::RefreshLocalDataAsync() {
@@ -515,6 +541,7 @@ void AppController::RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std
                 // A row saved after this read started is newer than the copy the read holds: put it back on top.
                 const bool overlaid = ctx.localRefreshGate_.OverlayNewerSavedRows(
                     latestTickets, refreshTicket, ctx.backendGeneration_.load(), cacheKey);
+                KeepSyncAppliedRows(ctx.ActiveTickets, ctx.syncAppliedIds_, latestTickets);
                 // A sync may have filled the pane while this read ran, in the tracker's order: keep the shown order.
                 smatchet::OrderTicketsLikeRoster(latestTickets, ctx.ActiveTickets);
                 LOG_TRACE("cache.rows: refresh of pane '%s' applied: ticket=%llu rows=%zu owned_set=%d overlay=%d",
@@ -766,6 +793,54 @@ void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, co
         return;
     }
     UpdateTicketInContext_(*ctx, target.BackendGeneration, ticket);
+}
+
+void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids) {
+    GridLiveContext* const ctx = liveContextForTarget_(target);
+    if (ctx == nullptr || ctx->CacheBackendKeyCopy() != target.BackendKey) {
+        LOG_INFO("AppController::ShowSavedTicketsInPane_ pane '%s' was closed or switched tracker; %zu saved row(s) "
+                 "stay in the cache",
+                 target.PaneId.c_str(), ids.size());
+        return;
+    }
+    if (!IsOnUiThread()) {
+        // Before the ids join it: a set restored afterwards would replace them (RP-4).
+        EnsurePaneOwnedIdsRestored_();
+    }
+    // A no-op on a pane with no recorded set yet, which reads the whole namespace anyway.
+    for (const std::string& id : ids) {
+        if (!id.empty()) {
+            AddPaneOwnedTicketId(target.BackendKey, ctx->PaneId, id);
+        }
+    }
+    RefreshLocalDataCheckedImpl_(*ctx, &target.BackendGeneration);
+}
+
+RequiredFieldSet AppController::GetCreateMetaFieldSet(const std::string& projectKey, const std::string& issueTypeId,
+                                                      const std::string& issueTypeName) const {
+    RequiredFieldSet result;
+    const GridContextFieldCatalog& cat = fieldCatalog();
+    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
+    const auto it =
+        std::find_if(cat.AvailableIssueTypeMeta.begin(), cat.AvailableIssueTypeMeta.end(),
+                     [&](const TrackerIssueTypeCreateMeta& meta) {
+                         if (!meta.ProjectKey.empty() && !projectKey.empty() && meta.ProjectKey != projectKey) {
+                             return false;
+                         }
+                         return (!issueTypeId.empty() && meta.IssueTypeId == issueTypeId) ||
+                                (!issueTypeName.empty() && meta.IssueTypeName == issueTypeName);
+                     });
+    if (it != cat.AvailableIssueTypeMeta.end()) {
+        result.FieldIds = it->RequiredFieldIds;
+        result.IsSubtask = it->IsSubtask;
+    }
+    return result; // empty -> hard minimum only
+}
+
+std::vector<TrackerIssueTypeCreateMeta> AppController::CopyIssueTypeCreateMeta() const {
+    const GridContextFieldCatalog& cat = fieldCatalog();
+    std::lock_guard<std::mutex> lk(cat.availableFieldsMutex_); // SetFieldCatalog replaces the list on a worker
+    return cat.AvailableIssueTypeMeta;
 }
 
 bool AppController::RefreshFieldCatalog(const TrackerConfig& cfg) { return RefreshFieldCatalog(cfg, std::string()); }
@@ -1630,6 +1705,7 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
     result.Error = outcome.Error;
     result.Unconfirmed = outcome.Unconfirmed;
     result.HeldForAccount = outcome.HeldForAccount;
+    result.HeldForSite = outcome.HeldForSite;
     if (outcome.Kind == FieldEditCommitKind::Failed) {
         return result;
     }

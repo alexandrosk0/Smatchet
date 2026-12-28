@@ -24,6 +24,15 @@ This guide documents the Windows installer smoke test used for Smatchet release 
 public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs it on every
 `develop` commit, both through `scripts/publish/verify-shipped-binaries.sh`.
 
+Upgrading from a published release is a separate check: `scripts/publish/upgrade-matrix.py`
+installs each of the newest published releases, creates data with that build, installs the new
+installer over it and checks the data, the offline queue and the layout, then uninstalls, and does
+one downgrade. It installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on
+a throwaway machine and refuses to start without `--disposable-machine`. The release workflow runs
+it as `verify-upgrade`, the installer lane runs it on every `develop` commit, and the workflow
+"Release upgrade matrix" runs it with the newest published installer as the candidate when the script changes
+(`SIGNING.md`, "What a release run checks").
+
 ## Scripts
 
 - `scripts/publish/test-windows-version-info.py`
@@ -32,6 +41,7 @@ public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs 
 - `scripts/publish/verify-shipped-binaries.sh` (the two above, plus the command-line probes,
   scenarios and screenshots against the shipped exe on DX12)
 - `scripts/publish/package-contents.py` (file lists and their comparison)
+- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade)
 
 ## Prerequisites
 
