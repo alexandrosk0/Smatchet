@@ -84,6 +84,21 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
         CHECK(meta.at("A-1").SyncedAtEpochSec == 777);
     }
 
+    TEST_CASE(
+        "SaveTicketKeepingSyncMeta drops the columns only another pane fetched and keeps the meta (today, #3069)") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        CachedTicket wide = Row("A-1", "T1");
+        wide.fieldValues["priority"] = "High";
+        cache.SaveTicketsWithSyncMeta("K", {wide}, {Meta("T1", {"priority", "summary", "updated"})});
+        cache.SaveTicketKeepingSyncMeta("K", Row("A-1", "T1", "edited locally"));
+        CachedTicket got;
+        REQUIRE(cache.TryGetTicket("K", "A-1", got));
+        CHECK(got.GetFieldValue("summary") == "edited locally");
+        CHECK(got.GetFieldValue("priority").empty());
+        CHECK(cache.GetTicketSyncMeta("K").count("A-1") == 1u); // says the row still has them: no sync refetches it
+    }
+
     TEST_CASE("DeleteTicket and DeleteTickets remove the meta with the row") {
         SqliteMemFixture fx;
         LocalCacheManager& cache = fx.Ref();
