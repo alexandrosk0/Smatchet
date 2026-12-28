@@ -37,7 +37,7 @@
 #   UI_MONKEY_EXIT_SECS  how long the app may take to exit after the walk     (default 120)
 #   UI_MONKEY_DUMP_DIR   where a minidump of an app that did not exit is kept (default
 #                        ui-monkey-dumps beside the log)
-#   UI_MONKEY_DUMP_SECS  how long asking the stuck app for that dump may take (default 45)
+#   UI_MONKEY_DUMP_SECS  how long writing that dump may take, per process      (default 45)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
 # Outputs: finding (0|1), kind (none|harness|incomplete|quit|hung|crash), seed (the failing walk's seed,
@@ -119,40 +119,44 @@ DUMP_DIR="${UI_MONKEY_DUMP_DIR:-$(dirname "$LOG")/ui-monkey-dumps}"
 dump_note=""
 dump_file=""
 
-# capture_hang_dump <walk output> <the walk's user-data dir, native> <the same dir, POSIX>
-# The app outlived its quit wait and is about to be killed. Ask it for a minidump first
-# (`debug.dump_self` runs on the serving thread, so it answers while the UI thread is stuck;
-# the dump holds every thread's stack and nothing else: MiniDumpNormal). Whatever happens here
-# is logged and changes no verdict: the walk is a finding either way. Sets dump_file on
-# success and dump_note to one line that says what was or was not captured.
+# capture_hang_dump <process ids, space separated>
+# The app outlived its quit wait and is about to be killed. Take a minidump of it first, from
+# outside (write-minidump.ps1: every thread's stack and the module list, no heap). The app's
+# own debug.dump_self cannot be used here: a --spawn instance accepts only the one-time token
+# its parent CLI held, and shutdown stops the command server first. Whatever happens here is
+# logged and changes no verdict. Output goes to the caller's stdout; sets dump_file (the first
+# dump written) and dump_note (one line: what was or was not captured).
 capture_hang_dump() {
-    local out="$1" home_native="$2" home="$3" port reply found triage
-    port="$(grep -aoE '^\[spawn\] launching ephemeral instance on port [0-9]+' "$out" | grep -oE '[0-9]+$' | tail -1)"
-    if [ -z "$port" ]; then
-        dump_note="no dump: the walk's output does not name the instance's port"
+    local id target err rc triage
+    if ! command -v cygpath >/dev/null 2>&1 || ! command -v powershell.exe >/dev/null 2>&1; then
+        dump_note="no dump: taking one needs Windows (cygpath and powershell.exe)"
         return 0
     fi
-    # The reply is quoted in the note without its double quotes: the note is written into the
-    # walk's output, and the walk's verdict is read from the JSON fields found there.
-    reply="$(mktemp)" || { dump_note="no dump: mktemp failed"; return 0; }
-    SMATCHET_USER_DATA="$home_native" timeout -k 5 "$DUMP_SECS" \
-        "$EXE" cmd debug.dump_self --mcp-port="$port" > "$reply" 2>&1 < /dev/null
-    local asked=$?
-    found="$(find "$home/agent-dumps" -maxdepth 1 -type f -name '*.dmp' 2>/dev/null | sort | tail -1)"
-    if [ -z "$found" ]; then
-        dump_note="no dump: debug.dump_self on port $port wrote none (exit $asked: $(tr -d '\r"' < "$reply" | tr '\n' ' ' | cut -c1-300))"
-        rm -f "$reply"
+    if ! mkdir -p "$DUMP_DIR"; then
+        dump_note="no dump: cannot create $DUMP_DIR"
         return 0
     fi
-    rm -f "$reply"
-    if ! mkdir -p "$DUMP_DIR" || ! cp "$found" "$DUMP_DIR/"; then
-        dump_note="no dump: could not copy $(basename "$found") to $DUMP_DIR"
-        return 0
-    fi
-    dump_file="$DUMP_DIR/$(basename "$found")"
-    dump_note="minidump of the stuck app: $dump_file (every thread's stack; open it with the PDB of this build)"
+    err="$(mktemp)" || { dump_note="no dump: mktemp failed"; return 0; }
+    dump_note=""
+    for id in $1; do
+        [[ "$id" =~ ^[0-9]+$ ]] || continue
+        target="$DUMP_DIR/smatchet-hang-$id.dmp"
+        rc=0
+        MSYS_NO_PATHCONV=1 timeout -k 5 "$DUMP_SECS" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
+            -File "$(cygpath -w "$SCRIPT_DIR/write-minidump.ps1")" -ProcessId "$id" -Path "$(cygpath -w "$target")" \
+            > "$err" 2>&1 < /dev/null || rc=$?
+        if [ "$rc" -eq 0 ] && [ -s "$target" ]; then
+            [ -n "$dump_file" ] || dump_file="$target"
+            dump_note="${dump_note:+$dump_note; }minidump of pid $id: $target (every thread's stack; open it with the PDB of this build)"
+        else
+            rm -f "$target"
+            dump_note="${dump_note:+$dump_note; }no dump of pid $id (exit $rc: $(tr -d '\r' < "$err" | tr '\n' ' ' | cut -c1-300))"
+        fi
+    done
+    rm -f "$err"
+    [ -n "$dump_note" ] || dump_note="no dump: no process id to dump"
     triage="$SCRIPT_DIR/../../agent-layer/agents/scripts/core/dump-triage.sh"
-    if [ -f "$triage" ]; then
+    if [ -n "$dump_file" ] && [ -f "$triage" ]; then
         echo "===== dump triage (no symbols) ====="
         timeout -k 5 60 bash "$triage" "$dump_file" 2>&1 | cut -c1-300 | head -80 \
             || echo "ui-monkey-soak: dump triage did not finish; the dump itself is kept."
@@ -160,9 +164,10 @@ capture_hang_dump() {
     return 0
 }
 walk_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
+dump_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
 homes=()
 cleanup() {
-    rm -f "$walk_out"
+    rm -f "$walk_out" "$dump_out"
     local home
     for home in "${homes[@]:-}"; do
         [ -z "$home" ] || rm -rf "$home"
@@ -225,8 +230,10 @@ while [ "$walk" -lt "$WALKS" ]; do
             if [ "$waited" -ge "$EXIT_SECS" ]; then
                 echo "ui-monkey-soak: the app (pid$left) had not exited $EXIT_SECS s after the walk."
                 exit_hung=1
-                capture_hang_dump "$walk_out" "$home_native" "$home" >> "$walk_out" 2>&1
-                echo "ui-monkey-soak: $dump_note" >> "$walk_out"
+                # Into its own file, shown after the verdict: the verdict is read from the
+                # walk's output, and nothing the capture prints may be mistaken for it.
+                capture_hang_dump "$left" > "$dump_out" 2>&1
+                echo "ui-monkey-soak: $dump_note" >> "$dump_out"
                 break
             fi
             sleep 5
@@ -276,6 +283,7 @@ while [ "$walk" -lt "$WALKS" ]; do
         # did not exit. A failed or unfinished walk keeps its own kind.
         finding=1; kind=hung
     fi
+    [ ! -s "$dump_out" ] || tee -a "$LOG" < "$dump_out"
     [ "$finding" -eq 0 ] || break
     passed_walks=$((passed_walks + 1))
     total_steps=$((total_steps + done_steps))

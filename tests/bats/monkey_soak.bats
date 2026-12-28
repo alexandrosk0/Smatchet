@@ -54,16 +54,6 @@ SH
     # Stand-in for Smatchet.exe. STUB_UI picks the ending; `STUB_UI_AT` the walk it applies to.
     cat > app <<'SH'
 #!/usr/bin/env bash
-if [[ "$*" == *debug.dump_self* ]]; then
-    echo "dump args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
-    case "${STUB_DUMP:-refused}" in
-        ok) mkdir -p "$SMATCHET_USER_DATA/agent-dumps" && echo MDMP > "$SMATCHET_USER_DATA/agent-dumps/smatchet-1-520.dmp"
-            echo '{"ok":true,"data":{"wrote":true}}'; exit 0 ;;
-        slow) sleep 30 ;;
-        *) echo '{"ok":false,"error":{"code":"not-connected"}}'; exit 6 ;;
-    esac
-    exit 0
-fi
 n=$(( $(cat "$BATS_TEST_TMPDIR/ui.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$BATS_TEST_TMPDIR/ui.count"
 echo "seed=$SMATCHET_UI_MONKEY_SEED steps=$SMATCHET_UI_MONKEY_STEPS on=$SMATCHET_UI_MONKEY home=$SMATCHET_USER_DATA db=$SMATCHET_DB_PATH args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
@@ -315,10 +305,19 @@ _app_never_exits() {
     mkdir -p "$BATS_TEST_TMPDIR/winbin"
     cat > "$BATS_TEST_TMPDIR/winbin/cygpath" <<'SH'
 #!/usr/bin/env bash
-if [ "$1" = "-m" ]; then printf '%s\n' "$2"; else echo 'C:\fake\app'; fi
+case "$1" in -m|-w) printf '%s\n' "$2" ;; *) echo 'C:\fake\app' ;; esac
 SH
     cat > "$BATS_TEST_TMPDIR/winbin/powershell.exe" <<'SH'
 #!/usr/bin/env bash
+if [[ " $* " == *" -File "* ]]; then   # write-minidump.ps1 ... -ProcessId <id> -Path <file>
+    echo "dump args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
+    case "${STUB_DUMP:-refused}" in
+        ok) echo MDMP > "${*: -1}"; exit 0 ;;
+        slow) sleep 30 ;;
+        *) echo "write-minidump: Access is denied" >&2; echo '{"ok":true} ui-monkey: completed 0 steps'; exit 1 ;;
+    esac
+    exit 0
+fi
 n=$(( $(cat "$BATS_TEST_TMPDIR/ps.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$BATS_TEST_TMPDIR/ps.count"
 [ "$n" -eq 1 ] || echo "520"
@@ -335,24 +334,24 @@ SH
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "hung" ]
     [ "$(_out walks)" = "0" ]
-    [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-1-520.dmp" ]
-    [ "$(_out dump)" = "$BATS_TEST_TMPDIR/dumps/smatchet-1-520.dmp" ]
-    [[ "$(_out dump_note)" == "minidump of the stuck app:"* ]]
-    grep -q -- "dump args=cmd debug.dump_self --mcp-port=51234" "$BATS_TEST_TMPDIR/ui.calls"
+    [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
+    [ "$(_out dump)" = "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
+    [[ "$(_out dump_note)" == "minidump of pid 520:"* ]]
+    grep -q -- "write-minidump.ps1 -ProcessId 520 -Path $BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" "$BATS_TEST_TMPDIR/ui.calls"
 }
 
-@test "UI monkey: a dump the stuck app refuses, or never answers for, changes no verdict and says why" {
+@test "UI monkey: a dump that fails or never finishes changes no verdict, whatever it prints, and says why" {
     _app_never_exits
     STUB_DUMP=refused STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "hung" ]
     [ -z "$(_out dump)" ]
-    [[ "$(_out dump_note)" == "no dump: debug.dump_self on port 51234 wrote none (exit 6:"* ]]
+    [[ "$(_out dump_note)" == "no dump of pid 520 (exit 1: write-minidump: Access is denied"* ]]
     : > "$GITHUB_OUTPUT"; rm -f "$BATS_TEST_TMPDIR/ps.count"
     UI_MONKEY_DUMP_SECS=1 STUB_DUMP=slow STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "hung" ]
-    [[ "$(_out dump_note)" == "no dump: debug.dump_self on port 51234 wrote none (exit 124:"* ]]
+    [[ "$(_out dump_note)" == "no dump of pid 520 (exit 124:"* ]]
 }
 
 @test "UI monkey: a failed walk or a sanitizer report keeps kind crash when the app also does not exit" {
