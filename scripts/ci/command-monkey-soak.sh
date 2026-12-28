@@ -8,7 +8,7 @@
 # `handlers` (allow-listed handlers against the fake Jira backend).
 #
 # A mode passes only when the driver exits 0 AND its output carries the summary line with a
-# step count above zero AND the line `monkey: OK (no violations)`. An exit 0 without them is
+# step count above zero (handlers: also at least one Ok) AND the line `monkey: OK (no violations)`. An exit 0 without them is
 # a finding: the run proved nothing. The first finding ends the script.
 #
 # Env (all sizes are whole numbers above zero):
@@ -91,9 +91,13 @@ run_mode() {
         return 124
     fi
     [ "$rc" -eq 0 ] || return "$rc"
-    summary="$(grep -a -c "^monkey summary: seed=[0-9]* mode=$mode stepsRun=[1-9][0-9]* " "$one_log")"
+    # In handlers mode a run in which no handler returned Ok exercised nothing (a broken
+    # fixture makes every call an error): the summary must also count at least one.
+    local tail_pattern=""
+    [ "$mode" != handlers ] || tail_pattern='.* ok=[1-9][0-9]*$'
+    summary="$(grep -a -c "^monkey summary: seed=[0-9]* mode=$mode stepsRun=[1-9][0-9]* $tail_pattern" "$one_log")"
     if [ "$summary" != "1" ] || ! grep -a -q '^monkey: OK (no violations)$' "$one_log"; then
-        echo "monkey: NO VERDICT — $mode exited 0 without one summary line with steps above zero and the OK line (treated as a finding)" | tee -a "$LOG"
+        echo "monkey: NO VERDICT — $mode exited 0 without one summary line with steps above zero (and, for handlers, ok above zero) and the OK line (treated as a finding)" | tee -a "$LOG"
         return 90
     fi
     last_steps="$(grep -a "^monkey summary: seed=[0-9]* mode=$mode stepsRun=" "$one_log" | sed 's/.*stepsRun=\([0-9]*\).*/\1/')"

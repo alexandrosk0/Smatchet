@@ -414,7 +414,7 @@ MATRIX_WORK = re.compile(r"--work[=\s]+(\S+)")
 SOAK_IF = "inputs.soak == 'release'"
 SOAK_OPTIONS = ["nightly", "release"]
 # A literal issue title in a workflow script: `title="..."` with no shell expansion in it.
-ISSUE_TITLE = re.compile(r'\btitle="([^"$`]+)"')
+ISSUE_TITLE = re.compile(r"""(?:\btitle=|--title[=\s]+)(?:"([^"]*)"|'([^']*)')""")
 
 
 def _names_installer_directory(work):
@@ -489,8 +489,8 @@ def lint_soak_lane(file_name, workflow, entry, problems):
         if step.get("continue-on-error") or "if" in step:
             problems.append("%s: job `%s`, step `%s` has an `if` or `continue-on-error`; the proof would pass "
                             "without checking" % (file_name, proof_name, step.get("name", "?")))
-    if re.search(r"\|\|\s*(true|:|exit 0)|;\s*exit 0|\bset \+e\b", script):
-        problems.append("%s: job `%s` masks the exit code of its script (`|| true`, `exit 0`, `set +e`)"
+    if re.search(r"\|\||;\s*exit 0|\bexit 0\b|\bset \+e\b", script):
+        problems.append("%s: job `%s` masks the exit code of its script (any `||`, `exit 0`, `set +e`)"
                         % (file_name, proof_name))
 
 
@@ -498,8 +498,12 @@ def lint_issue_titles(file_name, workflow, prefixes, problems):
     """R7: an issue a required lane files must be one the gate looks for, or it would not block."""
     for job_id, job in (workflow.get("jobs") or {}).items():
         for step in steps_of(job):
-            for title in ISSUE_TITLE.findall(str(step.get("run", ""))):
-                if not title.startswith(tuple(prefixes)):
+            for double, single in ISSUE_TITLE.findall(str(step.get("run", ""))):
+                title = double or single
+                if title in ("$title", "${title}"):
+                    continue  # the variable the literals above are assigned to
+                # A title with an expansion in it cannot be checked beyond its literal start.
+                if not title.split("$", 1)[0].startswith(tuple(prefixes)):
                     problems.append("%s: job `%s` files an issue titled \"%s\", which starts with none of "
                                     "`finding_issues.title_prefixes` in release-gate.json; the release gate "
                                     "would not see it" % (file_name, job.get("name", job_id), title))

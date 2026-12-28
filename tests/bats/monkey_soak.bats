@@ -39,6 +39,7 @@ how="STUB_${mode^^}"; how="${!how:-clean}"
 case "$how" in
     clean) echo "monkey summary: seed=$seed mode=$mode stepsRun=$steps dispatched=9 ok=9"; echo "monkey: OK (no violations)" ;;
     zero) echo "monkey summary: seed=$seed mode=$mode stepsRun=0 dispatched=0 ok=0"; echo "monkey: OK (no violations)" ;;
+    nonehandled) echo "monkey summary: seed=$seed mode=$mode stepsRun=$steps dispatched=$steps ok=0"; echo "monkey: OK (no violations)" ;;
     silent) ;;
     nook) echo "monkey summary: seed=$seed mode=$mode stepsRun=$steps dispatched=9 ok=9" ;;
     othermode) echo "monkey summary: seed=$seed mode=elsewhere stepsRun=$steps dispatched=9"; echo "monkey: OK (no violations)" ;;
@@ -76,6 +77,15 @@ case "$how" in
     timeout) echo '{"ok":false,"error":{"message":"scenario timeout"}}' ;;
     died) echo "[0500] ui-monkey: completed 2500 steps without a crash"; echo "$pass"; exit 139 ;;
     foreign) echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
+    asan) echo "[9000] ui-monkey: completed 2500 steps without a crash"
+          echo "==4242==ERROR: AddressSanitizer: heap-use-after-free on address 0x1" > "$BATS_TEST_TMPDIR/child.log"
+          echo "spawn: child stdout/stderr: $BATS_TEST_TMPDIR/child.log"; echo "$pass" ;;
+    ubsan) echo "[9000] ui-monkey: completed 2500 steps without a crash"
+           echo "Source/Core/src/Ui/Grid.cpp:120:17: runtime error: signed integer overflow"; echo "$pass" ;;
+    crlf) printf '[9000] ui-monkey: completed 300 steps without a crash\r\n' > "$BATS_TEST_TMPDIR/child.log"
+          printf 'spawn: child stdout/stderr: %s\r\n' "$BATS_TEST_TMPDIR/child.log"; printf '%s\r\n' "$pass" ;;
+    luaerror) echo "[9000] ui-monkey: completed 2500 steps without a crash"
+              echo "lua hook failed: runtime error: attempt to index a nil value"; echo "$pass" ;;
     mute) ;;
 esac
 SH
@@ -107,7 +117,8 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     [ "$(_out prehandler_steps)" = "1500" ]
     [ "$(_out handlers_steps)" = "210" ]
     [ "$(wc -l < monkey.calls)" -eq 6 ]
-    ! grep -q -- "--seed=" monkey.calls
+    run grep -q -- "--seed=" monkey.calls
+    [ "$status" -ne 0 ]
 }
 
 @test "command monkey: a fixed seed is passed to both modes" {
@@ -129,6 +140,12 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     done
     : > "$GITHUB_OUTPUT"
     STUB_HANDLERS=silent run bash "$CMD_SOAK"
+    [ "$status" -eq 90 ]
+    [ "$(_out seeds)" = "0" ]
+}
+
+@test "command monkey: a handlers run in which no handler returned Ok is a finding" {
+    STUB_HANDLERS=nonehandled run bash "$CMD_SOAK"
     [ "$status" -eq 90 ]
     [ "$(_out seeds)" = "0" ]
 }
@@ -172,7 +189,8 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     [ "$(_out steps)" = "2500" ]
     grep -q "steps=2500 on=1 " ui.calls
     grep -q -- "args=cmd ui_test.run --name=UiMonkey --frames=8000 --timeout=420000 --spawn --yes" ui.calls
-    ! grep -q "no-home" ui.calls
+    run grep -q "no-home" ui.calls
+    [ "$status" -ne 0 ]
     grep -q "db=.*Smatchet_LocalCache.sqlite" ui.calls
 }
 
@@ -182,7 +200,8 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     [ "$(_out walks)" = "4" ]
     [ "$(_out steps)" = "7200" ]
     [ "$(sed 's/ .*//' ui.calls | sort -u | wc -l)" -eq 4 ]
-    ! grep -q "^seed=0 " ui.calls
+    run grep -q "^seed=0 " ui.calls
+    [ "$status" -ne 0 ]
     [ "$(sed 's/.* home=\([^ ]*\) .*/\1/' ui.calls | sort -u | wc -l)" -eq 4 ]
     [ "$(_out seeds | tr ',' '\n' | wc -l)" -eq 4 ]
 }
@@ -219,6 +238,29 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
         [ "$(_out walks)" = "0" ]
         [ "$(_out steps)" = "0" ]
     done
+}
+
+@test "UI monkey: a sanitizer report in the output or the child log is kind crash although the counts are clean" {
+    for how in asan ubsan; do
+        : > "$GITHUB_OUTPUT"
+        STUB_UI="$how" run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [ "$(_out kind)" = "crash" ]
+        [ "$(_out walks)" = "0" ]
+        [[ "$output" == *"a sanitizer report is in the walk's output"* ]]
+    done
+}
+
+@test "UI monkey: the words runtime error outside a sanitizer's file:line:col line are not a report" {
+    STUB_UI=luaerror run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out walks)" = "1" ]
+}
+
+@test "UI monkey: a child-log path that ends in a carriage return is still read" {
+    STUB_UI=crlf run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out steps)" = "300" ]
 }
 
 @test "UI monkey: a clean answer from an instance the CLI did not start is kind harness, not a pass" {

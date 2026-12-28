@@ -239,6 +239,8 @@ jobs:
 
       - name: Run full suite + compare against baselines
         id: perf
+        # Below the job's bound: a hang fails this step instead of cancelling the job.
+        timeout-minutes: 40
         shell: bash
         env:
           # Passes per scenario: 1 on the schedule, the manifest's count for a release soak.
@@ -423,7 +425,10 @@ jobs:
       # visible-cue red must not swallow a perf-regression issue / baseline bump
       # (the implicit success() would skip them once any earlier step fails).
       - name: Open regression issue
-        if: ${{ !cancelled() && steps.perf.outputs.regression_count > 0 && github.ref == 'refs/heads/develop' }}
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ !cancelled() && steps.perf.outputs.regression_count > 0 && (github.ref == 'refs/heads/develop' || inputs.soak == 'release') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
@@ -453,7 +458,10 @@ jobs:
           fi
 
       - name: Open scenario-run-failure issue
-        if: ${{ !cancelled() && steps.perf.outputs.run_failure_count > 0 && github.ref == 'refs/heads/develop' }}
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ !cancelled() && steps.perf.outputs.run_failure_count > 0 && (github.ref == 'refs/heads/develop' || inputs.soak == 'release') }}
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}

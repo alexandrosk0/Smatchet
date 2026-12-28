@@ -726,3 +726,22 @@ PY
     [ "$status" -eq 0 ]
     [[ "$output" == *"release-workflow-lint: OK"* ]]
 }
+
+@test "a proof job whose verify is followed by any fallback is refused (R7)" {
+    _swap "$(MONKEY_WF)" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\" || echo short"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'masks the exit code of its script'* ]]
+}
+
+@test "an issue title in single quotes, or passed straight to --title, is checked too (R7)" {
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'title="TSan Linux nightly failed (race, test or build break on develop)"' "title='Thread sanitizer failed'"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'files an issue titled "Thread sanitizer failed"'* ]]
+    cp "$REPO_ROOT/.github/workflows/tsan-linux-nightly.yml" "$T/.github/workflows/tsan-linux-nightly.yml"
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'gh issue create --title "$title"' 'gh issue create --title "Race found"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'files an issue titled "Race found"'* ]]
+}

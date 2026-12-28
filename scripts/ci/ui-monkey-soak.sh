@@ -16,7 +16,8 @@
 #               instance that was already running answered instead of this build
 #   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
 #   crash       everything else that is not clean: a failed test, an error or timeout
-#               envelope, a hard-killed or hung parent
+#               envelope, a hard-killed or hung parent, a sanitizer report anywhere in the
+#               output (whatever the counts say), or an app that did not exit after the walk
 # The first finding ends the script.
 #
 # Usage: bash scripts/ci/ui-monkey-soak.sh --exe <path/to/Smatchet.exe>
@@ -28,6 +29,7 @@
 #   UI_MONKEY_SEED_BASE  number the walks' seeds are derived from             (default: from
 #                        GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, else the clock)
 #   UI_MONKEY_WALK_SECS  hard bound on one walk's parent process              (default 600)
+#   UI_MONKEY_EXIT_SECS  how long the app may take to exit after the walk     (default 120)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
 # Outputs: finding (0|1), kind (none|harness|incomplete|crash), seed (the failing walk's seed,
@@ -59,6 +61,9 @@ STEPS="${UI_MONKEY_STEPS:-2500}"
 SEED="${UI_MONKEY_SEED:-}"
 WALK_SECS="${UI_MONKEY_WALK_SECS:-600}"
 LOG="${UI_MONKEY_LOG:-ui-monkey.log}"
+EXIT_SECS="${UI_MONKEY_EXIT_SECS:-120}"
+# A sanitizer's report. UBSan's line is `file:line:col: runtime error: ...`.
+SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
 # The parent's wait for the spawned child: longer than the walk's 240 s budget plus boot,
 # shorter than WALK_SECS, so a slow walk ends as a timeout envelope and not as a kill.
 SPAWN_TIMEOUT_MS=420000
@@ -66,6 +71,7 @@ SPAWN_TIMEOUT_MS=420000
 [[ "$WALKS" =~ ^[1-9][0-9]{0,3}$ ]] || usage "UI_MONKEY_WALKS must be 1..9999, got '$WALKS'"
 # The test ignores a step count of a million or more and silently walks its default instead.
 [[ "$STEPS" =~ ^[1-9][0-9]{0,5}$ ]] || usage "UI_MONKEY_STEPS must be 1..999999, got '$STEPS'"
+[[ "$EXIT_SECS" =~ ^[1-9][0-9]{0,3}$ ]] || usage "UI_MONKEY_EXIT_SECS must be 1..9999, got '$EXIT_SECS'"
 [[ "$WALK_SECS" =~ ^[1-9][0-9]{1,5}$ ]] || usage "UI_MONKEY_WALK_SECS must be a whole number of seconds, got '$WALK_SECS'"
 [ "$((WALK_SECS * 1000))" -gt "$SPAWN_TIMEOUT_MS" ] || usage "UI_MONKEY_WALK_SECS must exceed $((SPAWN_TIMEOUT_MS / 1000))"
 if [ -n "$SEED" ]; then
@@ -139,8 +145,36 @@ while [ "$walk" -lt "$WALKS" ]; do
     # is still running is its orphaned --spawn child. End that and nothing else (never by image
     # name: the person running this may have their own Smatchet open). The next walk must not
     # find it listening either: --spawn would talk to it instead of starting its own.
+    #
+    # First let it finish by itself. The CLI stops waiting 10 s after it asked the app to
+    # quit and still answers ok; an app that is slow to exit may be writing a sanitizer
+    # report, and killing it now would delete the evidence. One that never exits is a finding.
+    exit_hung=0
+    if grep -a -q 'still shutting down after' "$walk_out"; then
+        waited=0
+        while :; do
+            now="$(pids_started_from "$EXE")"
+            if [ "$now" = unknown ] || [ "$before" = unknown ]; then
+                echo "ui-monkey-soak: the app was still shutting down and its processes could not be listed; treated as not exited."
+                exit_hung=1
+                break
+            fi
+            left=""
+            for id in $now; do
+                case " $before " in *" $id "*) ;; *) left="$left $id" ;; esac
+            done
+            [ -n "$left" ] || break
+            if [ "$waited" -ge "$EXIT_SECS" ]; then
+                echo "ui-monkey-soak: the app (pid$left) had not exited $EXIT_SECS s after the walk."
+                exit_hung=1
+                break
+            fi
+            sleep 5
+            waited=$((waited + 5))
+        done
+    fi
     kill_started_from "$EXE" "$before"
-    childlog="$(grep -a 'child stdout/stderr' "$walk_out" | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z/]*//')"
+    childlog="$(grep -a 'child stdout/stderr' "$walk_out" | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z/]*//' | tr -d '\r')"
     if [ -n "$childlog" ] && [ -f "$childlog" ]; then
         { echo "===== ui-monkey spawned-child log (walk $walk) ====="; cat "$childlog"; } >> "$walk_out"
     fi
@@ -155,7 +189,12 @@ while [ "$walk" -lt "$WALKS" ]; do
     done_steps="$(last_number 'ui-monkey: (completed [0-9]+ steps|stopping after [0-9]+ of)' "$walk_out")"
     echo "ui-monkey-soak: walk $walk tested=$tested passed=$passed failed=$failed ok=${okflag:-none} rc=$rc steps=${done_steps:-none}"
 
-    if [ "$okflag" = "true" ] && [ "$rc" -eq 0 ] && ! spawned_own_instance "$walk_out"; then
+    if grep -a -E -q "$SANITIZER_REPORT" "$walk_out"; then
+        echo "ui-monkey-soak: a sanitizer report is in the walk's output; that is a finding whatever the counts say."
+        finding=1; kind=crash
+    elif [ "$exit_hung" -eq 1 ]; then
+        finding=1; kind=crash
+    elif [ "$okflag" = "true" ] && [ "$rc" -eq 0 ] && ! spawned_own_instance "$walk_out"; then
         echo "ui-monkey-soak: the CLI did not start its own instance: a Smatchet that was already running answered, and its result is not this build's."
         finding=1; kind=harness
     elif [ "$tested" = "0" ] && [ "$okflag" = "true" ] && [ "$rc" -eq 0 ]; then

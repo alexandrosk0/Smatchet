@@ -553,8 +553,8 @@ jobs:
   # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: the UI tests and the UI monkey never ran
   # under a sanitizer, although this preset existed. The whole UI suite runs unmasked (the
   # runner release.yml uses: it passes only when tests ran and none failed, and retries only a
-  # run in which no test ran at all), then two random-input walks. A sanitizer report ends the
-  # app process, which both runners read as a failure.
+  # run in which no test ran at all), then two random-input walks. Both runners fail on a
+  # sanitizer report anywhere in the app's output, whatever the test counts say.
   sanitizer-nightly-ui-clang:
     name: Sanitizer nightly (Clang ASan+UBSan, UI tests + UI monkey)
     runs-on: windows-2022
@@ -680,8 +680,8 @@ jobs:
   # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: the UI tests and the UI monkey never ran
   # under a sanitizer, although this preset existed. The whole UI suite runs unmasked (the
   # runner release.yml uses: it passes only when tests ran and none failed, and retries only a
-  # run in which no test ran at all), then two random-input walks. A sanitizer report ends the
-  # app process, which both runners read as a failure.
+  # run in which no test ran at all), then two random-input walks. Both runners fail on a
+  # sanitizer report anywhere in the app's output, whatever the test counts say.
   sanitizer-nightly-ui-msvc:
     name: Sanitizer nightly (MSVC ASan, UI tests + UI monkey)
     runs-on: windows-2022

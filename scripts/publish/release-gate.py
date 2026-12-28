@@ -74,6 +74,9 @@ LISTING_CAP = int(os.environ.get("RELEASE_GATE_LISTING_CAP", "1000"))
 STABLE_COUNT_ATTEMPTS = 3
 # How long a dispatched or re-run lane may take to show up before it is called lost.
 START_GRACE_SECONDS = 600
+# One `gh api` call may take this long; a call that hangs is retried like one that failed, so
+# the gate's own deadline is always reached.
+API_CALL_SECONDS = 120
 # Added to a workflow's name to track the dispatch of its release soak apart from its other runs.
 SOAK_TRACK = " [release soak]"
 # The shortest marker a soak entry may name: anything shorter would end ordinary run titles.
@@ -338,8 +341,16 @@ def evaluate(manifest, snapshot, ref=None, waive_findings=False):
         blockers.extend(found)
         if found or (soak is not None and soak_run is None):
             continue
+        # A soak that failed and was followed by one that passed is the pattern of a finding a
+        # random seed hits only sometimes. The newer run decides (as for every lane), but the
+        # report names the failed ones so the pass is not read as "never failed".
+        earlier = sorted(run["id"] for run in by_workflow[workflow]
+                         if soak is not None and _is_soak_run(run, soak) and run is not soak_run
+                         and run.get("status") == "completed"
+                         and run.get("conclusion") not in ("success", "skipped", "cancelled"))
         passed.append({"workflow": workflow, "class": cls, "run_id": (soak_run or decider)["id"],
-                       "event": (soak_run or decider).get("event"), "soak": soak is not None})
+                       "event": (soak_run or decider).get("event"), "soak": soak is not None,
+                       "earlier_failed_soaks": earlier})
 
     for workflow in sorted(manifest["workflows"]["required"]):
         entry = manifest["workflows"]["required"][workflow]
@@ -544,12 +555,18 @@ def gh_api(args, attempts=None):
     failure = ""
     for attempt in range(1, attempts + 1):
         try:
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                                    timeout=API_CALL_SECONDS)
         except OSError as error:
             raise GateError("cannot run %s: %s" % (command[0], error))
-        if result.returncode == 0:
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is not None and result.returncode == 0:
             return result.stdout.decode("utf-8", "replace")
-        failure = "exit %d: %s" % (result.returncode, result.stderr.decode("utf-8", "replace").strip()[:500])
+        if result is None:
+            failure = "no answer within %d s" % API_CALL_SECONDS
+        else:
+            failure = "exit %d: %s" % (result.returncode, result.stderr.decode("utf-8", "replace").strip()[:500])
         if attempt < attempts:
             print("release-gate: `gh api %s` failed (%s); attempt %d of %d" % (args[-1], failure, attempt, attempts),
                   file=sys.stderr, flush=True)
@@ -753,6 +770,12 @@ def render_report(result, mode, tag, note=None):
         for blocker in result["waived"]:
             lines.append("- %s: %s" % (blocker["workflow"], blocker["detail"]))
         lines.append("")
+    for item in result["passed"]:
+        if item.get("earlier_failed_soaks"):
+            lines.append("**Note:** an earlier release soak of %s failed on this commit (run %s) and a newer "
+                         "one passed. The lane files an issue for a failed soak; read it before releasing."
+                         % (item["workflow"], ", ".join(str(run_id) for run_id in item["earlier_failed_soaks"])))
+            lines.append("")
     if result["passed"]:
         lines.append("Passed: " + ", ".join(
             "%s (%srun %s, %s)" % (item["workflow"], "release soak, " if item.get("soak") else "",
@@ -796,7 +819,7 @@ def cmd_run(options):
     poll = float(os.environ.get("RELEASE_GATE_POLL_SECONDS", "300"))
     grace = float(os.environ.get("RELEASE_GATE_START_GRACE_SECONDS", str(START_GRACE_SECONDS)))
     deadline = time.time() + options.wait_minutes * 60.0
-    started = {}  # (track, action) -> {"until": ts, "run_id": int|None, "attempt": int|None, "newest": int}
+    started = {}  # (track, action, run id of a re-run) -> {"until": ts, "run_id": int|None, "attempt": int|None, "newest": int}
     waiver = _findings_waiver_note(options)
     while True:
         snapshot = collect(manifest, options.repo, options.sha)
@@ -873,7 +896,9 @@ def _progress(blocker, started, newest, grace, options, manifest):
     if blocker["action"] is None or not options.dispatch:
         return "final"
     track = blocker["track"]
-    key = (track, blocker["action"])
+    # A re-run is remembered per run: one lane can have two cancelled runs to re-run (its
+    # newest run and its newest release soak), and one must not be taken for the other.
+    key = (track, blocker["action"], blocker["run_id"] if blocker["action"] == "rerun" else None)
     record = started.get(key)
     if record is None:
         print("release-gate: " + start_lane(options.repo, options.ref, manifest, blocker), flush=True)
@@ -883,7 +908,7 @@ def _progress(blocker, started, newest, grace, options, manifest):
     # Started once already. Either the new run has not shown up yet, or it ran
     # and left the same gap, in which case starting it again would not help.
     if blocker["action"] == "rerun":
-        shown = blocker["run_id"] != record["run_id"] or blocker["attempt"] != record["attempt"]
+        shown = blocker["attempt"] != record["attempt"]
     else:
         shown = newest.get(track, 0) > record["newest"]
     if shown:

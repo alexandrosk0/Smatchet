@@ -152,13 +152,17 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update bug issue on failure
-        # develop only: a dispatch against a branch or a release tag reports in its own run.
-        if: failure() && github.ref == 'refs/heads/develop'
+        # develop, or a release soak: any other dispatch reports in its own run.
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: failure() && (github.ref == 'refs/heads/develop' || inputs.soak == 'release')
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SEED: ${{ steps.run.outputs.seed }}
+          RUN_OUTCOME: ${{ steps.run.outcome }}
         run: |
           set -uo pipefail
           # Distinguish a COMPILE break (no instrumented binary was produced) from a
@@ -182,6 +186,16 @@ jobs:
 
           See \`build-monkey-asan.log\` in the run for the failing TU. Fix it as a
           build break (BUILD.md § Troubleshooting), not as a monkey finding."
+          elif [ "$RUN_OUTCOME" != "failure" ]; then
+            # The monkey step itself did not fail: setup, configure or the soak-size step did.
+            # Filed apart from a finding, because an open finding stops a release.
+            title="Monkey nightly HARNESS BREAK (the job failed before the monkey ran, not a monkey finding)"
+            label="build-break"
+            body="The command-registry monkey job on \`${GITHUB_REF_NAME}\` failed before or outside the monkey step (its outcome: \`${RUN_OUTCOME:-not run}\`): toolchain setup, configure, or the release-soak size step.
+
+          Run: ${RUN_URL}
+
+          Fix it as a broken harness, not as a monkey finding."
           else
             title="Monkey nightly found a defect (ASan+UBSan / command-registry)"
             label="bug"

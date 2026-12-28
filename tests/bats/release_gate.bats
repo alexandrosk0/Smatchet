@@ -883,3 +883,53 @@ _with_issue() { # <title> [author]
     _gate_run --allow-open-findings ""
     [ "$status" -eq 1 ]
 }
+
+# ---------------------------------------------------------------- R7: review round 1
+
+@test "soak: a failed soak repaired by a newer one is named in the report, not passed over in silence" {
+    soak_id="$(jq -r '.runs[] | select(.path | endswith("/perf-full.yml")) | .id' "$W/green.json")"
+    jq --arg id "$soak_id" --arg sha "$SHA" '.runs += [{id: 990003, path: ".github/workflows/perf-full.yml",
+        event: "workflow_dispatch", status: "completed", conclusion: "success", run_attempt: 1, head_sha: $sha,
+        html_url: "u", display_title: "perf-full [release soak]"}] | .jobs["990003"] = .jobs[$id]
+        | (.runs[] | select(.id == ($id | tonumber)) | .conclusion) = "failure"' "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"an earlier release soak of perf-full.yml failed on this commit (run $soak_id)"* ]] || { echo "$output"; false; }
+    # No such note on the commit whose soaks all passed first time.
+    _eval "$W/green.json"
+    [[ "$output" != *"an earlier release soak"* ]]
+}
+
+@test "run: a lane whose newest run and newest soak were both cancelled has each re-run, once" {
+    soak_id="$(jq -r '.runs[] | select(.path | endswith("/monkey-nightly.yml")) | .id' "$W/green.json")"
+    _nightly_size_run monkey-nightly 990500 cancelled < "$W/green.json" \
+        | jq --arg id "$soak_id" '(.runs[] | select(.id == ($id | tonumber)) | .conclusion) = "cancelled"' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    RELEASE_GATE_START_GRACE_SECONDS=0 _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ]
+    [ "$(_posts | grep -c "repos/o/r/actions/runs/990500/rerun")" -eq 1 ] || { _posts; false; }
+    [ "$(_posts | grep -c "repos/o/r/actions/runs/$soak_id/rerun")" -eq 1 ] || { _posts; false; }
+    [ "$(_posts | wc -l)" -eq 2 ] || { _posts; false; }
+    [[ "$output" != *"the gap is still there"* ]] || { echo "$output"; false; }
+}
+
+@test "run: a gh call that never answers is cut off and counted as a failed attempt" {
+    grep -q 'timeout=API_CALL_SECONDS' "$GATE"
+    run python3 - "$GATE" <<'PY'
+import importlib.util, subprocess, sys
+spec = importlib.util.spec_from_file_location("gate", sys.argv[1])
+gate = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(gate)
+def never(*args, **kwargs):
+    assert kwargs.get("timeout") == gate.API_CALL_SECONDS
+    raise subprocess.TimeoutExpired(args[0], kwargs["timeout"])
+gate.subprocess.run = never
+gate.time.sleep = lambda seconds: None
+try:
+    gate.gh_api(["repos/o/r/x"], attempts=2)
+except gate.GateError as error:
+    print("GateError: %s" % error)
+PY
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"GateError:"*"failed 2 times (no answer within"* ]] || { echo "$output"; false; }
+}

@@ -125,6 +125,9 @@ jobs:
       - name: Run the UI monkey
         id: run
         continue-on-error: true
+        # Below the job's bound, so a hang ends as this step's failure (and the report and
+        # issue steps run) and not as a cancelled job, which files nothing.
+        timeout-minutes: 125
         shell: bash
         working-directory: build/ninja-ui-test-msvc
         env:
@@ -162,7 +165,10 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update bug issue on finding
-        if: ${{ !cancelled() && steps.run.outputs.finding == '1' && github.ref == 'refs/heads/develop' }}
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ !cancelled() && steps.run.outputs.finding == '1' && (github.ref == 'refs/heads/develop' || inputs.soak == 'release') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

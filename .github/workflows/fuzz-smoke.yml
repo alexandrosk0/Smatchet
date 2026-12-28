@@ -1,8 +1,8 @@
 name: Fuzz smoke (Linux libFuzzer)
 # The title is how release-gate.py recognises a release soak while it is still running.
-# (A pull request's run keeps its usual title, the pull request's; such a run is never proof:
-# release-gate.json § proof_events, and the proof job below runs on a dispatch only.)
-run-name: ${{ inputs.soak == 'release' && 'Fuzz smoke (Linux libFuzzer) [release soak]' || github.event.pull_request.title || 'Fuzz smoke (Linux libFuzzer)' }}
+# (Every other run, a pull request's included, is titled with the workflow's name: the title is
+# never built from text an outside contributor writes.)
+run-name: ${{ inputs.soak == 'release' && 'Fuzz smoke (Linux libFuzzer) [release soak]' || 'Fuzz smoke (Linux libFuzzer)' }}
 
 # Coverage-guided libFuzzer smoke over Smatchet's untrusted-byte parsers on
 # ubuntu-latest (Slice E2 — testing-surface.md §6 P1 Gap 3; security.md §59-60).
@@ -259,7 +259,10 @@ jobs:
           echo '```' >> "$GITHUB_STEP_SUMMARY"
 
       - name: Open or update issue on nightly failure
-        if: ${{ failure() && github.event_name == 'schedule' }}
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ failure() && (github.event_name == 'schedule' || inputs.soak == 'release') }}
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
