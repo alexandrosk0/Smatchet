@@ -5,6 +5,7 @@
 
 #include "PlaneActivityFeed.h"
 
+#include "ActivityFeedFinish.h"
 #include "PlaneJsonFieldPure.h"
 
 #include <string>
@@ -15,22 +16,6 @@ namespace PlaneActivityFeed {
 namespace {
 
 using smatchet::plane_pure::JsonFieldToString;
-
-/// Day-window keep rule: leading-10-char compare; short/missing timestamps kept
-/// unconditionally; an empty bound is open on that side.
-bool TimestampInWindow(const std::string& ts, const std::string& dayFrom, const std::string& dayTo) {
-    if (ts.size() < 10) {
-        return true;
-    }
-    const std::string day = ts.substr(0, 10);
-    if (!dayFrom.empty() && day < dayFrom) {
-        return false;
-    }
-    if (!dayTo.empty() && day > dayTo) {
-        return false;
-    }
-    return true;
-}
 
 /// Plane serialises `actor` as either a bare UUID string or an expanded object
 /// carrying an `id` member — accept both.
@@ -67,7 +52,7 @@ std::vector<TrackerActivityEntry> EntriesFromActivitiesJson(const nlohmann::json
             continue;
         }
         const std::string created = JsonFieldToString(activity, "created_at");
-        if (!TimestampInWindow(created, dayFrom, dayTo)) {
+        if (!smatchet::activityfeed::TimestampInWindow(created, dayFrom, dayTo)) {
             continue;
         }
         std::string field = JsonFieldToString(activity, "field");

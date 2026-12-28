@@ -3,6 +3,7 @@
 #include "ConfigManager.h" // TrackerConfig
 #include "LinearClient.h"
 #include "LinearGraphQl.h"
+#include "LinearIssueMappingPure.h"
 #include "LinearMentionPure.h"
 #include "LinearMutationPure.h" // StringOrEmpty
 #include "Logger.h"
@@ -103,11 +104,7 @@ Result<std::vector<TrackerUser>, TrackerError> LinearClient::SearchUsersByQuery(
         if (!IsUuid(user.AccountId) || !IsTrue(node, "isAssignable") || !IsTrue(node, "isMentionable")) {
             continue;
         }
-        // The display name, as rows and the assignee list show it.
-        user.DisplayName = smatchet::linear::StringOrEmpty(node, "displayName");
-        if (user.DisplayName.empty()) {
-            user.DisplayName = smatchet::linear::StringOrEmpty(node, "name");
-        }
+        user.DisplayName = smatchet::linear::LinearPersonName(node); // as rows and the assignee list show it
         user.EmailAddress = smatchet::linear::StringOrEmpty(node, "email");
         users.push_back(std::move(user));
     }
