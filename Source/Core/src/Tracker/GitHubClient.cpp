@@ -159,8 +159,8 @@ GitHubClient::GitHubClient(const TrackerConfig& cfg) : GitHubClient(cfg.GitHubBa
     siteKey_ = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "GitHub");
 }
 
-GitHubClient::GitHubClient(const std::string& baseUrl, const std::string& pat)
-    : baseUrl_(baseUrl.empty() ? std::string("https://api.github.com") : baseUrl), pat_(pat),
+GitHubClient::GitHubClient(const std::string& baseUrl, const std::string& pat, Account account)
+    : baseUrl_(baseUrl.empty() ? std::string("https://api.github.com") : baseUrl), pat_(pat), account_(account),
       lastLoggedPatBytes_(pat.size()) {
     LOG_INFO("GitHubClient: ctor baseUrl='%s' pat_bytes=%zu", baseUrl_.c_str(), pat_.size());
 }
@@ -180,6 +180,10 @@ Result<smatchet::github::GitHubRequestAuth, TrackerError> GitHubClient::WriteAut
 }
 
 smatchet::github::GitHubRequestAuth GitHubClient::ResolveAuth(const TrackerConfig* configOverride) const {
+    if (account_ == Account::Own) {
+        return smatchet::github::ResolveGitHubRequestAuth(baseUrl_, pat_, baseUrl_);
+    }
+    // SMATCHET_DEVIATION(rule=duplication; reason=the Linear and GitHub clients resolve their own credential fields the same way by design (#979); owner=tracker-backend; revisit=never)
     // Issue #979 — per-request credential resolution (see header). cfg-less call paths
     // (UpdateField / CreateIssue) read the settled on-disk config, mirroring
     // JiraIssueMutation's per-request ConfigManager::Load() pattern; by mutation time the

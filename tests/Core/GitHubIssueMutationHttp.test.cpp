@@ -814,7 +814,7 @@ TEST_CASE("GitHub writes — where a client sends once the settings name another
     check("watch");
 }
 
-TEST_CASE("GitHub create — the client a bug report makes, while the settings name a tracker (#3451)") {
+TEST_CASE("GitHub create — whose server and token a client uses (#3451)") {
     smatchet_tests::TestEnvGuard guard;
     HttpRequestCapture credentials;
     JiraCatalogHttpFixture fx;
@@ -833,18 +833,29 @@ TEST_CASE("GitHub create — the client a bug report makes, while the settings n
     required.RequiresIssueType = false;
     const std::string own = "http://127.0.0.1:" + std::to_string(fx.Port());
 
-    SUBCASE("the tracker's server and token are used, not its own") {
+    SUBCASE("its own when it was made for its own account, whatever the settings hold") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.GitHubBaseUrl = "http://bogus.invalid";
+        ConfigManager::Save(cfg);
+        GitHubClient client(own, "report-token", GitHubClient::Account::Own);
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK(created.IssueKey == "dev/reports#12");
+        CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer report-token"});
+    }
+    SUBCASE("else those of the settings") {
         GitHubClient client("http://bogus.invalid", "report-token");
         const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
         CHECK(created.IssueKey == "dev/reports#12");
         CHECK(credentials.Snapshot() == std::vector<std::string>{"Bearer loopback-pat"});
     }
-    SUBCASE("without a tracker token it creates nothing") {
+    SUBCASE("else, without a token in the settings, it creates nothing") {
         TrackerConfig cfg = ConfigManager::Load();
         cfg.GitHubPat.clear();
         ConfigManager::Save(cfg);
         GitHubClient client(own, "report-token");
-        CHECK_FALSE(IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {}).Ok);
+        const IssueCreateResult created = IssueCreatePipeline::Run(client, nullptr, std::string(), draft, required, {});
+        CHECK_FALSE(created.Ok);
+        CHECK(created.Error.find("PAT") != std::string::npos);
         CHECK(credentials.Snapshot().empty());
     }
 }

@@ -511,6 +511,21 @@ ContextBundle GatherContext(const IAppMeta& app, const BugReportOptions& opts) {
     return bundle;
 }
 
+IssueCreateResult CreateBugReportIssue(const ResolvedBugTarget& target, const std::string& title,
+                                       const std::string& body) {
+    IssueDraft draft;
+    draft.ProjectKey = target.Owner + "/" + target.Repo;
+    draft.FieldValues["summary"] = title;
+    draft.FieldValues["description"] = body;
+
+    GitHubClient devClient(target.BaseUrl, target.Pat, GitHubClient::Account::Own);
+
+    RequiredFieldSet required;          // GitHub has no issue type; do NOT read the active backend's metadata.
+    required.RequiresIssueType = false; // FieldIds intentionally empty.
+    return IssueCreatePipeline::Run(devClient, /*cache*/ nullptr, /*cacheBackendKey*/ std::string(), draft, required,
+                                    {});
+}
+
 SubmitResult SubmitBugReport(IAppMeta& app, const BugReportOptions& opts) {
     SubmitResult result;
     const TrackerConfig cfg = ConfigManager::Load();
@@ -559,18 +574,7 @@ SubmitResult SubmitBugReport(IAppMeta& app, const BugReportOptions& opts) {
         body += "\n\n" + dumpMarkdown;
     }
 
-    IssueDraft draft;
-    draft.ProjectKey = target.Owner + "/" + target.Repo;
-    draft.FieldValues["summary"] = BuildIssueTitle(opts.UserDescription);
-    draft.FieldValues["description"] = body;
-
-    GitHubClient devClient(target.BaseUrl, target.Pat);
-
-    RequiredFieldSet required;          // GitHub has no issue type; do NOT read the active backend's metadata.
-    required.RequiresIssueType = false; // FieldIds intentionally empty.
-
-    const IssueCreateResult created =
-        IssueCreatePipeline::Run(devClient, /*cache*/ nullptr, /*cacheBackendKey*/ std::string(), draft, required, {});
+    const IssueCreateResult created = CreateBugReportIssue(target, BuildIssueTitle(opts.UserDescription), body);
     if (!created.Ok) {
         result.Error = created.Error.empty() ? "Bug report submit failed" : created.Error;
         return result;

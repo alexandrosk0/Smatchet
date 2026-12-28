@@ -46,7 +46,10 @@ class GitHubClient : public ITrackerBackend,
     ITrackerIssueMutations* Mutations() override;
     ITrackerCollaboration* Collaboration() override;
     ITrackerActivity* Activity() override;
-    GitHubClient(const std::string& baseUrl, const std::string& pat);
+    /// Whose server and token the requests use: those of the settings at that moment (#979), or the ones passed to the
+    /// constructor, for a repository that is not the tracker's (a bug report, #3451).
+    enum class Account { Settings, Own };
+    GitHubClient(const std::string& baseUrl, const std::string& pat, Account account = Account::Settings);
     /// Bound to the server `cfg` names: a write is refused, unsent, once the settings name another one (#3444).
     explicit GitHubClient(const TrackerConfig& cfg);
     ~GitHubClient() override = default;
@@ -235,7 +238,8 @@ class GitHubClient : public ITrackerBackend,
                                     std::vector<CachedTicket>& tickets, const CancelCallback& shouldCancel) const;
 
     std::string baseUrl_; // ctor snapshot fallback for the base URL only (issue #979)
-    std::string pat_;     // ctor snapshot, log-visibility only; never used for requests (issue #979)
+    std::string pat_;     // ctor snapshot; used for requests by Account::Own only, else for the log (issue #979)
+    Account account_;
     std::string siteKey_; // cache key of the configuration the client was made with; empty = bound to no server
     mutable std::atomic<std::size_t> lastLoggedPatBytes_; // rotation-visibility log dedup (issue #979)
 
