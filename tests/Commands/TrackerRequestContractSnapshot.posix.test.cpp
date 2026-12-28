@@ -625,13 +625,16 @@ void CheckBackend(const BackendProfile& profile, std::size_t minRequests) {
     CheckAgainstCheckedInSnapshot(surface, entries);
 }
 
-// Strips // and /* */ comments so a word in prose is not read as a declaration.
+// Replaces // and /* */ comments with a space so a word in prose is not read as a declaration. A comment
+// separates tokens, so `virtual/*x*/void F()` must not become `virtualvoid F()`.
 std::string WithoutComments(const std::string& source) {
     std::string code;
     std::size_t i = 0;
     int line = 0;
     while (i < source.size()) {
-        if (!source_literal_scan::SkipComment(source, i, line)) {
+        if (source_literal_scan::SkipComment(source, i, line)) {
+            code.push_back(' ');
+        } else {
             code.push_back(source[i++]);
         }
     }
@@ -726,12 +729,13 @@ TEST_CASE("contract snapshot: the virtual-name scan reads declarations, not comm
                                                           "    virtual\tvoid Tabbed\t(int) = 0;\n"
                                                           "    virtual void Wrapped\n"
                                                           "        (int) = 0;\n"
+                                                          "    virtual/*note*/void Commented/*x*/() {}\n"
                                                           "    virtual void Twice(int) = 0;\n"
                                                           "    virtual void Twice(long) = 0;\n"
                                                           "    void nonvirtual(int);\n"
                                                           "};\n");
-    const std::map<std::string, int> expected = {
-        {"FetchThings", 1}, {"Supports", 1}, {"Tabbed", 1}, {"Wrapped", 1}, {"Twice", 2}};
+    const std::map<std::string, int> expected = {{"FetchThings", 1}, {"Supports", 1},  {"Tabbed", 1},
+                                                 {"Wrapped", 1},     {"Commented", 1}, {"Twice", 2}};
     CHECK(names == expected);
 }
 

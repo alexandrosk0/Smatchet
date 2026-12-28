@@ -113,6 +113,10 @@ require_built() {
         echo "update-contract-snapshots: the $label test binary is not built (see tests/contracts/README.md § Regenerating)." >&2
         exit 2
     fi
+    if [ ! -x "$binary" ]; then
+        echo "update-contract-snapshots: the $label test binary is not executable: $binary" >&2
+        exit 2
+    fi
 }
 if [ "$want_commands" = 1 ]; then require_built "commands" "$commands_bin"; fi
 if [ "$want_lua" = 1 ]; then require_built "Lua" "$lua_bin"; fi
@@ -148,18 +152,28 @@ echo "== changed snapshots (review every line; tests/contracts/README.md)"
 git status --short -- tests/contracts
 # Against HEAD, not the index: a snapshot that is already staged must still show its lines.
 git --no-pager diff HEAD -- tests/contracts
+# A snapshot git does not track (new, or its removal is staged) is absent from the diff above: print it as added.
+untracked="$(git ls-files --others --exclude-standard -- tests/contracts)"
+while IFS= read -r f; do
+    [ -n "$f" ] || continue
+    git --no-pager diff --no-index -- /dev/null "$f" || true
+done <<<"$untracked"
 
-# A snapshot staged before this run and regenerated differently: the diff above shows the regenerated file,
-# a plain commit would take the staged one. Name the files and stop, so the reviewed baseline is the committed one.
+# A snapshot staged before this run (an edit or a removal) and regenerated differently: the output above shows
+# the regenerated file, a plain commit would take the staged state. Name the files and stop, so the reviewed
+# baseline is the committed one.
 stale_staged=""
 while IFS= read -r f; do
     [ -n "$f" ] || continue
     git diff --cached --quiet -- "$f" || stale_staged="${stale_staged}  ${f}"$'\n'
-done < <(git diff --name-only -- tests/contracts)
+done < <(
+    git diff --name-only -- tests/contracts
+    printf '%s\n' "$untracked"
+)
 if [ -n "$stale_staged" ]; then
     echo >&2
-    echo "update-contract-snapshots: staged snapshot(s) differ from the regenerated file(s):" >&2
+    echo "update-contract-snapshots: staged snapshot state differs from the regenerated file(s):" >&2
     printf '%s' "$stale_staged" >&2
-    echo "A commit now would take the staged version. Run: git add tests/contracts — then review git diff --cached." >&2
+    echo "A commit now would take the staged state. Run: git add tests/contracts — then review git diff --cached." >&2
     exit 3
 fi
