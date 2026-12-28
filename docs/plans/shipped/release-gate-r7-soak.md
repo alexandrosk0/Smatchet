@@ -190,16 +190,17 @@ None for the owner. Settled by measurement during implementation: whether each o
 
 ## Deviations from plan
 - **Quit hold in product source.** The plan touched no file under `Source/`. The first release-size UI monkey run ended with the app quitting mid-walk (Issue #3469), so the walk now holds app-quit requests through a seam compiled only into UI-test builds. Held quits are input the monkey no longer exercises; the run summary counts them.
-- **UI monkey step minimum 20,000, not 30,000.** Twelve walks under the 240 s budget gave 22,564 to 34,605 steps on the runners; 30,000 would fail a clean soak on a slow one.
-- **Finding kinds `quit` and `hung`, and the minidump.** Not planned; added because the second and third runs ended in ways the `crash` kind described wrongly (Issue #3479).
+- **UI monkey step minimum 20,000, not 30,000.** A walk under the 240 s budget gave 1,884 to 5,458 steps on the runners, and the one complete run of twelve gave 34,605; 30,000 would fail a clean soak on a slow one.
+- **Finding kinds `quit` and `hung`, and the minidump.** Not planned; added because the first run (the app quit, Issue #3469) and the second (the app did not exit, Issue #3479) ended in ways the `crash` kind described wrongly. The third was a walk that timed out, which stays `crash`; it prompted the dump on a timeout.
 - **MSVC rig timeout.** Planned here, landed on `develop` first (#3465); this branch no longer changes it.
 - **Clang UI sanitizer job is red.** It builds, and the app stops at start on a UBSan report inside sol2 (Issue #3481). The job stays required by the gate; nothing was suppressed.
-- **Deferred to one follow-up PR**: a gate snapshot without `open_issues` reads as none; the waiver sentence rule is loose; a deterministic UI test for the quit hold; the updater path launching the installer before a held quit; bats for the exit-code dump triggers; a dump line in the crash issue body; a note when the process list is unknown.
+- **Deferred to one follow-up PR** ([backlog entry](../../self-improvement/categories/test/2026-12-28-release-soak-gate-follow-ups.md)): a gate snapshot without `open_issues` reads as none; the waiver sentence rule is loose; a deterministic UI test for the quit hold; the updater path launching the installer before a held quit; bats for the exit-code dump triggers; a dump line in the crash issue body; a note when the process list is unknown.
 - **Parked**: the plan-lock claim (push to `refs/locks/` answered HTTP 403).
 
 ## Verification (actual)
 - **bats** (passed): `release_gate`, `release_workflow_shape`, `monkey_soak` (30), `soak_profile`, `release_ui_suite`, `release_fixtures`, `release_upgrade_matrix`, `workflow_*`, `fail_open_gate_cluster`. `release-workflow-lint.py`: OK, 44 workflows. `test-docs.sh`: 19 of 19. `test-lint-rules.sh --diff origin/develop`: pass.
 - **Release-size runs on the branch** (passed, each with its proof job): perf 52320709074 (32 min, 3 passes of 6 scenarios), command monkey 52320699055 (73 min, 3 seeds), fuzzers 52320705734 (1 h 53 min, 21 drivers).
-- **UI monkey at release size**: 52320702345 failed (walk 11, app quit; fixed, replay 52342897152 passed with one held quit), 52342893255 failed (walk 10, app did not exit; #3479), 52370739695 failed (walk 2 hung; #3479), 52393377066 passed (12 walks, 34,605 steps, 68 min).
-- **Sanitizer nightly** 52320712484, 52343006380, 52370742446: both rigs passed (MSVC 44 to 46 min, Clang 51 to 53 min); all features with both rigs passed (39 to 50 min); MSVC UI suite and monkey passed twice (about 43 min); Clang UI failed (two compile errors fixed, then #3481).
+- **UI monkey at release size**: 52320702345 failed (walk 11, app quit; fixed, replay 52342897152 passed with one held quit), 52342893255 failed (walk 10, app did not exit; #3479), 52370739695 failed (walk 2 hung; #3479), 52393377066 passed, with its proof job (12 walks, 34,605 steps, 68 min).
+- **Sanitizer nightly** 52320712484, 52343006380, 52370742446: both rigs passed (MSVC 42 to 46 min, Clang 51 to 53 min); all features with both rigs passed (39 to 50 min); MSVC UI suite and monkey failed on the first run (the app quit mid-walk) and passed on the next two (35 to 43 min); Clang UI failed (two compile errors fixed, then #3481).
+- **`grill-with-docs`**: not run as its own pass; the plan and the gate went through six rounds of the code-review agent instead.
 - **Not run**: a local C++ or Windows build; `shellcheck`, `actionlint`, PowerShell (not installed here). `write-minidump.ps1` has not yet taken a real dump.
