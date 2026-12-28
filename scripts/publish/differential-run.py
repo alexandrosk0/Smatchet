@@ -871,6 +871,8 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         say("  APPROVED-CHANGES FILE  %s" % text)
     for text in harness:
         say("  COULD NOT BE DRIVEN  %s" % text)
+    if coverage:
+        say("  coverage: %s" % json.dumps(coverage, sort_keys=True))
     for note in (old["meta"].get("notes") or []) + (new["meta"].get("notes") or []):
         say("  note: %s" % note)
     say("  limits: %d read request(s) sent a different number of times; %d step(s) compared by shape; %d listing step(s) "

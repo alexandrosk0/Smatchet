@@ -1,0 +1,145 @@
+name: Release differential
+
+# Release gate R5 (docs/audits/TESTING_INFRA_AUDIT.md § 6.3): the differential run
+# itself, tried against real published builds when its own code changes.
+#
+# scripts/publish/differential-run.py installs the previous release and a candidate,
+# one after the other, sends both the same steps (every command, the JSON-RPC
+# envelope, the Lua bindings, the command-line client, the screenshot scenarios)
+# against a recording Jira stand-in, and compares what they answer, what they send,
+# what they store and what they draw. Every difference must be named by an entry of
+# an approved-changes file. Its real runs are the `verify-differential` job of
+# release.yml (the candidate is the installer about to be published) and, as a
+# draft that reports without deciding, the "Windows x64 installer smoke" lane of
+# build-and-test.yml. Neither runs on a pull request.
+#
+# This workflow needs no build: release v0.7.0 stands in as the candidate and is
+# compared with v0.6.9, the release before it. The pair is fixed, so the run does
+# not change when a release is published. The differences between those two
+# releases are known and listed in
+# tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json, each with the pull
+# request that made it or the issue that tracks it. A run that finds any other
+# difference, or no longer finds a listed one, fails: the script changed what it
+# sees. It says nothing about the code of the pull request itself.
+#
+# Tracker: Jira only. No stand-in exists for GitHub, Linear or Plane.
+#
+# On a pull request that touches the paths below this run counts like any other
+# check: all-checks-green.yml lists this workflow by name. It depends on
+# github.com release downloads and on a GUI process starting on a hosted runner;
+# a failure there is re-run once, not waived.
+
+on:
+  workflow_dispatch:
+  pull_request:
+    branches: [develop]
+    paths:
+      - 'scripts/publish/differential-run.py'
+      - 'scripts/publish/lib/differential.py'
+      - 'scripts/publish/lib/differential_script.py'
+      - 'scripts/publish/lib/differential_jira.py'
+      - 'scripts/publish/lib/recording_jira.py'
+      - 'scripts/publish/upgrade-matrix.py'
+      - 'scripts/publish/capture-release-fixtures.py'
+      - 'scripts/publish/package-contents.py'
+      - 'tests/fixtures/differential/**'
+      - '.github/workflows/release-differential.yml'
+
+concurrency:
+  group: release-differential-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Force JS actions onto Node 24 (Node 20 deprecated 2026-06-16).
+  FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
+
+# Least privilege: read the checkout and the public release downloads.
+permissions:
+  contents: read
+
+jobs:
+  published:
+    name: Differential run between two published releases
+    runs-on: windows-2022
+    timeout-minutes: 75
+    env:
+      # The fixed pair. The old release is the `baseline` of the approved-changes file.
+      CANDIDATE_TAG: v0.7.0
+      APPROVED: tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # No history, no submodule and no token: the job reads the publish scripts.
+          persist-credentials: false
+
+      # The screenshot scenarios ask for a 1920x1009 window. On the default desktop of a
+      # hosted runner the window comes back smaller, and both builds would draw the same
+      # wrong picture. Fail here, with the cause, if the desktop cannot be widened.
+      - name: Widen the virtual desktop for the screenshot scenarios
+        shell: pwsh
+        run: |
+          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
+            try {
+              Set-DisplayResolution -Width 1920 -Height 1080 -Force
+              Write-Host "Set-DisplayResolution 1920x1080 applied"
+            } catch {
+              Write-Host "Set-DisplayResolution refused: $($_.Exception.Message)"
+            }
+          } else {
+            Write-Host "Set-DisplayResolution cmdlet unavailable on this image"
+          }
+          # The largest mode across ALL controllers: an inactive adapter listed first
+          # reports a null resolution and must not fail a desktop that is wide enough.
+          $w = $null
+          $h = $null
+          foreach ($c in @(Get-CimInstance -ClassName Win32_VideoController)) {
+            $cw = $c.CurrentHorizontalResolution
+            $ch = $c.CurrentVerticalResolution
+            if ($null -ne $cw -and $null -ne $ch -and ($null -eq $w -or [int]$cw -gt $w)) {
+              $w = [int]$cw
+              $h = [int]$ch
+            }
+          }
+          Write-Host "desktop: ${w}x${h}"
+          if ($null -eq $w -or $null -eq $h -or $w -lt 1920 -or $h -lt 1080) {
+            Write-Host "::error::the desktop is ${w}x${h}; the screenshot scenarios need 1920x1080"
+            exit 1
+          }
+
+      - name: Compare the candidate release with the release before it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python scripts/publish/package-contents.py fetch --repo "$GITHUB_REPOSITORY" --tag "$CANDIDATE_TAG" \
+            --dest "$RUNNER_TEMP/candidate" --skip portable --skip light
+          installer="$(find "$RUNNER_TEMP/candidate" -maxdepth 1 -type f -name '*windows-setup.exe')"
+          python scripts/publish/differential-run.py run --candidate-installer "$installer" \
+            --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/differential" --approved "$APPROVED" \
+            --candidate-tag "$CANDIDATE_TAG" --candidate-version "${CANDIDATE_TAG#v}" \
+            --candidate-is-published --disposable-machine
+
+      # The entries a reviewer completes for the differences no entry names yet. Printed
+      # too, so the list can be read without downloading the artifact.
+      - name: Print the proposed entries
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          report="$RUNNER_TEMP/differential/proposed-entries.json"
+          if [ -f "$report" ]; then cat "$report"; else echo "no report was written"; fi
+
+      # Records, report, logs and the pictures of image differences. No installer, and no
+      # file a build wrote: the records hold what was read from them, secrets replaced.
+      - name: Upload the records and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-differential-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/differential/
+            !${{ runner.temp }}/differential/installers/
+          if-no-files-found: warn
+          retention-days: 14

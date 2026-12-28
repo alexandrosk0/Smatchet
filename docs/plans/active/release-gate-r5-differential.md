@@ -51,12 +51,17 @@ The same steps, in the same order, are then sent to the old build. Nothing about
 1. *setup*: tracker settings through the build's own `config.set`; Lua over the endpoint switched on.
 2. *reads*, tracker in reach and synced: every `call`/`dry-run`/`unconfirmed`/`shape` step that changes nothing; the JSON-RPC envelope (`initialize`, `tools/list`, `resources/list`, `resources/read`, an unknown method, `tools/call` for the no-argument reads); the Lua walk and one snippet per Smatchet binding that changes nothing.
 3. *writes*, tracker in reach: create, field edits, comment, worklog, transition, the Lua create and edit bindings; each is a real request at the stand-in.
-4. *queue*, one pane, tracker out of reach then in reach: queued creates, `offline.list_pending`, then the replay. One pane only, so the published builds' exit defect (#2282) is not provoked.
-5. *interface*, tracker in reach: every view, pane, grid, `ui.*` and toggle command once, in name order, then the state read back.
-6. *command line*: eight `Smatchet.exe cmd ... --spawn` runs (a read, a list, an unknown command, a missing argument, a destructive command without `--yes`, `--dry-run`, `--pretty`, `--help`): exit code, stdout and stderr.
-7. *screenshots*: the seven scenarios, each captured twice, on an empty profile with the update check off in the seeded config.
+4. *queue*, one pane, synced, then the tracker out of reach: two queued creates, `offline.list_pending`. The build quits with the rows queued and the database is read then. One pane only, so the published builds' exit defect (#2282) is not provoked.
+5. *replay*, tracker in reach again: the driver waits until the stand-in has received both creates and the queue lists none, then the state is read.
+6. *command line*: eight `Smatchet.exe cmd ... --spawn` runs (a read, a list, an unknown command, a missing argument, a destructive command without `--yes`, `--dry-run`, `--pretty`, `--help`): exit code, stdout and stderr. They run before the interface session, on a profile with one pane.
+7. *interface*, tracker in reach: every view, pane, grid, `ui.*` and toggle command once, in name order; after each step `pane.list` and `view.current` are read, so two steps that cancel each other are seen one by one. The session ends back at one pane.
+8. *screenshots*: the seven scenarios, each captured twice, on an empty profile with the update check off in the seeded config.
 
-After each of sessions 1 to 5 the cache database and the user-data files are read into the record.
+**Order on the machine.** The candidate is installed once to read its surface (the script is generated from it) and wiped. The old build is installed, its command list is read, and it runs the steps for the commands it lists. The candidate then runs the same steps on a clean profile. The steps for commands the old build does not list are sent to the candidate alone, in one more session after its record is complete, so nothing they change reaches a compared stream.
+
+**Every step has an expected outcome** (`ok`, an error code, `exit N`). A candidate step that comes to anything else fails the run, as does one with no answer: two builds that fail a step in the same way would otherwise compare equal while the command under test never ran. An `unconfirmed` step is sent to a build only if that build lists the command as destructive.
+
+After each of sessions 1 to 5 and 7, and after the command-line runs, the cache database and the user-data files are read into the record. Each build starts every profile with the same seeded settings (writes allowed, update check off, Lua over the endpoint on). A fresh stand-in on the same port serves each build.
 
 Calls are paced, and a `rate-limited` answer is waited out and sent again (bounded, not recorded). Every wait has a deadline; every HTTP call has a timeout.
 
@@ -73,17 +78,18 @@ Calls are paced, and a `rate-limited` answer is waited out and sent again (bound
 
 **Determinism before masking.** The two builds run on one machine, one after the other, at the same install path and user-data path, against one stand-in on one port with fixed issue data and fixed dates, with one endpoint port and the same step order. That removes paths, ports, tracker data and ordering from the list of things to normalise.
 
-**Normalisation: five rules, each a function in `differential.py` with its own tests, including a case it must not hide.**
+**Normalisation: six rules, each a function in `differential.py` with its own tests, including a case it must not hide.**
 
 | Rule | Replaces | Must not hide |
 |---|---|---|
 | `run-clock` | a date-time or an epoch number that lies inside the run's own time window, by `<now>` (format kept) | a date outside the window: the stand-in's fixed dates are in January 2026 and stay as they are |
 | `build-version` | the exact version each build was installed as, by `<version>` | any other version string; a build that reports the wrong version fails its own check |
-| `encrypted-setting` | the value of a `*_enc` setting, by `<encrypted>`; the value is never read into the record or a log | the key appearing or disappearing |
-| `volatile-column` | the columns `claimed_by`, `claimed_at`, `attempts` of the queue tables, by `<set>` or null; `last_error` is compared when both builds have one | any other column; a table not in the list |
-| `row-identity` | nothing: rows are matched by primary key without `backend_key`, which is compared as a value | a row gone, added or re-keyed |
+| `secret-setting` | the value under a key that names a credential (`token`, `*_api_key`, `*_pat`, their `_enc` forms), by `<encrypted>`, `<not encrypted>` or `<secret>`; the value is replaced before a record is written | the key appearing or disappearing; a value emptied; a secret that starts to be stored in clear |
+| `volatile-column` | the columns `claimed_by`, `claimed_at`, `attempts` of the queue tables are not compared: whether a replay tick fell before the build quit is timing | any other column; a table not in the list; whether a row has a `last_error` (always compared; its text when both have one) |
+| `row-identity` | nothing: rows are matched by primary key without `backend_key`, which is compared as a value, unless that would make two rows of one build the same row | a row gone, added or re-keyed |
+| `spawn-chatter` | the `[spawn]` lines the command-line client prints to stderr (a port, a log path) | every other line of stderr; stdout |
 
-Two declared limits, not rules: read requests are compared as a set (a build that polls once more is timing, so a build that sends a read ten times as often is not seen here), and `shape` steps compare keys and types only. Both are counted in the report. Log files, `instance.json` and lock files are not compared; their names are.
+Declared limits, not rules, each counted in the report: read requests are compared as a set, and a read sent at least three times and five requests more often by one build is a difference; `shape` steps compare keys and types only; `listing` steps (the answers that repeat the command list) are compared in the surface stream; the prose that describes a command is not compared. A difference in the database, the files or the read set that is identical after several sessions is listed once, at the first session, with the others named. Log files, `instance.json` and lock files are not compared; their names are.
 
 ### 3. Images
 
@@ -96,15 +102,15 @@ Both builds draw on the same runner in the same job on DX12/WARP, so they are co
 ```json
 {"baseline": "v0.7.0",
  "entries": [
-  {"stream": "surface", "where": "commands/sync.stats", "from": "<absent>", "to": "<present>",
+  {"where": ["surface", "commands", "sync.stats"], "from": "<absent>", "to": {"destructive": false, "params": []},
    "kind": "intended", "why": "new command: sync statistics", "ref": "#2871"}
  ]}
 ```
 
-- `where` is the difference's path. Each segment is literal. `*` stands for exactly one segment and is accepted only where the path format marks a row key or a list index; it cannot stand for a stream, a session, a file, a table or a column.
-- `from` and `to` are the exact values (or `<absent>`). An image entry carries `region` instead: every differing pixel must lie inside it.
+- `where` is the difference's path, a list starting with the stream. Each segment is literal. `*` stands for exactly one segment and is accepted only where the path format marks a row key or a list position; it cannot stand for a stream, a session, a file, a table or a column, and an entry that uses it must give `count`, the exact number of differences it names.
+- `from` and `to` are the exact values (or `<absent>`); there is no placeholder for "any value". An image entry carries `region` instead: every differing pixel must lie inside it, and it may be at most 16 pixels wider than the change on any side. A pixel that flickers in the candidate alone counts as changed; only the old build's own noise is masked.
 - `kind` is `intended` or `regression`. A `regression` entry needs an Issue in `ref` and is refused unless the candidate is itself a published release (the pull-request lane); a release cannot approve a regression.
-- An entry that matches no difference fails the run. A difference no entry matches fails the run. A duplicate entry, an unknown key and a missing `why` or `ref` fail the run.
+- An entry that matches no difference fails the run. A difference no entry matches fails the run. One difference matched by two entries fails the run. A duplicate entry, an unknown key and a missing `why` or `ref` fail the run.
 - `baseline` must be the release the candidate is compared with. After a release the file is reset to the new baseline with no entries, as `package-contents-approved.txt` is; stale entries would fail anyway.
 
 The report lists every entry with the number of differences it matched, so a reviewer sees an entry that swallowed more than expected.
@@ -119,6 +125,7 @@ The stand-in grows the routes the *writes* session needs (edit, comment, worklog
 
 - `release.yml`, job `verify-differential` (Windows, `needs: [prove-commit, release]`, no `if`): the candidate is the installer the run built, the old build is the newest published release, `--expect-latest` on a publishing run. `publish` needs it. Timeout 60 minutes, as `verify-upgrade`.
 - `.github/workflows/release-differential.yml`, on pull requests that touch the harness and on dispatch: the published v0.7.0 stands in as the candidate against v0.6.9 (`--candidate-is-published`), with its own approved-changes file `tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json`.
+- The "Windows x64 installer smoke" lane of `build-and-test.yml` runs it with `--draft` on each `develop` build against the newest published release: it reports every difference and proposes the entries, and fails only if a build cannot be driven. That is how the release file's entries are known before a tag. `release-workflow-lint.py` refuses `--draft` in `release.yml`.
 - Runtime is measured on the first lane run and recorded in § Verification (actual). Estimate: two installs, about fourteen sessions and 28 screenshot runs, 15 to 25 minutes.
 
 ### 7. The first real run
@@ -147,12 +154,13 @@ N/A for product interfaces: no C++, command, MCP, config or cache change. Script
 6. `scripts/publish/differential-approved.json` (new) — approved changes for the next release, baseline v0.7.0.
 7. `tests/fixtures/differential/approved-v0.6.9-to-v0.7.0.json` (new) — approved changes of the pull-request lane's pair.
 8. `tests/bats/release_differential.bats` (new) — comparison, each normalisation rule, approval matching, the whole run against stub builds.
-9. `tests/support/differential_stub.py` (new) — stub installer and app with one switchable difference per stream.
+9. `tests/support/differential_stub.py` (new) — stub installer and app with one switchable difference per stream; `tests/support/differential_records.py` (new) — hand-made records for the `compare` cases.
 10. `scripts/dev/test-release-differential-bats.sh` (new) — bats wrapper.
 11. `.github/workflows/release-differential.yml` (new) — the pull-request and dispatch lane.
 12. `scripts/publish/release-gate.json` — classify the new workflow.
 13. `.github/workflows/all-checks-green.yml` — name the new workflow.
-14. `.github/workflows/release.yml` — job `verify-differential`; `publish` needs it; header comment. Last step, after merging `develop`.
+14. `.github/workflows/build-and-test.yml` — a `--draft` run in the installer lane. With the release wiring.
+14a. `.github/workflows/release.yml` — job `verify-differential`; `publish` needs it; header comment. Last step, after merging `develop`.
 15. `scripts/publish/release-workflow-lint.py` — the new job is a gate job that always runs; its step is pinned.
 16. `tests/bats/release_workflow_shape.bats` — weakening cases for the new job.
 17. `scripts/publish/SIGNING.md` — what a release run checks; how a reviewer reads the approved changes; reset after a release.
@@ -232,7 +240,10 @@ _To be filled after the work ships._
 
 ## Deviations from plan
 
-_To be filled after the work ships._
+- **Plan stress-test (2026-12-28, high effort, before any code):** 3 Critical, 7 High, 6 Medium, 2 Low, all taken into §§ 1 to 6 above. The ones that changed the design: every step declares an expected outcome and a candidate mismatch fails the run (two builds failing alike compared equal); a fresh stand-in per build on a pinned port (the second build saw the first one's issues); the queue session is split so the database is read while the rows are queued; entries take exact `from` and `to` and `*` needs a `count` (the draft had a `<present>` placeholder); an image region must fit the change; steps for commands the old build lacks run after the candidate's record is complete; the candidate's own image noise is a difference; the `secret-setting` rule replaces `encrypted-setting` (the product keeps a clear-text key when encryption fails); a `--draft` run in the installer lane.
+- **`volatile-column` leaves the three tick columns out entirely.** The plan compared set against unset. Whether a replay tick fell before the build quit is timing, and an exact-match approvals file cannot absorb a difference that comes and goes.
+- **A repeated difference is folded.** One changed setting showed in the files after each of the six sessions, so one intended change needed six entries. An identical difference in the database, the files or the read set is listed once, with the other sessions named.
+- **No plan lock.** `lock-claim.sh` could not push `refs/locks/release-gate-r5-differential` (HTTP 403 for this session's token); the work went on without one and the pull request carries no `lock-slug:` line.
 
 ## Verification (actual)
 

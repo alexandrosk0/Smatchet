@@ -33,6 +33,92 @@ it as `verify-upgrade`, the installer lane runs it on every `develop` commit, an
 "Release upgrade matrix" runs it with the newest published installer as the candidate when the script changes
 (`SIGNING.md`, "What a release run checks").
 
+Whether the new build behaves like the previous release is a third check:
+`scripts/publish/differential-run.py` installs the previous release and the candidate one after
+the other, sends both the same steps and compares what they answer, send, store and draw. See
+"Differential run" below. It wipes the same per-user directories, and it too refuses to start
+without `--disposable-machine`.
+
+## Differential run
+
+```bash
+python scripts/publish/differential-run.py run --candidate-installer <setup.exe> --repo <owner/name> \
+  --work <empty dir> --approved scripts/publish/differential-approved.json --disposable-machine
+```
+
+The steps come from the candidate's own command list, expanded by
+`scripts/publish/lib/differential_script.py`: each command is sent for real, as a dry run, or
+without its confirmation (a destructive command that must not run), or is excluded with a reason.
+The same file holds the JSON-RPC calls, the command-line runs, the Lua snippets (one call for
+each binding) and the screenshot scenarios. A command the candidate lists that the file does not
+classify ends the run; `differential-run.py coverage` checks the file against the frozen surfaces
+in `tests/contracts/`.
+
+Six streams are compared, each difference at the smallest unit that can be named:
+
+| Stream | What it holds |
+|---|---|
+| `surface` | the command list with parameters, the tool schemas, the Lua globals, the scenario names |
+| `answers` | every step's answer, member by member; exit code, stdout and stderr of the command-line runs; each session's exit code |
+| `requests` | what the build sent to the tracker stand-in: the writes in order with body and headers, the reads as a set |
+| `database` | the cache after each session: where it is, its format number, its schema, every row |
+| `files` | the settings and layout files after each session, and the names of every file in the user data |
+| `images` | seven screenshot scenarios, each drawn twice by each build |
+
+Six rules make two runs comparable, and nothing else is left out: times that fall inside the run
+itself, the build's own version, the value of a credential setting (whether it is encrypted is
+kept), three columns of the queue tables that move with each replay tick, the tracker key a row
+is filed under as the row's identity (it is still compared as a value), and the `[spawn]` lines
+of the command-line client. Each rule is a function in `scripts/publish/lib/differential.py` with
+a test for what it replaces and a test for what it must not hide
+(`tests/bats/release_differential.bats`).
+
+Images are compared build against build, never against a stored golden: a pixel counts as
+different above 4 steps in any channel. Each build draws a scenario twice. Pixels that differ
+between the OLD build's own two captures are left out; pixels that flicker in the candidate alone
+count as a difference; a build whose own captures disagree in more than 0.5 % of the picture
+fails the run.
+
+### The approved-changes file
+
+`scripts/publish/differential-approved.json` names the previous release (`baseline`) and lists
+one entry for each intended difference:
+
+```json
+{"where": ["surface", "commands", "view.export"], "from": "<absent>", "to": {"destructive": false},
+ "kind": "intended", "why": "new command: export the active view", "ref": "#1234"}
+```
+
+- `where` is the path the run prints; `from` and `to` are the two values, exactly. An image
+  entry has a `region` (left, top, right, bottom) in their place, which must contain the changed
+  pixels and be no more than 16 pixels wider on any side.
+- `*` may stand for a row key or a list position only, never for a stream, a session, a file, a
+  table or a member name, and such an entry must say with `count` how many differences it names.
+- An entry that matches nothing fails the run, and so does one difference matched by two entries.
+- `kind` is `intended` or `regression`. A release run refuses `regression`: that kind exists for
+  the pull-request lane, which compares two releases that are already published.
+- `ref` is the pull request that made the change, or the issue that tracks it.
+
+The run writes `proposed-entries.json` with an entry for each difference no entry names;
+`kind`, `why` and `ref` are left empty for a person to fill in. After a release is published, set
+`baseline` to its tag and empty the list, as for the package contents.
+
+### What it does not cover
+
+- **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
+  GitHub, Linear and Plane clients are not compared.
+- **Read requests are a set.** How often a build repeats a read depends on timing; a read that
+  only one build sends is a difference, and so is one sent three times more often, but a small
+  change in a count is only reported as a number.
+- **Timing answers are compared by shape.** For `perf.*`, thread dumps and the like, the keys and
+  types are compared and the values are not.
+- **The words that describe a command** (summary, description, help text) are not compared.
+- **Guards for a local user are off.** The builds run with `--ephemeral`, as every scripted run does.
+- **Scenarios that write no image are listed, not run**, and the `imgui.*` and `ai.*` Lua
+  bindings are compared by name only.
+- **Commands that are never sent** (they leave the machine, need a microphone or an AI provider)
+  are listed with their reason by `differential-run.py coverage`.
+
 ## Scripts
 
 - `scripts/publish/test-windows-version-info.py`
@@ -42,6 +128,7 @@ it as `verify-upgrade`, the installer lane runs it on every `develop` commit, an
   scenarios and screenshots against the shipped exe on DX12)
 - `scripts/publish/package-contents.py` (file lists and their comparison)
 - `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade)
+- `scripts/publish/differential-run.py` (the previous release and the candidate driven by one script and compared)
 
 ## Prerequisites
 
