@@ -1698,7 +1698,7 @@ status_pages() {
 @test "the failed-review state is wired into decide()'s OSS arm as a terminal failure" {
     # The function existing is not enough: decide() must post a TERMINAL
     # failure on it, not fall through to the waiting `return 1`.
-    awk "/grep -qi 'manual review required'; then/,/^            fi\$/" "$ACTION" \
+    awk "/grep -qi 'manual review required' <<<.*; then/,/^            fi\$/" "$ACTION" \
         > "$BATS_TEST_TMPDIR/oss-arm.txt"
     grep -qF 'case "$(oss_ask_state)" in' "$BATS_TEST_TMPDIR/oss-arm.txt"
     awk '/^ *failed\)$/{f=1} f' "$BATS_TEST_TMPDIR/oss-arm.txt" | head -3 \
@@ -2772,7 +2772,7 @@ resolve_pr() {
 }
 
 @test "shape 5: decide() consults the carry-forward inside the manual-review arm, before the ask state, outside a subshell" {
-    awk "/grep -qi 'manual review required'; then/,/^            fi\$/" "$ACTION" > "$BATS_TEST_TMPDIR/oss-arm.txt"
+    awk "/grep -qi 'manual review required' <<<.*; then/,/^            fi\$/" "$ACTION" > "$BATS_TEST_TMPDIR/oss-arm.txt"
     grep -qE '^ +merge_carry_forward$' "$BATS_TEST_TMPDIR/oss-arm.txt"
     grep -qE '^ +if \[ "\$mcf_rc" -eq 2 \]; then$' "$BATS_TEST_TMPDIR/oss-arm.txt"
     ! grep -qF '$(merge_carry_forward)' "$ACTION" || false

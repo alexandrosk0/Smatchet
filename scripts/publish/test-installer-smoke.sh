@@ -148,7 +148,7 @@ invoke_silent_uninstall_if_present() {
     uninstall_key_present || return 0
     # MSYS_NO_PATHCONV: Git Bash would rewrite /v into a path and reg would fail.
     uninstall_string="$(MSYS_NO_PATHCONV=1 reg query "$UNINSTALL_KEY" /v UninstallString 2>/dev/null \
-        | sed -n 's/.*UninstallString[[:space:]]*REG_[A-Z_]*[[:space:]]*//p' | head -1)"
+        | sed -n 's/.*UninstallString[[:space:]]*REG_[A-Z_]*[[:space:]]*//p' | head -1 || true)"
     uninstall_string="${uninstall_string%$'\r'}"
     uninstall_string="${uninstall_string%\"}"
     uninstall_string="${uninstall_string#\"}"
@@ -185,15 +185,15 @@ signature_summary_json() {
     fi
     if out="$(MSYS_NO_PATHCONV=1 signtool verify /pa /v "$(winpath "$path")" 2>&1)"; then
         status="Valid"
-    elif printf '%s' "$out" | grep -qi 'No signature found'; then
+    elif grep -qi 'No signature found' <<<"$out"; then
         status="NotSigned"
     else
         # signtool failed for a non-Authenticode reason (bad invocation, I/O):
         # report Unknown rather than a false NotSigned verdict on a signed file.
         status="Unknown"
     fi
-    subject="$(printf '%s' "$out" | sed -n 's/.*Issued to:[[:space:]]*//p' | head -1)"
-    thumbprint="$(printf '%s' "$out" | sed -n 's/.*SHA1 hash:[[:space:]]*//p' | head -1 | tr -d '\r')"
+    subject="$(printf '%s' "$out" | sed -n 's/.*Issued to:[[:space:]]*//p' | head -1 || true)"
+    thumbprint="$(printf '%s' "$out" | sed -n 's/.*SHA1 hash:[[:space:]]*//p' | head -1 | tr -d '\r' || true)"
     "$PYTHON" -c '
 import json, sys
 print(json.dumps({
@@ -319,7 +319,7 @@ sleep 1
 # Only the user-editable Lua scripts stay behind; they are the test's own copies here, so drop them.
 if [ -d "$INSTALL_DIR" ]; then
     # Relative paths: INSTALL_DIR holds backslashes, which a find pattern reads as escapes.
-    LEFTOVER="$(cd "$INSTALL_DIR" && find . -type f ! -path './Scripts/*.lua' | head -5)"
+    LEFTOVER="$(cd "$INSTALL_DIR" && find . -type f ! -path './Scripts/*.lua')"
     [ -z "$LEFTOVER" ] || die "Files left in the install directory after uninstall: $LEFTOVER"
     [ -f "$HOOKS_LUA" ] || die "The uninstall deleted the edited hooks script: $HOOKS_LUA"
     rm -rf "$INSTALL_DIR"
