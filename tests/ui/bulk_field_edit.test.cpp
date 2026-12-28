@@ -45,6 +45,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"
+#include "Ui/SmatchetOfflineQueueActionsUi.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetToast.h"
 #include "UiTestWriteScope.h"
@@ -3320,8 +3321,12 @@ static void RegisterKeyCellWatch(ImGuiTestEngine* engine) {
         BULK_REQUIRE(StepUntil(ctx, 600, [&env] { return env.App->GetPendingActionsSnapshot()->Pending.size() == 1; }));
         IM_CHECK_NO_RET(WaitForWatchToast(ctx, "grid.watch.queued", "Watch queued", IdAtRow(2), ToastType::Info));
         IM_CHECK_NO_RET(calls() == sent);
-        ctx->Yield(3);
-        IM_CHECK_NO_RET(LiveTicketGrid() == nullptr); // #3455: the table of queued actions takes the grid's place
+        ctx->Yield(3); // the offline queue panel appears above the grid and pushes the rows down
+        BULK_REQUIRE(LiveTicketGrid() != nullptr); // but never out of the window (#3455)
+        using SmatchetOfflineQueueActionsUi::TableOuterHeight;
+        IM_CHECK_NO_RET(TableOuterHeight(9) < TableOuterHeight(10) && TableOuterHeight(10) == TableOuterHeight(500));
+        BULK_REQUIRE(RightClickCell(ctx, kIdKey, 2));
+        IM_CHECK_NO_RET(PopupItemDisabled(ctx, WatchQueuedItemRef(IdAtRow(2))));
         ctx->PopupCloseAll();
 
         smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
