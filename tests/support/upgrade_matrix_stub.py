@@ -38,7 +38,7 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -103,7 +103,9 @@ def install(version):
         if not os.path.exists(extras):
             write(extras, "-- extras\n")
     elif version.startswith("0.7."):
-        pass  # 0.7.0 shipped without its Lua scripts, and leaves the ones it finds
+        if FAULT == "old-installer-resets-hooks" and os.path.exists(hooks):
+            write(hooks, "-- hooks\n")
+        # otherwise: 0.7.0 shipped without its Lua scripts, and leaves the ones it finds
     else:
         write(hooks, "-- hooks\n")  # an older installer overwrites them and lists them for removal
         listed.add(HOOKS)
@@ -464,6 +466,15 @@ class App:
                 rebound = [dict(pane, viewId=first["viewId"], title=first["title"]) for pane in self.panes["panes"]]
                 write(os.path.join(USER_DATA, "smatchet_panes.json"),
                       json.dumps({"focused": first["id"], "panes": rebound}, indent=1))
+            if self.current and self.config.get("domain"):
+                # A real build encrypts its secrets again at each save: the value differs, the secret does not.
+                saved = dict(self.config, token_enc=os.urandom(8).hex())
+                # A build that saves a setting back at its default as it goes; the next start reads the default.
+                if (FAULT == "settings-reset-at-offline-quit" and self.started_offline
+                        or FAULT == "settings-reset-at-replay-quit" and getattr(self, "delivered", None)
+                        or FAULT == "settings-reset-at-last-quit" and settled):
+                    saved["log_min_level"] = "info"
+                write(self.config_path, json.dumps(saved, indent=1))
             if settled and FAULT == "views-emptied-at-last-quit":
                 write(os.path.join(USER_DATA, "smatchet_views.json"), "[]")
             if settled and FAULT == "requeue-at-last-quit":

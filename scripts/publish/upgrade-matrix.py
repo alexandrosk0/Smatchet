@@ -117,9 +117,13 @@ VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)"
 # Releases that shipped without Scripts/SmatchetHooks.lua, with the reason. For any other release a missing
 # script is a failure: the "an upgrade keeps the user's edit" check must not drop out unseen.
 # An installer up to 0.6.9 wrote the Lua scripts into its uninstall log, and that log outlives an upgrade.
-# After such a release the uninstaller may still remove them (SmatchetStandalone.iss says so); after any
-# later one it must leave every script as it found it.
+# After such a release the uninstaller still removes them, the user's edit included (SmatchetStandalone.iss
+# says so; #3449). After any later one it must leave every script as it found it. When #3449 is fixed this
+# exception ends: set this tuple below every release.
 SCRIPTS_IN_UNINSTALL_LOG_UP_TO = (0, 6, 9)
+# A different fact about the same releases, and one no later release can change: their installer replaces
+# the Lua scripts it finds (`ignoreversion` alone in their SmatchetStandalone.iss).
+INSTALLER_REPLACES_SCRIPTS_UP_TO = (0, 6, 9)
 LUA_SCRIPT = re.compile(r"^Scripts/[^/]+\.lua$")
 NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
 
@@ -774,13 +778,13 @@ def _summary_of(payload):
     return None
 
 
-def edit_hooks_script(row, machine, tag):
+def edit_hooks_script(row, machine, tag, label=None):
     """Appends a line to the Lua hooks script, as the app's Lua console does. Returns the path, or None for a
-    release listed in NO_HOOKS_SCRIPT that indeed has none."""
+    release listed in NO_HOOKS_SCRIPT that indeed has none. `label` names a build that has no tag."""
     path = os.path.join(machine.install_dir, "Scripts", "SmatchetHooks.lua")
     if not os.path.isfile(path):
-        row.check("%s ships Scripts/SmatchetHooks.lua, or is listed as a release without it" % tag,
-                  tag in NO_HOOKS_SCRIPT, "the script is missing and NO_HOOKS_SCRIPT does not name %s" % tag)
+        row.check("%s ships Scripts/SmatchetHooks.lua, or is listed as a release without it" % (label or tag),
+                  tag in NO_HOOKS_SCRIPT, "the script is missing and NO_HOOKS_SCRIPT does not name %s" % (tag or label))
         if tag in NO_HOOKS_SCRIPT:
             print("[%s] note: no Lua hooks script to edit (%s)" % (row.name, NO_HOOKS_SCRIPT[tag]))
         return None
@@ -911,15 +915,17 @@ def replay_session(row, machine, label, backend, renderer, control, summaries, k
 
 
 def _check_kept_since_quit(row, label, kept, state):
-    """What a build lists is read while it runs, and a build saves its views and panes as it quits. So each
-    later session of the same build is compared with the one before: a quit that wrote the views file empty
-    leaves every file in place and is seen only by the next start."""
+    """What a build lists is read while it runs, and a build saves its views, panes and settings as it quits.
+    So each later session of the same build is compared with the one before: a quit that wrote the views file
+    empty, or a setting back at its default, leaves every file in place and is seen only by the next start."""
     row.equal("%s: every view is still listed with the same name, query and fields" % label, kept["views"],
               state["views"], what="the last session's")
     row.equal("%s: every pane is still listed with the same title and view" % label, kept["panes"], state["panes"],
               what="the last session's")
     row.check("%s: the same pane still has the focus" % label, kept["focused_pane"] == state["focused_pane"],
               "was %r, is %r" % (kept["focused_pane"], state["focused_pane"]))
+    row.equal("%s: every setting still keeps its value" % label, kept["config"], state["config"],
+              what="the last session's")
 
 
 def second_start(row, machine, label, backend, renderer, kept):
@@ -943,12 +949,16 @@ def second_start(row, machine, label, backend, renderer, kept):
 
 
 LAYOUT_FILES = ("smatchet_views.json", "smatchet_panes.json")
+SETTINGS_FILE = "smatchet_config.json"
+# A build encrypts each secret again whenever it saves its settings (ConfigManager_Secrets.cpp), so these
+# values differ from save to save with nothing lost. Every other saved setting must stay as it was.
+ENCRYPTED_SETTING = re.compile(r"_enc$")
 
 
 def saved_layout_files(machine):
-    """The bytes of the files a build saves its views and panes in, as they are on disk right now."""
+    """The bytes of the files a build saves its views, panes and settings in, as they are on disk right now."""
     saved = {}
-    for name in LAYOUT_FILES:
+    for name in LAYOUT_FILES + (SETTINGS_FILE,):
         try:
             with open(os.path.join(machine.user_data, name), "rb") as handle:
                 saved[name] = handle.read()
@@ -957,10 +967,22 @@ def saved_layout_files(machine):
     return saved
 
 
+def _saved_settings(raw):
+    """The settings file as key -> value, without the secrets it encrypts anew at each save; None when the
+    bytes are not a JSON object."""
+    try:
+        settings = json.loads(raw.decode("utf-8")) if raw is not None else None
+    except ValueError:
+        return None
+    if not isinstance(settings, dict):
+        return None
+    return {key: value for key, value in settings.items() if not ENCRYPTED_SETTING.search(key)}
+
+
 def check_last_quit(row, machine, label, saved_before, cache_path):
     """The last session of a row has no session after it to show what its quit saved, so the disk is read
     instead. In that session nothing was changed and nothing was queued: the view and pane files must be the
-    bytes they were before it started, and the build's cache database (`cache_path`; an older build's own file
+    bytes they were before it started, every saved setting but the encrypted secrets must have its value, and the build's cache database (`cache_path`; an older build's own file
     may still lie beside it) must hold no queued row: a delivered create put back at this quit would be sent
     again on the user's next start."""
     saved_after = saved_layout_files(machine)
@@ -974,6 +996,17 @@ def check_last_quit(row, machine, label, saved_before, cache_path):
                   "no such file before the session" if before is None else "gone" if after is None else
                   "%d bytes before, %d after; it now starts %s" % (len(before), len(after), _short(
                       after.decode("utf-8", errors="replace"))))
+    settings_before = _saved_settings(saved_before[SETTINGS_FILE])
+    settings_after = _saved_settings(saved_after[SETTINGS_FILE])
+    row.check("%s: the settings file was readable before the last session" % label, settings_before is not None,
+              "%s was missing or not a JSON object" % SETTINGS_FILE)
+    if settings_before is not None:
+        if settings_after is None:
+            row.check("%s: the last quit left every saved setting as it was" % label, False,
+                      "%s is gone or no longer a JSON object" % SETTINGS_FILE)
+        else:
+            row.equal("%s: the last quit left every saved setting as it was" % label, settings_before, settings_after,
+                      what="the last session's")
     disk = snapshot_disk(row, machine, label)
     caches = [database for database in disk["databases"] if database["path"] == cache_path]
     queued = sorted(str(key) for database in caches for key in pending_identity(database))
@@ -1037,7 +1070,7 @@ def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
     gone = sorted(name for name in scripts_before if name not in scripts_after and name in logged_scripts)
     if gone:
         print("[%s] note: %s: the uninstaller removed %s, which an installer up to 0.6.9 had put into its "
-              "uninstall log" % (row.name, label, gone))
+              "uninstall log (#3449)" % (row.name, label, gone))
     scripts_before = {name: digest for name, digest in scripts_before.items() if name not in gone}
     row.equal("%s: the Lua scripts are left untouched" % label, scripts_before, scripts_after, what="the user's")
     data_after = user_data_files(machine, False)
@@ -1114,6 +1147,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                       options.candidate_sha256)
         setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
         before, control = create_data(row, machine, "candidate", backend, options.renderer)
+        hooks = edit_hooks_script(row, machine, options.candidate_tag, "the candidate")
+        hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, "the candidate")
         queue_before = queue_database(before_disk)
 
@@ -1167,9 +1202,16 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
         row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
 
+        if hooks:
+            hooks_hash = _hooks_after_old_build(row, label, hooks, hooks_hash, old_tag)
         install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version,
                       options.candidate_sha256)
         label = "candidate -> %s -> candidate" % old_tag
+        if hooks and hooks_hash:
+            row.check("%s: the candidate's installer left Scripts/SmatchetHooks.lua as it found it" % label,
+                      os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
+                      "the installer changed or removed the file")
+            hooks_hash = capture.sha256_file(hooks) if os.path.isfile(hooks) else None
         after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
                                           options.candidate_version, len(before["tickets"]),
                                           known_exit_defect(options, options.candidate_tag, True))
@@ -1180,10 +1222,30 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         saved = saved_layout_files(machine)
         second_start(row, machine, "candidate again", backend, options.renderer, replayed)
         check_last_quit(row, machine, "candidate again", saved, queue_before["path"])
+        if hooks and hooks_hash:  # three sessions of the candidate have run since it was installed again
+            row.check("%s: the candidate left Scripts/SmatchetHooks.lua as it found it" % label,
+                      os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
+                      "the file changed while the candidate ran")
         row.finished = True
     finally:
         backend.close()
         _keep_evidence(row, machine)
+
+
+def _hooks_after_old_build(row, label, hooks, edited_hash, old_tag):
+    """The user's edit to the candidate's hooks script, after the old installer and two sessions of the old
+    build. Returns the hash the candidate's own installer must then leave alone, or None when the file is
+    gone. An installer up to 0.6.9 replaces the scripts by design of that release, which no candidate can
+    change: that is said, not failed. Any later release must leave the file as the user had it."""
+    now = capture.sha256_file(hooks) if os.path.isfile(hooks) else None
+    if _version_tuple(old_tag) <= INSTALLER_REPLACES_SCRIPTS_UP_TO:
+        if now != edited_hash:
+            print("[%s] note: %s replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"
+                  % (row.name, old_tag))
+    else:
+        row.check("%s: Scripts/SmatchetHooks.lua is as the user had it" % label, now == edited_hash,
+                  "the old installer or the old build %s the file" % ("changed" if now else "removed"))
+    return now
 
 
 def _keep_evidence(row, machine):

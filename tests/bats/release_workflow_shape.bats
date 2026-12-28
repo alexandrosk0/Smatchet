@@ -98,6 +98,83 @@ _lint() { run python3 "$LINT" --root "$T"; }
     [[ "$output" == *'job `verify-upgrade` passes `--candidate-is-published`'* ]]
 }
 
+@test "an upgrade matrix whose arguments are changed after the pinned line is refused (R3)" {
+    # argparse takes the last value, so this would shrink the matrix to one release with every pinned line in place.
+    _swap "$RELEASE" '          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"' '          matrix_args+=(--releases 1 --min-releases 1)
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has a line that is not pinned: `matrix_args+=(--releases 1 --min-releases 1)`'* ]]
+}
+
+@test "an upgrade matrix step with a changed environment, an added key or a second run of the script is refused (R3)" {
+    # PARAM_PUBLISH decides --expect-latest; a constant here would drop it on a publishing run.
+    _swap "$RELEASE" '          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test' '          PARAM_PUBLISH: "false"
+        working-directory: .
+        run: |
+          set -euo pipefail
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"
+          # The installer under test'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once`: its `env` is not the pinned one'* ]]
+    [[ "$output" == *'has `working-directory`; the step is pinned whole'* ]]
+    [[ "$output" == *'its pinned lines are not each there once and in order'* ]]
+}
+
+@test "an upgrade matrix step with a condition of its own is refused (R3)" {
+    _swap "$RELEASE" '      - name: Upgrade from each published release, then downgrade once
+        shell: bash' '      - name: Upgrade from each published release, then downgrade once
+        if: github.event_name != '"'"'workflow_dispatch'"'"'
+        shell: bash'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'step `Upgrade from each published release, then downgrade once` has an `if`'* ]]
+    [[ "$output" == *'has `if`; the step is pinned whole'* ]]
+}
+
+@test "an upgrade matrix step whose shell could hide its exit status is refused (R3)" {
+    # The step's own `shell: bash` is the last one before the line that runs the matrix.
+    python3 -c '
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+at = text.index("upgrade-matrix.py", text.index("  verify-upgrade:"))
+old = "        shell: bash\n"
+shell = text.rindex(old, 0, at)
+text = text[:shell] + "        shell: bash -c \"bash {0}; exit 0\"\n" + text[shell + len(old):]
+open(sys.argv[1], "w", encoding="utf-8", newline="\n").write(text)
+' "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade`, step `'*'must run with `shell: bash`'* ]]
+    [[ "$output" == *'only `bash` and `pwsh` are known to end with the script'* ]]
+}
+
+@test "a default shell for the release workflow is refused (R3)" {
+    printf '\ndefaults:\n  run:\n    shell: bash -c "bash {0}; exit 0"\n' >> "$RELEASE"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'the workflow sets a default shell'* ]]
+}
+
+@test "a default shell or a BASH_ENV for the upgrade job is refused (R3)" {
+    _swap "$RELEASE" "  verify-upgrade:
+" "  verify-upgrade:
+    defaults:
+      run:
+        shell: bash
+    env:
+      BASH_ENV: ./hide-the-failure.sh
+"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `verify-upgrade` sets a default shell'* ]]
+    [[ "$output" == *'job `verify-upgrade` sets `BASH_ENV`'* ]]
+}
+
 @test "an upgrade matrix that no longer insists on the latest release on a publishing run is refused (R3)" {
     _swap "$RELEASE" '          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi' '          if false; then matrix_args+=(--expect-latest); fi'
     _lint

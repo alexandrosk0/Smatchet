@@ -122,6 +122,32 @@ PINNED_LINES = {
         'gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent',
     ],
 }
+
+# The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its
+# script that is not a comment. A matcher that only looks for the pinned lines accepts what is added around
+# them: a later `matrix_args+=(--releases 1)` (argparse takes the last value), an `env` that turns
+# PARAM_PUBLISH off, a shell given as a command line that ends with `exit 0`. Changing the step means
+# changing this, in the same reviewed diff.
+MATRIX_STEP_KEYS = ("name", "shell", "env", "run")
+MATRIX_STEP_SHELL = "bash"
+MATRIX_STEP_ENV = {
+    "GH_TOKEN": "${{ github.token }}",
+    "PARAM_TAG": "${{ needs.prove-commit.outputs.tag }}",
+    "PARAM_PUBLISH": "${{ needs.prove-commit.outputs.publish }}",
+}
+MATRIX_STEP_RUN = (
+    "set -euo pipefail",
+    "(cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)",
+    'installer="$(find out/release/assets -maxdepth 1 -type f -name \'*windows-setup.exe\' ! -name \'*arm64*\')"',
+    'matrix_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work '
+    '"$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine --candidate-tag "$PARAM_TAG")',
+    'if [[ "$PARAM_TAG" =~ ^v[0-9]+\\.[0-9]+\\.[0-9]+ ]]; then',
+    'matrix_args+=(--candidate-version "${PARAM_TAG#v}")',
+    "fi",
+    'if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi',
+    'python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"',
+)
+
 # preset -> (kinds it must exist as, options that must be ON, options that must not be ON)
 TEST_PRESETS = {
     "ninja-publish-test-msvc": (("configurePresets", "buildPresets", "testPresets"),
@@ -265,6 +291,43 @@ def lint_release(workflow, problems):
     if any("--candidate-is-published" in str(step.get("run") or "") for step in steps_of(jobs["verify-upgrade"])):
         problems.append("release.yml: job `verify-upgrade` passes `--candidate-is-published`; the candidate of a "
                         "release run is not a published release")
+    matrix_steps = [step for step in steps_of(jobs["verify-upgrade"]) if "upgrade-matrix.py" in str(step.get("run") or "")]
+    if len(matrix_steps) != 1:
+        problems.append("release.yml: job `verify-upgrade` must run upgrade-matrix.py in exactly one step, not %d"
+                        % len(matrix_steps))
+    for step in matrix_steps:
+        where = "release.yml: job `verify-upgrade`, step `%s`" % step.get("name", "?")
+        extra = sorted(set(step) - set(MATRIX_STEP_KEYS))
+        if extra:
+            problems.append("%s has %s; the step is pinned whole (MATRIX_STEP_KEYS in release-workflow-lint.py)"
+                            % (where, ", ".join("`%s`" % key for key in extra)))
+        if step.get("shell") != MATRIX_STEP_SHELL:
+            problems.append("%s must run with `shell: %s`" % (where, MATRIX_STEP_SHELL))
+        if step.get("env") != MATRIX_STEP_ENV:
+            problems.append("%s: its `env` is not the pinned one (MATRIX_STEP_ENV)" % where)
+        lines = [line.strip() for line in str(step.get("run") or "").splitlines()]
+        lines = [line for line in lines if line and not line.startswith("#")]
+        for line in lines:
+            if line not in MATRIX_STEP_RUN:
+                problems.append("%s has a line that is not pinned: `%s` (MATRIX_STEP_RUN)" % (where, line))
+        if [line for line in lines if line in MATRIX_STEP_RUN] != list(MATRIX_STEP_RUN):
+            problems.append("%s: its pinned lines are not each there once and in order (MATRIX_STEP_RUN)" % where)
+    # A step's exit status is the gate. `bash` and `pwsh` end with the script's status; a shell given as a
+    # command line (`bash -c "bash {0}; exit 0"`) need not, and a default shell would reach steps that name none.
+    if ((workflow.get("defaults") or {}).get("run") or {}).get("shell"):
+        problems.append("release.yml: the workflow sets a default shell; a gate step names its own or uses the runner's")
+    # bash runs the file BASH_ENV names before a script that is not interactive, whatever the step says.
+    if "BASH_ENV" in (workflow.get("env") or {}):
+        problems.append("release.yml: the workflow sets `BASH_ENV`")
+    for name in GATE_JOBS + ("publish",):
+        if any("BASH_ENV" in (scope.get("env") or {}) for scope in [jobs[name]] + steps_of(jobs[name])):
+            problems.append("release.yml: job `%s` sets `BASH_ENV`" % name)
+        if ((jobs[name].get("defaults") or {}).get("run") or {}).get("shell"):
+            problems.append("release.yml: job `%s` sets a default shell" % name)
+        for step in steps_of(jobs[name]):
+            if "shell" in step and step["shell"] not in ("bash", "pwsh"):
+                problems.append("release.yml: job `%s`, step `%s` has `shell: %s`; only `bash` and `pwsh` are known "
+                                "to end with the script's exit status" % (name, step.get("name", "?"), step["shell"]))
     for name in GATE_JOBS:
         job = jobs[name]
         if job.get("continue-on-error"):

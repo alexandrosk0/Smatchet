@@ -227,10 +227,13 @@ PY
 
 @test "a candidate that rewrites the Lua hooks while it runs fails" {
     _fails_with hooks-rewritten-at-start "the candidate left Scripts/SmatchetHooks.lua as the user had it -- the file changed while the candidate ran"
+    [[ "$output" == *"FAIL: candidate -> v0.7.0 -> candidate: the candidate left Scripts/SmatchetHooks.lua as it found it -- the file changed while the candidate ran"* ]]
 }
 
 @test "a candidate installer that replaces the user's Lua hooks fails" {
     _fails_with hooks-overwritten "the upgrade kept the user's edit to Scripts/SmatchetHooks.lua -- the installer replaced the file"
+    # On the way back too: the candidate installed again over its own edited script.
+    [[ "$output" == *"FAIL: candidate -> v0.7.0 -> candidate: the candidate's installer left Scripts/SmatchetHooks.lua as it found it -- the installer changed or removed the file"* ]]
 }
 
 @test "a candidate installer that installs nothing fails" {
@@ -399,6 +402,31 @@ PY
     [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
 }
 
+@test "a candidate that saves a setting back at its default as its first session quits fails" {
+    _fails_with settings-reset-at-offline-quit "candidate: after the offline session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
+    [[ "$output" != *"FAIL: candidate: after the replay session quit"* ]]
+    [[ "$output" == *"FAIL: candidate again: after the offline session quit: every setting still keeps its value"* ]]
+}
+
+@test "a candidate that saves a setting back at its default as its replay session quits fails" {
+    _fails_with settings-reset-at-replay-quit "candidate: after the replay session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
+    [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
+}
+
+@test "a candidate that saves a setting back at its default as its last session quits fails: the settings file is read" {
+    _fails_with settings-reset-at-last-quit "candidate: the last quit left every saved setting as it was -- the last session's data differs: log_min_level changed from debug to info"
+    [[ "$output" == *"FAIL: candidate again: the last quit left every saved setting as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+    # The secret the build encrypts anew at each save differs in every run and is not a difference.
+    [[ "$output" != *"token_enc"* ]]
+}
+
+@test "a published installer after 0.6.9 that replaces the user's Lua hooks on the way back fails the downgrade" {
+    _fails_with old-installer-resets-hooks "candidate -> v0.7.0: Scripts/SmatchetHooks.lua is as the user had it -- the old installer or the old build changed the file"
+    # The candidate's own installer is then held to the file as it found it, and that it did leave alone.
+    [[ "$output" != *"FAIL: candidate -> v0.7.0 -> candidate: the candidate's installer left Scripts/SmatchetHooks.lua"* ]]
+}
+
 @test "a candidate that empties the saved views as its last session quits fails: the disk is read, no session follows" {
     _fails_with views-emptied-at-last-quit "candidate: the last quit left smatchet_views.json as it was -- "
     [[ "$output" == *"FAIL: candidate again: the last quit left smatchet_views.json as it was"* ]]
@@ -490,6 +518,8 @@ PY
     [[ "$output" == *"upgrading from v0.6.9; downgrading to v0.6.9"* ]]
     [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
     [[ "$output" != *"upgrade from v0.7.0"* ]]
+    # On the way back 0.6.9's installer replaces the edited hooks script; that is said, and fails nothing.
+    [[ "$output" == *"note: v0.6.9 replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"* ]]
 }
 
 @test "a candidate that reports another version than the one being released fails" {
