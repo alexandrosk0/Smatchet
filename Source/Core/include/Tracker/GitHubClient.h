@@ -135,6 +135,12 @@ class GitHubClient : public ITrackerBackend,
     bool IssueEditMetaVariesPerIssue(const std::string& issueKeyOrId) const override;
 
     // === ITrackerCollaboration overrides (issue-comments PR-A) ===
+    /// Subscribes the signed-in user to an issue or a pull request.
+    TrackerError AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) override;
+    bool SupportsWatch() const override { return true; }
+    /// Always an InvalidRequest, without a request: GitHub does not say who else watches an issue.
+    Result<std::vector<TrackerUser>, TrackerError> FetchIssueWatchers(const TrackerConfig& cfg,
+                                                                      const std::string& issueKey) override;
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
     Result<std::vector<TrackerIssueComment>, TrackerError> FetchIssueComments(const std::string& issueKey) override;
     // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)

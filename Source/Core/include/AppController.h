@@ -1274,6 +1274,9 @@ class AppController : public IAppThreading,
     /** Replay queued actions (rate-limited; called from UI tick next to TickOfflineFieldEdits). */
     void TickPendingActions();
     PendingActionTarget LatchPendingActionTarget() const override;
+    /// The tracker of pane `paneId` with its site, and nothing else: cheap enough to ask on every frame, which the two
+    /// write targets are not (on Linear they read the settings). Without a live context: no backend. UI thread.
+    LatchedBackend LatchPaneBackend(const std::string& paneId) const;
     /// The pane `paneId` as a write target, for an edit made in a pane that may not hold focus (the grid).
     /// A pane without a live context yields a target with no backend, so the write fails rather than
     /// landing in another pane. UI thread.
@@ -1704,6 +1707,8 @@ class AppController : public IAppThreading,
     /// OUTERMOST then a per-context mutex; the worker snapshots the raw pointer under this mutex and
     /// releases it BEFORE taking the per-context mutex, so it never holds both at once.
     mutable std::mutex gridContextsMutex_;
+    /// The live context of `paneId`, or null. The pointer outlives the lock only on the UI thread, which retires panes.
+    const GridLiveContext* FindPaneContext_(const std::string& paneId) const;
 
     /// The context global actions target (permanent focused-pane semantics, ADR-0018).
     /// Cached raw pointer (focused-pane lookups sit under per-frame delegators — keep O(1));

@@ -145,6 +145,11 @@ class LinearClient : public ITrackerBackend,
                                                                       const std::string& query) override;
     /// A mention token is sent as the person's profile address, which Linear makes a mention of.
     bool SupportsMentions() const override { return true; }
+    /// Subscribes the owner of the API key. Watching twice changes nothing.
+    TrackerError AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) override;
+    bool SupportsWatch() const override { return true; }
+    Result<std::vector<TrackerUser>, TrackerError> FetchIssueWatchers(const TrackerConfig& cfg,
+                                                                      const std::string& issueKey) override;
 
   private:
     /// Issue #979 — resolve apiUrl + apiKey for one request. `configOverride`

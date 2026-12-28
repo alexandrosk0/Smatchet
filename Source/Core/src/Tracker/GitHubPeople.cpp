@@ -1,4 +1,4 @@
-// The people of a repository: GitHubClient::SearchUsersByQuery.
+// The people of a repository: GitHubClient::SearchUsersByQuery, and watching an issue.
 
 #include "ConfigManager.h" // TrackerConfig
 #include "GitHubClient.h"
@@ -9,6 +9,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <initializer_list>
 #include <string>
 #include <utility>
 #include <vector>
@@ -27,7 +28,95 @@ query($owner: String!, $repo: String!, $query: String!) {
 }
 )GQL";
 
+const char* const kWatchStateQuery = R"GQL(
+query($owner: String!, $repo: String!, $number: Int!) {
+  repository(owner: $owner, name: $repo) {
+    issueOrPullRequest(number: $number) {
+      ... on Issue { id viewerSubscription }
+      ... on PullRequest { id viewerSubscription }
+    }
+  }
+}
+)GQL";
+
+const char* const kWatchMutation = R"GQL(
+mutation($id: ID!) {
+  updateSubscription(input: {subscribableId: $id, state: SUBSCRIBED}) {
+    subscribable { viewerSubscription }
+  }
+}
+)GQL";
+
+// The object at `path` below `answer`, or null when a step is missing or no object.
+const nlohmann::json* ObjectAt(const nlohmann::json& answer, std::initializer_list<const char*> path) {
+    const nlohmann::json* at = &answer;
+    for (const char* const key : path) {
+        const auto next = at->find(key); // end() too when *at is no object
+        if (next == at->end() || !next->is_object()) {
+            return nullptr;
+        }
+        at = &*next;
+    }
+    return at;
+}
+
+bool IsSubscribed(const nlohmann::json& node) {
+    const auto state = node.find("viewerSubscription");
+    return state != node.end() && state->is_string() && *state == "SUBSCRIBED";
+}
+
 } // namespace
+
+Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchIssueWatchers(const TrackerConfig& /*cfg*/,
+                                                                                const std::string& /*issueKey*/) {
+    return Result<std::vector<TrackerUser>, TrackerError>::Err(
+        TrackerErrorInvalidRequest("GitHub does not say who watches an issue. It can still be watched from Smatchet."));
+}
+
+TrackerError GitHubClient::AddIssueWatcher(const TrackerConfig& cfg, const std::string& issueKey) {
+    const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
+    TrackerError error;
+    smatchet::github::ParsedIssueKey parsed;
+    if (auth.Pat.empty()) {
+        error = TrackerErrorAuth("GitHub PAT is not configured.");
+    } else if (!smatchet::github::ParseGitHubIssueKey(issueKey, parsed)) {
+        error = TrackerErrorInvalidRequest("Only an issue or a pull request can be watched, not " + issueKey + ".");
+    }
+    if (!error.IsOk()) {
+        error.RequestNotSent = true;
+        return error;
+    }
+    nlohmann::json variables = nlohmann::json::object();
+    variables["owner"] = parsed.Owner;
+    variables["repo"] = parsed.Repo;
+    variables["number"] = parsed.Number;
+    const Result<nlohmann::json, TrackerError> found = smatchet::github::RunGraphQlQuery(
+        auth.BaseUrl, auth.Pat, kWatchStateQuery, variables, "watch lookup", /*tolerateErrors=*/false);
+    const nlohmann::json* const issue =
+        found ? ObjectAt(found.value(), {"data", "repository", "issueOrPullRequest"}) : nullptr;
+    const auto id = issue != nullptr ? issue->find("id") : nlohmann::json::const_iterator();
+    if (issue == nullptr || id == issue->end() || !id->is_string()) {
+        error = found ? TrackerErrorParse("GitHub's answer does not hold " + issueKey + ".") : found.error();
+        error.RequestNotSent = true; // the write this lookup is for
+        return error;
+    }
+    if (IsSubscribed(*issue)) {
+        return TrackerError::Ok();
+    }
+    variables = nlohmann::json::object();
+    variables["id"] = *id;
+    // A lost reply is not sent again here. The offline queue may do it later, which is safe: it sets a state.
+    const Result<nlohmann::json, TrackerError> answer = smatchet::github::RunGraphQlQuery(
+        auth.BaseUrl, auth.Pat, kWatchMutation, variables, "watch", /*tolerateErrors=*/false);
+    if (!answer) {
+        return answer.error();
+    }
+    const nlohmann::json* const now = ObjectAt(answer.value(), {"data", "updateSubscription", "subscribable"});
+    if (now == nullptr || !IsSubscribed(*now)) {
+        return TrackerErrorParse("GitHub did not confirm that " + issueKey + " is watched.");
+    }
+    return TrackerError::Ok();
+}
 
 Result<std::vector<TrackerUser>, TrackerError> GitHubClient::SearchUsersByQuery(const TrackerConfig& cfg,
                                                                                 const std::string& query) {
@@ -53,16 +142,9 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::SearchUsersByQuery(
     if (!answer) {
         return UsersResult::Err(answer.error());
     }
-    const nlohmann::json* nodes = &answer.value();
-    for (const char* const key : {"data", "repository", "assignableUsers", "nodes"}) {
-        const auto next = nodes->find(key); // end() too when *nodes is no object
-        if (next == nodes->end()) {
-            nodes = nullptr;
-            break;
-        }
-        nodes = &*next;
-    }
-    if (nodes == nullptr || !nodes->is_array()) {
+    const nlohmann::json* const people = ObjectAt(answer.value(), {"data", "repository", "assignableUsers"});
+    const auto nodes = people != nullptr ? people->find("nodes") : nlohmann::json::const_iterator();
+    if (people == nullptr || nodes == people->end() || !nodes->is_array()) {
         return UsersResult::Err(TrackerErrorParse("GitHub people search: the answer holds no list of people."));
     }
     std::vector<TrackerUser> users;

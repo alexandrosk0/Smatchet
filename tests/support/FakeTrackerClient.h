@@ -1451,7 +1451,7 @@ class FakeTrackerClient : public ITrackerBackend,
 
     // Network switch (Quality Pillar 6 offline-first harness)
     FakeNetworkSwitch* network_ = nullptr;
-    bool collaborationEnabled_ = false;
+    std::atomic<bool> collaborationEnabled_{false};
 
     std::string trackerType_ = "fake";
 
@@ -1642,7 +1642,7 @@ class FakeTrackerClient : public ITrackerBackend,
     std::mutex updateIssueFieldsHoldMutex_;
     std::shared_future<void> updateIssueFieldsHold_;
     bool supportsWorklog_ = true;
-    bool supportsWatch_ = true;
+    std::atomic<bool> supportsWatch_{true};
     std::vector<AddWorklogCall> addWorklogCalls_;
     std::deque<TrackerError> addWorklogReplies_;
     std::vector<std::string> addWatcherCalls_;

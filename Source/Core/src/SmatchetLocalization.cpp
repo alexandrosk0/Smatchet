@@ -1146,6 +1146,11 @@ const TranslationEntry kEntries[] = {
      u8"Hors ligne — votre commentaire sera enregistré et publié à la reconnexion."},
     {"comments.queued_body", "Saved offline; it will be posted when the tracker is reachable.",
      u8"Enregistré hors ligne ; il sera publié à la reconnexion."},
+    {"offline.waits_for_site",
+     "Not sent: the settings name another server than this issue's. It waits in the offline queue until those settings "
+     "are back.",
+     u8"Non envoyé : les paramètres désignent un autre serveur que celui de ce ticket. L'élément attend dans la file "
+     u8"hors ligne jusqu'au retour de ces paramètres."},
     {"offline.waits_for_key",
      "Not sent: the API key was changed after you saved this. It waits in the offline queue until that key is back.",
      u8"Non envoyé : la clé API a changé après l'enregistrement. L'élément attend dans la file hors ligne jusqu'au "
@@ -1738,6 +1743,13 @@ const TranslationEntry kEntries[] = {
      u8"Masquer les stories parentes (afficher seulement les tâches/bugs feuilles)"},
     {"grid.key.copy_link", "Copy link", u8"Copier le lien"},
     {"grid.key.copy_rows_csv", "Copy %d selected rows as CSV", u8"Copier les %d lignes sélectionnées en CSV"},
+    {"grid.watch.menu", "Watch %s", u8"Suivre %s"},
+    {"grid.watch.menu_queued", "Watch %s (queued)", u8"Suivre %s (en file)"},
+    {"grid.watch.sent", "Watching", u8"Suivi activé"},
+    {"grid.watch.queued", "Watch queued", u8"Suivi en file"},
+    {"grid.watch.queued_body", "Saved offline; you will watch it when the tracker is reachable.",
+     u8"Enregistré hors ligne ; le suivi sera activé quand le tracker sera joignable."},
+    {"grid.watch.failed", "Watch failed", u8"Échec du suivi"},
     {"grid.bulk.menu_set", "Set %s for %d rows...", u8"Définir %s pour %d lignes..."},
     {"grid.bulk.title", "Set %s for %d rows", u8"Définir %s pour %d lignes"},
     {"grid.bulk.header", "%d rows · %s", u8"%d lignes · %s"},

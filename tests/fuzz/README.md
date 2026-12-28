@@ -91,6 +91,13 @@ it now goes through `ParseJsonIntFieldLoose`, and
 Read a tracker-sent number with the range-checked `ParseJsonInt*Loose` helpers, never
 `value(key, int)` or an unguarded `get<int>()`.
 
+## MCP requests
+
+The MCP server's request handling needs a live `AppController`, so it has no driver here. It is mutated by
+`tests/Plugins/Mcp/McpRequestFuzz.posix.test.cpp` in `SmatchetCommandsTests` instead: raw HTTP requests through the
+server's real routes, in memory, from a fixed seed. That run is not coverage-guided; the file's header shows how to
+start a longer one.
+
 ## Adding a driver
 
 1. Write `fuzz_<name>.cpp` with `extern "C" int LLVMFuzzerTestOneInput(const
