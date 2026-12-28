@@ -277,8 +277,13 @@ r["steps"].append(dict(r["steps"][4], session="later"))'
 r["files"]["later"]["json"]["smatchet_config.json"]["theme"] = "light"'
     _compare
     _fails "files / writes / json / smatchet_config.json / theme: dark -> light (and after: later)" "1 difference(s)"
+    # The later sessions are part of what an entry approves: without them it names another difference.
     _approve '[{"where": ["files", "writes", "json", "smatchet_config.json", "theme"], "from": "dark", "to": "light",
                 "kind": "intended", "why": "the default theme changed", "ref": "#12"}]'
+    _compare
+    _fails "NOT APPROVED  files / writes / json / smatchet_config.json / theme" "matches no difference"
+    _approve '[{"where": ["files", "writes", "json", "smatchet_config.json", "theme"], "from": "dark", "to": "light",
+                "also_in": ["later"], "kind": "intended", "why": "the default theme changed", "ref": "#12"}]'
     _compare
     _passes
     # The same key with ANOTHER value after the later session is a second difference.
@@ -333,13 +338,21 @@ r["files"]["later"]["json"]["smatchet_config.json"]["theme"] = "light"'
     [ "$status" -eq 1 ]
     [[ "$output" == *"meta must hold tag, version and window"* ]] || { echo "$output"; false; }
     _records
-    printf '{"schema": 1, "schema": 1}' > "$W/new/record.json"
+    # A valid record with one key written twice: only the duplicate is wrong with it.
+    "$PY" - "$W/new/record.json" <<'PY'
+import sys
+text = open(sys.argv[1], encoding="utf-8").read()
+assert text.startswith('{"schema": 1, ')
+open(sys.argv[1], "w", encoding="utf-8").write('{"schema": 1, "schema": 1, ' + text[len('{"schema": 1, '):])
+PY
     _compare
     [ "$status" -eq 1 ]
+    [[ "$output" == *"duplicate key"* ]] || { echo "$output"; false; }
     _records
     rm "$W/old/record.json"
     _compare
     [ "$status" -eq 1 ]
+    [[ "$output" != *"Traceback"* && "$output" == *"record.json"* ]] || { echo "$output"; false; }
 }
 
 # ============================================================================= compare: the normalisation rules
@@ -417,11 +430,22 @@ row["last_error"] = "HTTP 400"'
     _fails "database / writes / rows / tickets_v2 / UPG-1 / attempts: 1 -> 2"
 }
 
-@test "rule spawn-chatter: only the [spawn] lines of a command-line run are left out" {
+@test "rule spawn-chatter: only the port and the log path of the [spawn] lines are replaced; a warning stays" {
     _records
-    _edit new 'r["steps"][3]["answer"]["stderr"] = "[spawn] port 1\nwarning: changed\n"'
+    _edit new 'r["steps"][3]["answer"]["stderr"] = r["steps"][3]["answer"]["stderr"].replace("warning: kept", "warning: changed")'
     _compare
-    _fails "answers / cli / cli version / stderr: warning: kept"
+    # The port and the path differ between the two records and are not in the difference: one changed line is.
+    _fails 'answers / cli / cli version / stderr: lines only before ["warning: kept"] -> lines only after ["warning: changed"]'
+    "$PY" -c "
+import json, sys
+entry = json.load(open(sys.argv[1]))[0]
+assert 'on port <port> ...' in entry['from'] and '<log file>' in entry['from'] and 'C:' not in entry['from'], entry
+" "$W/report/proposed-entries.json"
+    # A [spawn] line the candidate adds is a difference: the client warns there when its instance does not stop.
+    _records
+    _edit new 'r["steps"][3]["answer"]["stderr"] += "[spawn] WARN: ephemeral instance is still shutting down after 10 s\n"'
+    _compare
+    _fails "answers / cli / cli version / stderr: " "still shutting down after 10 s"
     _records
     _edit new 'r["steps"][3]["answer"]["stdout"] = {"ok": True, "note": "[spawn] in stdout is output"}'
     _compare
@@ -667,16 +691,25 @@ _dot() {
     _records
     _dot new 1 30,20,255,255,255 33,22,255,255,255
     _dot new 2 30,20,255,255,255 33,22,255,255,255
-    _approve '[{"where": ["images", "dock", "pixels"], "region": [28, 18, 36, 24], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [28, 18, 36, 24], "pixels": 2, "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _passes
-    _approve '[{"where": ["images", "dock", "pixels"], "region": [0, 0, 79, 59], "kind": "intended", "why": "the whole picture", "ref": "#77"}]'
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [0, 0, 79, 59], "pixels": 2, "kind": "intended", "why": "the whole picture", "ref": "#77"}]'
     _compare
     _fails "NOT APPROVED  images / dock / pixels" "matches no difference"
-    _approve '[{"where": ["images", "dock", "pixels"], "region": [31, 18, 36, 24], "kind": "intended", "why": "part of the change", "ref": "#77"}]'
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [31, 18, 36, 24], "pixels": 2, "kind": "intended", "why": "part of the change", "ref": "#77"}]'
     _compare
     _fails "NOT APPROVED  images / dock / pixels"
-    _approve '[{"where": ["images", "*", "pixels"], "region": [28, 18, 36, 24], "kind": "intended", "why": "any scenario", "ref": "#77", "count": 1}]'
+    # A region is not a blank cheque: the entry says how many pixels differ, and far more inside it is another change.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [28, 18, 36, 24], "kind": "intended", "why": "no pixel count", "ref": "#77"}]'
+    _compare
+    _fails "must have exactly the keys kind, pixels, ref, region, where, why"
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [28, 18, 36, 24], "pixels": 2, "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _dot new 1 30,20,255,255,255 31,20,255,255,255 32,20,255,255,255 33,20,255,255,255 30,21,255,255,255 31,21,255,255,255 32,21,255,255,255 33,21,255,255,255 30,22,255,255,255 31,22,255,255,255 32,22,255,255,255 33,22,255,255,255
+    _dot new 2 30,20,255,255,255 31,20,255,255,255 32,20,255,255,255 33,20,255,255,255 30,21,255,255,255 31,21,255,255,255 32,21,255,255,255 33,21,255,255,255 30,22,255,255,255 31,22,255,255,255 32,22,255,255,255 33,22,255,255,255
+    _compare
+    _fails "NOT APPROVED  images / dock / pixels: 12 pixel(s) differ, inside [30, 20, 33, 22]" "matches no difference"
+    _approve '[{"where": ["images", "*", "pixels"], "region": [28, 18, 36, 24], "pixels": 2, "kind": "intended", "why": "any scenario", "ref": "#77", "count": 1}]'
     _compare
     _fails "cannot stand for a stream or the segment after it"
 }
@@ -715,7 +748,7 @@ import json, os, sys
 work = sys.argv[1]
 report = json.load(open(os.path.join(work, "differential-report.json")))
 assert report["ok"] and report["differences"] == 0, report
-assert report["coverage"]["commands"]["listed"] == report["coverage"]["commands"]["sent"] == 17, report["coverage"]
+assert report["coverage"]["commands"]["listed"] == report["coverage"]["commands"]["sent"] == 19, report["coverage"]
 assert report["coverage"]["tracker"].startswith("Jira only"), report["coverage"]
 for side in ("old", "new"):
     record = json.load(open(os.path.join(work, side, "record.json")))
@@ -735,7 +768,9 @@ PY
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     [ ! -e "$LOCALAPPDATA/Smatchet" ]
     # No secret in anything the run kept, the tracker log included.
-    ! grep -rqE "AQAAANCMnd8|differential-run-fixture-token|runner-credential" "$W/work" --include='*.json' --include='*.jsonl' --include='*.txt'
+    ! grep -rqE "AQAAANCMnd8|differential-run-fixture-token|runner-credential" "$W/work"
+    # Nothing of a build's own profile is left in the directory a workflow uploads.
+    [ ! -e "$W/work/screenshot-profile" ]
 }
 
 @test "run: refuses to start without --disposable-machine, with a work directory in use, or as a draft that publishes" {
@@ -980,3 +1015,110 @@ PY
     rm -rf "$W/work"
     _fault no-start "the build exited (code 7) before its command endpoint came up" "the candidate did not start"
 }
+
+# ============================================================================= cases added by review
+
+@test "compare: a reorder is found although an element was added as well" {
+    _records
+    _edit old 'r["steps"][0]["answer"]["data"]["columns"] = ["summary", "status", "assignee"]'
+    _edit new 'r["steps"][0]["answer"]["data"]["columns"] = ["assignee", "status", "summary", "priority"]'
+    _compare
+    _fails "answers / reads / app.version#1 / data / columns / priority: <absent> -> priority" \
+        'answers / reads / app.version#1 / data / columns / <order>: ["summary","status","assignee"] -> ["assignee","status","summary"]' \
+        "2 not approved"
+    # Rows found by id behave the same.
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["items"] = [{"id": "UPG-2", "summary": "two"}, {"id": "UPG-1", "summary": "one"}, {"id": "UPG-9", "summary": "nine"}]'
+    _compare
+    _fails 'data / items / <order>: ["UPG-1","UPG-2"] -> ["UPG-2","UPG-1"]' "data / items / UPG-9: <absent> ->"
+}
+
+@test "approved: '*' cannot stand for a read request" {
+    _records
+    _edit new 'r["requests"]["writes"].append({"method": "GET", "path": "/evil", "query": {}, "status": 200, "headers": {}, "body": None})'
+    _compare
+    _fails "requests / writes / reads / " "/evil" "1 not approved"
+    _approve '[{"where": ["requests", "writes", "reads", "*"], "from": "<absent>", "to": "<sent>", "count": 1,
+                "kind": "intended", "why": "some new read request", "ref": "#5"}]'
+    _compare
+    _fails "NOT APPROVED  requests / writes / reads / " "matches no difference"
+}
+
+@test "compare: a table only one build has says how many rows it held" {
+    _records
+    _edit new 'd = r["database"]["writes"]
+d["tables"]["tickets_v3"] = d["tables"].pop("tickets_v2")
+d["tables"]["tickets_v3"]["rows"] = []
+d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
+    _compare
+    _fails "database / writes / row-count / tickets_v2: 2 -> <absent>" "database / writes / row-count / tickets_v3: <absent> -> 0"
+}
+
+@test "compare: a step of the OLD build that got no answer is a failure of the run, also as a draft" {
+    _records
+    _edit old 'r["steps"][0]["answer"] = {"no_answer": "the build is not running"}'
+    _compare
+    _fails "COULD NOT BE DRIVEN  step app.version#1 of session reads in v0.7.0 got no answer"
+    _compare --draft
+    _fails "COULD NOT BE DRIVEN"
+    # Another outcome than the script expects of the candidate is said, and is a difference like any other.
+    _records
+    _edit old 'r["steps"][0]["answer"] = {"ok": False, "error": {"code": "handler-error", "message": "no"}}'
+    _compare
+    _fails "note: step app.version#1 of session reads in v0.7.0 came to 'handler-error'" "answers / reads / app.version#1 / ok: false -> true"
+    [[ "$output" != *"COULD NOT BE DRIVEN"* ]] || { echo "$output"; false; }
+    # An old build that did not end with code 0 was not driven to its end.
+    _records
+    _edit old 'r["steps"][4]["answer"] = {"exit_code": 1}'
+    _compare
+    _fails "COULD NOT BE DRIVEN  step exit of session reads in v0.7.0: the old build ended with 'exit 1'"
+}
+
+@test "compare: a step compared by shape still shows a number that became text" {
+    _records
+    _edit old 'r["steps"][1]["answer"]["data"]["at"] = r["meta"]["window"][0] + 1'
+    _edit new 'r["steps"][1]["answer"]["data"]["at"] = "soon"'
+    _compare
+    _fails "answers / reads / perf.snapshot#1 / data / at: <number> -> <string>"
+}
+
+@test "run fault: a changed dock layout, a client warning, a parameter called summary, a HEAD request" {
+    _fault dock-changed "files / setup / ini / imgui.ini / [Docking][Data] / DockNode  ID #2: " "SizeRef=700,1009" "SizeRef=200,1009"
+    rm -rf "$W/work"
+    _fault cli-warning "answers / cli / cli version / stderr: " "WARN: ephemeral instance is still shutting down"
+    rm -rf "$W/work"
+    _fault tool-summary-schema "surface / tools / ticket.create / properties / summary / type: string -> integer"
+    rm -rf "$W/work"
+    _fault request-head "requests / reads / reads / " '"method":"HEAD"'
+}
+
+@test "run fault: a Lua binding that is gone; a Lua state that cannot be walked is a failure, not a pass" {
+    _fault lua-binding-removed "surface / lua_main / smatchet.get_ticket: function -> <absent>" \
+        "surface / lua_core / smatchet.get_ticket: function -> <absent>"
+    rm -rf "$W/work"
+    # In BOTH builds: nothing differs, and nothing was compared.
+    _builds
+    DIFF_STUB_FAULT=lua-refused DIFF_STUB_FAULT_VERSION=all _run
+    _fails "the Lua state lua_main could not be walked" "the Lua state lua_core could not be walked" "COULD NOT BE DRIVEN"
+}
+
+@test "run fault: the OLD build fails a session; the run fails as a draft too" {
+    _builds
+    DIFF_STUB_FAULT=exit-nonzero DIFF_STUB_FAULT_VERSION=0.7.0 _run --draft
+    _fails "the old build ended with 'exit 3'" "COULD NOT BE DRIVEN"
+}
+
+@test "run: the candidate installer handed in is the old release's own; a publishing run without a version" {
+    _builds
+    cp "$W/published/Smatchet-v0.7.0-windows-setup.exe" "$CANDIDATE"
+    _run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the candidate installer IS the installer of v0.7.0"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _builds
+    run "$PY" "$RUN" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --approved "$W/approved.json" \
+        --renderer '' --disposable-machine --expect-latest
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"names the version the candidate must report"* ]] || { echo "$output"; false; }
+}
+

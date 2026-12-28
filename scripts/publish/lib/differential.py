@@ -23,7 +23,8 @@ each a function with its own tests, including a case it must not hide:
                      builds have one, and whether there is one always
   row-identity       rows are matched by primary key without backend_key (still compared as a
                      value), unless that would make two rows of one build the same row
-  spawn-chatter      the `[spawn]` lines a `cmd --spawn` run prints to stderr (a port, a log path)
+  spawn-chatter      the port and the log path in two `[spawn]` lines of a `cmd --spawn` run's
+                     stderr; every line stays
 
 Three limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
@@ -235,8 +236,9 @@ def secret_settings(value):
     """secret-setting: the value under a key that names a credential (`token`, `*_api_key`, `*_pat`, ... and
     their `_enc` forms), at any depth. The key stays, and so does whether the value is empty. An `_enc` value
     that is not a DPAPI blob reads <not encrypted>, so a secret that starts to be stored in clear is a
-    difference. The driver applies this before a value is written anywhere; it is applied again when records
-    are compared, so a hand-made record cannot bring a value in."""
+    difference. The driver applies this to the settings files and the answers before it keeps them, and it is
+    applied again when records are compared. It goes by the key's name: a credential inside a text cell of
+    the database or a request body is kept as it is (the run's only credential is the fixture's)."""
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -263,12 +265,21 @@ def volatile_columns(table, row):
     return {column: (NOT_COMPARED if column in columns else value) for column, value in row.items()}
 
 
+SPAWN_PORT = re.compile(r"^(\s*\[spawn\] launching ephemeral instance on port )\d+( \.\.\.\s*)$")
+SPAWN_LOG = re.compile(r"^(\s*\[spawn\] child stdout/stderr \S+ ).*?(\s*)$")
+
+
 def spawn_chatter(text):
-    """spawn-chatter: drops the lines of a command-line run's stderr that start with `[spawn]`. They name
-    the port and the log file of the instance the run started. Every other line stays."""
+    """spawn-chatter: in a command-line run's stderr, the port in the line `[spawn] launching ephemeral
+    instance on port N ...` and the path in the line `[spawn] child stdout/stderr -> <path>` are replaced;
+    they are the run's own. Every line stays, a `[spawn] WARN` line included, with the rest of its text."""
     if not isinstance(text, str):
         return text
-    return "".join(line for line in text.splitlines(True) if not line.lstrip().startswith("[spawn]"))
+    lines = []
+    for line in text.splitlines(True):
+        line = SPAWN_PORT.sub(r"\g<1><port>\g<2>", line)
+        lines.append(SPAWN_LOG.sub(r"\g<1><log file>\g<2>", line))
+    return "".join(lines)
 
 
 def shape_of(value):
@@ -341,9 +352,13 @@ def diff_values(old, new, where, keyed, out):
         old_keys, new_keys = _list_keys(old), _list_keys(new)
         if old_keys is None or new_keys is None:
             old_keys, new_keys = [str(i) for i in range(len(old))], [str(i) for i in range(len(new))]
-        elif old_keys != new_keys and sorted(old_keys) == sorted(new_keys):
-            # The same elements in another order: found by key below, so the order is compared here.
-            out.append({"where": where + [ORDER], "keyed": keyed + [False], "from": old_keys, "to": new_keys})
+        else:
+            # Elements are found by key below, so their order is compared here: the order of the ones both
+            # sides hold. An added or removed element is its own difference and does not hide a reorder.
+            common_old = [key for key in old_keys if key in set(new_keys)]
+            common_new = [key for key in new_keys if key in set(old_keys)]
+            if common_old != common_new:
+                out.append({"where": where + [ORDER], "keyed": keyed + [False], "from": common_old, "to": common_new})
         by_old, by_new = dict(zip(old_keys, old)), dict(zip(new_keys, new))
         strings = all(isinstance(item, str) for item in old + new)
         for key in old_keys + [key for key in new_keys if key not in by_old]:
@@ -370,8 +385,9 @@ def _answer(step, context):
     answer = step.get("answer")
     if isinstance(answer, dict) and "stderr" in answer:
         answer = dict(answer, stderr=spawn_chatter(answer["stderr"]))
-    answer = normalise(secret_settings(answer), context)
-    return shape_of(answer) if step.get("class") == "shape" else answer
+    answer = secret_settings(answer)
+    # Shape first: after the rules a number inside the run's window reads as text.
+    return shape_of(answer) if step.get("class") == "shape" or step.get("shape") is True else normalise(answer, context)
 
 
 def outcome_of(answer):
@@ -410,6 +426,56 @@ def script_problems(record):
     return problems
 
 
+def old_build_problems(record):
+    """(failures, notes) for the OLD build's steps. Its outcomes are not held to the script's expectations
+    (the script is written for the candidate), but a step that got no answer, or a session that did not end
+    with the exit code the driver expected, means the old build was not driven: that is a failure of the
+    run, not a difference somebody could approve."""
+    failures, notes = [], []
+    for step in record["steps"]:
+        answer, outcome = step.get("answer"), outcome_of(step.get("answer"))
+        label = "step %s of session %s in %s" % (step.get("id"), step.get("session"), record["meta"]["tag"])
+        not_sent = isinstance(answer, dict) and str(answer.get(NO_ANSWER_KEY, "")).startswith("not sent")
+        if outcome == "no-answer" and not not_sent:
+            failures.append("%s got no answer (%s): the old build was not driven" % (label, short(answer, 200)))
+        elif step.get("id") == "exit" and outcome != step.get("expect"):
+            failures.append("%s: the old build ended with %r, not %r" % (label, outcome, step.get("expect")))
+        elif outcome != step.get("expect"):
+            notes.append("%s came to %r where the script expects %r of the candidate" % (label, outcome, step.get("expect")))
+    return failures, notes
+
+
+def floor_problems(record, scenarios, captures):
+    """What a record must hold before two of them are worth comparing. Two builds that both drew nothing,
+    stored nothing or sent nothing would otherwise compare equal."""
+    tag, problems = record["meta"]["tag"], []
+    surface = record["surface"]
+    for state in ("lua_main", "lua_core"):
+        names = surface.get(state)
+        if not isinstance(names, dict) or not names or any(name.startswith("<") for name in names):
+            problems.append("%s: the Lua state %s could not be walked, so its bindings were not compared" % (tag, state))
+    listed = surface.get("scenarios") if isinstance(surface.get("scenarios"), dict) else {}
+    drawn = [name for name in scenarios if name in listed]
+    if not drawn:
+        problems.append("%s lists none of the screenshot scenarios (%s): no image was compared" % (tag, ", ".join(scenarios)))
+    for name in drawn:
+        if len((record.get("images") or {}).get(name) or []) != captures:
+            problems.append("%s: scenario %s was not drawn %d times" % (tag, name, captures))
+    database = (record.get("database") or {}).get("reads")
+    tables = database.get("tables") if isinstance(database, dict) else None
+    if not isinstance(tables, dict) or not any(isinstance(table, dict) and table.get("rows") for table in tables.values()):
+        problems.append("%s: no cache database with rows was found after the session `reads`" % tag)
+    for session in ("writes", "replay"):
+        requests = (record.get("requests") or {}).get(session)
+        if not isinstance(requests, list) or not any(
+                isinstance(request, dict) and request.get("method") not in READ_METHODS for request in requests):
+            problems.append("%s sent the tracker no write in the session `%s`" % (tag, session))
+    version = [step for step in record["steps"] if step.get("session") == "cli" and step.get("id") == "cli version"]
+    if not version or not isinstance((version[0].get("answer") or {}).get("stdout"), dict):
+        problems.append("%s: the command-line client printed no envelope for `cmd app.version`; its output was not captured" % tag)
+    return problems
+
+
 def _compare_answers(old, new, contexts, out, notes):
     old_steps, new_steps = old["steps"], new["steps"]
     identity = lambda step: canonical([step.get("id"), step.get("session"), step.get("command"), step.get("class"),  # noqa: E731
@@ -430,7 +496,7 @@ def _compare_answers(old, new, contexts, out, notes):
         if new_step.get("class") == "listing":
             notes["listing_steps"].append(new_step["id"])
             continue
-        if new_step.get("class") == "shape":
+        if new_step.get("class") == "shape" or new_step.get("shape") is True:
             notes["shape_only_steps"].append(new_step["id"])
         diff_values(_answer(old_step, contexts[0]), _answer(new_step, contexts[1]),
                     ["answers", str(new_step.get("session")), new_step["id"]], [False, False, False], out)
@@ -471,13 +537,14 @@ def _compare_requests(old, new, contexts, out, notes):
         for key in sorted(set(sides[0][1]) | set(sides[1][1])):
             in_old, in_new = key in sides[0][1], key in sides[1][1]
             if in_old != in_new:
-                out.append({"where": ["requests", session, "reads", key], "keyed": [False, False, False, True],
+                # Not keyed: `*` cannot stand for a request, so an entry always names the one it approves.
+                out.append({"where": ["requests", session, "reads", key], "keyed": [False, False, False, False],
                             "from": "<sent>" if in_old else ABSENT, "to": "<sent>" if in_new else ABSENT})
             elif sides[0][1][key] != sides[1][1][key]:
                 few, many = sorted((sides[0][1][key], sides[1][1][key]))
                 if many >= few * READ_COUNT_RATIO and many - few >= READ_COUNT_MIN_EXTRA:
                     out.append({"where": ["requests", session, "read-counts", key],
-                                "keyed": [False, False, False, True], "from": sides[0][1][key], "to": sides[1][1][key]})
+                                "keyed": [False, False, False, False], "from": sides[0][1][key], "to": sides[1][1][key]})
                 else:
                     notes["read_requests_counted_differently"] += 1  # the declared limit: said, not compared
 
@@ -532,7 +599,13 @@ def _compare_database(old, new, contexts, out):
         for name in ("location", "user_version", "schema"):
             diff_values(before.get(name), after.get(name), head + [name], [False, False, False], out)
         old_tables, new_tables = before.get("tables") or {}, after.get("tables") or {}
-        # A table only one build has is one schema difference above; its rows have nothing to stand against.
+        # A table only one build has is one schema difference above. Its rows have nothing to stand against,
+        # so how many there were is said: a renamed table that lost its rows must not read as a rename.
+        for table in sorted(set(old_tables) ^ set(new_tables)):
+            only = old_tables.get(table) or new_tables.get(table)
+            count = len(_rows(table, only, contexts[0 if table in old_tables else 1]))
+            out.append({"where": head + ["row-count", table], "keyed": [False, False, False, False],
+                        "from": count if table in old_tables else ABSENT, "to": count if table in new_tables else ABSENT})
         for table in sorted(set(old_tables) & set(new_tables)):
             old_rows, new_rows = _rows(table, old_tables[table], contexts[0]), _rows(table, new_tables[table], contexts[1])
             for key in sorted(set(old_rows) | set(new_rows)):
@@ -804,7 +877,11 @@ def once_per_run(differences, session_order):
 
 ENTRY_KEYS = frozenset(("where", "from", "to", "kind", "why", "ref"))
 COUNT_KEY = "count"  # required with `*`, refused without: how many differences the entry approves, exactly
-IMAGE_ENTRY_KEYS = frozenset(("where", "region", "kind", "why", "ref"))
+IMAGE_ENTRY_KEYS = frozenset(("where", "region", "pixels", "kind", "why", "ref"))
+ALSO_KEY = "also_in"  # the later sessions that show the same difference; required when there are any
+# An image entry says how many pixels differ. Two runs of one pair of builds differ by a few antialiased
+# pixels, so the number found may be off by a quarter, or by this many when that is more.
+IMAGE_PIXELS_SLACK = 8
 KINDS = ("intended", "regression")
 REFERENCE = re.compile(r"^#[1-9]\d*$")
 MIN_WHY = 10
@@ -830,8 +907,13 @@ def load_approved(path):
             raise RecordError("%s: `where` must be a list of text that starts with a stream (%s)" % (label, ", ".join(STREAMS)))
         image = where[0] == "images" and where[-1] == "pixels"
         wanted_keys = set(IMAGE_ENTRY_KEYS if image else ENTRY_KEYS) | ({COUNT_KEY} if "*" in where else set())
-        if set(entry) != wanted_keys:
-            raise RecordError("%s must have exactly the keys %s" % (label, ", ".join(sorted(wanted_keys))))
+        if set(entry) - ({ALSO_KEY} if not image else set()) != wanted_keys:
+            raise RecordError("%s must have exactly the keys %s%s" % (label, ", ".join(sorted(wanted_keys)),
+                                                                     "" if image else " (and `also_in` when the difference has it)"))
+        also = entry.get(ALSO_KEY)
+        if ALSO_KEY in entry and (not isinstance(also, list) or not also or len(set(also)) != len(also)
+                                  or not all(isinstance(name, str) and name for name in also)):
+            raise RecordError("%s: `also_in` must list the later sessions that show the same difference" % label)
         if "*" in where and (not isinstance(entry[COUNT_KEY], int) or isinstance(entry[COUNT_KEY], bool)
                              or entry[COUNT_KEY] < 1):
             raise RecordError("%s: an entry with `*` must say with `count` how many differences it approves" % label)
@@ -843,6 +925,8 @@ def load_approved(path):
                     or not all(isinstance(edge, int) and not isinstance(edge, bool) and edge >= 0 for edge in region)
                     or region[0] > region[2] or region[1] > region[3]):
                 raise RecordError("%s: `region` must be [left, top, right, bottom] in pixels" % label)
+            if not isinstance(entry["pixels"], int) or isinstance(entry["pixels"], bool) or entry["pixels"] < 1:
+                raise RecordError("%s: `pixels` must say how many pixels differ" % label)
             if "*" in where:
                 raise RecordError("%s: an image entry names one scenario; `*` is not accepted" % label)
         elif same(entry["from"], entry["to"]):
@@ -853,7 +937,7 @@ def load_approved(path):
             raise RecordError("%s: `why` must say what changed and why (at least %d characters)" % (label, MIN_WHY))
         if not isinstance(entry["ref"], str) or not REFERENCE.match(entry["ref"]):
             raise RecordError("%s: `ref` must be the pull request or issue, as #123" % label)
-        identity = canonical([where, entry.get("from"), entry.get("to"), entry.get("region")])
+        identity = canonical([where, entry.get("from"), entry.get("to"), entry.get("region"), entry.get(ALSO_KEY)])
         if identity in seen:
             raise RecordError("%s repeats an earlier entry" % label)
         seen.add(identity)
@@ -877,11 +961,16 @@ def _matches(entry, difference):
             return False
         left, top, right, bottom = entry["region"]
         box = difference["region"]
-        # Every differing pixel inside the region, and the region no wider than the change it names.
-        return (left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom
+        # Every differing pixel inside the region, the region no wider than the change it names, and about
+        # as many pixels as the entry says: a box alone would approve anything drawn inside it.
+        slack = max(IMAGE_PIXELS_SLACK, entry["pixels"] // 4)
+        return (abs(difference["count"] - entry["pixels"]) <= slack and left <= box[0] and top <= box[1] and box[2] <= right and box[3] <= bottom
                 and box[0] - left <= IMAGE_REGION_MARGIN and box[1] - top <= IMAGE_REGION_MARGIN
                 and right - box[2] <= IMAGE_REGION_MARGIN and bottom - box[3] <= IMAGE_REGION_MARGIN)
-    return "region" not in entry and same(entry["from"], difference["from"]) and same(entry["to"], difference["to"])
+    # The sessions a folded difference spans are part of what is approved: one that spreads to another
+    # session is another difference.
+    return ("region" not in entry and same(entry["from"], difference["from"]) and same(entry["to"], difference["to"])
+            and list(entry.get(ALSO_KEY) or []) == list(difference.get(ALSO_KEY) or []))
 
 
 def apply_approved(differences, baseline, entries, old_tag, candidate_is_published):
@@ -920,9 +1009,11 @@ def proposed_entry(difference):
     """An entry a reviewer can paste for a difference, without the three things only a person knows."""
     entry = {"where": list(difference["where"])}
     if "region" in difference:
-        entry["region"] = list(difference["region"])
+        entry["region"], entry["pixels"] = list(difference["region"]), difference["count"]
     else:
         entry["from"], entry["to"] = difference["from"], difference["to"]
+        if difference.get(ALSO_KEY):
+            entry[ALSO_KEY] = list(difference[ALSO_KEY])
     entry.update({"kind": "", "why": "", "ref": ""})
     return entry
 
@@ -937,4 +1028,12 @@ def describe(difference):
     if "region" in difference:
         return "%s: %d pixel(s) differ, inside %s" % (where, difference["count"], difference["region"])
     also = " (and after: %s)" % ", ".join(difference["also_in"]) if difference.get("also_in") else ""
-    return "%s: %s -> %s%s" % (where, short(difference["from"]), short(difference["to"]), also)
+    before, after = difference["from"], difference["to"]
+    if isinstance(before, str) and isinstance(after, str) and ("\n" in before or "\n" in after):
+        # Two long texts: the lines only one of them has say more than the first 200 characters of each.
+        old_lines, new_lines = before.splitlines(), after.splitlines()
+        gone = [line for line in old_lines if line not in new_lines]
+        come = [line for line in new_lines if line not in old_lines]
+        if gone or come:
+            return "%s: lines only before %s -> lines only after %s%s" % (where, short(gone, 400), short(come, 400), also)
+    return "%s: %s -> %s%s" % (where, short(before), short(after), also)

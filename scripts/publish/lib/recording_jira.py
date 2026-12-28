@@ -224,6 +224,8 @@ class RecordingJira:
         class Handler(BaseHTTPRequestHandler):
             # HTTP/1.0: one request per connection, so a build never keeps a connection that outlives down().
             protocol_version = "HTTP/1.0"
+            # A client that connects and sends nothing must not hold down() (it joins the serving thread).
+            timeout = 30
 
             def log_message(self, *args):
                 pass
@@ -276,5 +278,12 @@ class RecordingJira:
 
             def do_PATCH(self):  # no client sends it today; unrecorded, it would pass as "no write"
                 self._serve("PATCH")
+
+            def __getattr__(self, name):
+                # Any other method (HEAD, OPTIONS, one nobody thought of) is recorded and answered like the
+                # rest. The base class would answer 501 and record nothing, and "sent nothing" would be wrong.
+                if name.startswith("do_") and name[3:].isalpha():
+                    return lambda: self._serve(name[3:])
+                raise AttributeError(name)
 
         return Handler

@@ -23,6 +23,7 @@ Each bats case sets one and asserts that the run reports it.
 import base64
 import json
 import os
+import re
 import sqlite3
 import sys
 import threading
@@ -41,6 +42,7 @@ FAULTS = (
     "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
+    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -119,6 +121,8 @@ COMMANDS = {
     "app.set_readonly": (True, True, ("on",)),
     "app.version": (False, False, ()),
     "cache.recreate": (True, True, ()),
+    "debug.lua_eval": (True, False, ("code",)),
+    "offline.prune_dead": (True, True, ()),
     "commands.list": (False, False, ()),
     "commands.search": (False, False, ("query",)),
     "config.get": (False, False, ()),
@@ -140,7 +144,7 @@ SETTINGS = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "do
 class App:
     def __init__(self, version, port=0):
         self.version = version
-        self.faulty = version == FAULT_VERSION
+        self.faulty = FAULT_VERSION in (version, "all")
         self.fault = FAULT if self.faulty else ""
         self.port = port
         self.token = os.environ.get("SMATCHET_MCP_SPAWN_TOKEN", "")
@@ -184,7 +188,12 @@ class App:
 
     def save(self):
         write(self.config_path, json.dumps(self.config, indent=1))
-        write(os.path.join(USER_DATA, "imgui.ini"), "[Window][Main]\nPos=0,0\nSize=1920,1009\n")
+        write(os.path.join(USER_DATA, "imgui.ini"),
+              "[Window][Main]\nPos=0,0\nSize=1920,1009\n\n[Docking][Data]\n"
+              "DockNode  ID=0x00000001 Pos=0,0 Size=1920,1009 Split=X\n"
+              "DockNode  ID=0x00000002 Parent=0x00000001 SizeRef=%d,1009\n"
+              "DockNode  ID=0x00000003 Parent=0x00000001 SizeRef=1220,1009\n"
+              % (200 if self.fault == "dock-changed" else 700))
         write(os.path.join(USER_DATA, "instance.json"), json.dumps({"pid": os.getpid(), "port": self.port}))
 
     # ----------------------------------------------------------------- the tracker
@@ -210,6 +219,11 @@ class App:
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
             if self.fault == "request-extra-read":
                 self.http("GET", "/rest/api/3/myself")
+            if self.fault == "request-head":
+                try:
+                    self.http("HEAD", "/rest/api/3/myself")
+                except (OSError, ValueError):
+                    pass
             if self.fault == "request-read-storm":
                 for _ in range(12):
                     self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
@@ -274,9 +288,13 @@ class App:
             properties = {parameter["name"]: {"type": "string"} for parameter in item["params"]}
             if self.fault == "tool-schema-changed" and item["name"] == "tickets.get":
                 properties["id"] = {"type": "integer"}
+            if self.fault == "tool-summary-schema" and item["name"] == "ticket.create":
+                properties["summary"] = {"type": "integer"}  # a PARAMETER called summary, not a describing text
             tools.append({"name": item["name"], "description": item["summary"],
                           "inputSchema": {"type": "object", "properties": properties,
                                           "required": [parameter["name"] for parameter in item["params"] if parameter["required"]]}})
+        tools.append({"name": "run_lua", "description": "runs Lua",
+                      "inputSchema": {"type": "object", "properties": {"mode": {"type": "string"}, "code": {"type": "string"}}}})
         return tools
 
     def tickets(self):
@@ -285,6 +303,8 @@ class App:
 
     def run(self, name, args):
         """Returns the command's data, or raises Refused(code)."""
+        if name == "run_lua":  # a tool of the endpoint, not a command: it is not in commands.list
+            return self.lua(str(args.get("code", "")))
         if name not in self.commands:
             raise Refused("unknown-command")
         destructive, dry_run, required = self.commands[name]
@@ -319,6 +339,29 @@ class App:
 
     def do_cache_recreate(self, args):
         return {"recreated": True}
+
+    def do_offline_prune_dead(self, args):
+        return {"pruned": 0}
+
+    LUA_GLOBALS = ("print=function,smatchet=table,smatchet.get_active_tickets=function,smatchet.get_ticket=function,"
+                   "string=table,string.sub=function,tracker=table,tracker.get_type=function")
+
+    def lua(self, code):
+        """What the stub knows of Lua: the walk of the globals (cut the way the driver asks), one failing call."""
+        if self.fault == "lua-refused":
+            raise Refused("forbidden", "Lua over the endpoint is off")
+        walk = re.search(r"pairs\(_G\).*, (\d+), (\d+)\)$", code, re.DOTALL)
+        if walk:
+            names = self.LUA_GLOBALS
+            if self.fault == "lua-binding-removed":
+                names = names.replace("smatchet.get_ticket=function,", "")
+            return names[int(walk.group(1)) - 1:int(walk.group(2))]
+        if "undefined_differential_function" in code:
+            raise Refused("handler-error", "attempt to call a nil value")
+        return "stub"
+
+    def do_debug_lua_eval(self, args):
+        return {"result": self.lua(args["code"])}
 
     def do_commands_list(self, args):
         return {"items": self.listed(), "total": len(self.commands), "hasMore": False}
@@ -364,7 +407,7 @@ class App:
 
     def do_ticket_create(self, args):
         if self.config.get("read_only_mode"):
-            raise Refused("forbidden", "read-only mode")
+            raise Refused("backend-error", "Create failed: Read-only mode is enabled in Preferences.")
         payload = {"projectKey": args["projectKey"], "summary": args["summary"]}
         if not args.get("offline"):
             try:
@@ -520,8 +563,12 @@ def command_line(version, argv):
             key, _, value = item[2:].partition("=")
             args[key] = value
     # What a real client prints while it starts an instance: a port and a log path that differ every time.
-    sys.stderr.write("[spawn] started an instance on port %d\n[spawn] log: %s\n" % (20000 + os.getpid() % 999, USER_DATA))
+    sys.stderr.write("[spawn] launching ephemeral instance on port %d ...\n[spawn] child stdout/stderr \u2192 %s\n"
+                     "[spawn] waiting for MCP ready (up to 30 s) ...\n[spawn] sending app.quit ...\n"
+                     % (20000 + os.getpid() % 999, os.path.join(USER_DATA, "spawn-%d.log" % os.getpid())))
     app = App(version)
+    if app.fault == "cli-warning":
+        sys.stderr.write("[spawn] WARN: ephemeral instance is still shutting down after 10 s\n")
     envelope = app.envelope(name, args)
     app.db.close()
     if app.fault == "cli-output-changed" and name == "commands.search":

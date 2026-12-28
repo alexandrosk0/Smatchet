@@ -42,13 +42,16 @@ NO_SUCH_SCRIPT = "differential-no-such-script.lua"
 SESSIONS = ("setup", "reads", "writes", "queue", "replay", "interface")
 
 
-def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note=""):
+def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=()):
+    """`shape`: the answer is compared by its keys and types (it holds a process id or a path of the run).
+    `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command."""
     assert cls in ("call", "dry-run", "unconfirmed", "shape", "listing"), cls
     if cls == "unconfirmed":
         assert expect == "ok" and not confirm
         expect = "confirm-required"
     return {"command": command, "arguments": dict(arguments or {}), "class": cls, "expect": expect,
-            "confirm": bool(confirm), "settle": bool(settle), "note": note}
+            "confirm": bool(confirm), "settle": bool(settle), "note": note, "shape": bool(shape or cls == "shape"),
+            "lead": list(lead)}
 
 
 def lua(code, expect="ok", note=""):
@@ -109,7 +112,9 @@ SWEEP = {
     "config.reload": _reads(step("config.reload")),
     "debug.crash": _reads(step("debug.crash", cls="unconfirmed"), step("debug.crash", cls="dry-run")),
     "debug.dock.dump": _reads(step("debug.dock.dump", cls="shape")),
-    "debug.dump_self": _reads(step("debug.dump_self", cls="dry-run", note="executed, it writes a minidump of the process")),
+    "debug.dump_self": _reads(step("debug.dump_self", cls="dry-run", shape=True,
+                                   note="executed, it writes a minidump of the process; the dry run names the file "
+                                        "it would write, with the process id")),
     "debug.log": _reads(step("debug.log", {"message": "differential run"})),
     "debug.log_tail": _reads(step("debug.log_tail", {"lines": 5}, cls="shape")),
     "debug.mcp_status": _reads(step("debug.mcp_status", cls="shape")),
@@ -149,6 +154,7 @@ SWEEP = {
     "ai.list-models": _reads(step("ai.list-models")),
     "ai.validate-prefs": _reads(step("ai.validate-prefs")),
     "ai.dump-request": _reads(step("ai.dump-request", cls="shape")),
+    "whisper.cancel-download": _reads(step("whisper.cancel-download", note="no download is running; it says so")),
     "whisper.status": _reads(step("whisper.status", cls="shape")),
     "whisper.model-progress": _reads(step("whisper.model-progress", cls="shape")),
 
@@ -173,7 +179,7 @@ SWEEP = {
     "grid.sort.edit": _interface(step("grid.sort.edit")),
     "issue.new_draft": _interface(step("issue.new_draft")),
     "issue.quick_create.open": _interface(step("issue.quick_create.open")),
-    "lua.approve-script": _interface(step("lua.approve-script", {"script": NO_SUCH_SCRIPT}, expect="not-found")),
+    "lua.approve-script": _interface(step("lua.approve-script", {"script": NO_SUCH_SCRIPT}, expect="validation-error")),
     "lua.revoke-script": _interface(step("lua.revoke-script", {"script": NO_SUCH_SCRIPT})),
     "perf.dump": _interface(step("perf.dump", cls="shape")),
     "perf.reset": _interface(step("perf.reset")),
@@ -225,9 +231,10 @@ SEQUENCES = {
     # After the reads sweep, still changing nothing a later session reads: the syncs, and the Lua bindings.
     "reads": [
         step("sync.incremental", cls="dry-run"),
+        # sync.full is sent as a dry run only: v0.7.0 and older list it as destructive, and confirmed it
+        # recreates the cache database from the endpoint's thread.
         step("sync.full", cls="dry-run"),
         step("sync.incremental", settle=True),
-        step("sync.full", settle=True),
         step("sync.fetch_active_view", settle=True),
         step("view.refresh_active", settle=True),
         step("ticket.create", {"projectKey": PROJECT, "summary": "Differential dry run"}, cls="dry-run"),
@@ -240,13 +247,15 @@ SEQUENCES = {
         step("ticket.add_worklog", {"id": FIRST, "seconds": 60}, cls="unconfirmed"),
         step("view.create", {"name": "Differential dry run"}, cls="dry-run"),
         step("view.update", {"name": "Differential dry run"}, cls="dry-run"),
-        step("view.delete", {"id": _from("view.current", "id")}, cls="dry-run"),
-        step("view.set_column_order", {"order": ["summary", "status"]}, cls="dry-run"),
-        step("view.set_column_width", {"key": "summary", "width": 240}, cls="dry-run"),
+        step("view.delete", {"id": _from("view.current", "id")}, cls="dry-run", expect="handler-error",
+             note="the only view: the refusal comes before the dry run"),
+        step("view.set_column_order", {"order": ["field:summary", "field:status"]}, cls="dry-run"),
+        step("view.set_column_width", {"key": "id", "width": 240}, cls="dry-run"),
         lua("return tracker.get_type()"),
         lua("local list = smatchet.get_active_tickets() local ids = {} for i, t in ipairs(list) do ids[#ids + 1] = t.id end "
             "table.sort(ids) return table.concat(ids, ',')"),
-        lua("local t = smatchet.get_ticket('%s') return t.id .. '|' .. tostring(t:get_field('summary'))" % FIRST),
+        lua("local t, err = smatchet.get_ticket('%s') if not t then return 'none|' .. tostring(err) end "
+            "return t.id .. '|' .. tostring(t:get_field('summary'))" % FIRST),
         lua("local t, err = smatchet.get_ticket('UPG-999') return tostring(t) .. '|' .. tostring(err)"),
         lua("local v = decode_json('{\"a\":[1,2,3]}') return v.a[2]"),
         lua("local v, err = decode_json('not json') return tostring(v) .. '|' .. type(err)"),
@@ -281,9 +290,11 @@ SEQUENCES = {
             "return tostring(key) .. '|' .. tostring(err)" % PROJECT),
         lua("local t, err = smatchet.create_issue({project = '%s', summary = 'Differential Lua create'}) "
             "return type(t) .. '|' .. tostring(err)" % PROJECT),
-        lua("local t = smatchet.get_ticket('%s') local ok, err = t:set_field('summary', 'Differential Lua edit') "
+        lua("local t, e = smatchet.get_ticket('%s') if not t then return 'none|' .. tostring(e) end "
+            "local ok, err = t:set_field('summary', 'Differential Lua edit') "
             "return tostring(ok) .. '|' .. tostring(err)" % SECOND),
-        lua("local t = smatchet.get_ticket('%s') local ok, err = t:transition('Done') "
+        lua("local t, e = smatchet.get_ticket('%s') if not t then return 'none|' .. tostring(e) end "
+            "local ok, err = t:transition('Done') "
             "return tostring(ok) .. '|' .. tostring(err)" % SECOND),
         step("debug.grid.edit-burst", {"count": 1, "issue": "UPG-3", "field": "summary", "value": "Differential grid edit"},
              settle=True),
@@ -308,22 +319,25 @@ SEQUENCES = {
     ],
     # Before the interface sweep: panes and views are made, used and removed in an order that works.
     "interface": [
-        step("view.create", {"name": VIEW_NAME, "jql": VIEW_JQL, "triggerSync": False}),
+        step("view.create", {"name": VIEW_NAME, "jql": VIEW_JQL, "fields": ["summary", "status"], "triggerSync": False}),
         step("view.activate", {"id": _from("view.create", "id")}, settle=True),
         step("view.update", {"name": VIEW_NAME + " renamed"}),
-        step("view.set_column_order", {"order": ["status", "summary"]}),
-        step("view.set_column_width", {"key": "summary", "width": 240}),
+        step("view.set_column_order", {"order": ["field:status", "field:summary"]}),
+        step("view.set_column_width", {"key": "id", "width": 240}),
         step("pane.new"),
         step("pane.rename", {"title": "Differential pane"}),
         step("pane.duplicate"),
         step("pane.split", {"direction": "right"}),
         step("pane.next"),
         step("pane.prev"),
-        step("pane.focus", {"index": 0}),
-        step("pane.focus", {"last": True}),
+        # By id: the one form every release takes (v0.7.0 has no `index` or `last`).
+        step("pane.list"),
+        step("pane.focus", {"id": _from("pane.list", "focusedId")}),
+        # Four panes. Three closes at most, so the sequence holds with and without the reopen: the last pane
+        # cannot be closed, and pane.reopen is newer than v0.7.0. Against that release it is sent on its own,
+        # after a pane of its own to reopen.
         step("pane.close"),
-        step("pane.reopen"),
-        step("pane.close"),
+        step("pane.reopen", lead=[step("pane.new"), step("pane.close")]),
         step("pane.close"),
         step("pane.close"),
         step("view.delete", {"id": _from("view.create", "id")}, cls="unconfirmed"),
@@ -332,7 +346,7 @@ SEQUENCES = {
         step("tickets.monitor"),
         step("app.set_readonly", {"on": True}, cls="unconfirmed"),
         step("app.set_readonly", {"on": True}, confirm=True),
-        step("ticket.create", {"projectKey": PROJECT, "summary": "Differential refused"}, confirm=True, expect="forbidden"),
+        step("ticket.create", {"projectKey": PROJECT, "summary": "Differential refused"}, confirm=True, expect="backend-error"),
         step("app.set_readonly", {"on": False}, confirm=True),
     ],
     # After the interface sweep: an image of the window through the command, then the state read back.
@@ -375,8 +389,9 @@ CLI = [
     {"id": "argument", "arguments": ["cmd", "commands.search", "--query=ticket", "--spawn"], "expect": "exit 0"},
     {"id": "unknown-command", "arguments": ["cmd", "differential.no-such-command", "--spawn"], "expect": "exit 2"},
     {"id": "missing-argument", "arguments": ["cmd", "tickets.get", "--spawn"], "expect": "exit 3"},
-    {"id": "unconfirmed", "arguments": ["cmd", "cache.recreate", "--spawn"], "expect": "exit 5"},
-    {"id": "dry-run", "arguments": ["cmd", "cache.recreate", "--spawn", "--dry-run"], "expect": "exit 0"},
+    # offline.prune_dead: destructive, with a dry run, in every release compared (cache.recreate is newer than v0.7.0).
+    {"id": "unconfirmed", "arguments": ["cmd", "offline.prune_dead", "--spawn"], "expect": "exit 5"},
+    {"id": "dry-run", "arguments": ["cmd", "offline.prune_dead", "--spawn", "--dry-run"], "expect": "exit 0"},
     {"id": "help", "arguments": ["cmd", "--help"], "expect": "exit 0"},
 ]
 

@@ -60,7 +60,8 @@ def make(directory, tag, version):
             {"id": "cli version", "session": "cli", "command": None, "class": "call", "arguments": {"argv": ["cmd"]},
              "expect": "exit 0",
              "answer": {"exit_code": 0, "stdout": {"ok": True},
-                        "stderr": "[spawn] port %d\nwarning: kept\n" % (20000 + len(tag))}},
+                        "stderr": "[spawn] launching ephemeral instance on port %d ...\n[spawn] child stdout/stderr \u2192 C:\\Temp\\%s.log\n"
+                                  "[spawn] sending app.quit ...\nwarning: kept\n" % (20000 + len(tag), tag)}},
             {"id": "exit", "session": "reads", "command": None, "class": "call", "arguments": {}, "expect": "exit 0",
              "answer": {"exit_code": 0}},
         ],

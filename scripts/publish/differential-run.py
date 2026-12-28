@@ -98,7 +98,12 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 # update check (v0.6.9 reads no environment variable for it), Lua over the local endpoint.
 SEED_CONFIG = {"read_only_mode": False, "update_check_enabled": False, "mcp_allow_lua_execution": True}
 CONFIG_NAME = "smatchet_config.json"
-VOLATILE_NAME = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$|\.sqlite-(wal|shm)$)")
+# Files whose presence is timing (a lock, the instance file, a rotated log, SQLite's journal): not named.
+VOLATILE_NAME = re.compile(r"(\.lock$|^instance\.json$|\.log\.\d+$|\.sqlite-(wal|shm)$)")
+# Named, never read: a log is the run's own text, and these directories hold what the build writes about
+# the run (timings, the images the screenshot stream compares, crash and bug reports).
+NAMED_ONLY = re.compile(r"(\.log$|\.png$|\.dmp$)")
+NAMED_ONLY_DIRECTORIES = ("perf", "screenshots", "bug_reports", "logs", "crashes")
 # The words that describe a command are not a contract (tests/contracts/README.md) and are not compared.
 # Only in what lists or describes commands: a ticket's summary and description are data.
 PROSE_KEYS = ("summary", "description", "helpText")
@@ -115,8 +120,11 @@ def say(text):
 
 
 def without_prose(value):
+    """Drops the describing TEXT under the prose keys. A member of that name that is not text stays: a
+    parameter called `summary` is an object in a schema's `properties`, and it is part of the contract."""
     if isinstance(value, dict):
-        return {key: without_prose(item) for key, item in value.items() if key not in PROSE_KEYS}
+        return {key: without_prose(item) for key, item in value.items()
+                if not (key in PROSE_KEYS and (isinstance(item, str) or item is None))}
     if isinstance(value, list):
         return [without_prose(item) for item in value]
     return value
@@ -326,6 +334,8 @@ class Driver:
         entry = {"id": self.next_id(command), "session": self.session, "command": command, "class": spec["class"],
                  "arguments": dict(spec["arguments"], **({"__confirm": True} if spec["confirm"] else {})),
                  "expect": spec["expect"]}
+        if spec.get("shape") and spec["class"] != "shape":
+            entry["shape"] = True
         listed = self.surface.get("commands", {}).get(command, {})
         if spec["class"] == "unconfirmed" and listed.get("destructive") is not True:
             # Sent without confirmation, a command that is NOT destructive here would simply run.
@@ -457,17 +467,23 @@ class Driver:
         request = urllib.request.Request("http://127.0.0.1:%d/mcp/messages" % self.instance.port, data=body,
                                          headers={"Content-Type": "application/json", "X-Smatchet-Token": self.instance.token})
         opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
-        wait = self.last_post + PACE_S - time.time()
-        if wait > 0:
-            time.sleep(wait)
-        self.last_post = time.time()
-        try:
-            with opener.open(request, timeout=CALL_TIMEOUT_S) as response:
-                answer = json.loads(response.read(MAX_FILE_BYTES).decode("utf-8", errors="replace"))
-        except urllib.error.HTTPError as error:
-            answer = {differential.NO_ANSWER_KEY: "HTTP %d" % error.code}
-        except (OSError, ValueError) as error:
-            answer = {differential.NO_ANSWER_KEY: type(error).__name__}
+        for _ in range(RATE_LIMIT_RETRIES):
+            wait = self.last_post + PACE_S - time.time()
+            if wait > 0:
+                time.sleep(wait)
+            self.last_post = time.time()
+            try:
+                with opener.open(request, timeout=CALL_TIMEOUT_S) as response:
+                    answer = json.loads(response.read(MAX_FILE_BYTES).decode("utf-8", errors="replace"))
+            except urllib.error.HTTPError as error:
+                answer = {differential.NO_ANSWER_KEY: "HTTP %d" % error.code}
+            except (OSError, ValueError) as error:
+                answer = {differential.NO_ANSWER_KEY: type(error).__name__}
+            error = answer.get("error") if isinstance(answer, dict) else None
+            # The endpoint's rate limit is the driver's pace, not the build's behaviour: wait and send again.
+            if not (isinstance(error, dict) and "rate" in str(error.get("message", "")).lower()):
+                break
+            time.sleep(1.0)
         if isinstance(answer, dict) and isinstance(answer.get("result"), dict):
             # A tool's result carries the command envelope as text: compared as JSON, member by member.
             content = answer["result"].get("content")
@@ -481,25 +497,40 @@ class Driver:
             differential.NO_ANSWER_KEY: "not a JSON-RPC answer"}
         into.append(entry)
 
-    def run_process(self, arguments, timeout, env=None):
-        """Runs the installed exe to its end. Returns {exit_code, stdout, stderr} or {no_answer}."""
+    def run_process(self, arguments, timeout, env=None, raw=False):
+        """Runs the installed exe to its end. Returns {exit_code, stdout, stderr} or {no_answer}. The output
+        goes to files, not pipes: the client starts an instance that inherits its handles, and a pipe that
+        instance still holds would keep a reader waiting after the client was stopped."""
+        self.runs += 1
+        out_path = os.path.join(self.work, "process-%d.out.txt" % self.runs)
+        err_path = os.path.join(self.work, "process-%d.err.txt" % self.runs)
         try:
-            result = subprocess.run([self.machine.exe] + arguments, cwd=self.machine.install_dir,
-                                    env=env or self.environment(), stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                    stderr=subprocess.PIPE, timeout=timeout, check=False)
-        except subprocess.TimeoutExpired:
-            return {differential.NO_ANSWER_KEY: "did not end within %d s" % timeout}
+            with open(out_path, "wb") as out, open(err_path, "wb") as err:
+                process = subprocess.Popen([self.machine.exe] + arguments, cwd=self.machine.install_dir,
+                                           env=env or self.environment(), stdin=subprocess.DEVNULL, stdout=out, stderr=err)
+                try:
+                    code = process.wait(timeout=timeout)
+                except subprocess.TimeoutExpired:
+                    end_process_tree(process)
+                    return {differential.NO_ANSWER_KEY: "did not end within %d s" % timeout}
         except OSError as error:
             return {differential.NO_ANSWER_KEY: type(error).__name__}
 
-        def text(raw):
-            decoded = raw[:MAX_OUTPUT_BYTES].decode("utf-8", errors="replace").replace("\r\n", "\n")
+        def text(path):
+            decoded = differential.read_bounded(path, MAX_OUTPUT_BYTES).decode("utf-8", errors="replace").replace("\r\n", "\n")
+            if raw:
+                return decoded
             try:
                 return json.loads(decoded)
             except ValueError:
                 return decoded
 
-        return {"exit_code": result.returncode, "stdout": text(result.stdout), "stderr": text(result.stderr)}
+        try:
+            return {"exit_code": code, "stdout": text(out_path), "stderr": text(err_path)}
+        except (OSError, differential.RecordError) as error:
+            return {differential.NO_ANSWER_KEY: "its output cannot be read: %s" % error}
+
+    runs = 0
 
     def command_line(self):
         self.session = "cli"
@@ -507,7 +538,8 @@ class Driver:
             arguments = list(spec["arguments"])
             if "--spawn" in arguments:
                 arguments.append("--mcp-port=%d" % self.ports["cli"])
-            answer = self.run_process(arguments, CLI_TIMEOUT_S)
+            # --pretty is about the text itself: kept as printed, not parsed.
+            answer = self.run_process(arguments, CLI_TIMEOUT_S, raw="--pretty" in arguments)
             self.steps.append({"id": "cli " + spec["id"], "session": "cli", "command": None, "class": "call",
                                "arguments": {"argv": spec["arguments"]}, "expect": spec["expect"],
                                "answer": kept(spec["arguments"][1], answer)})
@@ -520,8 +552,7 @@ class Driver:
                 continue  # the surface stream says so; there is nothing to draw
             names = []
             for number in range(1, script.SCREENSHOT_CAPTURES + 1):
-                if os.path.lexists(profile):
-                    shutil.rmtree(profile)
+                remove_tree(profile)
                 os.makedirs(profile)
                 capture.write_json(os.path.join(profile, CONFIG_NAME), SEED_CONFIG)
                 name = "%s-%d.png" % (scenario, number)
@@ -537,7 +568,7 @@ class Driver:
                 names.append(name)
             if len(names) == script.SCREENSHOT_CAPTURES:
                 self.images[scenario] = names
-        shutil.rmtree(profile, ignore_errors=True)  # a build's own files are never kept, only what the record holds
+        remove_tree(profile)  # a build's own files are never kept, only what the record holds
 
     # ----------------------------------------------------------------- what is on disk after a session
 
@@ -588,12 +619,19 @@ class Driver:
             if candidate_only:
                 # After the record is complete: nothing these steps change can reach a compared stream.
                 extra = []
+                mark_new = self.tracker.mark()
                 if self.start("new-commands"):
                     try:
                         for spec in candidate_only:
+                            for lead in spec.get("lead") or []:
+                                self.send(lead, into=extra)
                             self.send(spec, into=extra)
                     finally:
                         self.quit()
+                        # No old build to compare with; what these steps sent the tracker is in the report.
+                        self.session = "new-commands"
+                        self.keep_requests(mark_new)
+                        self.candidate_only_requests = self.requests.pop("new-commands")
                 exit_step = self.steps.pop() if self.steps and self.steps[-1]["session"] == "new-commands" else None
                 self.candidate_only = extra + ([exit_step] if exit_step else [])
         finally:
@@ -639,6 +677,7 @@ class Driver:
 
     creates_before_queue = 0
     candidate_only = ()
+    candidate_only_requests = ()
 
     def record(self, window):
         return {"schema": differential.RECORD_SCHEMA,
@@ -646,7 +685,39 @@ class Driver:
                          "installer_sha256": self.build.sha256, "window": window, "tracker": "Jira",
                          "failures": self.failures, "notes": self.notes},
                 "surface": self.surface, "steps": self.steps, "candidate_only_steps": list(self.candidate_only),
+                "candidate_only_requests": list(self.candidate_only_requests),
                 "requests": self.requests, "database": self.database, "files": self.files, "images": self.images}
+
+
+def end_process_tree(process):
+    """Ends a process and what it started (the command-line client's instance), then waits, bounded."""
+    if os.name == "nt":
+        try:
+            subprocess.run(["taskkill", "/PID", str(process.pid), "/T", "/F"], stdin=subprocess.DEVNULL,
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=30, check=False)
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    try:
+        process.kill()
+    except OSError:
+        pass
+    try:
+        process.wait(timeout=30)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def remove_tree(path, seconds=30.0):
+    """Removes a directory a build has just let go of. On Windows a file stays locked for a moment after
+    its process ends, so this retries, bounded; what still cannot be removed is a failure of the run."""
+    deadline = time.time() + seconds
+    while os.path.lexists(path):
+        try:
+            shutil.rmtree(path)
+        except OSError as error:
+            if time.time() >= deadline:
+                raise DriveError("cannot remove %s: %s" % (path, error))
+            time.sleep(0.5)
 
 
 def split_query(text):
@@ -730,7 +801,12 @@ def read_ini(text):
             current = sections.setdefault(line, {})
         elif line and current is not None:
             key, _, value = line.partition("=")
-            current[key] = value
+            # [Docking][Data] holds one `DockNode ID=...` line per node: a repeated key is kept, numbered.
+            name, number = key, 1
+            while name in current:
+                number += 1
+                name = "%s #%d" % (key, number)
+            current[name] = value
     return sections
 
 
@@ -742,8 +818,8 @@ def read_files(machine, installed):
     for name in sorted(result["names"]):
         path = os.path.join(machine.user_data, name)
         lower = name.lower()
-        if lower.endswith((".png", ".sqlite", ".dmp")) or "/" in name:
-            continue  # named above; an image is compared by the screenshot stream, the cache by the database stream
+        if NAMED_ONLY.search(lower) or name == DB_NAME or name.split("/")[0] in NAMED_ONLY_DIRECTORIES:
+            continue  # named above; the cache is the database stream
         data = differential.read_bounded(path, MAX_FILE_BYTES)
         try:
             if lower.endswith(".json"):
@@ -757,7 +833,9 @@ def read_files(machine, installed):
                 import hashlib
                 result["other"][name] = {"sha256": hashlib.sha256(data).hexdigest(), "bytes": len(data)}
         except (ValueError, UnicodeDecodeError):
-            result["other"][name] = {"unreadable_as": lower.rsplit(".", 1)[-1], "bytes": len(data)}
+            import hashlib
+            result["other"][name] = {"unreadable_as": lower.rsplit(".", 1)[-1], "bytes": len(data),
+                                     "sha256": hashlib.sha256(data).hexdigest()}
     return result
 
 
@@ -830,6 +908,10 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     harness.extend(differential.script_problems(new))
     extra = dict(new, steps=new.get("candidate_only_steps") or [])
     harness.extend(differential.script_problems(extra))
+    old_failures, old_notes = differential.old_build_problems(old)
+    harness.extend(old_failures)
+    new_writes = [request for request in new.get("candidate_only_requests") or []
+                  if isinstance(request, dict) and request.get("method") not in differential.READ_METHODS]
     differences, notes = [], {}
     try:
         differences, notes = differential.compare(old, new, os.path.join(report_dir, "image-differences") if report_dir else None)
@@ -853,7 +935,9 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         "limits": {"read_requests_counted_differently": notes.get("read_requests_counted_differently", 0),
                    "shape_only_steps": notes.get("shape_only_steps", []), "listing_steps": notes.get("listing_steps", []),
                    "not_compared_new_command": notes.get("not_compared_new_command", []),
-                   "images": notes.get("images", {})},
+                   "images": notes.get("images", {}),
+                   "old_build_steps_unlike_the_script": old_notes,
+                   "writes_of_candidate_only_steps": new_writes},
     }
     if report_dir:
         os.makedirs(report_dir, exist_ok=True)
@@ -873,7 +957,15 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
         say("  COULD NOT BE DRIVEN  %s" % text)
     if coverage:
         say("  coverage: %s" % json.dumps(coverage, sort_keys=True))
-    for note in (old["meta"].get("notes") or []) + (new["meta"].get("notes") or []):
+    sizes = sorted(set("%sx%s" % tuple(facts["new_size"]) for facts in (notes.get("images") or {}).values()
+                       if isinstance(facts, dict) and isinstance(facts.get("new_size"), list) and len(facts["new_size"]) == 2))
+    if sizes:
+        say("  images: drawn at %s; the scenarios ask for a 1920x1009 window, and a smaller desktop clips both builds alike"
+            % ", ".join(sizes))
+    for request in new_writes:
+        say("  note: a step only the candidate has sent the tracker a write, with no old build to compare it with: %s %s"
+            % (request.get("method"), request.get("path")))
+    for note in old_notes + (old["meta"].get("notes") or []) + (new["meta"].get("notes") or []):
         say("  note: %s" % note)
     say("  limits: %d read request(s) sent a different number of times; %d step(s) compared by shape; %d listing step(s) "
         "compared in the surface stream" % (report["limits"]["read_requests_counted_differently"],
@@ -950,6 +1042,14 @@ def run(options):
     new_build = Build("new", options.candidate_tag or "candidate", os.path.abspath(options.candidate_installer),
                       options.candidate_version, options.candidate_is_published)
     say("differential-run: candidate installer sha256 %s" % new_build.sha256)
+    if new_build.sha256 == old_build.sha256:
+        print("differential-run: the candidate installer IS the installer of %s (same sha256); a build compared "
+              "with itself shows nothing" % old_tag, file=sys.stderr)
+        return 1
+    if options.expect_latest and not options.candidate_version:
+        print("differential-run: a publishing run (--expect-latest) names the version the candidate must report "
+              "(--candidate-version)", file=sys.stderr)
+        return 2
 
     started = time.time()
     records, plan, only = {}, None, []
@@ -996,11 +1096,17 @@ def run(options):
             driver.drive(common, only if build.role == "new" else None)
             driver.screenshots(script.SCREENSHOT_SCENARIOS)
             records[build.role] = driver.record([begun, time.time()])
+            # What a record must hold to be worth comparing is checked here, where it was made: a stream
+            # that is empty in both builds would otherwise compare equal.
+            records[build.role]["meta"]["failures"] = list(driver.failures) + differential.floor_problems(
+                records[build.role], script.SCREENSHOT_SCENARIOS, script.SCREENSHOT_CAPTURES)
             capture.write_json(os.path.join(driver.work, differential.RECORD_FILE), records[build.role])
-    except (DriveError, capture.CaptureError, differential.RecordError) as error:
-        print("differential-run: FAILED: %s" % error, file=sys.stderr)
+    except (DriveError, capture.CaptureError, differential.RecordError, OSError) as error:
+        print("differential-run: FAILED: %s: %s" % (type(error).__name__, error), file=sys.stderr)
         return 1
     finally:
+        # Nothing of a build's own profile is left in the directory a workflow uploads.
+        shutil.rmtree(os.path.join(work, "screenshot-profile"), ignore_errors=True)
         try:
             leftovers = machine.wipe()
         except (OSError, subprocess.TimeoutExpired) as error:

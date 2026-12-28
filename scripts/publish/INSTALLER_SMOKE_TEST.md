@@ -68,8 +68,8 @@ Six streams are compared, each difference at the smallest unit that can be named
 Six rules make two runs comparable, and nothing else is left out: times that fall inside the run
 itself, the build's own version, the value of a credential setting (whether it is encrypted is
 kept), three columns of the queue tables that move with each replay tick, the tracker key a row
-is filed under as the row's identity (it is still compared as a value), and the `[spawn]` lines
-of the command-line client. Each rule is a function in `scripts/publish/lib/differential.py` with
+is filed under as the row's identity (it is still compared as a value), and the port and the log
+path in two `[spawn]` lines of the command-line client (every line stays, a warning included). Each rule is a function in `scripts/publish/lib/differential.py` with
 a test for what it replaces and a test for what it must not hide
 (`tests/bats/release_differential.bats`).
 
@@ -90,10 +90,13 @@ one entry for each intended difference:
 ```
 
 - `where` is the path the run prints; `from` and `to` are the two values, exactly. An image
-  entry has a `region` (left, top, right, bottom) in their place, which must contain the changed
-  pixels and be no more than 16 pixels wider on any side.
+  entry has a `region` (left, top, right, bottom) and `pixels` in their place: the region must
+  contain the changed pixels and be no more than 16 pixels wider on any side, and the number of
+  changed pixels must be within a quarter of `pixels` (or within 8).
+- A difference that stays after later sessions is listed once, with those sessions; the entry
+  repeats them in `also_in`. The same difference in one session more is another difference.
 - `*` may stand for a row key or a list position only, never for a stream, a session, a file, a
-  table or a member name, and such an entry must say with `count` how many differences it names.
+  table, a member name or a read request, and such an entry must say with `count` how many differences it names.
 - An entry that matches nothing fails the run, and so does one difference matched by two entries.
 - `kind` is `intended` or `regression`. A release run refuses `regression`: that kind exists for
   the pull-request lane, which compares two releases that are already published.
@@ -107,6 +110,18 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 
 - **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
   GitHub, Linear and Plane clients are not compared.
+- **Requests to other hosts are not seen.** Only what a build sends to the stand-in is recorded.
+  Both builds run with the update check off and no AI provider configured.
+- **Some files are named, not read**: logs, images, crash dumps, and everything under `perf/`,
+  `screenshots/`, `bug_reports/`, `logs/` and `crashes/` in the user-data directory. Lock files,
+  `instance.json`, rotated logs and SQLite's journal files are not even named: whether they are
+  there when the build has quit is timing.
+- **The old build is not held to the script's expected outcomes.** A step it answers differently
+  is a difference and a note. A step it does not answer at all, or a session it does not end
+  cleanly, fails the run.
+- **Steps for a command only the candidate has** run in a session of their own, after everything
+  that is compared. Their outcome is checked and what they wrote to the tracker is printed, but
+  there is no old answer to compare with.
 - **Read requests are a set.** How often a build repeats a read depends on timing; a read that
   only one build sends is a difference, and so is one sent three times more often, but a small
   change in a count is only reported as a number.

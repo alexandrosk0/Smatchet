@@ -97,8 +97,9 @@ jobs:
           report="$RUNNER_TEMP/differential/proposed-entries.json"
           if [ -f "$report" ]; then cat "$report"; else echo "no report was written"; fi
 
-      # Records, report, logs and the pictures of image differences. No installer, and no
-      # file a build wrote: the records hold what was read from them, secrets replaced.
+      # Records, report, the pictures, and each build's logs (install log, the instance's own
+      # output and debug log, the stand-in's request log). All data is the fixture's. No installer
+      # and no profile: the records hold what was read from a profile, credential settings replaced.
       - name: Upload the records and the report
         if: always()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
