@@ -104,6 +104,58 @@ TEST_CASE("Plane fetch — two-page cursor pagination streams batches and comple
     CHECK(fx.RequestCount(kStatesPath) == 1);
 }
 
+TEST_CASE("Plane fetch — a list that was not read to its end is not a full sync") {
+    JiraCatalogHttpFixture fx;
+    ScriptResolveAndStates(fx);
+    std::size_t rows = 0;
+    bool complete = false;
+    SUBCASE("a row that is not an issue") {
+        fx.ScriptJson(kItemsPath,
+                      nlohmann::json{{"results", {WorkItem(1, "first"), "broken"}}, {"next_page_results", false}});
+        rows = 1;
+    }
+    SUBCASE("more pages, and no cursor to them") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first")}}, {"next_page_results", true}});
+        rows = 1;
+    }
+    SUBCASE("no word about more pages") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", {WorkItem(1, "first")}}});
+        rows = 1;
+    }
+    SUBCASE("an empty page that says more follow") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", true}});
+    }
+    SUBCASE("an empty page before the last one is read past") {
+        fx.ScriptHandler(kItemsPath, [](const httplib::Request& req) {
+            return req.get_param_value("cursor").empty()
+                       ? nlohmann::json{{"results", nlohmann::json::array()},
+                                        {"next_page_results", true},
+                                        {"next_cursor", "c2"}}
+                       : nlohmann::json{{"results", {WorkItem(2, "second")}}, {"next_page_results", false}};
+        });
+        rows = 1;
+        complete = true;
+    }
+    SUBCASE("an empty project") {
+        fx.ScriptJson(kItemsPath, nlohmann::json{{"results", nlohmann::json::array()}, {"next_page_results", false}});
+        complete = true;
+    }
+    PlaneClient client;
+    const TrackerConfig cfg = PlaneConfig(fx);
+    bool fullSync = !complete;
+    std::string fetchError;
+    std::string warning;
+    const std::vector<CachedTicket> tickets = client.FetchIssues(&fullSync, &cfg, nullptr, &fetchError, &warning);
+    CHECK(fetchError.empty());
+    CHECK(tickets.size() == rows);
+    CHECK(fullSync == complete);
+    CHECK(warning.empty() == complete);
+    // Read by key: the issue is not known to be missing when the list was not read to its end.
+    const auto byKey = client.FetchIssuesForKeys(cfg, {"SMT-8", "SMT-9"}, ViewsStore());
+    CHECK(byKey.has_value() == complete);
+    CHECK((byKey.has_value() || byKey.error().Kind == TrackerErrorKind::Parse));
+}
+
 TEST_CASE("Plane fetch — self-referential cursor is bounded by the 10-page cap (soft warning)") {
     JiraCatalogHttpFixture fx;
     ScriptResolveAndStates(fx);
@@ -292,7 +344,7 @@ TEST_CASE("Plane fetch — one key is asked for directly, with every assignee") 
             nlohmann::json{{"results", {WorkItem(2, "other")}}, {"next_page_results", true}, {"next_cursor", "again"}});
         const auto result = client.FetchIssuesForKeys(PlaneConfig(fx), {"SMT-1"}, ViewsStore());
         REQUIRE_FALSE(result.has_value());
-        CHECK_FALSE(result.error().IsRetryable());
+        CHECK(result.error().Kind == TrackerErrorKind::Unknown);
     }
     SUBCASE("any other failure keeps its kind") {
         fx.ScriptStatus(byKey, 401);

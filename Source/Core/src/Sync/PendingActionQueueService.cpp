@@ -68,25 +68,55 @@ nlohmann::json AuditExtra(const PendingActionRecord& row) {
     return nlohmann::json{{"pending_action_id", row.Id}, {"kind", row.Kind}};
 }
 
-// True when the backend has the interface this kind is sent through.
+// True when the backend implements what this kind is sent through.
 bool CanSend(PendingActionKind kind, const ITrackerCollaboration* collab, const ITrackerIssueMutations* mutations) {
-    return kind == PendingActionKind::AttachmentAdd ? mutations != nullptr && mutations->SupportsAttachments()
-                                                    : collab != nullptr;
+    switch (kind) {
+    case PendingActionKind::AttachmentAdd:
+        return mutations != nullptr && mutations->SupportsAttachments();
+    case PendingActionKind::WorklogAdd:
+        return collab != nullptr && collab->SupportsWorklog();
+    case PendingActionKind::WatchAdd:
+        return collab != nullptr && collab->SupportsWatch();
+    case PendingActionKind::CommentAdd:
+        break;
+    }
+    return collab != nullptr;
+}
+
+// True when no later pass could send this row either: the client is there and implements no such action.
+bool IsNeverSendable(PendingActionKind kind, const ITrackerCollaboration* collab,
+                     const ITrackerIssueMutations* mutations) {
+    const bool flagged = kind == PendingActionKind::WorklogAdd || kind == PendingActionKind::WatchAdd;
+    return flagged && collab != nullptr && !CanSend(kind, collab, mutations);
+}
+
+const char* UnsupportedKindMessage(PendingActionKind kind) {
+    switch (kind) {
+    case PendingActionKind::AttachmentAdd:
+        return "This tracker does not accept attachments from Smatchet.";
+    case PendingActionKind::WorklogAdd:
+        return "This tracker does not accept worklogs from Smatchet.";
+    case PendingActionKind::WatchAdd:
+        return "This tracker does not let Smatchet watch an issue.";
+    case PendingActionKind::CommentAdd:
+        break;
+    }
+    return "Tracker backend does not support collaboration features.";
 }
 
 TrackerError UnsupportedKindError(PendingActionKind kind) {
-    TrackerError err = TrackerErrorInvalidRequest(kind == PendingActionKind::AttachmentAdd
-                                                      ? "This tracker does not accept attachments from Smatchet."
-                                                      : "Tracker backend does not support collaboration features.");
+    TrackerError err = TrackerErrorInvalidRequest(UnsupportedKindMessage(kind));
     err.RequestNotSent = true;
     return err;
 }
 
-// True when this backend can send the row; an unknown kind passes, so replay archives it.
-bool BackendCanSend(const PendingActionRecord& row, const ITrackerCollaboration* collab,
-                    const ITrackerIssueMutations* mutations) {
+// True when a pass has something to do with the row: this backend can send it, or replay archives it (an unknown kind,
+// or an action this tracker can never take).
+bool BackendCanSettle(const PendingActionRecord& row, const ITrackerCollaboration* collab,
+                      const ITrackerIssueMutations* mutations) {
     PendingActionKind kind;
-    return !ParsePendingActionKind(row.Kind, kind) || CanSend(kind, collab, mutations);
+    return !ParsePendingActionKind(row.Kind, kind) || CanSend(kind, collab, mutations) ||
+           IsNeverSendable(kind, collab, mutations);
 }
 
 // After a switch to another Jira site, and before the pane has synced with it, a file waits for the site it was queued
@@ -435,7 +465,8 @@ CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std:
                                                                       const IssueCreateResult& result) {
     CreateLeftoverOutcome outcome;
     const std::string account = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), backendKey);
-    for (const AttachmentUploadLeftover& leftover : result.AttachmentLeftovers) {
+    for (std::size_t i = 0; i < result.AttachmentLeftovers.size(); ++i) {
+        const AttachmentUploadLeftover& leftover = result.AttachmentLeftovers[i];
         StagedAttachment file = leftover.Attachment;
         const auto lose = [&](const std::string& why) {
             outcome.Lost.push_back(smatchet::attachments::SanitizeFileName(file.FileName));
@@ -467,7 +498,9 @@ CreateLeftoverOutcome PendingActionQueueService::QueueCreateLeftovers(const std:
         const SubmitOutcome queued = Enqueue(account, PendingActionKind::AttachmentAdd, backendKey, issueKey, payload,
                                              rejected ? PendingActionState::kNeedsReview : state);
         if (queued.K != SubmitOutcome::Kind::Queued) {
-            lose(queued.Error);
+            LOG_WARN("PendingActionQueueService: the row for an attachment of %s could not be stored: %s",
+                     issueKey.c_str(), queued.Error.c_str());
+            outcome.Unsaved.push_back(i);
             continue;
         }
         if (!rejected) {
@@ -527,7 +560,8 @@ void PendingActionQueueService::Tick() {
         return;
     }
     if (std::none_of(snap->Pending.begin(), snap->Pending.end(), [&](const PendingActionRecord& row) {
-            return IsReplayable(row, backendKey, nowSec, leases) && BackendCanSend(row, collab.get(), mutations.get());
+            return IsReplayable(row, backendKey, nowSec, leases) &&
+                   BackendCanSettle(row, collab.get(), mutations.get());
         })) {
         return;
     }
@@ -631,6 +665,11 @@ void PendingActionQueueService::ReplayOne(ISyncCache& cache, const SendInterface
     PendingActionKind kind;
     if (!ParsePendingActionKind(row.Kind, kind)) {
         Archive(cache, row, "unknown_kind", "Unknown action kind '" + row.Kind + "'.");
+        ++tally.Failures;
+        return;
+    }
+    if (IsNeverSendable(kind, send.Collab, send.Mutations)) {
+        Archive(cache, row, "unsupported_action", UnsupportedKindMessage(kind)); // queued by an older version
         ++tally.Failures;
         return;
     }

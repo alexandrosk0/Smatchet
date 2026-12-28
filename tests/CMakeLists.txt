@@ -260,6 +260,10 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LocalCacheManagerConnectionSerialization.test.cpp
         # Interruptible open: OpenOptions::Abort ends a wait on a locked file promptly.
         Core/LocalCacheManagerOpenOptions.test.cpp
+        # Release gate R4: the cache format version (PRAGMA user_version) and the schema snapshot.
+        Core/LocalCacheFormatVersion.test.cpp
+        Core/ReleaseFixturesCompat.test.cpp
+        Core/CacheSchemaSnapshot.test.cpp
         Core/LocalCacheManagerSalvage.test.cpp
         Core/LocalCacheManagerPendingActionsPersist.test.cpp
         # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
@@ -533,6 +537,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     Both are real ThreadSanitizer surfaces. All TUs cpr/ImGui/GL-free; the only new
         #     ThirdParty link is md4c (pure stateless C Markdown parser — no threads).
         Core/OfflineQueueServiceRuntime.test.cpp
+        Core/OfflineQueueRowActions.test.cpp
         Core/IssueCreatePipelineIntegration.test.cpp
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
@@ -589,7 +594,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     cpr edge broken by tests/support/FakeAiClientFactory.cpp (the real AiClientFactory →
         #     Anthropic/OpenAi/Ollama clients → cpr is NOT linked); the test injects StubAiClient via
         #     SetTestOverride + a FakeAiAssistantUiState. The closure (AiContextBuilder/AgentsMdLoader/
-        #     AiModelSignature/AiEndpointPolicy/AiEndpointSanitize/AiChatTimestamp/SmatchetChatPersistWorker)
+        #     AiEndpointPolicy/AiEndpointSanitize/AiChatTimestamp/SmatchetChatPersistWorker)
         #     is cpr/ImGui-free; BackendAuditTrail + ConfigManager already linked above. Needs
         #     SMATCHET_WITH_AI (target-wide below — ConfigManager carries one AI-gated field).
         Core/AiAssistantStreamHandoff.test.cpp
@@ -599,7 +604,6 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiAssistantController.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiContextBuilder.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AgentsMdLoader.cpp"
-        "${CMAKE_SOURCE_DIR}/Source/Core/src/AiModelSignature.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiEndpointPolicy.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AiEndpointSanitize.cpp"
         # AiAssistantController now resolves its per-turn AiClientConfig through the
@@ -1087,6 +1091,10 @@ add_executable(SmatchetTests
     Core/LocalCacheManagerConnectionSerialization.test.cpp
     # Interruptible open: OpenOptions::Abort ends a wait on a locked file promptly.
     Core/LocalCacheManagerOpenOptions.test.cpp
+    # Release gate R4: the cache format version (PRAGMA user_version) and the schema snapshot.
+    Core/LocalCacheFormatVersion.test.cpp
+    Core/ReleaseFixturesCompat.test.cpp
+    Core/CacheSchemaSnapshot.test.cpp
     Core/LocalCacheManagerSalvage.test.cpp
     # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
     Core/LocalCacheLocationMigration.test.cpp
@@ -1316,6 +1324,7 @@ add_executable(SmatchetTests
     # production .cpp beyond what TicketSyncService.test.cpp already links.
     Core/TrackerBackendFactoryConfig.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
+    Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
     Core/PendingActionPolicyPure.test.cpp
@@ -1401,7 +1410,6 @@ add_executable(SmatchetTests
     # leading {role:"system"} message, not the ignored top-level `system` field.
     Core/OllamaRequestBody.test.cpp
     Core/AiModelCatalog.test.cpp
-    Core/AiModelSignature.test.cpp
     # Pure helpers extracted from AiAssistantController::RunRequest (monoliths
     # decomposition). Header-only — the helpers are `inline` in
     # AiAssistantController.h; no extra .cpp source.
@@ -1549,6 +1557,9 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClientHelpers.cpp"
     Core/LinearIssueMappingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMappingPure.cpp"
+    # The issue history behind "why did it leave the view" (S13a).
+    Core/LinearHistoryPure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearHistoryPure.cpp"
     Core/LinearQueryFromJql.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearQueryFromJql.cpp"
     # linear-tracker-backend.md Slice 3 — pure write-path builders/parsers.
@@ -2182,7 +2193,6 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AgentsMdLoader.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiContextBuilder.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiModelCatalog.cpp"
-    "${CMAKE_SOURCE_DIR}/Source/Core/src/AiModelSignature.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AiPrefsValidator.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliArgCoercion.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Standalone/CliExitCodes.cpp"
@@ -2287,6 +2297,10 @@ add_executable(SmatchetTests
     Core/GitHubIssueMutationHttp.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/GitHubPeople.test.cpp
+    # Parents and sub-issues (same rig).
+    Core/GitHubParents.test.cpp
+    # The ticket monitor: changes, what left the view, and why (same rig).
+    Core/GitHubRefresh.test.cpp
     # github-projects-v2-fields.md — the projects-v2 GraphQL shell (catalog / items /
     # item-id / field-value mutations) GitHubClient.cpp now links against. Its pure
     # seam (GitHubProjectsV2Pure.cpp) is linked above; the loopback fixture routes
@@ -2294,6 +2308,8 @@ add_executable(SmatchetTests
     Core/GitHubProjectsV2Http.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubProjectsV2.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueSearch.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubIssueHierarchy.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubHistoryPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"
@@ -2320,6 +2336,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueBatchMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerBulkEditWait.cpp"
     Core/LinearParents.test.cpp
+    Core/LinearRefresh.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     # Queues an edit of every field each real client marks editable; the four clients are linked in this block.
@@ -2733,6 +2750,7 @@ endif()
 set(_smatchet_pure_sync_test_files
     Core/BackendSwitchRace1081.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
+    Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
@@ -2932,6 +2950,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerPaneRoster.posix.test.cpp
         # What a call reads or changes with several panes open: catalog project, user roster, cancel, value names.
         Core/AppControllerPaneScope.posix.test.cpp
+        # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
+        Core/AppControllerSavedIssueInPane.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # What becomes of a cached issue the pane's query no longer returns (#3169).

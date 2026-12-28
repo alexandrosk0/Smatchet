@@ -2,7 +2,9 @@
 
 #if defined(SMATCHET_WITH_AI)
 
+#include "AiEndpointPolicy.h"
 #include "AiEndpointSanitize.h"
+#include "AiRequestBuilder.h"
 #include "AiTypes.h"
 #include "ConfigManager.h"
 
@@ -22,7 +24,7 @@
 namespace AiPrefsTestConnectionPure {
 
 /// Provider-aware ApiKey / BaseUrl / ModelId pick — mirrors `BuildClientConfig`
-/// + `ResolveModelId` in `AiAssistantController.cpp`.
+/// + `ResolveChatModel` in `AiRequestBuilder.cpp`.
 struct ProbeTarget {
     std::string ApiKey;
     std::string BaseUrl;
@@ -31,27 +33,25 @@ struct ProbeTarget {
 
 ProbeTarget ResolveProbeTarget(const TrackerConfig& cfg, AiProvider provider);
 
-/// Canonical default base URL for a local/hosted provider when the configured slot
-/// is empty. Empty string for providers that have no built-in default (OpenAi,
-/// Anthropic) so the client uses its own default.
-std::string DefaultBaseUrlFor(AiProvider provider);
+/// The chat's own defaults, so the test and the chat agree on where a blank address goes.
+using smatchet::ai::DefaultBaseUrlFor;
 
 /// Build the probe's AiClientConfig from the resolved key + base URL. Strips
 /// header-smuggling control characters from the key, then runs the base URL through
-/// the endpoint sanitiser. A rejected URL leaves `BaseUrl` empty and its reason in `refusedReason`.
+/// the endpoint check the chat uses; a refused one sets EndpointError, so nothing is sent.
 AiClientConfig BuildProbeClientConfig(const std::string& apiKey, const std::string& baseUrl,
-                                      const smatchet::ai::pure::EndpointPolicy& policy, std::string& refusedReason);
+                                      const smatchet::ai::pure::EndpointPolicy& policy);
 
 /// The complete pre-network probe decision: resolved client config + model, plus the
 /// default base URL that was substituted for an empty configured slot (recorded so the
 /// success callback can persist it back into cfg; empty when no defaulting happened).
-/// With a `RefusedReason` nothing may be sent: testing the default address instead would
-/// report on a server the user did not name.
+/// With `ClientCfg.EndpointError` set nothing is sent: testing the default address instead
+/// would report on a server the user did not name.
 struct ProbePlan {
     AiClientConfig ClientCfg;
     std::string ModelId;
+    std::string ReasoningEffort; // as the chat sends it, so a model that rejects it fails the test too
     std::string DefaultedBaseUrl;
-    std::string RefusedReason;
 };
 
 ProbePlan PlanProbe(const TrackerConfig& cfg, AiProvider provider, const smatchet::ai::pure::EndpointPolicy& policy);

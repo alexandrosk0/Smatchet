@@ -55,6 +55,15 @@ void DrawStatusOptionsCue(StatusOptionsSource from, smatchet::offline::DataFresh
 } // namespace statuscombo
 } // namespace smatchet
 
+/// A long-text Save keeps its text in the draft store until the write is through. This erases it once the edit is saved
+/// or in the offline queue; a newer text typed since stays. Does nothing for an edit of another editor. UI thread.
+void EraseSavedLongTextDraft(const PendingFieldEdit& edit);
+
+/// The other outcome: a long-text Save that was not sent and not queued. Makes sure its text is in the draft store, so
+/// the next open of the same field restores it (#3003). Does nothing for an edit of another editor, or when a newer
+/// draft is kept. UI thread.
+void KeepUnsavedLongTextEdit(const PendingFieldEdit& edit);
+
 class TicketFieldEditor {
   public:
     /// `catalogProjectKey` is the project the catalog `field` came from was fetched for ("" = unscoped), resolved

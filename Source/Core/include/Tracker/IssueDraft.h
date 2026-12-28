@@ -103,11 +103,17 @@ std::string ToJson(const IssueDraft& draft);
 std::string WithoutQueuedAccount(const std::string& json);
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError);
 
+/// The issue `draft` updates (`ExistingIssueKey`, else the "key" field value); empty when it creates one.
+std::string UpdatedIssueKey(const IssueDraft& draft);
+
+/** Makes a queued draft a new one: no issue key (it would replay as an update) and no account mark, because the user
+ * sends it again with the account in use then. */
+void MakeFreshCreate(IssueDraft& draft);
+
 /** Fresh-create scrub for a queued create payload (dead-letter restore contract, CR-951-1):
- * clears `ExistingIssueKey` + erases the issuekey/key field values so a restored row never
- * replays as an update of a stale key. Pure. An unparseable payload is returned VERBATIM
- * with `outParseError` set — the replay tick's own parse-failure path terminally
- * dead-letters real garbage, so a verbatim restore cannot loop. */
+ * `MakeFreshCreate` on the stored JSON, but the account mark stays: the row still belongs to that account. Pure. An
+ * unparseable payload is returned VERBATIM with `outParseError` set — the replay tick's own parse-failure path
+ * terminally dead-letters real garbage, so a verbatim restore cannot loop. */
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError);
 
 /** Per-field diff between a draft and an existing cached ticket (for update preview). */

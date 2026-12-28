@@ -11,6 +11,7 @@
 #include "IssueDraft.h"
 #include "JiraCatalogHttpFixture.h"
 #include "PlaneClient.h"
+#include "Sync/RefusalIsolatingFetchPure.h"
 #include "TestEnvGuard.h"
 
 #include "DefaultTrackerBackendFactory.h"
@@ -330,6 +331,7 @@ TEST_CASE("Plane edit of an issue listed by UUID, when the view names no project
         const auto read = client.FetchIssuesForKeys(cfg, {kIssueUuid}, ViewsStore());
         REQUIRE_FALSE(read.has_value());
         CHECK(waits(read.error()));
+        CHECK_FALSE(smatchet::sync::IsTrackerRefusal(read.error())); // the tracker was not asked about the issue
         CHECK(capture.Snapshot().empty());
         cfg.JqlQuery = viewQuery;
         ConfigManager::Save(cfg);
@@ -951,5 +953,42 @@ TEST_CASE("Plane comments — post converts markdown to comment_html; fetch maps
         const auto comments = client.FetchIssueComments(kIssueUuid);
         REQUIRE_FALSE(comments.has_value());
         CHECK(comments.error().Kind == TrackerErrorKind::NotFound);
+    }
+}
+
+// #2951: labels are edited as comma-joined text, so a label with a comma in its name arrives as its parts.
+TEST_CASE("Plane BuildFieldPayload sends the id of a label with a comma in its name") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    SaveLoopbackPlaneConfig(fx);
+    ScriptProjectResolve(fx);
+    fx.ScriptJson(std::string("/api/v1/workspaces/ws/projects/") + kProjectUuid + "/labels/",
+                  nlohmann::json{{"results",
+                                  {{{"id", "l-1"}, {"name", "bug, urgent"}},
+                                   {{"id", "l-2"}, {"name", "new"}},
+                                   {{"id", "l-3"}, {"name", "a"}},
+                                   {{"id", "l-4"}, {"name", "a, b"}},
+                                   {{"id", "l-5"}, {"name", "b"}}}}});
+    PlaneClient client;
+    REQUIRE(client.FetchFieldCatalog(LoopbackPlaneConfig(fx), "SMT").has_value());
+
+    TrackerField labels;
+    labels.Id = "labels";
+    const auto built = client.BuildFieldPayload(labels, {"bug", "new", "urgent"});
+    REQUIRE(built.has_value());
+    CHECK(built.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-2", "l-1"})}});
+
+    // A command hands the whole text over as one value.
+    const auto joined = client.BuildFieldPayload(labels, {"bug, urgent, new"});
+    REQUIRE(joined.has_value());
+    CHECK(joined.value() == built.value());
+    const auto whole = client.BuildFieldPayload(labels, {"a, b"}); // names one label exactly
+    REQUIRE(whole.has_value());
+    CHECK(whole.value() == nlohmann::json{{"labels", nlohmann::json::array({"l-4"})}});
+
+    for (const std::vector<std::string>& values : {std::vector<std::string>{"a", "b"}, {"a, b, new"}}) {
+        const auto unclear = client.BuildFieldPayload(labels, values); // "a, b", or the two labels?
+        REQUIRE_FALSE(unclear.has_value());
+        CHECK(unclear.error().Detail.find("a, b") != std::string::npos);
     }
 }

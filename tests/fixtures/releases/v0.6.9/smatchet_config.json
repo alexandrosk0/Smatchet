@@ -1,0 +1,482 @@
+{
+    "agents_md_auto_discover_project": false,
+    "agents_md_global_path": "C:/smatchet-fixture/work-v0.6.9/profile/AppData/Local/Smatchet/agents.md",
+    "ai_allow_custom_endpoint_anthropic": false,
+    "ai_allow_custom_endpoint_openai": false,
+    "ai_base_url": "",
+    "ai_deepseek_base_url": "",
+    "ai_model_anthropic": "claude-sonnet-4-6",
+    "ai_model_deepseek": "deepseek-chat",
+    "ai_model_ollama": "llama3",
+    "ai_model_openai": "gpt-4o-mini",
+    "ai_ollama_base_url": "",
+    "ai_prefs_verify_on_save": true,
+    "ai_provider_kind": 0,
+    "ai_reasoning_effort": "auto",
+    "annotate_allow_custom_commands": false,
+    "annotate_comment_templates": [
+        {
+            "id": "need_repro",
+            "text": "Need repro details for {key} (annotate context: {path}:{line}, CL {cl}).",
+            "title": "Need repro details"
+        },
+        {
+            "id": "need_logs",
+            "text": "Please attach logs/diagnostics for {key} to continue triage.\nReference: {function} @ {path}:{line}.",
+            "title": "Need logs / diagnostics"
+        },
+        {
+            "id": "handoff",
+            "text": "Triage handoff for {key}:\n- Suggested owner: {user}\n- Suspect location: {function} ({path}:{line})\n- CL: {cl}",
+            "title": "Triage handoff summary"
+        }
+    ],
+    "approved_lua_scripts": [
+        {
+            "path": "C:/smatchet-fixture/work-v0.6.9/app/Scripts/Automation.lua",
+            "sha256": "a059a13eac2901721212c205774d0c8d9e5e2f06740d335912d1817c0fa1b720"
+        },
+        {
+            "path": "C:/smatchet-fixture/work-v0.6.9/app/Scripts/LuaRecorderFuzz.lua",
+            "sha256": "77bbce42ad9ef8c62845efa8a2009bce9777e0e4502bbe2757437588bceec77e"
+        },
+        {
+            "path": "C:/smatchet-fixture/work-v0.6.9/app/Scripts/RunLua.lua",
+            "sha256": "52089cc07de879699bab618b729e92f976009f8e99c49624b5fe3693d88edb0b"
+        },
+        {
+            "path": "C:/smatchet-fixture/work-v0.6.9/app/Scripts/SmatchetHooks.lua",
+            "sha256": "9a714efdf9bc2b51a8e3a58f6b7ad5b61f5379926bd1c69541284b8183d0c338"
+        }
+    ],
+    "assistant_context_block_active_ticket": true,
+    "assistant_context_block_active_view": true,
+    "assistant_context_block_audit_trail": false,
+    "assistant_context_block_selection": true,
+    "assistant_context_block_visible_rows": true,
+    "assistant_history_max_rows": 500,
+    "assistant_outbound_consent_shown": false,
+    "assistant_panel_on_secondary_side": false,
+    "assistant_panel_open": false,
+    "assistant_panel_width": 380.0,
+    "backend_has_been_reachable": true,
+    "bugreport_assets_repo": "",
+    "bugreport_github_base_url": "",
+    "bugreport_github_owner": "",
+    "bugreport_github_repo": "",
+    "bugreport_hotkey": "Ctrl+Shift+B",
+    "bugreport_hotkey_enabled": true,
+    "bugreport_persist_pat": false,
+    "bugreport_relay_key": "SmatchetKey",
+    "bugreport_relay_url": "https://smatchet-bug-report-relay.smatchet.workers.dev/report",
+    "bugreport_screenshot_default": true,
+    "date_compact_relative_threshold_days": 21,
+    "date_format_option": "compact",
+    "default_issue_type_id": "",
+    "default_issue_type_name": "",
+    "default_long_text_editor_preview": false,
+    "domain": "",
+    "duration_suggestions": [
+        "15m",
+        "30m",
+        "1h",
+        "2h",
+        "4h",
+        "8h",
+        "1d",
+        "2d",
+        "1w"
+    ],
+    "email": "",
+    "field_catalog_cache_max_projects": 16,
+    "field_overflow_tooltips": true,
+    "font_size_pt": 16,
+    "git_commit_repos": "",
+    "github_base_url": "",
+    "github_owner": "",
+    "github_project_number": 0,
+    "github_repo": "",
+    "grid_end_wheel_swallows_before_horizontal": 15,
+    "hidden_pane_resident_cap": 4,
+    "import_max_concurrent": 4,
+    "jql": "assignee=currentUser()",
+    "keybindings": {
+        "bindings": [
+            {
+                "args_json": "{\"action\":\"toggle\"}",
+                "command_id": "view.sidebar.primary",
+                "enabled": true,
+                "hotkey": "Ctrl+B"
+            },
+            {
+                "args_json": "{\"action\":\"toggle\"}",
+                "command_id": "view.sidebar.secondary",
+                "enabled": true,
+                "hotkey": "Ctrl+Alt+B"
+            },
+            {
+                "args_json": "{\"action\":\"toggle\"}",
+                "command_id": "view.panel.bottom",
+                "enabled": true,
+                "hotkey": "Ctrl+J"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.assistant",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+A"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.performance",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+F"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.plan_doc_viewer",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+D"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.bulk_import",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+I"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.bulk_export",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+X"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.mcp_server",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+K"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.scripts",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+L"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.preferences",
+                "enabled": true,
+                "hotkey": "Ctrl+,"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "app.dock_debug.toggle",
+                "enabled": true,
+                "hotkey": "Ctrl+Alt+D"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "app.fullscreen.toggle",
+                "enabled": true,
+                "hotkey": "F11"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.command_palette",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+P"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "app.bug_report.open",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+B"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.zoom.in",
+                "enabled": true,
+                "hotkey": "Ctrl+="
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.zoom.out",
+                "enabled": true,
+                "hotkey": "Ctrl+-"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.zoom.reset",
+                "enabled": true,
+                "hotkey": "Ctrl+0"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.open_view",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+V"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "grid.clear_selection",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+G"
+            },
+            {
+                "args_json": "{\"action\":\"show\",\"via\":\"open_project_view\"}",
+                "command_id": "view.toggle.views_dashboard",
+                "enabled": true,
+                "hotkey": "Ctrl+O"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.views_dashboard",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+E"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.log",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+U"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.backend_audit",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+M"
+            },
+            {
+                "args_json": "{\"action\":\"toggle\"}",
+                "command_id": "view.toggle.source_annotate",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+N"
+            },
+            {
+                "args_json": "{\"action\":\"show\"}",
+                "command_id": "view.toggle.notifications",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+Y"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "issue.quick_create.open",
+                "enabled": true,
+                "hotkey": "Ctrl+Shift+T"
+            }
+        ]
+    },
+    "last_export_directory": "",
+    "last_import_directory": "",
+    "layout_schema_version": 10,
+    "linear_base_url": "https://api.linear.app/graphql",
+    "linear_team_id": "",
+    "linear_team_key": "",
+    "linear_workspace_url": "",
+    "log_min_level": "debug",
+    "log_p4_io": false,
+    "log_tracker_http_bodies": false,
+    "lua_script_consent_enforced": true,
+    "lua_script_consent_initialized": true,
+    "max_user_changes": 50,
+    "mcp_allow_lua_execution": false,
+    "mcp_allow_remote": false,
+    "mcp_enabled": false,
+    "mcp_export_fields": [],
+    "mcp_port": 42360,
+    "mcp_require_token_on_loopback": true,
+    "mcp_server_activity_panel_height_px": 140.0,
+    "mcp_server_info_panel_height_px": 0.0,
+    "mcp_tools_call_rate_burst": 20,
+    "mcp_tools_call_rate_refill_per_sec": 5,
+    "migrated_bugreport_hotkey_v1": true,
+    "migrated_inherit_issuetype_v1": true,
+    "migrated_menu_shortcuts_v1": true,
+    "migrated_menu_shortcuts_v2": true,
+    "migrated_quick_create_hotkey_v1": true,
+    "mobileDensity": "comfortable",
+    "mobileHome": "grid",
+    "mobileNav": [
+        "grid",
+        "views",
+        "log",
+        "settings",
+        "ai"
+    ],
+    "new_issue_inherit_field_ids": [
+        "issuetype",
+        "description",
+        "priority",
+        "assignee",
+        "labels",
+        "components"
+    ],
+    "new_issue_inherit_field_ids_github": [
+        "issuetype",
+        "description",
+        "priority",
+        "assignee",
+        "labels",
+        "components"
+    ],
+    "new_issue_inherit_field_ids_linear": [
+        "issuetype",
+        "description",
+        "priority",
+        "assignee",
+        "labels",
+        "components"
+    ],
+    "new_issue_inherit_field_ids_plane": [
+        "issuetype",
+        "description",
+        "priority",
+        "assignee",
+        "labels",
+        "components"
+    ],
+    "panel_position": "Bottom",
+    "plane_url": "",
+    "plane_workspace_slug": "",
+    "primary_side_bar_on_right": true,
+    "production_group_keyword": "",
+    "project_agents_md_path": "",
+    "quick_comment_templates": [
+        {
+            "id": "need_repro",
+            "text": "Need reproduction details for {key}:\n- Repro steps\n- Expected vs actual result\n- Branch / CL / build\n- Environment details",
+            "title": "Need repro details"
+        },
+        {
+            "id": "need_logs",
+            "text": "Please attach diagnostic data for {key}:\n- Relevant logs\n- Callstack / crash context\n- Local repro notes",
+            "title": "Need logs / diagnostics"
+        },
+        {
+            "id": "handoff",
+            "text": "Triage handoff for {key}:\n- Current owner: \n- Next action: \n- ETA: \n- Blockers:",
+            "title": "Triage handoff summary"
+        }
+    ],
+    "quick_create_ctx_engine_version": true,
+    "quick_create_ctx_level": true,
+    "quick_create_ctx_log_lines": 50,
+    "quick_create_ctx_log_tail": true,
+    "quick_create_ctx_pie_state": true,
+    "quick_create_ctx_platform": true,
+    "quick_create_ctx_project": true,
+    "quick_create_ctx_selected_actors": true,
+    "read_only_mode": false,
+    "selected_font_name": "Segoe UI",
+    "show_log_window": false,
+    "show_lua_automation_window": false,
+    "show_mcp_server_window": false,
+    "show_panel": true,
+    "show_performance_window": false,
+    "show_preferences_window": true,
+    "show_primary_side_bar": true,
+    "show_secondary_side_bar": false,
+    "show_status_bar": true,
+    "show_views_dashboard_window": true,
+    "single_click_to_edit_grid_cells": true,
+    "skip_layout_reset_confirm": false,
+    "theme": "ImGuiDefaultDark",
+    "ticket_change_monitor_enabled": true,
+    "ticket_change_monitor_interval_sec": 120,
+    "toolbar": {
+        "buttons": [
+            {
+                "args_json": "{}",
+                "command_id": "ui.command_palette",
+                "icon_glyph": "",
+                "icon_name": "magnifying-glass",
+                "kind": 0,
+                "lua_code": "",
+                "tooltip": "Command palette"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "view.list",
+                "icon_glyph": "",
+                "icon_name": "list",
+                "kind": 0,
+                "lua_code": "",
+                "tooltip": "Views"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.settings",
+                "icon_glyph": "",
+                "icon_name": "gear",
+                "kind": 0,
+                "lua_code": "",
+                "tooltip": "Settings"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "",
+                "icon_glyph": "",
+                "icon_name": "",
+                "kind": 2,
+                "lua_code": "",
+                "tooltip": ""
+            },
+            {
+                "args_json": "{\"on\":true}",
+                "command_id": "app.set_readonly",
+                "icon_glyph": "",
+                "icon_name": "lock",
+                "kind": 0,
+                "lua_code": "",
+                "tooltip": "Enable read-only"
+            },
+            {
+                "args_json": "{}",
+                "command_id": "ui.toolbar_customize",
+                "icon_glyph": "",
+                "icon_name": "sliders",
+                "kind": 0,
+                "lua_code": "",
+                "tooltip": "Customize toolbar"
+            }
+        ],
+        "visible": true
+    },
+    "tracker_type": "Linear",
+    "uiMode": "auto",
+    "ui_density": "Normal",
+    "ui_language": "en-US",
+    "update_check_enabled": true,
+    "update_github_repo": "alexandrosk0/Smatchet",
+    "update_include_prerelease": false,
+    "update_skip_version": "",
+    "user_activity_day_window": 30,
+    "vcs_feed_layout": "unified",
+    "view_field_picker_height": 220.0,
+    "views_fields_split_ratio": 0.5,
+    "views_sidebar_width": 220.0,
+    "vsync_enabled": true,
+    "whisper_auto_send_on_punctuation": false,
+    "whisper_consent_timestamp_sec": 0,
+    "whisper_enabled": false,
+    "whisper_hotkey": "Ctrl+Alt+Space",
+    "whisper_language": "en",
+    "whisper_max_clip_sec": 60,
+    "whisper_mode": "auto",
+    "whisper_model": "ggml-base.en",
+    "whisper_setup_choice": "",
+    "whisper_setup_completed": false,
+    "whisper_trim": true,
+    "window_h": 720,
+    "window_maximized": false,
+    "window_w": 1280,
+    "window_x": -1,
+    "window_y": -1,
+    "worklog_comment_templates": [
+        "Investigated and resolved the issue.",
+        "Tested and verified on local environment.",
+        "Refactored code and ran static analysis.",
+        "Discussed with team and updated implementation.",
+        "Wrote unit tests and verified all passing."
+    ]
+}

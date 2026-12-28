@@ -62,6 +62,9 @@ smatchet_panes.json
 smatchet_panes.json.corrupt-*
 smatchet_backend_audit.jsonl
 smatchet_field_catalog_cache.json
+# ...except the release fixture sets: user data written by a published build, kept forever
+# (tests/fixtures/releases/README.md).
+!tests/fixtures/releases/v*/**
 
 .worktrees/
 

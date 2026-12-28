@@ -160,10 +160,9 @@ class PaneOwnedTicketIdStore {
     /// Retirement: the pane keeps nothing pinned, but is NOT forgotten. Keyed by pane id ACROSS
     /// every backend key (issue #2049): a pane that switched tracker kind filed its set under the
     /// key that was live when its sync published, and erasing only the key that happens to be live
-    /// at retirement leaves an orphan that pins tickets_v2 rows against every sibling's stale
-    /// sweep forever. Each match is emptied rather than erased so the entry stays a tombstone
-    /// (issue #2063) — a revived pane shows only what it held itself (TryGetForDisplay), and does not inherit the
-    /// namespace-wide cold-start fallback and re-leak every sibling pane's rows into its grid.
+    /// at retirement leaves an orphan that pins tickets_v2 rows for ever. Each match is emptied rather than erased so
+    /// the entry stays a tombstone (issue #2063) — a revived pane shows only what it held itself (TryGetForDisplay),
+    /// and does not inherit the namespace-wide cold-start fallback and re-leak every sibling pane's rows into its grid.
     /// Every non-empty set it empties is moved into `*emptiedFrom` (when given), keyed by backend key.
     void Forget(const std::string& paneId, std::map<std::string, std::vector<std::string>>* emptiedFrom = nullptr) {
         if (paneId.empty()) {

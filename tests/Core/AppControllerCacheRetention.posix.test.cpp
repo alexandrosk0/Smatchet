@@ -13,6 +13,7 @@
 #include "ConfigManager.h"
 #include "../../Source/Core/src/Config/ConfigManager_Internal.h" // the config cache flag (#2603)
 #include "GridContextDepsAdapter.h"
+#include "GridLiveContext.h"
 #include "LocalCacheManager.h"
 #include "Persistence/CacheRetentionPolicyPure.h"
 #include "TimeNowPure.h"
@@ -144,6 +145,28 @@ TEST_CASE("cache retention: the check never loads the configuration on the UI th
     REQUIRE(WaitUntil([&]() { return rig.Tickets("Unused@x") == 0; }));
     CHECK(rig.Tickets("Held@x") == 2);
     CHECK(rig.Tickets("Recent@x") == 2);
+}
+
+TEST_CASE("new issue row: the required fields it draws never load the configuration (#2988)") {
+    Rig rig;
+    TrackerIssueTypeCreateMeta story;
+    story.ProjectKey = "PROJ";
+    story.IssueTypeId = "10001";
+    story.IssueTypeName = "Story";
+    story.RequiredFieldIds = {"summary", "customfield_1"};
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    rig.App.SetFocusedPane("p");
+    {
+        std::lock_guard<std::mutex> lock(pane->fieldCatalog.availableFieldsMutex_);
+        pane->fieldCatalog.AvailableIssueTypeMeta = {story};
+    }
+    std::this_thread::sleep_for(std::chrono::milliseconds(200)); // the rig's own startup work settles first
+    ConfigManager::InvalidateCache();
+    const RequiredFieldSet drawn = rig.App.GetCreateMetaFieldSet("PROJ", "10001", "Story");
+    CHECK_FALSE(ConfigCacheWarm());
+    CHECK(drawn.FieldIds.count("customfield_1") == 1u);
+    CHECK(rig.App.GetRequiredFieldSet("PROJ", "10001", "Story").FieldIds == drawn.FieldIds);
 }
 
 TEST_CASE("cache retention: a memory-only session cache and a borrowed older file are never swept") {

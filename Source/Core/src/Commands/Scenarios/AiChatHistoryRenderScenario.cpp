@@ -23,6 +23,7 @@
 #include "Commands/Scenarios/IScenario.h"
 
 #include "AiTypes.h"
+#include "Logger.h"
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "SmatchetUiSession.h"
 #include "SmatchetAiAssistantUi.h" // SmatchetClearAiRenderCaches — invalidate index-keyed render caches on history restore
@@ -45,11 +46,47 @@ class AiChatHistoryRenderScenario : public IScenario {
   public:
     std::string Name() const override { return "ai-chat-history-render"; }
 
-    void OnStart(IAppScenarioHost& /*app*/, const nlohmann::json& args, std::string& /*outErr*/) override {
+    void OnStart(IAppScenarioHost& /*app*/, const nlohmann::json& args, std::string& outErr) override {
+        if (g_ui.assistantInFlight) {
+            outErr = "an assistant reply is still coming in; run this scenario after it has ended";
+            return;
+        }
         frames_ = args.value("frames", 300);
         seedCount_ = args.value("seed", 50);
         pinRatio_ = args.value("pinRatio", 0.04f); // ~4% pinned by default → 2 of 50
         warmupFrames_ = args.value("warmup", 30);
+        startedAt_ = std::chrono::steady_clock::now();
+        if (g_ui.assistantHistoryHydrated) {
+            Begin(0);
+        } // else OnFrame begins once the history is loaded; a run spawned at startup can be earlier than that
+    }
+
+    void OnFrame(IAppScenarioHost& /*app*/, int frameIndex) override {
+        if (!begun_) {
+            // A load that ends during the run would replace the bench rows and leave the panel without its history.
+            if (g_ui.assistantHistoryHydrated && !g_ui.assistantInFlight) {
+                UiPerfMonitor::Instance().Reset(); // the frames spent waiting are no part of the measurement
+                Begin(frameIndex + 1);
+            }
+            return;
+        }
+        SampleFrame(frameIndex - firstFrame_);
+    }
+
+    bool IsDone(int frameIndex) const override {
+        if (!begun_) {
+            return std::chrono::steady_clock::now() - startedAt_ > std::chrono::seconds(30);
+        }
+        return frameIndex - firstFrame_ >= frames_;
+    }
+
+    void OnCancel(IAppScenarioHost& /*app*/) override { Restore(); }
+
+  private:
+    // Saves the user's conversation and puts the bench rows in its place. `firstFrame` is the first one measured.
+    void Begin(int firstFrame) {
+        begun_ = true;
+        firstFrame_ = firstFrame;
 
         // Snapshot user state so we can restore it cleanly.
         savedHistory_ = g_ui.assistantHistory;
@@ -58,11 +95,10 @@ class AiChatHistoryRenderScenario : public IScenario {
         savedPanelOpen_ = g_ui.assistantPanelOpen;
         savedScrollIdx_ = g_ui.assistantScrollToMessageIndex;
 
-        // Force the panel open. Configure-time hydrate flag flipped on so
-        // dispatch / pin-toggle paths (which gate on it) behave realistically
-        // — though this scenario doesn't drive any user input.
+        // Force the panel open. The history counts as not loaded for the length of the run: that turns Send and the
+        // pins off, so no real turn joins the bench rows and none of these is stored.
         g_ui.assistantPanelOpen = true;
-        g_ui.assistantHistoryHydrated = true;
+        g_ui.assistantHistoryHydrated = false;
         g_ui.assistantScrollToMessageIndex = -1;
         g_ui.assistantHistory.clear();
         g_ui.assistantHistoryRowIds.clear();
@@ -105,7 +141,7 @@ class AiChatHistoryRenderScenario : public IScenario {
         }
     }
 
-    void OnFrame(IAppScenarioHost& /*app*/, int frameIndex) override {
+    void SampleFrame(int frameIndex) {
         // No per-frame mutation — the scenario's whole job is to let
         // DrawHistoryArea render the seeded set repeatedly so the perf monitor
         // accumulates representative timings. Past warmup, sample each scope's
@@ -127,11 +163,12 @@ class AiChatHistoryRenderScenario : public IScenario {
         }
     }
 
-    bool IsDone(int frameIndex) const override { return frameIndex >= frames_; }
-
-    void OnCancel(IAppScenarioHost& /*app*/) override { Restore(); }
-
+  public:
     nlohmann::json OnFinish(IAppScenarioHost& /*app*/) override {
+        if (!begun_) {
+            LOG_ERROR("ai-chat-history-render: the chat history was not loaded within 30 s, nothing measured");
+            return {{"error", "the chat history was not loaded within 30 s"}, {"rows", nlohmann::json::array()}};
+        }
         const std::vector<UiPerfRow> rows = UiPerfMonitor::Instance().GetLastFrameRows(/*includeP99=*/true);
         nlohmann::json rowsJson = nlohmann::json::array();
         // std::transform satisfies cppcheck `useStlAlgorithm` over the raw
@@ -198,6 +235,9 @@ class AiChatHistoryRenderScenario : public IScenario {
     }
 
     void Restore() {
+        if (!begun_) {
+            return;
+        }
         g_ui.assistantHistory = std::move(savedHistory_);
         g_ui.assistantHistoryRowIds = std::move(savedRowIds_);
         g_ui.assistantHistoryHydrated = savedHydrated_;
@@ -213,6 +253,9 @@ class AiChatHistoryRenderScenario : public IScenario {
     int seedCount_ = 50;
     float pinRatio_ = 0.04f;
     int warmupFrames_ = 30;
+    bool begun_ = false; // the bench rows are in place of the user's conversation
+    int firstFrame_ = 0;
+    std::chrono::steady_clock::time_point startedAt_;
 
     std::vector<AiMessage> savedHistory_;
     std::vector<std::int64_t> savedRowIds_;

@@ -70,8 +70,11 @@ bool ConnectivityMonitorService::IsConnectivityDegradedForProbeInterval(TrackerC
     // The flag travels with the warning from the seam that classified it (N12 slice 1) — the old
     // substring sniff over the PREFIX-composed message only worked because the heuristic happens
     // to be substring-based.
-    if (lastTicketSyncWarningTransient_) {
-        return true;
+    {
+        std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
+        if (lastTicketSyncWarningTransient_) {
+            return true;
+        }
     }
     // N12 item 13b: the catalog error's transport-ness travels from the flatten seam.
     if (!deps_.FocusedFieldCatalogError().empty() && deps_.FocusedFieldCatalogErrorTransient()) {
@@ -128,8 +131,8 @@ void ConnectivityMonitorService::ApplyTrackerConnectivityProbeResult(const std::
         if (diag.size() > kMaxDiagChars) {
             diag.resize(kMaxDiagChars);
         }
-        lastTicketSyncWarning_ = "Showing cached issues — lost connection to tracker: " + diag;
-        lastTicketSyncWarningTransient_ = true; // by construction: written only on TransportDown/ServiceUnavailable
+        // Transient by construction: written only on TransportDown/ServiceUnavailable.
+        SetLastTicketSyncWarning("Showing cached issues — lost connection to tracker: " + diag, true);
         LOG_WARN("ConnectivityMonitor: Tracker probe reports connectivity loss: %s", diag.c_str());
     }
 
@@ -247,8 +250,7 @@ void ConnectivityMonitorService::applyLiveTrackerReachabilityAfterSuccessfulBack
     consecutiveDegradedProbes_ = 0;
     probeReportedLoss_ = false; // the tracker answered a request
     lastState_ = TrackerConnectivityState::AuthenticatedReachable;
-    lastTicketSyncWarning_.clear();
-    lastTicketSyncWarningTransient_ = false;
+    ClearLastTicketSyncWarning();
     // Clear the LIVE-focus catalog warning once: the adapter latches the focused catalog so the
     // check/clear/bump stay on the SAME context even if focus moves between deps calls (Pillar 3).
     if (!deps_.FocusedFieldCatalogWarning().empty()) {
@@ -332,9 +334,9 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
     TrackerConnectivityBannerForUi out;
     // LIVE-focus catalog reads through the deps adapter (the adapter latches the focused catalog so
     // both refs come from the SAME context — Pillar 3).
-    const std::string& ce = deps_.FocusedFieldCatalogError();
-    const std::string& cw = deps_.FocusedFieldCatalogWarning();
-    const std::string& tw = lastTicketSyncWarning_;
+    const std::string ce = deps_.FocusedFieldCatalogError();
+    const std::string cw = deps_.FocusedFieldCatalogWarning();
+    const std::string tw = LastTicketSyncWarning();
     const bool haveSession = sessionCatalogNote && !sessionCatalogNote->empty();
     const bool haveCw = !cw.empty();
     const bool haveTw = !tw.empty();
@@ -406,6 +408,7 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
 }
 
 void ConnectivityMonitorService::ForgetTransientTicketSyncWarning() {
+    std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
     if (lastTicketSyncWarningTransient_) {
         lastTicketSyncWarning_.clear();
         lastTicketSyncWarningTransient_ = false;
@@ -420,8 +423,7 @@ bool ConnectivityMonitorService::ConsumeTrackerConnectivityRecovery() {
     if (recoveryEndedProbedLoss_) {
         // The issues are synced again now. After any other recovery they are still the saved ones for a while, and the
         // banner keeps saying so until a sync succeeds.
-        lastTicketSyncWarning_.clear();
-        lastTicketSyncWarningTransient_ = false;
+        ClearLastTicketSyncWarning();
     }
     deps_.ClearFocusedFieldCatalogWarning();
     const auto now = std::chrono::steady_clock::now();

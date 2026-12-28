@@ -85,6 +85,16 @@ struct GridContextFieldCatalog {
     // Per-project component options are not per-pane: ProjectComponentsCacheService keys them by
     // tracker and project, so panes on one tracker share them.
 
+    /// Copies of the error and warning texts, taken under the mutex: a catalog worker replaces both. Any thread.
+    std::string ErrorCopy() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return LastTrackerFieldCatalogError;
+    }
+    std::string WarningCopy() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return LastTrackerFieldCatalogWarning;
+    }
+
     /// The catalog field with this id, or null when the catalog has none. The handle shares the lifetime of
     /// the generation it was found in, so the field stays readable after a writer swaps the catalog. Costs one
     /// lock and one refcount bump, never a field copy. Safe on any thread.
@@ -168,6 +178,10 @@ struct GridLiveContext {
     /// Guards ActiveTickets + activeTicketsPublished_ (same contract as the old
     /// AppController::activeTicketsMutex_).
     mutable std::mutex activeTicketsMutex_;
+    /// The ids the running (or last) sync session put in ActiveTickets. A refresh from the cache keeps those rows even
+    /// when the recorded owned set, which only changes when a session ends, does not name them (#2987).
+    /// Guarded by activeTicketsMutex_.
+    std::unordered_set<std::string> syncAppliedIds_;
 
     /// THIS context's published active-tickets snapshot, materialised on first read. Mirrors
     /// AppController::GetActiveTicketsSnapshot() but without the focused-context re-resolve, so a

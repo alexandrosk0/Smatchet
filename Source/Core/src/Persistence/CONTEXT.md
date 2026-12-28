@@ -19,6 +19,14 @@ The local copy of one tracker issue's field values, namespaced by backend key.
 The namespace string that partitions cached rows per tracker site and account (`Jira@<host>#<account hash>`, `Plane@<host>/<workspace>`, …), so a Jira row can never serve a GitHub view or another Jira site.
 _Avoid_: "tracker type" (a config concept; the key is the cache-side namespace)
 
+**Format version**:
+The number in the local cache file (`PRAGMA user_version`) that says which versioned step the file has been through. A record, never a gate: no build refuses a file over it.
+_Avoid_: "schema version" (an added column or table does not bump it)
+
+**Release fixture set**:
+The user data one published build wrote, kept forever under `tests/fixtures/releases/<version>/` and opened by current code in a unit test.
+_Avoid_: "golden" (a set is never regenerated)
+
 **Session-only cache**:
 The memory-only cache that serves reads and sync for one run when the durable file could not be opened. Durable enqueues are refused with a reason rather than lost at exit, and "Recreate database" is off; the next launch tries the file again. States: opening, ready, session-only.
 _Avoid_: "unavailable" (reads still work, and it collides with the freshness state of the same word)

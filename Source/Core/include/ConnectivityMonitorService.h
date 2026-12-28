@@ -29,6 +29,7 @@
 #include <chrono>
 #include <cstddef>
 #include <future>
+#include <mutex>
 #include <string>
 
 #include "ITrackerConnectivity.h"    // TrackerReachabilityProbeResult / TrackerReachabilityProbeKind
@@ -53,11 +54,15 @@ class ConnectivityMonitorService {
     TrackerConnectivityState GetLastState() const { return lastState_.load(); }
 
     /// Set when a live JQL refresh failed with a transport-style error; UI may show cached
-    /// tickets. Returns a const reference (callers bind a reference — do not return by value).
-    const std::string& LastTicketSyncWarning() const { return lastTicketSyncWarning_; }
+    /// tickets. A copy, taken under the lock: MCP workers read it too (`sync.tracker_status`).
+    std::string LastTicketSyncWarning() const {
+        std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
+        return lastTicketSyncWarning_;
+    }
 
     /// Clears the live ticket-sync warning banner (e.g. before kicking off a background fetch).
     void ClearLastTicketSyncWarning() {
+        std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
         lastTicketSyncWarning_.clear();
         lastTicketSyncWarningTransient_ = false;
     }
@@ -102,6 +107,7 @@ class ConnectivityMonitorService {
     /// so the degraded-probe-interval check never re-classifies the composed text.
     /// Kept short: the text can quote a tracker's answer of any size, and the banner redacts it again on every frame.
     void SetLastTicketSyncWarning(const std::string& message, bool transient) {
+        std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
         lastTicketSyncWarning_ = TruncateUtf8WithEllipsis(message, kMaxTicketSyncWarningBytes);
         lastTicketSyncWarningTransient_ = transient && !message.empty();
     }
@@ -168,6 +174,8 @@ class ConnectivityMonitorService {
     // Single owner of the live ticket-sync warning string (Phase 3 R2): moving it here makes any
     // un-repointed writer fail to compile. Second logical writer is TicketSyncService via the
     // adapter's re-pointed SetLastTicketSyncWarning; both run on the UI tick.
+    /// Guards the text and its transient flag: written on the UI tick, read from any thread.
+    mutable std::mutex ticketSyncWarningMutex_;
     std::string lastTicketSyncWarning_;
     /// Far above the 240 characters the redactor shows, so a token cut at the end is never visible.
     static constexpr std::size_t kMaxTicketSyncWarningBytes = 4096;
