@@ -173,7 +173,7 @@ TEST_CASE("ScenarioRunner::Start tears the outgoing scenario down (OnCancel + jo
     CHECK(probeB->workerJoined.load());
 }
 
-TEST_CASE("ScenarioRunner::Start starts with a number beyond int (current behaviour, #3446)") {
+TEST_CASE("ScenarioRunner::Start refuses a number the scenario cannot hold as an int") {
     smatchet_tests::TestEnvGuard env;
     ScenarioRunner runner;
     auto probe = std::make_shared<ReplaceProbe>();
@@ -182,8 +182,16 @@ TEST_CASE("ScenarioRunner::Start starts with a number beyond int (current behavi
     NullScenarioHost host;
     CommandContext ctx;
     ctx.ScenarioHost = &host;
-    CHECK(runner.Start("probe", {{"count", 4294967297LL}}, ctx).Ok);
-    runner.Cancel();
+    const nlohmann::json tooWide[] = {4294967297LL, -4294967297LL, (std::numeric_limits<unsigned long long>::max)(),
+                                      1e300, std::numeric_limits<double>::quiet_NaN()};
+    for (const nlohmann::json& value : tooWide) {
+        CAPTURE(value.dump());
+        const smatchet::cmd::CommandResult refused = runner.Start("probe", {{"count", value}}, ctx);
+        CHECK_FALSE(refused.Ok);
+        CHECK(refused.Error.Code == smatchet::cmd::ErrorCode::ValidationError);
+        CHECK(refused.Error.Message.find("'count'") != std::string::npos);
+        CHECK_FALSE(runner.Active());
+    }
 
     const nlohmann::json fits = {{"count", (std::numeric_limits<int>::max)()},
                                  {"seed", (std::numeric_limits<int>::min)()},

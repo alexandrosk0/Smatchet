@@ -898,7 +898,7 @@ void RegisterSimulatedKeyOverMcp(ImGuiTestEngine* engine) {
         }
         IM_CHECK(!g_dictationRouter.IsRecording());
 
-        // The recording command reads `seconds` as an int and declares no bounds: 2^32 + 5 reaches it as 5 (#3446).
+        // The recording command reads `seconds` as an int: 2^32 + 5 must not reach it as 5.
         const std::vector<smatchet::cmd::Command> commands = app->Commands().ByCategory("whisper");
         bool bounded = false;
         for (const smatchet::cmd::Command& command : commands) {
@@ -909,7 +909,7 @@ void RegisterSimulatedKeyOverMcp(ImGuiTestEngine* engine) {
                 }
             }
         }
-        IM_CHECK(!bounded);
+        IM_CHECK(bounded);
     };
 }
 

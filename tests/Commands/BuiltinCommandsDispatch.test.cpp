@@ -63,12 +63,12 @@ struct BuiltinsFixture {
 };
 
 // Dispatch from a worker, as MCP does, while this thread acts as the UI thread and drains what the handler posts.
-CommandResult DispatchFromWorker(BuiltinsFixture& fx, CommandRegistry& reg, const std::string& name,
-                                 const nlohmann::json& args, const CommandContext& ctx) {
+CommandResult DispatchFromWorker(BuiltinsFixture& fx, const std::string& name, const nlohmann::json& args,
+                                 const CommandContext& ctx) {
     std::atomic<bool> done{false};
     CommandResult result = CommandResult::Failure(ErrorCode::HandlerError, "not run");
     std::thread worker([&] {
-        result = reg.Dispatch(name, args, ctx);
+        result = fx.Reg.Dispatch(name, args, ctx);
         done.store(true);
     });
     for (int i = 0; i < 5000 && !done.load(); ++i) {
@@ -81,11 +81,6 @@ CommandResult DispatchFromWorker(BuiltinsFixture& fx, CommandRegistry& reg, cons
     }
     worker.join();
     return result;
-}
-
-CommandResult DispatchFromWorker(BuiltinsFixture& fx, const std::string& name, const nlohmann::json& args,
-                                 const CommandContext& ctx) {
-    return DispatchFromWorker(fx, fx.Reg, name, args, ctx);
 }
 
 const ParamSpec* FirstRequired(const Command& c) {
@@ -280,24 +275,43 @@ TEST_CASE("builtins — destructive-confirm gate fires for automation sources") 
     CHECK(gateChecked + validationFirst >= 3); // the registry carries real destructive commands
 }
 
-TEST_CASE("builtins — a limit or offset beyond int wraps (current behaviour, #3446)") {
+TEST_CASE("builtins — an integer beyond the handler's int is refused, not wrapped") {
     BuiltinsFixture fx;
     Views views;
-    smatchet::cmd::RegisterViewCommands(fx.App, views); // into the app's own registry
+    smatchet::cmd::RegisterViewCommands(fx.App, views); // view.list and its siblings, into the app's own registry
+    std::vector<Command> all = fx.Reg.All();
+    const std::vector<Command> viewCommands = fx.App.Commands().ByCategory("view");
+    REQUIRE(
+        std::any_of(viewCommands.begin(), viewCommands.end(), [](const Command& c) { return c.Name == "view.list"; }));
+    all.insert(all.end(), viewCommands.begin(), viewCommands.end());
 
+    constexpr long long kIntMin = (std::numeric_limits<int>::min)();
+    constexpr long long kIntMax = (std::numeric_limits<int>::max)();
+    int checked = 0;
+    for (const Command& c : all) {
+        for (const ParamSpec& p : c.Params) {
+            if (p.Type != ParamType::Int || (c.Name == "ticket.revert_bulk" && p.Name == "jobId")) {
+                continue; // jobId is read as a 64-bit number
+            }
+            CAPTURE(c.Name);
+            CAPTURE(p.Name);
+            REQUIRE(p.MinInt);
+            REQUIRE(p.MaxInt);
+            CHECK(*p.MinInt >= kIntMin);
+            CHECK(*p.MaxInt <= kIntMax);
+            ++checked;
+        }
+    }
+    CHECK(checked >= 20);
+
+    // 2^32 + 1 used to arrive as 1, and an offset of 2^32 as 0.
     const CommandResult limit = fx.Reg.Dispatch("commands.list", {{"limit", 4294967297LL}}, fx.Ctx);
-    REQUIRE(limit.Ok);
-    CHECK((*limit.Data)["limit"] == 1);
-    CHECK((*limit.Data)["items"].size() == 1);
-    const CommandResult offset = fx.Reg.Dispatch("commands.list", {{"offset", 4294967297LL}}, fx.Ctx);
-    REQUIRE(offset.Ok);
-    CHECK((*offset.Data)["offset"] == 1);
-    const CommandResult view =
-        DispatchFromWorker(fx, fx.App.Commands(), "view.list", {{"limit", 4294967297LL}}, fx.Ctx);
-    REQUIRE(view.Ok);
-    CHECK((*view.Data)["limit"] == 1);
-    constexpr int kIntMin = (std::numeric_limits<int>::min)();
-    constexpr int kIntMax = (std::numeric_limits<int>::max)();
+    CHECK(limit.Error.Code == ErrorCode::ValidationError);
+    const CommandResult offset = fx.Reg.Dispatch("commands.list", {{"offset", 4294967296LL}}, fx.Ctx);
+    CHECK(offset.Error.Code == ErrorCode::ValidationError);
+    const CommandResult view = fx.App.Commands().Dispatch("view.list", {{"limit", 4294967297LL}}, fx.Ctx);
+    CHECK(view.Error.Code == ErrorCode::ValidationError);
+    // The ends of the range still reach the handler, which clamps them.
     CHECK(fx.Reg.Dispatch("commands.list", {{"limit", kIntMax}, {"offset", kIntMin}}, fx.Ctx).Ok);
 }
 

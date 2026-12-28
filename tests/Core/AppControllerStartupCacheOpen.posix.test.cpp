@@ -299,6 +299,7 @@ TEST_CASE("startup cache open: the left-view history saved by an earlier run sho
     REQUIRE(app.LeftViewHistory()->Rows().size() == 1);
     CHECK(app.LeftViewHistory()->Rows()[0].issueKey == "ABC-1");
 
+    // A limit beyond int used to wrap: 2^32 arrived as 0, which returns no rows.
     smatchet::cmd::CommandRegistry reg;
     smatchet::cmd::RegisterBuiltinCommands(reg, app);
     smatchet::cmd::CommandContext ctx;
@@ -312,7 +313,7 @@ TEST_CASE("startup cache open: the left-view history saved by an earlier run sho
         REQUIRE(r.Ok);
         return (*r.Data)["rows"].size();
     };
-    CHECK(rowsFor(4294967296LL) == 0); // current behaviour (#3446): it wraps to 0
+    CHECK(rowsFor(4294967296LL) == 1);
     CHECK(rowsFor((std::numeric_limits<unsigned long long>::max)()) == 1);
     CHECK(rowsFor(1) == 1);
     CHECK(rowsFor(-1) == 1);
