@@ -77,17 +77,17 @@ const char* const kUpdateCommand = "bash scripts/dev/update-contract-snapshots.s
 const std::size_t kMaxSnapshotBytes = 8u * 1024u * 1024u;
 const std::size_t kMaxReportedDifferences = 200;
 
-inline bool EnvIsSet(const char* name) {
-    const char* value = std::getenv(name);
-    return value != nullptr && value[0] != '\0' && std::string(value) != "0";
-}
-
-inline UpdatePolicy PolicyFromEnvironment() {
+/// Writes are asked for with exactly "1", as scripts/dev/update-contract-snapshots.sh sets it: "false" or "0"
+/// must not rewrite a snapshot. CI counts when the variable is non-empty, as in that script, so `CI=0` or
+/// `CI=false` still refuses a write.
+inline UpdatePolicy PolicyFromValues(const char* update, const char* ci) {
     UpdatePolicy policy;
-    policy.UpdateRequested = EnvIsSet(kUpdateEnvVar);
-    policy.RunningOnCi = EnvIsSet("CI");
+    policy.UpdateRequested = update != nullptr && std::string(update) == "1";
+    policy.RunningOnCi = ci != nullptr && ci[0] != '\0';
     return policy;
 }
+
+inline UpdatePolicy PolicyFromEnvironment() { return PolicyFromValues(std::getenv(kUpdateEnvVar), std::getenv("CI")); }
 
 /// An id or value the one-line format cannot hold: empty id, a line break, an id that holds the separator or
 /// starts like a comment. Returns the reason, or an empty string when the entry is fine.
@@ -98,7 +98,11 @@ inline std::string EntryFormatProblem(const std::string& id, const std::string& 
     if (id[0] == '#' || id[0] == ' ' || id.back() == ' ') {
         return "id '" + id + "' starts with '#' or has a space at an end";
     }
-    if (id.find(kEntrySeparator) != std::string::npos) {
+    // " =>" at the end counts too: followed by the separator it reads back as an earlier, shorter id.
+    static const std::string kSeparatorStem = " =>";
+    const bool endsInStem = id.size() >= kSeparatorStem.size() &&
+                            id.compare(id.size() - kSeparatorStem.size(), kSeparatorStem.size(), kSeparatorStem) == 0;
+    if (id.find(kEntrySeparator) != std::string::npos || endsInStem) {
         return "id '" + id + "' holds the separator";
     }
     if (id.find_first_of("\r\n") != std::string::npos || value.find_first_of("\r\n") != std::string::npos) {

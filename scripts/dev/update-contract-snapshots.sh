@@ -144,4 +144,5 @@ fi
 echo
 echo "== changed snapshots (review every line; tests/contracts/README.md)"
 git status --short -- tests/contracts
-git --no-pager diff -- tests/contracts
+# Against HEAD, not the index: a snapshot that is already staged must still show its lines.
+git --no-pager diff HEAD -- tests/contracts

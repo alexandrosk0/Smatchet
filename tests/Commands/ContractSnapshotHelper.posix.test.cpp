@@ -92,6 +92,12 @@ TEST_CASE("contract snapshot: the file format round-trips and rejects what it ca
         CHECK_FALSE(Serialize(surface, bad, text, error));
         CHECK(Contains(error, "separator"));
     }
+    SUBCASE("an id that ends where the separator starts is refused") {
+        Entries bad = TwoEntries();
+        bad["command =>"] = "x";
+        CHECK_FALSE(Serialize(surface, bad, text, error));
+        CHECK(Contains(error, "separator"));
+    }
     SUBCASE("a line without the separator and a repeated id are parse errors") {
         CHECK_FALSE(Parse("command a\n", parsed, error));
         CHECK(Contains(error, "line 1"));
@@ -225,4 +231,19 @@ TEST_CASE("contract snapshot: a normal run never writes, and CI refuses the upda
         CHECK_FALSE(CheckSnapshotIn(env.Dir(), surface, Entries(), UpdateLocally()).Ok);
         CHECK_FALSE(ReadFileBounded(path, 4096, onDisk));
     }
+}
+
+TEST_CASE("contract snapshot helper: only \"1\" asks for a write, and any non-empty CI refuses it") {
+    using smatchet_tests::contract::PolicyFromValues;
+    CHECK(PolicyFromValues("1", nullptr).UpdateRequested);
+    CHECK_FALSE(PolicyFromValues("false", nullptr).UpdateRequested);
+    CHECK_FALSE(PolicyFromValues("0", nullptr).UpdateRequested);
+    CHECK_FALSE(PolicyFromValues("true", nullptr).UpdateRequested);
+    CHECK_FALSE(PolicyFromValues("", nullptr).UpdateRequested);
+    CHECK_FALSE(PolicyFromValues(nullptr, nullptr).UpdateRequested);
+    CHECK(PolicyFromValues("1", "true").RunningOnCi);
+    CHECK(PolicyFromValues("1", "0").RunningOnCi);
+    CHECK(PolicyFromValues("1", "false").RunningOnCi);
+    CHECK_FALSE(PolicyFromValues("1", "").RunningOnCi);
+    CHECK_FALSE(PolicyFromValues("1", nullptr).RunningOnCi);
 }
