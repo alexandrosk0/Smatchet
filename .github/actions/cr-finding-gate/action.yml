@@ -1344,9 +1344,10 @@ runs:
                     | { body, edited: (.lastEditedAt // ""),
                         id: ((.url // "") | [ scan("#pullrequestreview-([0-9]+)$") | .[0] ] | first // "?") } ] as $bodies
                 | [ $bodies[] | select(.body | contains("<!-- actionable-findings-layout:v1 -->")) ] as $v1
-                # Architecture rows, but not one under a finding ("Architecture context").
-                | def rows(re): ([ scan(re) ] | length)
+                # Architecture rows, less the "Architecture context" ones in a list item that holds `own`.
+                | def rows(re; own): ([ scan(re) ] | length)
                                 - ([ split("<li>")[1:][] | split("</li>")[0]
+                                     | select(contains(own))
                                      | split("Architecture context</summary>")[1:][]
                                      | scan(re) ] | length);
                   # Text outside code fences: .out. A fence opens at any indent, in a
@@ -1381,11 +1382,14 @@ runs:
                       id: $rev.id, edited: $rev.edited,
                       f: [ scan("(?:#finding-([0-9a-f]+)\"[^\n]*?)?<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=\"[^\"]*/blob/[0-9a-f]+/([^\"#]+)#L([0-9]+)(-L([0-9]+))?\")?")
                            | { h: .[1], id: .[0], k: (if .[3] == null then null else "\(.[3])#\(.[6] // .[4])" end) } ],
-                      a: rows("<!-- actionable-architecture-row:start -->"),
+                      # A context row is settled by the thread of its inline finding. Under
+                      # anything else it has none, so it needs an answer.
+                      a: rows("<!-- actionable-architecture-row:start -->"; "<!-- actionable-inline:"),
                       # Markers in place of the missing one hide a finding, so only a
-                      # row at the start of a line outside code counts here.
+                      # row at the start of a line outside code counts here, and no context
+                      # row: no badge counts those.
                       seen: ($u.out | unpre
-                             | rows("(?:^|\n)(?:<li>)?<!-- actionable-architecture-row:start -->")
+                             | rows("(?:^|\n)(?:<li>)?<!-- actionable-architecture-row:start -->"; "")
                                + ([ scan("(?:^|\n)<li>[^\n]*?<!-- actionable-inline:([0-9a-f]+) -->") | .[0] ] | unique | length)),
                       b: ([ $badges[] | select(.kind == "marked") | .n ] | add // 0),
                       bare: ([ $badges[] | select(.kind == "bare") | .n ] | add // 0),

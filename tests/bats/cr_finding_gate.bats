@@ -3562,6 +3562,27 @@ QUOTES
     [ "$n" -eq 10 ]
 }
 
+@test "v1 change-stack: a context row under a finding with no thread needs an answer" {
+    setup_decide
+    local b ids thr ans
+    # The real context block, moved from its inline finding to an additional comment.
+    b=$(awk '/^<!-- cr-comment:v1:/ && ctx != "" { printf "%s", ctx; ctx = "" }
+             /^<details>$/ { held = $0; next }
+             held != "" && /Architecture context<\/summary>/ { on = 1 }
+             on { ctx = ctx (held != "" ? held "\n" : "") $0 "\n"; held = ""
+                  if ($0 == "</details>") on = 0
+                  next }
+             held != "" { print held; held = "" }
+             { print }' "$REPO_ROOT/$CTX_FIXTURE" | v1_file)
+    [ "$(wc -l < "$b")" -eq "$(wc -l < "$REPO_ROOT/$CTX_FIXTURE")" ]
+    [ "$(grep -n 'Architecture context' "$b" | cut -d: -f1)" -gt "$(grep -n 'additional-comments' "$b" | head -n 1 | cut -d: -f1)" ]
+    mapfile -t ids < <(sed -n 's/.*#finding-\([0-9a-f]*\)">.*<!-- actionable-inline:.*/\1/p' "$b")
+    thr="$(v1_threads "$(cs_thread true HEAD "${ids[@]}")")"
+    ans="$(pr_comment 'cr-arch-disposition: 7#1 a')"
+    [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7)")" = "$(cs_unanswered 1)" ]
+    [ "$(cs_verdict "$(cs_payload "$b" "$thr" 7 "$ans")")" = "$(cs_settled 4 1)" ]
+}
+
 @test "v1 change-stack: a settled finding of every severity passes" {
     setup_decide
     local b sev ans
