@@ -11,6 +11,7 @@
 #include "Ui/ImGuiHotkey.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetUserInfoUi.h"
+#include "Ui/SpentTypedKeyPure.h"
 #include "Ui/StatusBarAutoHidePure.h"
 #include "Views.h"
 
@@ -246,6 +247,7 @@ class SmatchetUI {
     // once per whole notch (|delta| >= 1), so a touchpad or high-resolution wheel that sends a small
     // delta every frame does not fire on every frame. Reset when no wheel binding matches.
     float wheelBindingAccum_ = 0.0f;
+    smatchet::ui::SpentTypedKey spentTypedKey_; ///< a bare shortcut key whose character no cell may read as text
     // Ctrl+Shift+V is held over a text field: this frame's windows see Ctrl+V, until EndFrame puts Shift back.
     bool shiftHiddenForPaste_ = false;
     // Per-action frame stamp of the last dispatch, sized at cache-rebuild time (never

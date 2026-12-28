@@ -55,6 +55,7 @@
 #include "SmatchetUiSession.h"
 #include "SpreadsheetState.h"
 #include "TicketGridModel.h"
+#include "ToastHistoryTestHelpers.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/SmatchetGridReadOnlyCue.h"
 #include "ToastPressTestHelpers.h"
@@ -64,13 +65,17 @@
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "imgui_te_internal.h" // ImGuiTestInput: a key and its character in one frame
 
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
+#include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <functional>
 #include <memory>
+#include <set>
 #include <string>
 #include <vector>
 
@@ -575,6 +580,104 @@ static void RegisterDragSelects(ImGuiTestEngine* engine) {
     };
 }
 
+// GridSpreadsheet/Gesture_ClickOverHiddenCellsLeavesThemAlone (#3219)
+// The part of a cell that is scrolled under the frozen key column or the header row takes no press: Ctrl+click on two
+// keys selects both rows, and a click on a header does not make the cell behind it active.
+static void RegisterClickOverHiddenCells(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Gesture_ClickOverHiddenCellsLeavesThemAlone");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const ImGuiTable* table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        ImGuiWindow* body = table->InnerWindow;
+        ImGui::SetScrollX(body, (table->Columns[1].MaxX - table->Columns[1].MinX) * 0.5f);
+        ImGui::SetScrollY(body, 5.0f); // the first row is partly under the header
+        ctx->Yield(3);
+        table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr && body->Scroll.x > 0.0f && body->Scroll.y > 0.0f);
+        SPREADSHEET_REQUIRE(table->Columns[1].MinX < table->Columns[0].MaxX); // half hidden under the key column
+
+        ImRect key;
+        SPREADSHEET_REQUIRE(CellRect(ctx, 2, 0, &key));
+        // The right end of the key column, over the hidden part of the summary cell.
+        const float x = table->Columns[0].MaxX - 6.0f;
+        ctx->KeyDown(ImGuiMod_Ctrl);
+        for (int row = 2; row <= 3; ++row) {
+            SPREADSHEET_REQUIRE(CellRect(ctx, row, 0, &key));
+            ctx->MouseMoveToPos(ImVec2(x, key.GetCenter().y));
+            ctx->MouseClick(0);
+            ctx->Yield(2);
+        }
+        ctx->KeyUp(ImGuiMod_Ctrl);
+        const std::set<int> rows(State().RectSel.Rows.begin(), State().RectSel.Rows.end());
+        IM_CHECK_NO_RET(rows.count(2) == 1 && rows.count(3) == 1);
+        IM_CHECK_NO_RET(State().ActiveCol <= 0); // the hidden summary cell did not become the active one
+
+        State().RectSel.Clear();
+        State().ClearActiveCell();
+        ctx->Yield(2);
+        // The lower edge of the header, over the hidden part of the first row; a press only, so the order stays.
+        table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        const ImGuiTableInstanceData* instance = ImGui::TableGetInstanceData(const_cast<ImGuiTable*>(table), 0);
+        const float headerBottom = table->OuterRect.Min.y + instance->LastTopHeadersRowHeight;
+        ctx->MouseMoveToPos(ImVec2(table->Columns[2].MinX + 12.0f, headerBottom - 2.0f));
+        ctx->MouseDown(0);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(State().ActiveIssueId.empty());
+        // Let go straight above the header: a release on it would sort, and a sideways move would reorder the columns.
+        ctx->MouseMoveToPos(ImVec2(ImGui::GetIO().MousePos.x, table->OuterRect.Min.y - 30.0f));
+        ctx->MouseUp(0);
+        ImGui::SetScrollX(body, 0.0f);
+        ImGui::SetScrollY(body, 0.0f);
+        ctx->Yield(3);
+    };
+}
+
+// GridSpreadsheet/Keys_PageStepIsTheSameScrolledDown (#3224): also when the rows are scrolled by more than the grid
+// shows at once, as in a short window. The row height is set from the grid's own height, so any window size does.
+static void RegisterPageStepWhenScrolled(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_PageStepIsTheSameScrolledDown");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        const ImGuiTable* table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        ImGuiWindow* body = table->InnerWindow;
+        ImGuiStyle& style = ImGui::GetStyle();
+        const float padding = style.CellPadding.y;
+        ImRect first;
+        ImRect second;
+        SPREADSHEET_REQUIRE(CellRect(ctx, 0, 0, &first) && CellRect(ctx, 1, 0, &second));
+        const float rowHeight = second.Min.y - first.Min.y;
+        // The rows fill at least this many grid heights: scrolled by less than one, then by more than two.
+        for (const float pages : {1.4f, 3.5f}) {
+            const float wanted = body->InnerRect.GetHeight() * pages / static_cast<float>(kFixtureRows);
+            style.CellPadding.y = padding + std::ceil(std::max(0.0f, wanted - rowHeight) * 0.5f);
+            ctx->Yield(3);
+            const int atTop = State().PageRows;
+            IM_CHECK_GT_NO_RET(atTop, 1);
+            IM_CHECK_GT_NO_RET(body->ScrollMax.y, body->InnerRect.GetHeight() * (pages > 2.0f ? 2.0f : 0.1f));
+            ImGui::SetScrollY(body, body->ScrollMax.y);
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
+            ImGui::SetScrollY(body, 0.0f);
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(State().PageRows, atTop);
+        }
+        style.CellPadding.y = padding;
+        ctx->Yield(3);
+    };
+}
+
 // GridSpreadsheet/Identity_ActiveCellAndRangeSurviveASyncAndASearch
 static void RegisterIdentity(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Identity_ActiveCellAndRangeSurviveASyncAndASearch");
@@ -761,6 +864,125 @@ static void RegisterEditOpens(ImGuiTestEngine* engine) {
         ctx->KeyChars("q");
         ctx->Yield(4);
         IM_CHECK_NO_RET(State().EditingId.empty() && State().EditArmedKey.empty());
+    };
+}
+
+// Presses `key` with its character `c` in one frame, as the platform layer delivers it, and lets it go.
+static void PressCharacterKey(ImGuiTestContext* ctx, ImGuiKey key, ImWchar c) {
+    ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(key, true));
+    ctx->Inputs->Queue.push_back(ImGuiTestInput::ForChar(c));
+    ctx->Yield(3);
+    ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(key, false));
+    ctx->Yield(4);
+}
+
+// GridSpreadsheet/Edit_SearchKeyOpensNoEditor — "/" is the search shortcut: the press focuses the search box, and its
+// character starts no edit in the active cell, also when the mouse moves in the same frame (ImGui then hands the
+// character over one frame after the key).
+static void RegisterSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_SearchKeyOpensNoEditor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        for (const bool mouseMoves : {false, true}) {
+            ctx->SetRef(kGridWindow);
+            SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+            const std::string original = SummaryOf(*app, IdAtRow(2));
+            if (mouseMoves) {
+                ctx->Inputs->MousePosValue.x += 3.0f;
+            }
+            PressCharacterKey(ctx, ImGuiKey_Slash, '/');
+            IM_CHECK_NO_RET(State().EditingId.empty());
+            IM_CHECK_NO_RET(State().KeyEditKind == GridEditStart::None);
+            IM_CHECK_NO_RET(Pane().gridSearchInputId != 0 && ImGui::GetActiveID() == Pane().gridSearchInputId);
+            IM_CHECK_STR_EQ_NO_RET(Pane().gridSearchBuf, "");
+            IM_CHECK_NO_RET(SummaryOf(*app, IdAtRow(2)) == original);
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+            State().ClearEditing();
+            State().ClearKeyEdit();
+        }
+    };
+}
+
+// GridSpreadsheet/Edit_ReboundSearchKeyOpensNoEditor — the same on the backslash, a character key ImGui does not list
+// as one.
+static void RegisterReboundSearchKeyOpensNoEditor(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Edit_ReboundSearchKeyOpensNoEditor");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        const KeybindingsConfig originalBindings = g_ui.cfg.Keybindings;
+        g_ui.cfg.Keybindings.SetBindingHotkey("grid.search.focus", "{}", "\\");
+        SmatchetUiTestMarkKeybindingsDirty();
+        ctx->Yield(2);
+        ctx->SetRef(kGridWindow);
+        if (ActivateSummaryCell(ctx, 2)) {
+            PressCharacterKey(ctx, ImGuiKey_Backslash, '\\');
+            IM_CHECK_NO_RET(State().EditingId.empty());
+            IM_CHECK_NO_RET(State().KeyEditKind == GridEditStart::None);
+            IM_CHECK_NO_RET(Pane().gridSearchInputId != 0 && ImGui::GetActiveID() == Pane().gridSearchInputId);
+            IM_CHECK_STR_EQ_NO_RET(Pane().gridSearchBuf, "");
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(3);
+        }
+        State().ClearEditing();
+        State().ClearKeyEdit();
+        g_ui.cfg.Keybindings = originalBindings;
+        SmatchetUiTestMarkKeybindingsDirty();
+        ctx->Yield(2);
+    };
+}
+
+static bool g_slashReachedFrameEnd = false;
+
+// GridSpreadsheet/SearchKeyLeavesItsCharacterToAnOpenPopup — a popup may read typed text, so the character of a
+// shortcut pressed over one stays in ImGui's queue for the whole frame.
+static void RegisterSearchKeyKeepsCharacterForPopup(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "SearchKeyLeavesItsCharacterToAnOpenPopup");
+    t->GuiFunc = [](ImGuiTestContext* ctx) {
+        ImGui::SetNextWindowSize(ImVec2(200.0f, 80.0f), ImGuiCond_Appearing);
+        ImGui::Begin("Shortcut popup host", nullptr, ImGuiWindowFlags_NoSavedSettings);
+        if (ImGui::Button("Open")) {
+            ImGui::OpenPopup("shortcut popup");
+        }
+        if (ImGui::BeginPopup("shortcut popup")) {
+            ctx->GenericVars.Bool1 = true;
+            ImGui::TextUnformatted("popup");
+            ImGui::EndPopup();
+        }
+        ImGui::End();
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ImGuiContextHook hook;
+        hook.Type = ImGuiContextHookType_EndFramePre;
+        hook.Callback = [](ImGuiContext* g, ImGuiContextHook*) {
+            for (const ImWchar c : g->IO.InputQueueCharacters) {
+                g_slashReachedFrameEnd = g_slashReachedFrameEnd || c == '/';
+            }
+        };
+        const ImGuiID hookId = ImGui::AddContextHook(GImGui, &hook);
+        g_slashReachedFrameEnd = false;
+        ctx->GenericVars.Bool1 = false;
+        ctx->ItemClick("//Shortcut popup host/Open");
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(ctx->GenericVars.Bool1);
+        PressCharacterKey(ctx, ImGuiKey_Slash, '/');
+        IM_CHECK_NO_RET(g_slashReachedFrameEnd);
+        ImGui::RemoveContextHook(GImGui, hookId);
+        ctx->PopupCloseAll();
+        State().ClearEditing();
+        State().ClearKeyEdit();
     };
 }
 
@@ -1717,6 +1939,118 @@ static void RegisterEdgeJumps(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(sel.MinRow() == 0 && sel.MaxRow() == lastRow && sel.MinCol() == 1 && sel.MaxCol() == 1);
         IM_CHECK_NO_RET(sel.Rows.empty());
         IM_CHECK_NO_RET(State().EditingId.empty());
+    };
+}
+
+// GridSpreadsheet/Keys_CellMoveForgetsTheSelectedRows (#2912): a key that drops the whole-row selection drops the
+// remembered issues with it, so a sync landing on the next frame has nothing to select again.
+static bool g_forgottenRowsStillKept = false;
+
+static void RegisterCellMoveForgetsRows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Keys_CellMoveForgetsTheSelectedRows");
+    t->GuiFunc = [](ImGuiTestContext*) { // before the app's draw: what the last frame left for this one
+        if (!g_ui.gridPanes.empty()) {
+            const GridRectSelection& sel = State().RectSel;
+            g_forgottenRowsStillKept = g_forgottenRowsStillKept || (sel.Rows.empty() && !sel.KeepIssueIds.empty());
+        }
+    };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        const ImGuiKeyChord moves[] = {ImGuiKey_Space | ImGuiMod_Ctrl, ImGuiKey_DownArrow,
+                                       ImGuiKey_DownArrow | ImGuiMod_Shift};
+        for (const ImGuiKeyChord move : moves) {
+            SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 3));
+            GridRectSelection& sel = State().RectSel;
+            sel.Rows = {3, 4};
+            sel.PrimaryRow = 3;
+            ctx->Yield(2);
+            SPREADSHEET_REQUIRE(sel.Rows.size() == 2 && sel.KeepIssueIds.size() == 2);
+            g_forgottenRowsStillKept = false;
+            ctx->KeyPress(move);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(sel.Rows.empty());
+            IM_CHECK_NO_RET(!g_forgottenRowsStillKept);
+        }
+        State().RectSel.Clear();
+    };
+}
+
+// GridSpreadsheet/Undo_CtrlZOnAnEmptyGridLeavesOtherToasts (#2920): with no row shown, Ctrl+Z still belongs to the
+// grid, so the newest toast, an edit made elsewhere, is not undone.
+static void RegisterUndoOnEmptyGrid(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Undo_CtrlZOnAnEmptyGridLeavesOtherToasts");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        ctx->SetRef(kGridWindow);
+        SPREADSHEET_REQUIRE(ClickCell(ctx, 1, 0));
+        SmatchetToastManager::Instance().DismissAllLive();
+        std::snprintf(Pane().gridSearchBuf, sizeof(Pane().gridSearchBuf), "%s", "zzqqxx no such title");
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 120, [] { return Pane().filteredIndices.empty(); }));
+        ctx->Yield(2);
+
+        const std::shared_ptr<bool> undone = std::make_shared<bool>(false);
+        SmatchetToastManager::Instance().PushUndoable(
+            "Another pane", "An edit made there", 6000, [undone] { *undone = true; }, nullptr);
+        ctx->KeyPress(ImGuiKey_Z | ImGuiMod_Ctrl);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!*undone);
+        IM_CHECK_NO_RET(SmatchetToastManager::Instance().LiveUndoableCount() == 1);
+
+        SmatchetToastManager::Instance().DismissAllLive();
+        Pane().gridSearchBuf[0] = '\0';
+        IM_CHECK_NO_RET(
+            StepUntil(ctx, 120, [] { return static_cast<int>(Pane().filteredIndices.size()) == kFixtureRows; }));
+    };
+}
+
+// GridSpreadsheet/Bulk_DeleteKeepsAFieldTheIssueTypeRequires (#2910): Jira says per issue type which fields must hold a
+// value; Delete leaves such a cell alone and says why.
+static void RegisterDeleteKeepsRequiredByType(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Bulk_DeleteKeepsAFieldTheIssueTypeRequires");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        const std::vector<TrackerField> fields = *app->GetAvailableFields();
+        TrackerIssueTypeCreateMeta task;
+        task.ProjectKey = "SMAT";
+        task.IssueTypeName = "Task";
+        task.RequiredFieldIds.insert("priority");
+        app->SetFieldCatalog(fields, {}, {task}, std::string());
+        ctx->Yield(5);
+
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol > 1);
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 1));
+        for (int col = 2; col <= priorityCol; ++col) {
+            IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 1, col));
+        }
+        const std::string id = IdAtRow(1);
+        const std::string priority = ValueOf(*app, id, "priority");
+        SPREADSHEET_REQUIRE(!priority.empty());
+        SmatchetToastManager::Instance().DismissAllLive();
+        SmatchetToastManager::Instance().ClearHistory();
+        ctx->KeyPress(ImGuiKey_Delete);
+        ctx->Yield(30);
+        IM_CHECK_NO_RET(ValueOf(*app, id, "priority") == priority);
+        const ToastHistoryEntry* kept =
+            toast_ui_test::FindToast(SmatchetLocalization::T("grid.clear.title", "Clear cells"));
+        SPREADSHEET_REQUIRE(kept != nullptr);
+        IM_CHECK_NO_RET(kept->Message.find("Priority") != std::string::npos); // it names the field that was kept
+
+        app->SetFieldCatalog(fields, {}, {}, std::string());
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(5);
     };
 }
 
@@ -2691,16 +3025,24 @@ static void RegisterReadOnlyHeader(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine) {
     RegisterArrowKeys(engine);
     RegisterEdgeJumps(engine);
+    RegisterCellMoveForgetsRows(engine);
+    RegisterUndoOnEmptyGrid(engine);
+    RegisterDeleteKeepsRequiredByType(engine);
     RegisterRedo(engine);
     RegisterClearAndCut(engine);
     RegisterGroupedBulkRedo(engine);
     RegisterEditMenu(engine);
     RegisterScrollIntoView(engine);
+    RegisterClickOverHiddenCells(engine);
+    RegisterPageStepWhenScrolled(engine);
     RegisterDragSelects(engine);
     RegisterIdentity(engine);
     RegisterCacheReadOrder(engine);
     RegisterSingleClickPreference(engine);
     RegisterEditOpens(engine);
+    RegisterSearchKeyOpensNoEditor(engine);
+    RegisterReboundSearchKeyOpensNoEditor(engine);
+    RegisterSearchKeyKeepsCharacterForPopup(engine);
     RegisterEditUndoRestoresReplaced(engine);
     RegisterEditOpensDropdown(engine);
     RegisterEditOnClippedColumn(engine);

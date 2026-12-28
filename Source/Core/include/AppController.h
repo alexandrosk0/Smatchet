@@ -1180,6 +1180,9 @@ class AppController : public IAppThreading,
     /// The createmeta part of GetRequiredFieldSet, for drawing: memory only, never loads the configuration.
     RequiredFieldSet GetCreateMetaFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                            const std::string& issueTypeName) const;
+    /// The focused pane's createmeta list, to look up many rows: a copy, since a worker replaces the list. For a
+    /// gesture, not for every frame.
+    std::vector<TrackerIssueTypeCreateMeta> CopyIssueTypeCreateMeta() const;
 
     /**
      * Fire-and-forget create. Seeds the cache with the new issue on success and

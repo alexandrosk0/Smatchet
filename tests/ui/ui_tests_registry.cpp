@@ -93,6 +93,7 @@ extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterDatePickerTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGlobalActionKeysTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridFacetChipsTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterGridTwoTrackersTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
@@ -203,6 +204,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterDialogContractFormTests(engine);
     SmatchetRegisterGridSearchApplyTests(engine);
     SmatchetRegisterGridFacetChipsTests(engine);
+    SmatchetRegisterGridTwoTrackersTests(engine);
     SmatchetRegisterBulkImportSourceTests(engine);
     SmatchetRegisterOfflineConflictModalPanesTests(engine);
     SmatchetRegisterOfflineFirstTests(engine);
