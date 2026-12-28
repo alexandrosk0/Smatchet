@@ -549,3 +549,17 @@ TEST_CASE("ConnectivityMonitorService: a huge tracker answer is not kept whole f
     CHECK(svc.LastTicketSyncWarning().size() < 5000u);
     CHECK(svc.GetBannerForUi(nullptr).RefreshRefused); // still recognised
 }
+
+TEST_CASE("ConnectivityMonitorService: the banner gives a reason shared by catalog and issues once (#3008)") {
+    FakeConnectivityDeps deps;
+    ConnectivityMonitorService svc(deps);
+    const std::string prefix = "Showing cached issues — live refresh did not complete: ";
+    deps.CatalogErrorImpl = "Missing tracker domain or API token.";
+    // The issue search words the same reason with a capital T.
+    svc.SetLastTicketSyncWarning(prefix + "Missing Tracker domain or API token.", /*transient=*/false);
+    CHECK(svc.GetBannerForUi(nullptr).Message == "Missing tracker domain or API token.");
+
+    svc.SetLastTicketSyncWarning(prefix + "The query is not valid", /*transient=*/false);
+    CHECK(svc.GetBannerForUi(nullptr).Message ==
+          "Missing tracker domain or API token. · Issues: The query is not valid");
+}

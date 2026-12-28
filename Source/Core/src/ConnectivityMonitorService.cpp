@@ -17,6 +17,7 @@
 #include "Config/ConfigManager.h" // TrackerConfig (by-value probe capture)
 #include "ITrackerBackend.h"
 #include "ITrackerConnectivity.h"
+#include "StringUtil.h"
 #include "TrackerHttpPure.h" // RedactHttpBodyForLog (cpr-free). This TU links into the headless
                              // TSan subset (SmatchetTsanTests) where cpr is gated OFF (app-only),
                              // so TrackerHttpUtils.h would drag <cpr/cpr.h> into that target.
@@ -346,7 +347,8 @@ TrackerConnectivityBannerForUi ConnectivityMonitorService::GetBannerForUi(const 
         out.Message = TruncateTrackerBannerDetail(ce, 240);
         if (haveTw) {
             const std::string ts = TicketOfflineTechnicalSuffix(tw);
-            if (!ts.empty()) {
+            // The catalog and the issue search often fail for the same reason: say it once.
+            if (!ts.empty() && !EqualsIgnoreCaseAscii(ts, ce)) {
                 out.Message += " · Issues: ";
                 out.Message += TruncateTrackerBannerDetail(ts, 100);
             }
