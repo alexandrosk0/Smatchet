@@ -23,7 +23,7 @@ set -euo pipefail
 EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58817}"
-# Substring filter — category "WhisperSetupBanner" matches both variants.
+# Substring filter — category "WhisperSetupBanner" matches every case.
 FILTER="${UI_TEST_FILTER:-WhisperSetupBanner}"
 
 if [ ! -f "$EXE" ]; then
@@ -35,12 +35,14 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 
 # Throwaway seeded profile (scripts/dev/lib/ui-test-driver.sh): the run never
 # reads or writes the developer's real config / imgui.ini, and no first-run
-# banner or update modal sits over the widgets under test.
-ui_test_isolate_home --seed
+# banner or update modal sits over the widgets under test. The platform folder is
+# redirected too: the speech model goes there, not into the profile.
+ui_test_isolate_home --seed --shadow-platform-dirs
 
 echo "[test-ui-whisper-setup-banner] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT" || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

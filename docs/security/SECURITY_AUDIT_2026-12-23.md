@@ -10,11 +10,13 @@ This report describes each problem at the level needed to judge it and to confir
 
 ## Result
 
-| Severity | Found | Fixed in this change | Open |
+| Severity | Found | Fixed | Open |
 |---|---|---|---|
 | High | 6 | 6 | 0 |
-| Medium | 12 | 11 | 1 |
-| Low / hardening | 17 | 5 | 12 |
+| Medium | 12 | 12 | 0 |
+| Low / hardening | 18 | 18 | 0 |
+
+The six High and twelve Medium findings and five hardening items were fixed in the first change. The other twelve Low findings, L1 to L12, and one more found while fixing them, L13, were fixed in a second change on 2026-12-25.
 
 No finding allowed an attacker with no relationship to the user to act: each High finding needed one foothold from the threat model's list (content on a ticket the user opens, a script or agent the user runs, a position on the release path, or a pull request to this repository).
 
@@ -46,7 +48,7 @@ Severity is rated for the single-user desktop model: **High** = code execution, 
 | M9 | Results of background work were read on the UI thread without a guard in four panels; a failure terminated the application | Fixed: `Ui/GuardedFutureGet.h` converts a failure into an error state |
 | M10 | A script could load an image from an arbitrary web address through a second binding; an icon-map path that failed validation fell back to the raw path | Fixed: same policy on both bindings; refusal is final |
 | M11 | "Local only" dictation sent the recording to the cloud service when no local model was installed | Fixed: fails with a message instead |
-| M12 | **Bundled libcurl was 7.80.0 (November 2021)** and was absent from the SBOM, so the dependency scan never saw it | Pinned to 8.24.0 with only HTTP and HTTPS compiled in, and listed in the SBOM together with bundled SQLite and the vendored decoders. Listing SQLite showed that the bundled 3.43.0 had known advisories; SQLiteCpp was moved to 3.4.0, which bundles SQLite 3.53.4. Advisories against newer SQLite versions remain and are reported by the scan on every run; the ones seen concern extensions this build does not compile in (FTS, R-Tree, session, zipfile) SQL that only the application itself supplies, or a database file that only the user's own account can write. **Open until CI confirms the Windows and Android builds**; if they cannot be made to pass, the pin is reverted and this stays open |
+| M12 | **Bundled libcurl was 7.80.0 (November 2021)** and was absent from the SBOM, so the dependency scan never saw it | Pinned to 8.24.0 with only HTTP and HTTPS compiled in, and listed in the SBOM together with bundled SQLite and the vendored decoders. Listing SQLite showed that the bundled 3.43.0 had known advisories; SQLiteCpp was moved to 3.4.0, which bundles SQLite 3.53.4. Advisories against newer SQLite versions remain and are reported by the scan on every run; the ones seen concern extensions this build does not compile in (FTS, R-Tree, session, zipfile) SQL that only the application itself supplies, or a database file that only the user's own account can write. CI has since built and tested it on Windows and Android |
 
 ## Low and hardening
 
@@ -58,22 +60,23 @@ Severity is rated for the single-user desktop model: **High** = code execution, 
 - Workflow tokens default to read-only in the seven workflows that had no `permissions` block.
 - The review bot now also reviews the agent-harness directories.
 
-**Open (accepted for now, tracked)**
+**Fixed in the second change**
 
-| ID | Item | Why it is acceptable today |
-|---|---|---|
-| L1 | The MCP token is chosen by the user; there is no minimum strength and no lockout, only a rate limit | Loopback only by default; guidance to use a generated token is in the deployment guide |
-| L2 | The Lua instruction budget can be caught by a script's own error handler, and there is no memory cap | A script must be approved by the user before it runs; impact is a hang of the script host |
-| L3 | API tables are shared between sandboxes, so one approved script can alter what another sees | Same trust level: both are user-approved |
-| L4 | Ollama- and DeepSeek-compatible AI endpoints are not pinned to a host | By design for self-hosted models; OpenAI and Anthropic are pinned. Only the local user can change the setting |
-| L5 | The bug-report relay address and its upload address are not restricted to a host list | Sent only when the user submits a report; only the local user can change the setting |
-| L6 | Log redaction does not recognise Linear and Plane token prefixes specifically | Tokens of 40 or more characters and authorization headers are redacted generically |
-| L7 | Translated strings are used as format strings | Translations ship with the application; not attacker-supplied |
-| L8 | Image decoders accept more formats than the application displays | Size and dimension caps apply before decoding |
-| L9 | No response-size cap on ordinary tracker API responses (attachments and icons are capped) | A hostile tracker can exhaust memory; it cannot do more |
-| L10 | With MCP bound to all interfaces, the Host and Origin checks are skipped | That mode requires the token and an explicit setting only the local user can turn on |
-| L11 | Paths passed to the Perforce client are not checked for a leading `-` or a network path | Paths come from the user's own workspace mapping |
-| L12 | The release job installs its packaging tools from package managers at run time rather than from pinned hashes | The job is approval-gated and its output is attested; pinning is planned |
+| ID | Finding | Fix | Evidence |
+|---|---|---|---|
+| L1 | The MCP token was chosen by the user, with no minimum strength and no pause after wrong tokens | Preferences can generate a random token. Requests from another machine are refused while the token has fewer than 16 characters. After ten wrong tokens an address has to wait. On this machine only, a short token still works, with a warning | `McpAuthFailureLimit.test.cpp`, `SecureRandom.test.cpp`, `mcp_live_http_auth.test.cpp` |
+| L2 | A script could catch the error of the Lua instruction budget, and there was no memory limit | The budget can no longer be caught (fixed separately on `develop`). Each Lua state is limited to 256 MiB, and a script that reaches it is stopped even if it catches the error | `LuaMemoryLimit.test.cpp` |
+| L3 | API tables were shared between scripts, so one could alter what another sees | Every script gets its own copies | `LuaSandbox.test.cpp` |
+| L4 | DeepSeek and local (Ollama, OpenAI-compatible) AI addresses were not tied to a host | DeepSeek keeps to its official host and local providers to this machine, unless the user allows another in Preferences. A configuration that already names another server keeps working (the address shared by the OpenAI, Anthropic and compatible-server choices counts only while the compatible server is the one selected at the upgrade). A refused address falls back to the provider's own default | `AiRequestBuilder.test.cpp`, `AiPrefsValidator.test.cpp`, `ConfigManager.test.cpp` |
+| L5 | The bug-report relay and the crash-dump upload address were not checked | The relay must be HTTPS (or on this machine). A crash dump is uploaded only to GitHub's upload host, or to the configured GitHub Enterprise server | `BugReportBody.test.cpp` |
+| L6 | Log redaction did not know the Linear and Plane token prefixes | It removes tokens by the prefixes of Linear, Plane, GitHub, Atlassian and the AI providers | `TextRedactionScan.test.cpp` |
+| L7 | Two translated strings were used directly as format strings | They go through the checked formatter | Review |
+| L8 | The image decoder accepted more formats than trackers serve | Only PNG, JPEG, GIF and BMP are compiled in | `SmatchetImageTextureCacheTeardown.test.cpp` |
+| L9 | Tracker API answers had no size limit | Tracker answers, AI connection tests and dictation answers are dropped past 64 MiB. Chat streams keep the limits they had | `TrackerHttpFaults.test.cpp` |
+| L10 | With MCP on all interfaces, the Host and Origin checks were skipped | Host must be an IP address, this computer's name or a local-network name, and Origin must match | `McpHostOrigin.test.cpp` |
+| L11 | Values passed to the Perforce client were not checked for option-like text or a network path | Both are refused | `P4ArgumentPure.test.cpp`, `P4AnnotateE2E.test.cpp` |
+| L12 | The release job installed its installer compiler from a package manager without a fixed hash | One exact version is downloaded from the vendor and checked against a fixed SHA-256, in the release job and in both installer tests | `.github/actions/install-innosetup/action.yml` |
+| L13 | Release builds did not check the types of the arguments a script passes to the application, so a faulty or hostile approved script could crash it or worse | Every host function checks its arguments and raises an ordinary script error | `LuaBindings.test.cpp`, `LuaSandbox.test.cpp` |
 
 ## Not confirmed
 

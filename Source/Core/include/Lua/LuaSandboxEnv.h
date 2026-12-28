@@ -75,10 +75,46 @@ inline void HardenLuaGlobals(sol::state& state) {
     }
 }
 
+namespace detail {
+
+/// Gives the sandbox its own shallow copy of every library and API table in the globals, so a script cannot
+/// replace `tracker.create_issue` or `table.concat` for the scripts that run after it on the same state. A
+/// name the sandbox already holds is left alone.
+///
+/// A type's method table (it holds the type's finalizer) is shadowed instead: a script gets its objects from
+/// the API, never from the type, and a finalizer called by hand frees an object Lua frees again later.
+inline void CopyGlobalTables(sol::state& lua, sol::environment& sandbox) {
+    const sol::table globals = lua.globals();
+    for (const auto& global : globals) {
+        if (global.first.get_type() != sol::type::string || global.second.get_type() != sol::type::table) {
+            continue;
+        }
+        const std::string name = global.first.as<std::string>();
+        if (name == "_G" || sandbox.raw_get<sol::object>(name).get_type() != sol::type::lua_nil) {
+            continue;
+        }
+        const sol::table shared = global.second.as<sol::table>();
+        if (shared.raw_get<sol::object>("__gc").get_type() != sol::type::lua_nil) {
+            sandbox[name] = false;
+            continue;
+        }
+        sol::table own = lua.create_table();
+        for (const auto& entry : shared) {
+            own.raw_set(entry.first, entry.second);
+        }
+        if (name == "string") {
+            own.raw_set("dump", sol::lua_nil); // also removed by HardenLuaGlobals
+        }
+        sandbox[name] = own;
+    }
+}
+
+} // namespace detail
+
 /// A fresh environment for one script run. Reads fall back to the real globals (the API tables the
 /// host registered), so each name below is shadowed with `false`: assigning nil would remove the shadow
 /// and let the lookup fall through to the real function, and `false` makes a call fail with "attempt
-/// to call a boolean value".
+/// to call a boolean value". Build it after the host has registered its API: the tables are copied here.
 inline sol::environment CreateSandboxEnvironment(sol::state& lua) {
     sol::environment sandbox(lua, sol::create, lua.globals());
     const auto block = [&](const char* name) { sandbox[name] = false; };
@@ -92,19 +128,11 @@ inline sol::environment CreateSandboxEnvironment(sol::state& lua) {
     block("io");      // file / process I/O
     block("package"); // module loader (could load shared libraries)
     block("debug");   // bytecode / locals introspection
-    // A per-sandbox copy of `string`, so a script cannot replace a string function for the scripts that
-    // run after it on the same state. `dump` is left out here as well as removed by HardenLuaGlobals.
-    sol::table stringSafe = lua.create_table();
-    sol::object stringGlobal = lua.globals()["string"];
-    if (stringGlobal.is<sol::table>()) {
-        for (auto& kv : stringGlobal.as<sol::table>()) {
-            if (kv.first.is<std::string>() && kv.first.as<std::string>() == "dump") {
-                continue;
-            }
-            stringSafe[kv.first] = kv.second;
-        }
-    }
-    sandbox["string"] = stringSafe;
+    // The host's own bookkeeping: pointers to it, and a marker.
+    block("__smatchet_app");
+    block("__smatchet_app_ui");
+    block("__smatchet_load_text_only");
+    detail::CopyGlobalTables(lua, sandbox);
     // Metatable and raw-table accessors: with these a script rewrites the bindings other scripts see.
     block("setmetatable");
     block("getmetatable");

@@ -36,6 +36,7 @@
 #include <memory>
 #include <mutex>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "ITrackerBackend.h"
@@ -80,6 +81,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<ITrackerIssueMutations> MutationsShared() const override;
     std::shared_ptr<ITrackerCollaboration> CollaborationShared() const override;
     LatchedReplayBackend LatchReplayBackend() const override;
+    QueuedRowTracker TrackerForQueuedRow(const std::string& backendKey) const override;
     std::shared_ptr<const std::vector<TrackerField>> AvailableFields() const override;
     RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                          const std::string& issueTypeName) const override;
@@ -95,12 +97,14 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Safe to call from replay workers: retired contexts park as defer-free husks in
     /// AppController::retiredContexts_ until ~AppController, so ctx_ never dangles.
     void RefreshLocalData(std::uint64_t capturedBackendGeneration) override;
+    void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override;
     void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
                               const std::string& expectedSha256, StagedUploadFile& out) override;
     bool StageAttachmentFromPath(StagedAttachment& file, std::string& outError) override;
     void RemoveStagedAttachment(const std::string& stagedId) override;
     smatchet::staging::StagedCopyLeases& StagedLeases() override;
+    const smatchet::sync::QueuedRowDiscards* QueuedDiscards() const override;
     CreateLeftoverOutcome QueueCreateLeftovers(const std::string& backendKey, const std::string& issueKey,
                                                const IssueCreateResult& result) override;
     void NotifyReplayedCreateAttachmentFailures(const std::string& issueKey, const std::string& summary) override;
@@ -130,6 +134,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Records THIS pane's kept ids under (cache backend key, pane id) so a sibling pane's sweep
     /// can subtract them even after the hidden-pane LRU has evicted this context's rows.
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
+    void ResetSyncAppliedIds() override;
+    void NoteSyncAppliedIds(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
     void OnViewListingCompleted(ViewListingCompletion completion) override;
     /// Tracker HTTP counters from the process-wide NetworkUsageTracker (delta-sync session stats).
@@ -184,10 +190,11 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     std::shared_ptr<const std::vector<CachedTicket>>
     TicketsSnapshotFor(const PendingActionTarget& target) const override;
     void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) override;
-    std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                         const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                         const std::string& originalRichValue, const std::string& originalValue,
-                                         bool hasOriginalValue, std::string& outError) override;
+    std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) override;
+    bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                            const std::string& fieldId) const override;
+    std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                              const std::string& fieldId) const override;
 
     // ---- IConnectivityDeps ------------------------------------------------------------
     // IsShuttingDown() is shared with IEditMetaDeps (same signature) — the override above
@@ -195,12 +202,12 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // BackendShared() / catalog overrides above: the connectivity FSM re-resolves the FOCUSED
     // context LIVE on every call, so these forward to app_.BackendShared() / app_.fieldCatalog()
     // (LIVE focus), NOT ctx_. Reusing the frozen-ctx_ bodies would silently break multi-pane
-    // behaviour after a focus switch (Phase 3 R1). Catalog reads/clears stay UNLOCKED, preserving
-    // the UI-thread-only single-kick-time-latch discipline (no availableFieldsMutex_).
+    // behaviour after a focus switch (Phase 3 R1). Catalog reads and clears take
+    // availableFieldsMutex_, like the catalog workers that write them.
     std::shared_ptr<ITrackerBackend> FocusedBackendShared() const override;
-    const std::string& FocusedFieldCatalogError() const override;
+    std::string FocusedFieldCatalogError() const override;
     bool FocusedFieldCatalogErrorTransient() const override;
-    const std::string& FocusedFieldCatalogWarning() const override;
+    std::string FocusedFieldCatalogWarning() const override;
     void ClearFocusedFieldCatalogWarning() override;
     void BumpFocusedFieldCatalogRevision() override;
     void PushReplayTimers(std::chrono::steady_clock::time_point pushTo) override;
@@ -211,7 +218,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // struct read + the const OpenUrl / RequestAppQuit forwards the attachment + installer paths use, and
     // the offline check the attachment cache consults.
     const HostCallbacks& Host() const override;
-    void OpenUrl(const std::string& url) const override;
+    bool OpenUrl(const std::string& url) const override;
     void RequestAppQuit() const override;
     bool IsTrackerOffline() const override;
 

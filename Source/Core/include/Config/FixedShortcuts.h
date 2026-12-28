@@ -98,6 +98,8 @@ inline FixedShortcutList FixedShortcuts() {
         {FixedScope::TextField, "text_undo", "Undo, redo", "Ctrl+Z / Ctrl+Y / Ctrl+Shift+Z", nullptr},
         {FixedScope::TextField, "text_word", "Move or delete by word",
          "Ctrl+Left / Ctrl+Right / Ctrl+Backspace / Ctrl+Delete", nullptr},
+        {FixedScope::TextField, "text_format", "Description and comment boxes: bold, italic", "Ctrl+B / Ctrl+I",
+         nullptr},
 
         {FixedScope::Grid, "grid_move", "Move the active cell (Shift grows the range)", "Up / Down / Left / Right",
          "Up / Down / Left / Right / Shift+Up / Shift+Down / Shift+Left / Shift+Right"},
@@ -148,6 +150,7 @@ inline FixedShortcutList FixedShortcuts() {
 
         {FixedScope::Assistant, "assistant_send", "Send the message", "Enter", nullptr},
         {FixedScope::Assistant, "assistant_newline", "New line", "Ctrl+Enter", nullptr},
+        {FixedScope::Assistant, "assistant_recall", "Earlier or later message, in the empty box", "Up / Down", nullptr},
         {FixedScope::Assistant, "assistant_stop", "Stop the reply, else leave the box", "Esc", nullptr},
 
         {FixedScope::OfflineQueue, "queue_resolve", "Open the merge-conflict resolver", "Enter", nullptr},

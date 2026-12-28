@@ -78,10 +78,17 @@ TEST_CASE("OllamaOpenAiCompat prefers the OpenAI-compat URL slot, falling back t
     const ProbeTarget withBase = ResolveProbeTarget(cfg, AiProvider::OllamaOpenAiCompat);
     CHECK(withBase.ApiKey == "openai-key");
     CHECK(withBase.BaseUrl == "https://openai.example");
+    CHECK(withBase.ModelId == "llama-x"); // what the chat sends (#3136)
 
     cfg.AiBaseUrl.clear();
     const ProbeTarget fallback = ResolveProbeTarget(cfg, AiProvider::OllamaOpenAiCompat);
     CHECK(fallback.BaseUrl == "http://127.0.0.1:11434");
+}
+
+TEST_CASE("PlanProbe carries the effort the chat would send (#3318)") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.AiReasoningEffort = "high";
+    CHECK(PlanProbe(cfg, AiProvider::OpenAi, OpenPolicy()).ReasoningEffort == "high");
 }
 
 TEST_CASE("DefaultBaseUrlFor: canonical local/hosted defaults; empty for key-canonical providers") {
@@ -111,9 +118,11 @@ TEST_CASE("BuildProbeClientConfig gates the base URL through the endpoint saniti
     CHECK(!ok.BaseUrl.empty());
     CHECK(ok.BaseUrl.find("127.0.0.1") != std::string::npos);
 
-    // Cloud-metadata SSRF pivot is always rejected -> empty base (provider default).
+    // Cloud-metadata SSRF pivot is always rejected, and the probe then reports that instead of asking another host.
     const AiClientConfig rejected = BuildProbeClientConfig("k", "http://169.254.169.254/latest", OpenPolicy());
     CHECK(rejected.BaseUrl.empty());
+    CHECK_FALSE(rejected.EndpointError.empty());
+    CHECK(ok.EndpointError.empty());
 }
 
 TEST_CASE("PlanProbe substitutes and records the provider default when the slot is empty") {
@@ -129,6 +138,18 @@ TEST_CASE("PlanProbe leaves DefaultedBaseUrl empty when the slot is configured")
     const ProbePlan plan = PlanProbe(MakeCfg(), AiProvider::OllamaNative, OpenPolicy());
     CHECK(plan.DefaultedBaseUrl.empty());
     CHECK(plan.ClientCfg.BaseUrl.find("127.0.0.1") != std::string::npos);
+    CHECK(plan.ClientCfg.EndpointError.empty());
+}
+
+TEST_CASE("PlanProbe reports a refused address instead of testing the default one") {
+    TrackerConfig cfg = MakeCfg();
+    cfg.AiOllamaBaseUrl = "http://gpu-box:11434";
+    smatchet::ai::pure::EndpointPolicy thisMachineOnly;
+    thisMachineOnly.AllowCustomHost = false;
+    const ProbePlan plan = PlanProbe(cfg, AiProvider::OllamaNative, thisMachineOnly);
+    CHECK_FALSE(plan.ClientCfg.EndpointError.empty());
+    CHECK(plan.ClientCfg.BaseUrl.empty());
+    CHECK(plan.DefaultedBaseUrl.empty());
 }
 
 #endif // defined(SMATCHET_WITH_AI)

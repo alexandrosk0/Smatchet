@@ -23,6 +23,11 @@ namespace pure {
 // org / project identifiers; the user only needs the human-readable message.
 constexpr std::size_t kMaxProviderErrorBodyChars = 240;
 
+// Bytes of a body the redactor looks at. A longer body is first cut at its last
+// separator before this length, so the work is bounded and no half of a secret
+// is left at the cut.
+constexpr std::size_t kMaxRedactInputBytes = 4096;
+
 // Redirect policy for every AI-provider cpr request that carries a provider key
 // (OpenAI/Whisper Bearer, Anthropic x-api-key): never follow redirects, so a
 // cross-host 30x can't forward the key (a caller-set RAW header that curl's
@@ -44,7 +49,10 @@ constexpr bool kAiFollowRedirects = false;
 //     (matched case-insensitively, so an upper-cased reflection still redacts)
 // Length-capped to kMaxProviderErrorBodyChars after sanitisation (a "…" suffix
 // indicates truncation).
-std::string RedactProviderErrorBody(const std::string& body);
+//
+// `secret`, when given, is the key that was sent: every copy of it is removed as
+// well, whatever its shape and wherever the server quotes it.
+std::string RedactProviderErrorBody(const std::string& body, const std::string& secret = std::string());
 
 } // namespace pure
 } // namespace ai

@@ -1,6 +1,7 @@
 #include "SmatchetUI.h"
 #include "SmatchetActiveProjectGridIds.h"
 #include "SmatchetActiveProjectGridUi_Internal.h"
+#include "SmatchetGridReadOnlyCue.h"
 #include "SmatchetGridPaneWindows.h" // detail::PaneViewSelfRepairAllowed (HIGH-1) + ChoosePaneColumnsSource
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetViewsDashboardUi_detail.h"
@@ -22,6 +23,7 @@
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
+#include "Ui/IssueWebAddress.h"
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
@@ -59,6 +61,13 @@
 
 namespace {
 
+// Space was pressed this frame and is the grid's: not while a toolbar control holds the
+// keyboard cursor, nor in the frame the key opened that control's popup.
+bool GridTakesSpace() {
+    return ImGui::IsKeyPressed(ImGuiKey_Space, false) && !GridToolbarHasKeyboardCursor() &&
+           !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
+}
+
 // Shift+Space gesture: promote the row containing the active cell to a whole-row
 // selection (added to whatever is already selected). Extracted from
 // drawActiveProjectGridRectSelKeys to keep that helper under the function-size cap.
@@ -86,6 +95,23 @@ static void PromoteActiveRowToSelection(GridPane& pane, RectSelT& sel, const std
         sel.Clear();
         sel.SortSignature = gridSortSig;
     }
+}
+
+// Whether the tracker lets this user write the field on this issue, asked of the pane's own tracker: with another pane
+// focused, the focused tracker's answer is about other issues. The row's own type is passed, so nothing scans the
+// ticket list per cell.
+bool PaneAllowsFieldEdit(const ActiveProjectDrawCtx& ctx, const CachedTicket& ticket, const std::string& fieldId,
+                         const TrackerField* fieldMeta) {
+    return ctx.app.CanEditFieldForIssueWithType(ctx.cacheBackendKey, ticket.id, fieldId, fieldMeta,
+                                                ToLowerAsciiCopy(TrimCopy(ticket.GetFieldValueRef("issuetype"))));
+}
+
+// Esc was pressed and nothing else took it. A dialog over the grid counts as the grid window being focused, so without
+// this the Esc that cancels the dialog also clears the selection it is about. A plain popup (a cell's right-click menu)
+// is already closed by ImGui when the frame starts, so what was open last frame counts too.
+bool EscapeIsTheGrids(const GridPane& pane) {
+    return ImGui::IsKeyPressed(ImGuiKey_Escape, false) && !pane.gridState.EditBusyLastFrame &&
+           !ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel);
 }
 
 // --- Comments-cell hover tooltip ------------------------------------------------------------
@@ -240,17 +266,17 @@ void DrawPendingRowCue(const smatchet::sync::PendingRowCue& cue, float keyOrigin
     NotePendingRowCueDrawn(issueKey, attention);
     // The key's Selectable spans the cell and owns the hover, so the label tests its own rect.
     if (ImGui::IsWindowHovered() && ImGui::IsMouseHoveringRect(ImGui::GetItemRectMin(), ImGui::GetItemRectMax())) {
-        char tip[320];
-        std::snprintf(tip, sizeof(tip),
-                      attention ? SmatchetLocalization::T("grid.pending.not_sent_tip",
-                                                          "%d local change(s) to this issue will not be sent by "
-                                                          "themselves (failed, held for review or in conflict). "
-                                                          "Open the Offline Queue panel to retry, resolve or discard.")
-                                : SmatchetLocalization::T("grid.pending.queued_tip",
-                                                          "%d local change(s) to this issue are waiting to be sent "
-                                                          "to the tracker. The values shown are yours. See the "
-                                                          "Offline Queue panel."),
-                      cue.Count);
+        const char* const tip =
+            attention ? SmatchetLocalization::Format("grid.pending.not_sent_tip",
+                                                     "%d local change(s) to this issue will not be sent by "
+                                                     "themselves (failed, held for review or in conflict). "
+                                                     "Open the Offline Queue panel to retry, resolve or discard.",
+                                                     cue.Count)
+                      : SmatchetLocalization::Format("grid.pending.queued_tip",
+                                                     "%d local change(s) to this issue are waiting to be sent "
+                                                     "to the tracker. The values shown are yours. See the "
+                                                     "Offline Queue panel.",
+                                                     cue.Count);
         ImGui::SetTooltip("%s", tip);
     }
 }
@@ -284,11 +310,7 @@ void PendingCellBadge(const ActiveProjectDrawCtx& ctx, const std::string& issueK
 // tracker's message, from the grid state for the span of the cell's draw. Sets nothing when the cell has no such entry.
 void BindRejectedCellFeedback(SpreadsheetState& gridState,
                               const std::unordered_map<std::string, CellWriteFeedback>& feedbackByKey,
-                              const std::string& cellKey) {
-    if (feedbackByKey.empty()) {
-        return;
-    }
-    const auto it = feedbackByKey.find(cellKey);
+                              std::unordered_map<std::string, CellWriteFeedback>::const_iterator it) {
     if (it == feedbackByKey.end() || it->second.State != CellWriteState::Error || it->second.RejectedValue.empty()) {
         return;
     }
@@ -335,8 +357,8 @@ void SmatchetUI::drawActiveProjectGridCell(ActiveProjectDrawCtx& ctx, const Cach
                 pane.gridState.SetActiveIssue(ticket.id);
             }
             if (ImGui::IsMouseDoubleClicked(0)) {
-                const std::string url = app.BuildIssueBrowseUrl(d.cfg, ticket.id);
-                app.OpenUrl(url);
+                app.OpenUrl(IssueWebAddress(
+                    ticket, [&app, &d](const std::string& key) { return app.BuildIssueBrowseUrl(d.cfg, key); }));
             }
         }
         DrawPendingRowCue(ctx.currentRowPending, cellOriginForSel.x, cellOriginForSel.y, hierarchyIndent, ticket.id,
@@ -389,8 +411,11 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
     ctx.cellMenu.clickedRow = clippedRow;
     ctx.cellMenu.clickedCol = colIndex;
     ctx.cellMenu.field = fieldMeta;
-    // Skip map lookup when feedback map is empty (common case) — avoids the hash (§3.1 item 57).
-    const auto feedbackIt = d.cellFeedbackByKey.empty() ? d.cellFeedbackByKey.end() : d.cellFeedbackByKey.find(cellKey);
+    // Skip map lookup when feedback map is empty (common case) — avoids the key and the hash (§3.1 item 57).
+    const auto feedbackIt =
+        d.cellFeedbackByKey.empty()
+            ? d.cellFeedbackByKey.end()
+            : d.cellFeedbackByKey.find(CellWriteKey(ctx.cacheBackendKey, ticket.id, column.FieldId));
     const bool isSavingThisCell =
         feedbackIt != d.cellFeedbackByKey.end() && feedbackIt->second.State == CellWriteState::Saving;
 
@@ -501,10 +526,10 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
                                      ticket.GetFieldRichValue(column.FieldId), &app, &d, readOnlyMode, &ticket,
                                      &ctx.cellMenu);
     } else {
-        const bool allowEditsForCell = !readOnlyMode && column.NeedsAllowEditsCheck &&
-                                       app.CanEditFieldForIssue(ticket.id, column.FieldId, fieldMeta);
+        const bool allowEditsForCell =
+            !readOnlyMode && column.NeedsAllowEditsCheck && PaneAllowsFieldEdit(ctx, ticket, column.FieldId, fieldMeta);
         ImGui::BeginGroup();
-        BindRejectedCellFeedback(ctx.pane.gridState, d.cellFeedbackByKey, cellKey);
+        BindRejectedCellFeedback(ctx.pane.gridState, d.cellFeedbackByKey, feedbackIt);
         TicketFieldEditor::RenderFieldCell(app, ticket, column, colIndex, fieldMeta, currentValue, valueAvailWidth,
                                            d.cfg.EnableFieldOverflowTooltips, allowEditsForCell, ctx.pane.gridState,
                                            pendingEdits, d.trackerGridAsync, d.cfg.DateFormatOption,
@@ -513,6 +538,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
         ctx.pane.gridState.CellRejectedValue = nullptr;
         ctx.pane.gridState.CellRejectedMessage = nullptr;
         ImGui::EndGroup();
+        DrawReadOnlyCellCue(ctx, column, allowEditsForCell);
         // Fields with a viewer window (History) open it on a plain left click: the release must not end
         // a drag (rect-selection) and Ctrl/Shift stay multi-select. The hover tooltip is unchanged.
         if (SmatchetFieldViewer::HasFieldViewer(column.FieldId)) {
@@ -566,7 +592,7 @@ bool GridCellEditable(ActiveProjectDrawCtx& ctx, int row, int col) {
         return false;
     }
     const CachedTicket& ticket = ctx.tickets[shown[static_cast<size_t>(row)]];
-    return ctx.app.CanEditFieldForIssue(ticket.id, column.FieldId, ctx.catalogIndex.Find(column.FieldId));
+    return PaneAllowsFieldEdit(ctx, ticket, column.FieldId, ctx.catalogIndex.Find(column.FieldId));
 }
 
 // Makes anchor..extent (shown row, drawn column; inclusive, any order) the pane's cell range, snapshotting the
@@ -705,10 +731,12 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
     // a grid click, or the mouse-down changes the selection before the menu item (which fires on release) can read it
     // — "Set <Field> for N rows..." vanished under the cursor. A popup opened from this window counts as its child
     // under ImGui's popup hierarchy, so NoPopupHierarchy is required for the hovered-popup case to fail this test.
+    // The rect is clipped to the column's visible area: the part of a cell scrolled under the frozen key column, the
+    // header row or the scrollbar must not take a press that belongs to them.
     const bool hovering =
         ImGui::IsWindowHovered(ImGuiHoveredFlags_RootAndChildWindows | ImGuiHoveredFlags_NoPopupHierarchy |
                                ImGuiHoveredFlags_AllowWhenBlockedByActiveItem) &&
-        ImGui::IsMouseHoveringRect(hitMin, hitMax, false);
+        ImGui::IsMouseHoveringRect(hitMin, hitMax);
     const bool mouseClick = ImGui::IsMouseClicked(ImGuiMouseButton_Left);
 
     if (hovering && mouseClick && sel.Contains(rowIdx, colIdx)) {
@@ -731,6 +759,58 @@ void SmatchetUI::handleActiveProjectCellRectSel(ActiveProjectDrawCtx& ctx, int r
     DrawCellSelectionMarks(ctx, rowIdx, colIdx, isIdCol, issueId, hitMin, hitMax);
 }
 
+namespace {
+
+// Whether ImGui's keyboard focus is on an item of the window being drawn (not of a popup over it).
+bool NavInCurrentWindow() {
+    const ImGuiWindow* nav = GImGui->NavWindow;
+    return nav != nullptr && nav->RootWindow == GImGui->CurrentWindow->RootWindow;
+}
+
+// ImGui presses the focused item on Enter or Space whatever modifier is held. With one held the chord is the grid's
+// (Ctrl+Space, Shift+Space) or a text field's (Ctrl+Enter), so it must not press a control of the new-issue row too.
+// Tab and a focus request put the caret in a field through the same ids, often with the modifier still held (Shift+Tab,
+// Ctrl+N): those stay.
+void DropModifiedActivation() {
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    const ImGuiActivateFlags focusMove = ImGuiActivateFlags_FromTabbing | ImGuiActivateFlags_FromFocusApi;
+    if (g.NavActivateId == 0 || (g.NavActivateFlags & focusMove) != 0) {
+        return;
+    }
+    if ((g.IO.KeyCtrl || g.IO.KeyShift || g.IO.KeyAlt) && NavInCurrentWindow()) {
+        g.NavActivateId = 0;
+        g.NavActivateDownId = 0;
+        g.NavActivatePressedId = 0;
+    }
+}
+
+// Decides whether Enter, Space and Delete are the new-issue row's this frame. `onRowControl`: the focused item is one
+// of the row's.
+void NoteRowControlFocus(SpreadsheetState& gs, bool onRowControl) {
+    const ImGuiContext& g = *ImGui::GetCurrentContext();
+    const bool inWindow = NavInCurrentWindow();
+    if (inWindow && !g.IO.KeyCtrl && ImGui::IsKeyPressed(ImGuiKey_Tab)) {
+        gs.RowTabFrame = g.FrameCount;
+        gs.LeftRowControlId = 0;
+    }
+    if (inWindow && g.NavId != 0 && g.NavId != gs.LeftRowControlId) {
+        gs.LeftRowControlId = 0;
+    }
+    if (!onRowControl) {
+        return;
+    }
+    gs.RowControlFocused = true;
+    if (!g.NavCursorVisible && g.FrameCount - gs.RowTabFrame > 2) {
+        gs.LeftRowControlId = g.NavId; // an arrow key or a click went to the cells
+    }
+    if (g.NavCursorVisible && gs.LeftRowControlId == 0) {
+        gs.ActivateKeysElsewhere = true;
+        gs.DeleteKeyElsewhere = true;
+    }
+}
+
+} // namespace
+
 void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     AppController& app = ctx.app;
     UiDrawSession& d = ctx.d;
@@ -751,7 +831,13 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
                 lastVisibleTicket = &tickets[lastIndex];
             }
         }
+        DropModifiedActivation();
+        // The item with the keyboard is marked alive as it is drawn: alive only since this call, it is one of the
+        // row's.
+        const ImGuiContext& g = *ImGui::GetCurrentContext();
+        const bool aliveBefore = g.NavIdIsAlive;
         RenderNewIssueDraftRow(app, d, columns, d.cfg, lastVisibleTicket, ctx.readOnlyMode);
+        NoteRowControlFocus(ctx.pane.gridState, !aliveBefore && g.NavIdIsAlive);
     }
 }
 
@@ -806,13 +892,13 @@ void SmatchetUI::drawActiveProjectGridRectSelKeys(ActiveProjectDrawCtx& ctx) {
             if (!io.WantTextInput && effCtrl && ImGui::IsKeyPressed(ImGuiKey_C, false)) {
                 CopyGridRectAsTsv(tickets, pane.filteredIndices, columns, catalogIndex, sel);
             }
-            if (!io.WantTextInput && ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
+            if (!io.WantTextInput && EscapeIsTheGrids(pane)) {
                 sel.ClearAll();
             }
         }
         // Shift+Space: promote the row containing the active cell to a whole-
         // row selection (in addition to whatever is already selected).
-        if (windowFocused && !io.WantTextInput && effShift && !effCtrl && ImGui::IsKeyPressed(ImGuiKey_Space, false)) {
+        if (windowFocused && !io.WantTextInput && effShift && !effCtrl && GridTakesSpace()) {
             PromoteActiveRowToSelection(pane, sel, tickets, gridSortSig);
         }
     }

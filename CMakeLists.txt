@@ -344,6 +344,13 @@ option(SMATCHET_USE_PCH
 option(SMATCHET_ENABLE_LTO
     "Enable link-time optimisation (LTO/IPO) on eligible targets"
     OFF)
+# SMATCHET_ENABLE_LTO reaches the shipped targets only (SmatchetStandalone and the DX12
+# libraries). This extends it to the unit-test rigs, which compile the product sources
+# themselves, so the release gate's ctest runs on link-time-optimised code too (preset
+# ninja-publish-test-msvc). OFF everywhere else: an LTO link of the rigs is slow.
+option(SMATCHET_LTO_TESTS
+    "Also apply LTO/IPO to SmatchetTests and SmatchetLuaTests (requires SMATCHET_ENABLE_LTO)"
+    OFF)
 option(SMATCHET_WINDOWS_FULLY_STATIC_RUNTIME
     "Link standalone runtime fully static for one-file Windows publish artifacts (MinGW: -static; MSVC/clang-cl: /MT)"
     OFF)
@@ -994,6 +1001,9 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     endforeach()
 
     target_include_directories(Smatchet_Lua_Internal PUBLIC "$<BUILD_INTERFACE:${LUA_SRC_DIR}/src>")
+    # sol2 checks the `self` of a method call only under this switch (Lua/LuaArgCheck.h). Every target that
+    # compiles sol2 must agree on it, so it also stands on SmatchetCoreInterface (Source/Core/CMakeLists.txt).
+    target_compile_definitions(Smatchet_Lua_Internal PUBLIC SOL_SAFE_USERTYPE=1)
 
     set(LUA_INCLUDE_DIR "${LUA_SRC_DIR}/src" CACHE PATH "" FORCE)
     set(LUA_LIBRARIES Smatchet_Lua_Internal CACHE STRING "" FORCE)
@@ -1109,6 +1119,14 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
             "static const std::string g_t = std::string(\"sol.\").append(detail::demangle<T>()).append(\".\\xE2\\x99\\xBB\").append(detail::smatchet_type_identity_suffix<T>());"
             "static const std::string g_t = std::string(\"sol.gc\").append(detail::smatchet_type_identity_suffix<T>());"
             "sol2 sol.hpp metatable key g_t (re-run cleanup)")
+
+        # Lua is built as C++ here, so lua_error() is a C++ throw. Two function trampolines catch it with
+        # "catch (...)" and replace the script's error text with "caught (...) exception" (#3289). Rethrow:
+        # Lua's own protected call takes the error, as it does for a plain C function.
+        smatchet_patch_or_die(_sol2_single_patched
+            "catch (...) {\n\t\t\t\tcall_exception_handler(L, optional<const std::exception&>(nullopt), \"caught (...) exception\");\n\t\t\t}"
+            "catch (...) {\n\t\t\t\tthrow; // smatchet: a Lua error keeps its text\n\t\t\t}"
+            "sol2 sol.hpp trampolines rethrow Lua errors")
 
         if(NOT _sol2_single_patched STREQUAL _sol2_single_contents)
             file(WRITE "${_sol2_single_header}" "${_sol2_single_patched}")
@@ -1331,6 +1349,20 @@ if(SMATCHET_BUILD_LUA_TESTS)
     endif()
     enable_testing()
     add_subdirectory(tests/Lua)
+endif()
+
+if(SMATCHET_LTO_TESTS)
+    # A preset that asks for LTO-built test rigs and silently gets ordinary ones would report
+    # "tested on LTO code" without it being true: stop the configure instead.
+    if(NOT SMATCHET_IPO_ENABLED)
+        message(FATAL_ERROR
+            "SMATCHET_LTO_TESTS=ON needs SMATCHET_ENABLE_LTO=ON and a toolchain that supports IPO.")
+    endif()
+    foreach(_smatchet_lto_test_target SmatchetTests SmatchetLuaTests)
+        if(TARGET ${_smatchet_lto_test_target})
+            set_target_properties(${_smatchet_lto_test_target} PROPERTIES INTERPROCEDURAL_OPTIMIZATION TRUE)
+        endif()
+    endforeach()
 endif()
 
 # ---------------------------------------------------------------------------

@@ -55,6 +55,21 @@ inline GridSearchLine PickGridSearchLine(const TrackerParseExplain::ParseMessage
     return line;
 }
 
+/// The unsaved query of the active view, as the session holds it.
+struct UnsavedViewQuery {
+    bool Unsaved = false; ///< a query was applied and neither saved nor discarded
+    std::string ViewId;   ///< the view it was applied to
+    std::string Query;    ///< the query in force
+};
+
+/// Whether emptying the search box also takes back the query its last Enter applied: only while that very query is
+/// still the unsaved query of the pane's own view. A chip edit, another apply, Save or a view switch ends that.
+inline bool ClearTakesBackQuery(const std::string& appliedQuery, const std::string& appliedViewId,
+                                const std::string& paneViewId, const UnsavedViewQuery& now) {
+    return !appliedViewId.empty() && now.Unsaved && appliedViewId == paneViewId && appliedViewId == now.ViewId &&
+           appliedQuery == now.Query;
+}
+
 /// What the line says about `input` read as a query on a pane of `backend`, before Enter: a structural fault (it
 /// blocks the apply), an unknown field, or the part of the query a GitHub or Linear translator will ignore
 /// (QueryClausesDropped); ParseMessageId::None when there is nothing to say. Jira is JQL with its field names
@@ -236,9 +251,12 @@ inline GridSearchSuggestMode SuggestModeFor(const char* text, int cursor, GridSe
 
 /// Waits for the tracker's answer to one applied query. Armed when the apply succeeds; `BaselineRequestId` is
 /// the request id of the pane's last finished session at that moment, so only a later session can resolve it.
-/// `NextPollAt` is the host's clock (seconds) before which it does not look again.
+/// `NextPollAt` is the host's clock (seconds) before which it does not look again. After a refusal (`Refused`)
+/// it keeps looking: a later session of the same view and query (a Refresh, an automatic retry) may work, and then the
+/// message must go.
 struct QueryRejectWatch {
     bool Armed = false;
+    bool Refused = false; ///< the tracker refused this query, and no later session has run it yet
     std::uint64_t BaselineRequestId = 0;
     std::string ViewId;
     std::string Query;
@@ -253,15 +271,21 @@ struct QueryRejectWatch {
 inline TrackerParseExplain::ParseMessage
 ResolveQueryRejectWatch(QueryRejectWatch& w, const smatchet::sync::SyncSessionStats& s, bool& outResolved) {
     outResolved = false;
-    if (!w.Armed || !s.Valid || s.Cancelled || s.RequestId <= w.BaselineRequestId || s.ViewId != w.ViewId ||
-        s.Query != w.Query) {
+    if ((!w.Armed && !w.Refused) || !s.Valid || s.Cancelled || s.RequestId <= w.BaselineRequestId ||
+        s.ViewId != w.ViewId || s.Query != w.Query) {
         return TrackerParseExplain::ParseMessage();
     }
-    w.Armed = false;
+    w.BaselineRequestId = s.RequestId;
+    if (w.Refused && s.ErrorTransient && !s.Error.empty()) {
+        return TrackerParseExplain::ParseMessage(); // an outage says nothing new about the refusal on screen
+    }
     outResolved = true;
+    w.Armed = false;
     if (s.Error.empty() || s.ErrorTransient) {
+        w.Refused = false;
         return TrackerParseExplain::ParseMessage();
     }
+    w.Refused = true;
     return TrackerParseExplain::MakeParseMessage(TrackerParseExplain::ParseMessageId::QueryRejectedByTracker, s.Error,
                                                  0, 0);
 }

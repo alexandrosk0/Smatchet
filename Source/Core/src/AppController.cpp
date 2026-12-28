@@ -98,6 +98,7 @@
 #include "ConnectivityMonitorService.h"
 #include "AttachmentAppUpdateService.h"
 #include "IssueTransitionsCacheService.h"
+#include "LabelListCacheService.h"
 #include "ProjectComponentsCacheService.h"
 
 #include "PaneSyncKickPolicy.h"
@@ -257,7 +258,7 @@ void AppController::QueueUnsentFieldEditsAfterJoin_() {
     if (service == nullptr) { // never initialized: nothing could have been edited, but say so rather than drop rows
         const bool inFlightUnrun = edits.InFlightStarted && !edits.InFlightStarted->load();
         LOG_WARN("cache.shutdown: no field-edit service; %zu unsent field edit(s) and %zu unrun job(s) are lost",
-                 edits.Waiting.size() + (inFlightUnrun ? 1u : 0u), unrun.size());
+                 edits.Waiting.size() + (inFlightUnrun ? edits.InFlight.size() : 0u), unrun.size());
         return;
     }
     QueueUnsentFieldEditsOnWorker([this, service, &edits, &unrun]() {
@@ -689,15 +690,12 @@ const smatchet::cmd::ScenarioRunner& AppController::Scenarios() const {
 }
 
 #if defined(SMATCHET_WITH_AI)
-void AppController::LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+bool AppController::LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                                        std::vector<std::int64_t>& outIds) const {
     outMessages.clear();
     outIds.clear();
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache); // a recreate may withdraw it
-    if (!cache) {
-        return;
-    }
-    cache->LoadChatMessages(cap, outMessages, outIds);
+    return cache && cache->LoadChatMessages(cap, outMessages, outIds);
 }
 #endif
 

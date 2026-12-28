@@ -12,6 +12,7 @@
 #include "CachedTicketTypes.h"
 #include "ComponentOptionsPickPure.h"
 #include "GridPane.h"
+#include "Logger.h"
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -28,6 +29,7 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <cstring>
 #include <map>
 #include <set>
 #include <string>
@@ -153,6 +155,13 @@ cursor::CellPos FindCell(const ActiveProjectDrawCtx& ctx, const std::string& iss
     return row < rowCount && col < colCount ? cursor::CellPos{row, col} : cursor::CellPos{-1, -1};
 }
 
+void ToastPasteTooLarge() {
+    SmatchetToastManager::Instance().Push(
+        SmatchetLocalization::T("grid.paste.title", "Paste"),
+        SmatchetLocalization::T("grid.paste.too_large", "The clipboard text is too large for the selected cells."),
+        ToastType::Warning);
+}
+
 void RunPaste(ActiveProjectDrawCtx& ctx) {
     const char* clipboard = ImGui::GetClipboardText();
     if (clipboard == nullptr || clipboard[0] == '\0') {
@@ -161,7 +170,13 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
             SmatchetLocalization::T("grid.paste.empty", "The clipboard holds no text."), ToastType::Info);
         return;
     }
-    const std::string text = clipboard;
+    if (std::strlen(clipboard) > cursor::kMaxPasteBytes) {
+        ToastPasteTooLarge();
+        return;
+    }
+    const paste::CopyRecord& copy = LastGridCopy();
+    const bool ownCopy = paste::IsOwnCopy(copy, clipboard);
+    const std::string text = ownCopy ? std::string(clipboard) : paste::WithoutFinalBlankLines(clipboard);
     const SpreadsheetState& gs = ctx.pane.gridState;
     const GridRectSelection& sel = gs.RectSel;
     bool overRange = sel.Active && sel.RangeMulti;
@@ -177,17 +192,23 @@ void RunPaste(ActiveProjectDrawCtx& ctx) {
             overRange = false;
         }
     }
-    if (!overRange && !at.Valid()) {
-        return; // no cell to paste onto
-    }
     cursor::RangeMask mask;
     mask.RowIn = &sel.RowInRange;
     mask.ColIn = &sel.ColInRange;
+    if (overRange) {
+        // A block starts at the range's top-left cell: after Shift+Up the active cell is the bottom one.
+        at = cursor::RangeTopLeft(mask);
+    }
+    if (!at.Valid()) {
+        return; // no cell to paste onto
+    }
     const cursor::PastePlan plan =
         cursor::PlanPaste(text, at, overRange ? &mask : nullptr, static_cast<int>(ctx.pane.filteredIndices.size()),
                           static_cast<int>(ctx.columns.size()));
-    const paste::CopyRecord& copy = LastGridCopy();
-    const bool ownCopy = paste::IsOwnCopy(copy, text);
+    if (plan.TooLarge) {
+        ToastPasteTooLarge();
+        return;
+    }
     const bool oneCellCopy = copy.Exact.size() == 1 && copy.Exact.front().size() == 1;
     const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
@@ -216,6 +237,7 @@ void RunFillDown(ActiveProjectDrawCtx& ctx) {
     }
     const TrackerParseExplain::CivilDate today = GridToday();
     BulkTargets targets;
+    cursor::CellBudget budget;
     const int colCount = static_cast<int>(ctx.columns.size());
     for (int col = (std::max)(sel.MinCol(), 0); col <= sel.MaxCol() && col < colCount; ++col) {
         if (!sel.RectContains(rows.front(), col)) {
@@ -223,6 +245,10 @@ void RunFillDown(ActiveProjectDrawCtx& ctx) {
         }
         const std::string value = source->GetFieldValue(ctx.columns[static_cast<std::size_t>(col)].FieldId);
         for (std::size_t i = 1; i < rows.size(); ++i) {
+            if (!budget.Take()) {
+                targets.Skipped += static_cast<int>(rows.size() - i);
+                break;
+            }
             AddTextCell(ctx, targets, rows[i], col, value, value, today);
         }
     }
@@ -244,12 +270,40 @@ std::vector<int> ApplyRows(const GridRectSelection& sel, int editedRow, int rowC
     return rows;
 }
 
+// Ctrl+Enter on a cell that left the view between the key and this frame (a filter, a hidden column): the selection no
+// longer says which cells were meant, so the typed value goes to the edited cell alone, as a plain Enter sends it.
+void ApplyToHiddenCell(ActiveProjectDrawCtx& ctx) {
+    const SpreadsheetState& gs = ctx.pane.gridState;
+    const TrackerField* field = ctx.catalogIndex.Find(gs.BulkFieldId);
+    const auto ticket = std::find_if(ctx.tickets.begin(), ctx.tickets.end(),
+                                     [&gs](const CachedTicket& held) { return held.id == gs.BulkIssueId; });
+    if (field == nullptr || ticket == ctx.tickets.end()) {
+        LOG_WARN("RunApplyValue: %s is no longer loaded; the value typed for %s was not sent.", gs.BulkIssueId.c_str(),
+                 gs.BulkFieldId.c_str());
+        SmatchetToastManager::Instance().Push(
+            SmatchetLocalization::T("grid.bulk.toast_title", "Bulk edit"),
+            gs.BulkIssueId + ": " + SmatchetLocalization::T("grid.bulk.skip_gone", "no longer in this view"),
+            ToastType::Warning);
+        return;
+    }
+    if (ticket->GetFieldValue(gs.BulkFieldId) == gs.BulkValue) {
+        return;
+    }
+    BulkTargets targets;
+    BulkColumnWrite write;
+    write.Field = *field;
+    AddRow(write, ticket->id, std::vector<std::string>{gs.BulkValue});
+    targets.Columns.emplace(0, std::move(write));
+    Send(ctx, targets);
+}
+
 void RunApplyValue(ActiveProjectDrawCtx& ctx) {
     const SpreadsheetState& gs = ctx.pane.gridState;
     const cursor::CellPos cell = FindCell(ctx, gs.BulkIssueId, gs.BulkFieldId);
     const CachedTicket* edited = TicketAtRow(ctx, cell.Row);
     if (edited == nullptr) {
-        return; // the cell left the view between the key and this frame
+        ApplyToHiddenCell(ctx);
+        return;
     }
     const int col = cell.Col;
     const std::vector<int> rows = ApplyRows(gs.RectSel, cell.Row, static_cast<int>(ctx.pane.filteredIndices.size()));
@@ -257,7 +311,13 @@ void RunApplyValue(ActiveProjectDrawCtx& ctx) {
         return; // one unchanged cell: Ctrl+Enter just closes the editor, as Enter does
     }
     BulkTargets targets;
+    cursor::CellBudget budget;
     for (const int row : rows) {
+        // The edited row is written whatever the cap says: its editor has closed, and nothing else holds the text.
+        if (!budget.Take(row == cell.Row)) {
+            ++targets.Skipped;
+            continue;
+        }
         const CachedTicket* ticket = TicketAtRow(ctx, row);
         BulkColumnWrite* write = ticket != nullptr ? ColumnFor(ctx, targets, col, *ticket) : nullptr;
         if (write == nullptr) {
@@ -305,23 +365,34 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
     BulkTargets targets;
     std::set<std::string> required; // column labels of the cells that keep their value
     int notUndoable = 0;
-    std::size_t planned = 0;
+    cursor::CellBudget budget;
+    bool any = false;
+    const std::vector<TrackerIssueTypeCreateMeta> createMeta = CopyIssueTypeCreateMeta(ctx.app);
+    const TrackerIssueTypeCreateMeta* typeMeta =
+        nullptr; // in `createMeta`, of row `metaRow`: the cells come row by row
+    int metaRow = -1;
     for (const cursor::CellPos& cell : ClearCells(ctx)) {
         const CachedTicket* ticket = TicketAtRow(ctx, cell.Row);
         const TicketGridColumn& column = ctx.columns[static_cast<std::size_t>(cell.Col)];
         if (ticket == nullptr || ticket->GetFieldValue(column.FieldId).empty()) {
             continue; // nothing to empty
         }
+        if (metaRow != cell.Row) {
+            metaRow = cell.Row;
+            typeMeta = paste::IssueTypeMetaOf(createMeta, *ticket);
+        }
         BulkColumnWrite* write = ColumnFor(ctx, targets, cell.Col, *ticket);
         std::vector<std::string> values;
         const paste::ClearVerdict verdict =
-            write != nullptr ? paste::ResolveCellClear(write->Field, values) : paste::ClearVerdict::NotClearable;
+            write != nullptr
+                ? paste::ResolveCellClear(write->Field, values, paste::IsRequiredOnType(typeMeta, write->Field.Id))
+                : paste::ClearVerdict::NotClearable;
         if (verdict == paste::ClearVerdict::Required) {
             required.insert(column.Label);
-        } else if (verdict == paste::ClearVerdict::NotClearable || planned >= cursor::kMaxPasteCells) {
+        } else if (verdict == paste::ClearVerdict::NotClearable || !budget.Take()) {
             ++targets.Skipped;
         } else {
-            ++planned;
+            any = true;
             notUndoable += paste::CanRestore(write->Field, ticket->GetFieldValue(column.FieldId)) ? 0 : 1;
             AddRow(*write, ticket->id, std::move(values));
         }
@@ -337,7 +408,7 @@ void RunClear(ActiveProjectDrawCtx& ctx) {
                                          names.c_str()),
             ToastType::Warning);
     }
-    if (planned > 0 || targets.Skipped > 0) {
+    if (any || targets.Skipped > 0) {
         Send(ctx, targets, notUndoable);
     }
 }

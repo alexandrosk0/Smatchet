@@ -6,14 +6,56 @@
 // Jira's follow-up comment fetch fails, so without this every sync would drop the thread the
 // comments modal shows offline and the tooltip blob a lazy hover fetch stored. The fields carry
 // over only while the comment count is unchanged, so a saved thread never hides a new comment.
+// The values of a project board come from a request of their own too. A row that holds none of them says
+// that the request failed (a backend that read the board sets every board field, empty or not), so the
+// cached ones stay.
 // Pure: no I/O, no Logger.h.
 
 #include "CachedTicketTypes.h"
 
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace sync {
+
+/// What the id of a field read by a separate board request starts with.
+constexpr char kBoardFieldPrefix[] = "pv2.";
+
+inline bool IsBoardFieldId(const std::string& fieldId) {
+    return fieldId.compare(0, sizeof(kBoardFieldPrefix) - 1, kBoardFieldPrefix) == 0;
+}
+
+inline bool HasBoardFields(const CachedTicket& ticket) {
+    for (const auto& field : ticket.fieldValues) {
+        if (IsBoardFieldId(field.first)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+inline std::vector<std::pair<std::string, std::string>> SnapshotBoardFields(const CachedTicket& ticket) {
+    std::vector<std::pair<std::string, std::string>> out;
+    for (const auto& field : ticket.fieldValues) {
+        if (IsBoardFieldId(field.first)) {
+            out.emplace_back(field.first, field.second);
+        }
+    }
+    return out;
+}
+
+/// Gives `incoming` the cached board values when it holds no board field at all.
+inline void CarryForwardBoardFields(const std::vector<std::pair<std::string, std::string>>& prev,
+                                    CachedTicket& incoming) {
+    if (prev.empty() || HasBoardFields(incoming)) {
+        return;
+    }
+    for (const auto& field : prev) {
+        incoming.fieldValues[field.first] = field.second;
+    }
+}
 
 /// The comment fields of a cached ticket that a later sync row may lack.
 struct LazyCommentFields {

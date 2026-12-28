@@ -635,6 +635,9 @@ void AppController::FinishCacheRecreate_(
             SetLocalCacheStatus_(status, false);
         }
     }
+    if (outcome.Wiped) {
+        ForgetSyncAppliedRows_(); // before the panes are read again, or those rows would come back
+    }
     if (outcome.Ok) {
         ClearLastTrackerTicketSyncWarning();
         if (offlineQueue_) {
@@ -654,6 +657,13 @@ void AppController::FinishCacheRecreate_(
         // while it was out, so a pane can show rows SQLite never stored: re-read every pane from the file.
         // The owned id set marks a drain kept while the cache was withdrawn are written to it now (RP-4).
         PostPaneOwnedPersistDrain_();
+        // A discard whose Undo ended while no cache was open could not put its rows back into the queue views.
+        if (offlineQueue_) {
+            offlineQueue_->RequestSnapshotRefresh();
+        }
+        if (pendingActions_) {
+            pendingActions_->RequestSnapshotRefresh();
+        }
         RefreshLocalDataAsync();
         RereadOtherPanesFromCache_();
     }
@@ -670,6 +680,15 @@ void AppController::FinishCacheRecreate_(
     }
     if (onDone) {
         onDone(outcome);
+    }
+}
+
+void AppController::ForgetSyncAppliedRows_() {
+    for (const auto& entry : gridContexts_) { // the map changes on this thread only
+        if (entry.second) {
+            std::lock_guard<std::mutex> lock(entry.second->activeTicketsMutex_);
+            entry.second->syncAppliedIds_.clear();
+        }
     }
 }
 

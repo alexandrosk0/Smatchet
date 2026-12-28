@@ -37,9 +37,10 @@
 
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "IconsFontAwesome6.h"
+#include "SmatchetIconButtonLabel.h"
+#include "SmatchetImGuiFonts.h" // SmatchetAreFaIconsLoaded
 #include "SmatchetUiSession.h"
-
-#include "ui_test_skip.h" // SmatchetUiTestIsHeadlessSoftwareGl
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — the proven real-window probe
@@ -145,15 +146,11 @@ void RegisterLogWindowRenderSmoke(ImGuiTestEngine* engine) {
 void RegisterAuditWindowRenderSmoke(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "FuncSizeWindowRender", "AuditWindow_RendersAndShowsRefreshButton");
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (SmatchetUiTestIsHeadlessSoftwareGl()) {
-            // Under llvmpipe the "Refresh" toolbar item never resolves after
-            // the window goes live (deterministic on every CI run; passes on
-            // real GL).
-            ctx->LogInfo("SKIP: render/timing-dependent under headless software GL (see ui_test_skip.h)");
-            return;
-        }
+        // An icon button: its id is made from the icon as well as the label.
+        const std::string refresh =
+            SmatchetIconButtonImGuiLabel(SmatchetAreFaIconsLoaded(), ICON_FA_ARROWS_ROTATE, "Refresh");
         RunWindowRenderSmoke(ctx, &UiDrawSession::showAuditTrail, &UiDrawSession::requestAuditTrailFocus,
-                             "Backend Audit", "Refresh");
+                             "Backend Audit", refresh.c_str());
     };
 }
 

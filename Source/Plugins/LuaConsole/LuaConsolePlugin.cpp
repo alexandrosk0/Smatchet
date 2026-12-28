@@ -5,6 +5,7 @@
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "Logger.h"
+#include "LuaScriptConsent.h"
 #include "SmatchetThemedTextEditorPalette.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
@@ -102,20 +103,6 @@ LuaScriptReadStatus ReadFileAll(const std::string& path, std::string& out) {
         return LuaScriptReadStatus::ReadFailed;
     }
     return LuaScriptReadStatus::Ok;
-}
-
-bool WriteFileAll(const std::string& path, const std::string& content, std::string& err) {
-    std::ofstream o(path, std::ios::binary | std::ios::trunc);
-    if (!o) {
-        err = "Could not write: " + path;
-        return false;
-    }
-    o << content;
-    if (!o.good()) {
-        err = "Write failed (disk full or I/O error): " + path;
-        return false;
-    }
-    return true;
 }
 
 static std::vector<std::string> BuildAutocompleteCandidates(const std::vector<std::string>& scriptNames) {
@@ -244,6 +231,10 @@ void LuaConsolePlugin::KickScriptLoad(const AppController& app, const std::strin
             ScriptLoadResult result;
             result.name = name;
             result.status = ReadFileAll(path, result.content);
+            if (result.status == LuaScriptReadStatus::Ok) {
+                result.sha256 = smatchet::lua_consent::FingerprintLuaScript(result.content);
+                result.content = lua_console_detail::EditorTextForScript(result.content, result.hasEscapes);
+            }
             return result;
         });
     } catch (const std::exception& ex) {
@@ -279,7 +270,7 @@ bool LuaConsolePlugin::StartLoadSelectedScriptIntoEditor(const AppController& ap
     luaEditor_.SetText(std::string());
     // The buffer no longer holds any file's content — drop its provenance so Save cannot write it
     // back over whatever the selection points at when the read fails to land (#2042).
-    editorContentName_.clear();
+    SetEditorProvenance(std::string(), std::string());
     // SetText() strips '\r'; compare dirty state against editor text, not raw file bytes.
     diskSnapshot_ = luaEditor_.GetText();
     ClearErrorMarkers();
@@ -294,7 +285,16 @@ bool LuaConsolePlugin::StartLoadSelectedScriptIntoEditor(const AppController& ap
     return true;
 }
 
-void LuaConsolePlugin::PollScriptLoad(const AppController& app) {
+void LuaConsolePlugin::SetEditorProvenance(const std::string& name, const std::string& loadedSha) {
+    editorContentName_ = name;
+    editorLoadedSha_ = loadedSha;
+    editorSavedSinceLoad_ = false;
+    editorHasEscapes_ = false;
+    luaEditor_.SetReadOnly(false);
+    shownText_.OnTextReplaced();
+}
+
+void LuaConsolePlugin::PollScriptLoad(AppController& app) {
     if (!scriptLoadInFlight_ || !scriptLoadFuture_.valid()) {
         return;
     }
@@ -376,7 +376,9 @@ void LuaConsolePlugin::PollScriptLoad(const AppController& app) {
     luaEditor_.SetText(result.status == LuaScriptReadStatus::Ok ? result.content : std::string("-- New file\n"));
     // Buffer provenance: this is the one place a read actually lands (Ok content, or the intended
     // "-- New file" stub for a name with no file behind it), so it is the one place Save is armed.
-    editorContentName_ = result.name;
+    SetEditorProvenance(result.name, result.sha256);
+    editorHasEscapes_ = result.hasEscapes;
+    luaEditor_.SetReadOnly(result.hasEscapes);
     diskSnapshot_ = luaEditor_.GetText();
     ClearErrorMarkers();
     if (!reloadNoticeName_.empty() && reloadNoticeName_ == result.name) {
@@ -392,6 +394,14 @@ void LuaConsolePlugin::PollScriptLoad(const AppController& app) {
             g_ui.gridEditError = "Could not read " + result.name;
         }
     }
+}
+
+bool LuaConsolePlugin::SaveBeforeRun(const AppController& app, std::string& outErr) {
+    if (editorHasEscapes_ &&
+        lua_console_detail::EditorBufferMatchesSelection(editorContentName_, selectedScriptName_)) {
+        return true;
+    }
+    return SaveCurrentScript(app, outErr);
 }
 
 bool LuaConsolePlugin::SaveCurrentScript(const AppController& app, std::string& outErr) {
@@ -423,6 +433,11 @@ bool LuaConsolePlugin::SaveCurrentScript(const AppController& app, std::string& 
         outErr = "The script never loaded — reselect it before saving.";
         return false;
     }
+    if (editorHasEscapes_) {
+        outErr = selectedScriptName_ + " has bytes that are not text, shown here as \\xHH, so it cannot be saved from "
+                                       "this editor. Change them in another editor, then use Reload from disk.";
+        return false;
+    }
     // Target the tracked script by identity, never by list index: RefreshScriptList
     // re-sorts every ~0.35s and an index would point at whichever file now sits
     // there, silently clobbering it (DR11).
@@ -432,10 +447,11 @@ bool LuaConsolePlugin::SaveCurrentScript(const AppController& app, std::string& 
         return false;
     }
     const std::string body = luaEditor_.GetText();
-    if (!WriteFileAll(path, body, outErr)) {
+    if (!lua_console_detail::WriteFileAll(path, body, outErr)) {
         return false;
     }
     diskSnapshot_ = body;
+    editorSavedSinceLoad_ = true;
     RefreshScriptList(app, true);
     return true;
 }
@@ -493,11 +509,18 @@ void LuaConsolePlugin::HandleAutocompleteKeys() {
     acState_.navigated = out.navigated;
     acScrollToSelected_ = out.action == lua_console_ac::KeyAction::Move;
     if (out.action == lua_console_ac::KeyAction::Accept) {
-        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(out.selected)]);
-        lua_console_ac::Dismiss(acState_);
+        AcceptCompletion(static_cast<size_t>(out.selected));
     } else if (out.action == lua_console_ac::KeyAction::Dismiss) {
         lua_console_ac::Dismiss(acState_);
     }
+}
+
+void LuaConsolePlugin::AcceptCompletion(size_t row) {
+    if (!luaEditor_.IsReadOnly()) { // a read-only editor keeps its text, which is still the text on screen
+        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[row]);
+        shownText_.OnTextReplaced();
+    }
+    lua_console_ac::Dismiss(acState_);
 }
 
 void LuaConsolePlugin::DrawAutocompletePopup() {
@@ -573,8 +596,7 @@ void LuaConsolePlugin::DrawAutocompletePopup() {
     }
     ImGui::EndPopup();
     if (accepted >= 0) {
-        luaEditor_.ReplaceTextBeforeCaret(acState_.lastPrefix.size(), acRows_[static_cast<size_t>(accepted)]);
-        lua_console_ac::Dismiss(acState_);
+        AcceptCompletion(static_cast<size_t>(accepted));
     }
 }
 
@@ -746,7 +768,7 @@ void LuaConsolePlugin::DrawRunButtonRow(DrawCtx& ctx, const std::string& curName
         ImGui::SameLine();
         if (smatchet::ui::KeyHintButton("Run", runKeyName, ImVec2(70, 0)) || runKey) {
             std::string e;
-            if (SaveCurrentScript(app, e)) {
+            if (SaveBeforeRun(app, e)) {
                 LOG_TRACE("LuaConsole: reloading SmatchetHooks.lua from disk");
                 ReloadSmatchetHooksSetupScript(app);
                 // An edited hooks file is new content: the consent gate holds it back as pending
@@ -768,7 +790,7 @@ void LuaConsolePlugin::DrawRunButtonRow(DrawCtx& ctx, const std::string& curName
     if (isAutomation) {
         if (smatchet::ui::KeyHintButton("Run on selected", runKeyName, ImVec2(150, 0)) || runKey) {
             std::string e;
-            if (SaveCurrentScript(app, e)) {
+            if (SaveBeforeRun(app, e)) {
                 // Lua scripts run on the FOCUSED pane's selection (ADR-0018 focused-pane semantics).
                 const std::vector<std::string> selectedIds =
                     lua_console_detail::CollectPaneSelectedTicketIds(g_ui.focusedPane());
@@ -785,12 +807,15 @@ void LuaConsolePlugin::DrawRunButtonRow(DrawCtx& ctx, const std::string& curName
     ImGui::SameLine();
     if (smatchet::ui::KeyHintButton("Run", runKeyName, ImVec2(70, 0)) || runKey) {
         std::string e;
-        if (SaveCurrentScript(app, e)) {
+        if (SaveBeforeRun(app, e)) {
             if (runInBackground_) {
                 console_.AddLog("[RUN] Submitting " + curName + " for background execution...");
                 app.RunFlatScriptAsync(curName);
                 g_ui.gridEditSuccess = "Submitted background job for " + curName;
                 ClearErrorMarkers();
+            } else if (editorHasEscapes_) {
+                // This run takes the text on screen, which is not the file's content here.
+                g_ui.gridEditError = curName + " has bytes that are not text. Tick Background to run the file itself.";
             } else {
                 std::string err;
                 std::string summary;
@@ -830,35 +855,71 @@ void LuaConsolePlugin::DrawRegisteredActionsRow(DrawCtx& ctx) {
     }
 }
 
+void LuaConsolePlugin::RequestApproveAndRun(AppController& app, const std::string& name) {
+    lua_console_detail::ApproveEditorState editor;
+    editor.selectedName = selectedScriptName_;
+    editor.contentName = editorContentName_;
+    editor.loadedSha = editorLoadedSha_;
+    editor.savedSinceLoad = editorSavedSinceLoad_;
+    editor.unsavedEdits = luaEditor_.GetText() != diskSnapshot_;
+    editor.loadInFlight = scriptLoadInFlight_;
+    editor.shownAtPress = shownText_.ShownAtPress();
+    smatchet::lua_consent::EditorScriptVersion version;
+    switch (lua_console_detail::DecideApproveClick(name, editor, diskSnapshot_, version)) {
+    case lua_console_detail::ApproveClick::Send:
+        app.ApproveAndRunLuaSetupScriptAsync(name, version);
+        break;
+    case lua_console_detail::ApproveClick::UnsavedEdits:
+        // Not saved here: that would write the file on the UI thread.
+        g_ui.gridEditError = name + " has unsaved edits. Save them first, then approve.";
+        break;
+    case lua_console_detail::ApproveClick::StillLoading:
+        g_ui.gridEditError = name + " is still loading. Review it, then approve.";
+        break;
+    case lua_console_detail::ApproveClick::NotShown:
+        g_ui.gridEditError = name + " was not on screen yet, so it was not approved. Scroll to the editor or make the "
+                                    "window taller, review the script, then approve.";
+        break;
+    case lua_console_detail::ApproveClick::NotReadable:
+        g_ui.gridEditError = name + " could not be read, so it was not approved. Use Reload from disk to review it, "
+                                    "then approve.";
+        break;
+    }
+}
+
 void LuaConsolePlugin::DrawPendingApprovalsRow(DrawCtx& ctx) {
     // Setup scripts the consent gate held back at startup (or on a reload). One line each with
     // an Approve button, so a script that is new to this machine (or to this install folder) is a
     // decision to make, not a wall of red Lua errors. The approve + re-run runs off the UI thread.
     const std::vector<std::string> pending = ctx.app.PendingLuaScriptApprovals();
-    for (size_t i = 0; i < pending.size(); ++i) {
-        const std::string& name = pending[i];
-        ImGui::PushID(static_cast<int>(i));
-        ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.", name.c_str());
+    for (const std::string& name : pending) {
+        // By name: the list can change while a button is held down. Not PushID: it ignores what comes before a "###".
+        ImGui::PushOverrideID(ImHashData(name.data(), name.size(), ImGui::GetCurrentWindow()->IDStack.back()));
+        ImGui::TextWrapped("%s has not been approved to run yet. Review it, then approve it to load it.",
+                           lua_console_detail::ScriptPickerLabel(name).c_str());
         // Own line, not SameLine: after a wrapped message SameLine would place the button past the
         // pane's right edge.
-        if (ImGui::SmallButton("Approve and run")) {
-            // Never approve older disk bytes than the editor shows. Unsaved edits to this script
-            // block the approval until the user saves them; saving here would write the file on the
-            // UI thread.
-            const bool dirtyHere = (name == selectedScriptName_) && (luaEditor_.GetText() != diskSnapshot_);
-            if (dirtyHere) {
-                g_ui.gridEditError = name + " has unsaved edits. Save them first, then approve.";
-            } else {
-                ctx.app.ApproveAndRunLuaSetupScriptAsync(name);
-            }
+        const bool clicked = ImGui::SmallButton("Approve and run");
+        if (ImGui::IsItemActivated()) {
+            shownText_.OnPress();
+        }
+        if (clicked) {
+            RequestApproveAndRun(ctx.app, name);
         }
         ImGui::PopID();
     }
 }
 
-void LuaConsolePlugin::DrawEditorAndAutocomplete() {
+void LuaConsolePlugin::DrawEditorAndAutocomplete(AppController& app) {
     ImGui::Spacing();
-    const float editorH = (std::max)(80.0f, ImGui::GetContentRegionAvail().y - ImGui::GetTextLineHeightWithSpacing());
+    if (editorHasEscapes_) {
+        ImGui::TextWrapped("Read-only: this file has bytes that are not text. They are shown as \\xHH. A \\xHH written "
+                           "in the file itself looks the same.");
+    }
+    // At least two lines at any font size: a script can be approved only after some of its text was visible.
+    const float lineH = ImGui::GetTextLineHeightWithSpacing();
+    const float minEditorH = (std::max)(80.0f, 2.0f * lineH + ImGui::GetStyle().ScrollbarSize);
+    const float editorH = (std::max)(minEditorH, ImGui::GetContentRegionAvail().y - lineH);
     // Refresh palette every frame so a SmatchetTheme switch (driven by
     // SmatchetUI::Draw -> SmatchetTheme::ApplyStyle) propagates instantly.
     // See SmatchetThemedTextEditorPalette.h for the per-frame-cost
@@ -866,6 +927,18 @@ void LuaConsolePlugin::DrawEditorAndAutocomplete() {
     luaEditor_.SetPalette(SmatchetTheme::GetThemedLuaConsolePalette());
     HandleAutocompleteKeys();
     luaEditor_.Render("##lua_text_editor", ImVec2(-1.0f, editorH), false);
+    if (luaEditor_.IsTextChanged()) {
+        shownText_.OnTextReplaced();
+    }
+    // The approval rows above can push the editor out of the pane, or leave only its blank end in view: count its text
+    // as shown only when some of it is visible.
+    if (shownText_.OnTextDrawn(ImGui::IsItemVisible() && luaEditor_.WasTextVisibleAtLastRender()) &&
+        !editorContentName_.empty()) {
+        // Not when the load lands: a version that was never visible must not count as reviewed. Text edited or saved
+        // since the load is not the version that was loaded, so it has no fingerprint here.
+        const bool asLoaded = !editorSavedSinceLoad_ && !luaEditor_.CanUndo();
+        app.NoteLuaScriptVersionInEditor(editorContentName_, asLoaded ? editorLoadedSha_ : std::string());
+    }
 
     lua_console_ac::FrameInput in;
     in.prefix = lua_console_ac::IdentifierPrefixBeforeCaret(luaEditor_.GetTextBeforeCaretInLine());
@@ -897,11 +970,11 @@ void LuaConsolePlugin::DrawScriptsTab(DrawCtx& ctx, const std::string& curName) 
     ImGui::SameLine();
     ImGui::SetNextItemWidth(ImGui::GetContentRegionAvail().x * 0.55f);
     bool openUnsavedSwitchAfterCombo = false;
-    if (ImGui::BeginCombo("##script_pick", curName.c_str())) {
+    if (ImGui::BeginCombo("##script_pick", lua_console_detail::ScriptPickerLabel(curName).c_str())) {
         for (int i = 0; i < static_cast<int>(scriptList_.size()); ++i) {
             const std::string& entry = scriptList_[static_cast<size_t>(i)];
             const bool sel = (entry == selectedScriptName_);
-            if (ImGui::Selectable(entry.c_str(), sel)) {
+            if (ImGui::SelectableRaw(lua_console_detail::ScriptPickerLabel(entry).c_str(), sel)) {
                 if (entry != selectedScriptName_) {
                     if (luaEditor_.GetText() != diskSnapshot_) {
                         pendingScriptName_ = entry;
@@ -993,7 +1066,7 @@ void LuaConsolePlugin::DrawScriptsTab(DrawCtx& ctx, const std::string& curName) 
 
     DrawRunButtonRow(ctx, curName);
     DrawRegisteredActionsRow(ctx);
-    DrawEditorAndAutocomplete();
+    DrawEditorAndAutocomplete(ctx.app);
 }
 
 void LuaConsolePlugin::DrawToolsTab(DrawCtx& ctx) {

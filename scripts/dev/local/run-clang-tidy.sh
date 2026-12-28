@@ -95,6 +95,14 @@ TIDY_ARGS=(-p "$BUILD_DIR")
 [ "$FIX" -eq 1 ]    && TIDY_ARGS+=(-fix)
 [ "$QUIET" -eq 1 ]  && TIDY_ARGS+=(--quiet)
 
+# clang-tidy only prints "Error parsing" for a config it rejects, then lints with its default checks: the project's
+# checks would silently not run.
+TIDY_CONFIG="$(cd "$REPO_ROOT" && "$CLANG_TIDY" --dump-config 2>&1)"
+case "$TIDY_CONFIG" in
+    *"Error parsing"*) die "$CLANG_TIDY rejects .clang-tidy, so the project's checks would not run:
+$TIDY_CONFIG" ;;
+esac
+
 echo "clang-tidy: ${#SOURCES[@]} file(s), build dir: $BUILD_DIR"
 
 # Keep going after a failing file and report the last non-zero code, so one bad

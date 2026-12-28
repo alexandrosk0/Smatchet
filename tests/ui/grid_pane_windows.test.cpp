@@ -18,6 +18,8 @@
 //   7. keys  — the tab keys (INPUT_UX_AUDIT.md #143-#146): Ctrl+T opens a tab, Ctrl+1..9 and
 //              Ctrl+Tab move between tabs, Ctrl+W closes the focused one (never the only one,
 //              never while typing) and pane.reopen brings it back.
+//   8. create — the new-issue row of a pane on a second tracker files the issue there, without
+//              asking for an issue type that tracker does not have (#2882).
 //
 // Follows the funcsize_grid_render.test.cpp fixture-coupled recipe: fixture-gate,
 // boot-check, sync, data-check, focus latch, bare-ref widget probes. Registered
@@ -29,27 +31,38 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Config/ConfigManager.h"
 #include "Config/JiraBackendInstancesPure.h"
+#include "FakeNetworkSwitch.h"       // the offline two-site case
+#include "SmatchetGridPaneWindows.h" // MarkPanesDirty, FlushPanesSave
+#include "SmatchetGridUiSupport.h"   // CancelUnfinishedNewIssueForGridChange
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "Ui/PaneBackendTargetsPure.h"
+#include "Ui/SmatchetDialogScope.h" // AnyModalDialogOpen
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Logger.h"
 #include "TicketGridModel.h" // GridCatalogCue
+#include "UiTestWriteScope.h"
+#include "prefs_test_fixture.h"
 #include "two_tracker_panes.h"
+#include "views_on_disk.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // ImGuiWindow, FindWindowByName — docked-window probe
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <atomic>
+#include <cstddef>
+#include <cstdio>
 #include <cstdlib>
 #include <nlohmann/json.hpp>
 #include <memory>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -105,6 +118,7 @@ smatchet::cmd::CommandResult DispatchFromWorker(ImGuiTestContext* ctx, AppContro
     std::thread caller([&] {
         smatchet::cmd::CommandContext cc;
         cc.Source = smatchet::cmd::CommandSource::Mcp;
+        cc.ConfirmedDestructive = true; // view.delete
         result = app->Commands().Dispatch(name, args, cc);
         done.store(true);
     });
@@ -464,6 +478,33 @@ ImGuiWindow* OpenPickerPopup(ImGuiTestContext* ctx) {
     return popup;
 }
 
+// Clicks the picker's row for a Jira site and returns on the first frame the new pane exists. False, after a logged
+// failure, when it does not open. With saved Jira views the row is a submenu: `viewName` is the view to pick there.
+bool OpenPaneOnSite(ImGuiTestContext* ctx, const std::string& host, const std::string& viewName) {
+    ImGuiWindow* popup = OpenPickerPopup(ctx);
+    if (popup == nullptr) {
+        return false;
+    }
+    const std::size_t before = g_ui.gridPanes.size();
+    ctx->SetRef(popup->ID);
+    ctx->ItemClick(JiraSiteRowLabel(host).c_str());
+    ctx->Yield();
+    ImGuiWindow* submenu = TopPopupWindow();
+    if (g_ui.gridPanes.size() == before && submenu != nullptr && submenu != popup) {
+        ctx->SetRef(submenu->ID);
+        ctx->ItemClick(viewName.c_str());
+    }
+    return YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == before + 1; });
+}
+
+// Closes the second pane and lets the sync it started settle.
+bool ClosePaneTwo(ImGuiTestContext* ctx, AppController* app) {
+    if (g_ui.gridPanes.size() == 2) {
+        g_ui.gridPanes[1].open = false;
+    }
+    return YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1 && !app->IsSyncPendingOrActive(); }, 600);
+}
+
 } // namespace
 
 static void RegisterTwoJiraSitesShowPickerCaret(ImGuiTestEngine* engine) {
@@ -512,34 +553,14 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
         const std::string sourceViewName = g_ui.gridPanes.front().title;
         TwoJiraSitesGuard guard;
         IM_CHECK_NO_RET(guard.seeded);
-        ImGuiWindow* popup = OpenPickerPopup(ctx);
-        IM_CHECK_NO_RET(popup != nullptr);
-        if (popup == nullptr) {
-            return;
-        }
         guard.resyncApp = app; // from the click on, the switch may have saved the config
-        ctx->SetRef(popup->ID);
-        ctx->ItemClick(JiraSiteRowLabel(kSecondHost).c_str());
-        // With saved Jira views the row is a submenu: pick the view the source pane shows.
-        ctx->Yield();
-        ImGuiWindow* submenu = TopPopupWindow();
-        if (g_ui.gridPanes.size() == 1 && submenu != nullptr && submenu != popup) {
-            ctx->SetRef(submenu->ID);
-            ctx->ItemClick(sourceViewName.c_str());
-        }
-        // Read the new pane's rows on the FIRST frame it exists, before its own sync can publish.
-        std::shared_ptr<const std::vector<CachedTicket>> rowsAtCreation;
-        const bool paneAdded = YieldUntil(ctx, [&] {
-            if (g_ui.gridPanes.size() != 2) {
-                return false;
-            }
-            rowsAtCreation = g_ui.gridPanes[1].ticketsSnapshot;
-            return true;
-        });
+        const bool paneAdded = OpenPaneOnSite(ctx, kSecondHost, sourceViewName);
         IM_CHECK_NO_RET(paneAdded);
         if (!paneAdded) {
             return;
         }
+        // The new pane's rows on the first frame it exists, before its own sync can publish.
+        const std::shared_ptr<const std::vector<CachedTicket>> rowsAtCreation = g_ui.gridPanes[1].ticketsSnapshot;
         const std::string paneTwoId = g_ui.gridPanes[1].id;
         IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.ActiveJiraDomain, kSecondHost));
         IM_CHECK_NO_RET(smatchet::jira_backends::HostsMatch(g_ui.cfg.Domain, kSecondHost));
@@ -554,6 +575,46 @@ static void RegisterTwoJiraSitesRowOpensPaneOnSite(ImGuiTestEngine* engine) {
         }
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.size() == 1; }));
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !app->IsSyncPendingOrActive(); }));
+    };
+}
+
+// With the tracker unreachable, a pane opened on the other Jira site shows the rows saved for that site, and the app
+// says it is offline: never an empty or loading-only grid (Quality Pillar 6).
+static void RegisterTwoJiraSitesRowOpensPaneOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "TwoJiraSitesRowOpensPaneOffline");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::string viewName = g_ui.gridPanes.front().title;
+        TwoJiraSitesGuard guard;
+        IM_CHECK_NO_RET(guard.seeded);
+        guard.resyncApp = app;
+        struct NetworkUpOnExit {
+            ~NetworkUpOnExit() { smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up); }
+        } networkUp; // after `guard`: the network is back before the guard syncs again
+        const auto paneTwoHasRows = [] {
+            return g_ui.gridPanes.size() == 2 && g_ui.gridPanes[1].ticketsSnapshot != nullptr &&
+                   !g_ui.gridPanes[1].ticketsSnapshot->empty();
+        };
+
+        // Online: a visit to the second site saves its rows, then back to the first site.
+        IM_CHECK(OpenPaneOnSite(ctx, kSecondHost, viewName));
+        IM_CHECK(YieldUntil(ctx, [&] { return paneTwoHasRows() && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK(ClosePaneTwo(ctx, app));
+        IM_CHECK(OpenPaneOnSite(ctx, guard.FirstHost(), viewName));
+        IM_CHECK(ClosePaneTwo(ctx, app));
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK(OpenPaneOnSite(ctx, kSecondHost, viewName));
+        IM_CHECK(smatchet::jira_backends::HostsMatch(g_ui.cfg.ActiveJiraDomain, kSecondHost));
+        IM_CHECK(YieldUntil(ctx, [&] { return app->IsTrackerOffline() && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK(YieldUntil(ctx, paneTwoHasRows)); // the saved rows, kept after the failed sync
+        ctx->Yield(10);
+        IM_CHECK(paneTwoHasRows());
+
+        IM_CHECK_NO_RET(ClosePaneTwo(ctx, app));
     };
 }
 
@@ -1117,11 +1178,751 @@ static void RegisterCatalogCue(ImGuiTestEngine* engine) {
     };
 }
 
+// GridPanes / SortReachesTheOtherPaneOnTheSameView (#3246): a header sort in one pane is applied by the other pane that
+// shows the same view, so that pane's next header click does not write its older rules over it.
+static void RegisterSortReachesOtherPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "SortReachesTheOtherPaneOnTheSameView");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->ItemClick("+##PaneAdd");
+        IM_CHECK(
+            YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2 && !g_ui.gridPanes[1].cachedWindowName.empty(); }));
+        const std::string twoId = g_ui.gridPanes[1].id;
+        const std::string twoName = g_ui.gridPanes[1].cachedWindowName;
+        ctx->DockInto(("//" + twoName).c_str(), (std::string("//") + kPrimary).c_str(), ImGuiDir_Right);
+        const bool both = YieldUntil(ctx, [&] { return WindowIsLive(kPrimary) && WindowIsLive(twoName.c_str()); });
+        IM_CHECK_NO_RET(both);
+        const auto fingerprint = [](const std::string& id) {
+            const GridPane* pane = FindGridPaneById(g_ui.gridPanes, id);
+            return pane != nullptr ? pane->cachedSortFingerprint : std::string();
+        };
+        if (both) {
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint("main") == fingerprint(twoId); }));
+            const std::string before = fingerprint(twoId);
+            const std::string table = std::string("//") + kPrimary + "/TicketGrid";
+            ctx->TableClickHeader(table.c_str(), "ID");
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint("main") != before; }));
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fingerprint(twoId) == fingerprint("main"); }, 60));
+        }
+        if (GridPane* two = FindGridPaneById(g_ui.gridPanes, twoId)) {
+            two->open = false;
+        }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; }));
+    };
+}
+
+// GridPanes / PaneSaveWaitingAtExitIsWritten (#3244): a change younger than the save delay reaches the file.
+static void RegisterPaneSaveAtExit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "PaneSaveWaitingAtExitIsWritten");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (BootSyncPrimaryLive(ctx) == nullptr) {
+            return;
+        }
+        GridPane& pane = g_ui.gridPanes.front();
+        const std::string title = pane.title;
+        const bool overridden = pane.titleOverridden;
+        pane.titleOverridden = true;
+        pane.title = "Closed right after the rename";
+        g_ui.gridPanesDirty = false;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+        // What ~SmatchetUI does; no frame ran since the change.
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
+        IM_CHECK_NO_RET(!g_ui.gridPanesDirty);
+        // The save worker writes it (at exit it is stopped, and the write is made at once).
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] {
+            const PersistentPanesFile disk = ConfigManager::LoadPanesFromDisk();
+            return !disk.Panes.empty() && disk.Panes.front().Title == "Closed right after the rename";
+        }));
+        pane.title = title;
+        pane.titleOverridden = overridden;
+        SmatchetGridPaneWindows::MarkPanesDirty(g_ui);
+        SmatchetGridPaneWindows::FlushPanesSave(g_ui, /*viewsFromUnreadableFile=*/false);
+    };
+}
+
+// GridPanes / MovingAColumnKeepsTheNewIssueRow (#3248): only another view or another query closes the row.
+static void RegisterColumnChangeKeepsDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "MovingAColumnKeepsTheNewIssueRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        ctx->Yield(3);
+        std::vector<std::string> keys = g_ui.gridPanes.front().lastDrawnColumnKeys;
+        IM_CHECK(keys.size() > 2);
+        const nlohmann::json original = {{"columns", keys}};
+        std::swap(keys[1], keys[2]);
+        const nlohmann::json moved = {{"columns", keys}};
+        g_ui.newIssueDraft = IssueDraft{};
+        g_ui.newIssueDraft.ProjectKey = "SMAT";
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", moved).Ok);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.gridPanes.front().lastDrawnColumnKeys == keys; }));
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        g_ui.newIssueDraftActive = false;
+        g_ui.newIssueDraft = IssueDraft{};
+        IM_CHECK_NO_RET(DispatchFromWorker(ctx, app, "view.update", original).Ok);
+        ctx->Yield(3);
+    };
+}
+
+// ---------------------------------------------------------------------------
+// GridPanes / UnsavedQuery* — whose rows a grid shows once an applied, unsaved query ends.
+// ---------------------------------------------------------------------------
+namespace {
+
+// What a pane's latest sync was asked for, and how many of its syncs have run.
+struct PaneSyncMark {
+    std::string query;
+    std::uint64_t request = 0;
+};
+
+PaneSyncMark MarkOf(AppController* app, const std::string& paneId) {
+    PaneSyncMark mark;
+    mark.query = app->GetPaneLastSyncedJql(paneId);
+    mark.request = app->GetPaneLastSyncSessionStats(paneId).RequestId;
+    return mark;
+}
+
+// A sync newer than `before` finished on the pane, and it asked for `query`.
+bool WaitForPaneQuery(ImGuiTestContext* ctx, AppController* app, const std::string& paneId, const PaneSyncMark& before,
+                      const std::string& query) {
+    const bool synced = YieldUntil(
+        ctx,
+        [&] {
+            const PaneSyncMark now = MarkOf(app, paneId);
+            return now.request > before.request && now.query == query && !app->IsSyncPendingOrActive();
+        },
+        600);
+    if (!synced) {
+        const PaneSyncMark now = MarkOf(app, paneId);
+        ctx->LogError("pane '%s' asked for '%s' (request %llu, was %llu), wanted '%s'", paneId.c_str(),
+                      now.query.c_str(), static_cast<unsigned long long>(now.request),
+                      static_cast<unsigned long long>(before.request), query.c_str());
+    }
+    return synced;
+}
+
+// Types a query in a pane's search box and presses Enter; true once it is the view's unsaved query.
+bool ApplyUnsavedQuery(ImGuiTestContext* ctx, const std::string& query, const std::string& window = kPrimary) {
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->SetRef(("//" + window).c_str());
+    ctx->ItemInput("##GridFilter");
+    ctx->KeyCharsReplaceEnter(query.c_str());
+    return YieldUntil(ctx, [&] { return g_ui.viewsDirty && g_ui.cfg.JqlQuery == query; });
+}
+
+// The same, and waits for the rows; returns the pane's mark once they are there.
+PaneSyncMark RunUnsavedQuery(ImGuiTestContext* ctx, AppController* app, const std::string& query) {
+    const PaneSyncMark before = MarkOf(app, "main");
+    IM_CHECK_RETV(ApplyUnsavedQuery(ctx, query), before);
+    IM_CHECK_RETV(WaitForPaneQuery(ctx, app, "main", before, query), before);
+    return MarkOf(app, "main");
+}
+
+// A new view with `query`, active in the focused pane. The caller deletes it.
+std::string CreateView(ImGuiTestContext* ctx, AppController* app, const char* name, const char* query) {
+    const smatchet::cmd::CommandResult r =
+        DispatchFromWorker(ctx, app, "view.create", {{"name", name}, {"jql", query}, {"triggerSync", true}});
+    IM_CHECK_RETV(r.Ok && r.Data, std::string());
+    ctx->Yield(3);
+    return r.Data->value("id", std::string());
+}
+
+// Puts the start state back: one pane, the first view, none of the test's own views.
+struct OwnViewsGuard {
+    ImGuiTestContext* ctx;
+    AppController* app;
+    std::string startView;
+    std::vector<std::string> created;
+    ~OwnViewsGuard() {
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        ClosePaneTwo(ctx, app);
+        DispatchFromWorker(ctx, app, "view.activate", {{"id", startView}});
+        for (const std::string& id : created) {
+            DispatchFromWorker(ctx, app, "view.delete", {{"id", id}});
+        }
+        YieldUntil(ctx, [this] { return !app->IsSyncPendingOrActive(); }, 600);
+    }
+};
+
+// Opens a second pane beside the main one (or as its tab), on `view` of its own when a name is given. Empty id on a
+// failure.
+std::string OpenPaneBeside(ImGuiTestContext* ctx, AppController* app, OwnViewsGuard& guard, const char* viewName,
+                           bool asTab = false) {
+    ctx->SetRef(kPrimary);
+    ctx->ItemClick("+##PaneAdd");
+    IM_CHECK_RETV(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2; }), std::string());
+    const std::string id = g_ui.gridPanes[1].id;
+    IM_CHECK_RETV(
+        YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == id && g_ui.gridPanes[1].selectTabFrames == 0; }),
+        std::string());
+    if (viewName != nullptr) {
+        guard.created.push_back(CreateView(ctx, app, viewName, "summary ~ zqxright"));
+        IM_CHECK_RETV(YieldUntil(ctx, [&] { return g_ui.gridPanes[1].viewId == guard.created.back(); }), std::string());
+    }
+    if (!asTab) {
+        ctx->DockInto(("//" + g_ui.gridPanes[1].cachedWindowName).c_str(), (std::string("//") + kPrimary).c_str(),
+                      ImGuiDir_Right);
+    }
+    return id;
+}
+
+bool FocusPane(ImGuiTestContext* ctx, AppController* app, const std::string& id) {
+    return DispatchFromWorker(ctx, app, "pane.focus", {{"id", id}}).Ok &&
+           YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == id; });
+}
+
+} // namespace
+
+// Going to another pane drops the unsaved query of the one left. That pane stays on screen, so it goes back to its
+// view's saved query instead of showing the dropped one's rows under the saved view's name.
+static void RegisterUnsavedQueryPaneSwitch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_LeftPaneGoesBackToItsSavedQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        const std::string left = CreateView(ctx, app, "zz pane left", saved.c_str());
+        IM_CHECK(!left.empty());
+        guard.created.push_back(left);
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz pane right");
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK_STR_EQ(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
+
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxdropped");
+        // A new-issue row opened over the unsaved query waits in its pane, also when that query is gone.
+        const BucketE::UiTestWriteScope writable;
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        IM_CHECK(FocusPane(ctx, app, second));
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        IM_CHECK_NO_RET(WindowIsLive(kPrimary));
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, saved));
+
+        // Back on it: the rows are the saved query's already, so nothing is asked again.
+        const PaneSyncMark settled = MarkOf(app, "main");
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
+        ctx->Yield(10);
+        IM_CHECK_NO_RET(MarkOf(app, "main").request == settled.request);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        CancelUnfinishedNewIssueForGridChange(g_ui);
+    };
+}
+
+// The same with the two panes as tabs: the one left is hidden at once, and a key brings it back already focused.
+static void RegisterUnsavedQueryHiddenPaneKeepsRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_HiddenPaneKeepsItsNewIssueRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        guard.created.push_back(CreateView(ctx, app, "zz tab left", "summary ~ zqxsaved"));
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz tab right", /*asTab=*/true);
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK(ApplyUnsavedQuery(ctx, "summary ~ zqxdropped"));
+        const BucketE::UiTestWriteScope writable;
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        ctx->WindowFocus(("//" + g_ui.gridPanes[1].cachedWindowName).c_str());
+        IM_CHECK(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == second; }));
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        const ImGuiWindow* left = ImGui::FindWindowByName(kPrimary);
+        IM_CHECK_NO_RET(left != nullptr && !left->DockTabIsVisible);
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        ctx->Yield(10);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        CancelUnfinishedNewIssueForGridChange(g_ui);
+    };
+}
+
+// Enter in a pane's search box in the very frame the pane gets the keyboard, before it is the focused one: the query
+// runs in that pane, and the pane being left goes back to its saved one.
+static void RegisterUnsavedQueryEarlySearch(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_EarlySearchRunsInItsOwnPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        guard.created.push_back(CreateView(ctx, app, "zz pane left", saved.c_str()));
+        IM_CHECK(!guard.created.back().empty());
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz pane right");
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxdropped");
+        const PaneSyncMark other = MarkOf(app, second);
+
+        g_ui.paneDeferredSearchText = "summary ~ zqxearly"; // what Enter in the second pane's box leaves
+        g_ui.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
+        g_ui.paneDeferredActionPaneId = second;
+        ImGui::FocusWindow(ImGui::FindWindowByName(g_ui.gridPanes[1].cachedWindowName.c_str()));
+        ctx->Yield();
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPaneId.c_str(), "main"); // else the search was not early
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, saved));
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, second, other, "summary ~ zqxearly"));
+        IM_CHECK_NO_RET(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == second; }));
+        IM_CHECK_NO_RET(g_ui.viewsDirty && g_ui.cfg.JqlQuery == "summary ~ zqxearly");
+        IM_CHECK_EQ_NO_RET(MarkOf(app, "main").request, typed.request + 1); // asked for its saved query only
+    };
+}
+
+// Two panes on one view: a query that ends in one of them reaches the other as it takes the focus.
+static void RegisterUnsavedQuerySameView(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_OtherPaneOfTheViewCatchesUp");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        guard.created.push_back(CreateView(ctx, app, "zz pane shared", "summary ~ zqxsaved"));
+        IM_CHECK(!guard.created.back().empty());
+        const std::string second = OpenPaneBeside(ctx, app, guard, nullptr);
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        const PaneSyncMark other = MarkOf(app, second);
+        IM_CHECK(FocusPane(ctx, app, second));
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, second, other, "summary ~ zqxtyped"));
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.update", {{"jql", "summary ~ zqxnamed"}}).Ok);
+        // The pane beside it follows at once, and asks for the new query only, not for the saved one in between.
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPaneId.c_str(), second.c_str());
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, "summary ~ zqxnamed"));
+        IM_CHECK_EQ_NO_RET(MarkOf(app, "main").request, typed.request + 1);
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxnamed");
+    };
+}
+
+// The app keeps a closed pane's data for a while, and a pane opened meanwhile takes its id and that data over. Drops it
+// now, so the next "+" opens a truly new pane.
+static bool ForgetPaneTwo(ImGuiTestContext* ctx, AppController* app) {
+    const two_tracker::ScopedHiddenPaneGrace grace(1);
+    return YieldUntil(ctx, [app] { return app->GetPaneLastSyncedJql("pane-2").empty(); }, 600);
+}
+
+// A pane opened with "+" shows the same view: one sync loads it, and with an unsaved query up it ends on that query.
+static void RegisterUnsavedQueryNewPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_NewPaneShowsIt");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        guard.created.push_back(CreateView(ctx, app, "zz pane opened", "summary ~ zqxsaved"));
+        IM_CHECK(!guard.created.back().empty());
+        IM_CHECK(ForgetPaneTwo(ctx, app));
+        const std::string clean = OpenPaneBeside(ctx, app, guard, nullptr);
+        IM_CHECK(!clean.empty());
+        IM_CHECK(WaitForPaneQuery(ctx, app, clean, PaneSyncMark(), "summary ~ zqxsaved"));
+        ctx->Yield(30);
+        IM_CHECK_EQ_NO_RET(MarkOf(app, clean).request, static_cast<std::uint64_t>(1));
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK(DispatchFromWorker(ctx, app, "pane.close", {{"id", clean}}).Ok);
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1; }));
+        IM_CHECK(ForgetPaneTwo(ctx, app));
+
+        RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        const std::string second = OpenPaneBeside(ctx, app, guard, nullptr);
+        IM_CHECK(!second.empty());
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, second, PaneSyncMark(), "summary ~ zqxtyped"));
+        ctx->Yield(30);
+        IM_CHECK_STR_EQ_NO_RET(MarkOf(app, second).query.c_str(), "summary ~ zqxtyped");
+        IM_CHECK_EQ_NO_RET(MarkOf(app, second).request,
+                           static_cast<std::uint64_t>(2)); // the saved query, then this one
+        // What the timed retry of a refused query leaves behind: the saved query asked for. The refused one is not sent
+        // again by itself.
+        app->RecordPaneSyncKick(second, "summary ~ zqxsaved");
+        ctx->Yield(30);
+        IM_CHECK_EQ_NO_RET(MarkOf(app, second).request, static_cast<std::uint64_t>(2));
+        IM_CHECK_NO_RET(g_ui.viewsDirty);
+    };
+}
+
+// With the tracker unreachable the pane left keeps its rows (Quality Pillar 6). After a failed query, the next one the
+// user runs is the pane's: no timed retry puts the saved query's rows over it.
+static void RegisterUnsavedQueryOffline(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_OfflineKeepsRowsAndTheNextQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        guard.created.push_back(CreateView(ctx, app, "zz pane left", "summary ~ zqxsaved"));
+        IM_CHECK(!guard.created.back().empty());
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz pane right");
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        const auto mainRows = [&] {
+            const std::shared_ptr<const std::vector<CachedTicket>> rows = app->GetPaneTicketsSnapshot("main");
+            return rows ? rows->size() : 0;
+        };
+        const std::size_t rows = mainRows();
+        IM_CHECK_GT(rows, static_cast<std::size_t>(0));
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK(FocusPane(ctx, app, second));
+        IM_CHECK(YieldUntil(
+            ctx, [&] { return MarkOf(app, "main").request > typed.request && !app->IsPaneSyncLive("main"); }, 600));
+        IM_CHECK_EQ_NO_RET(mainRows(), rows);
+
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK(ApplyUnsavedQuery(ctx, "summary ~ zqxfailed"));
+        IM_CHECK(YieldUntil(ctx, [&] { return !app->IsPaneSyncLive("main") && !app->IsSyncPendingOrActive(); }, 600));
+        IM_CHECK_EQ_NO_RET(mainRows(), rows);
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        RunUnsavedQuery(ctx, app, "summary ~ zqxcorrected");
+        IM_CHECK_NO_RET(app->IsPaneSyncLive("main")); // so the retry has nothing to start
+    };
+}
+
+// The view commands end an unsaved query too, and the grid then asks for the query of the view it shows.
+static void RegisterUnsavedQueryViewCommands(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_ViewCommandsRunTheShownViewsQuery");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string first = CreateView(ctx, app, "zz query first", "summary ~ zqxfirst");
+        IM_CHECK(!first.empty());
+        guard.created.push_back(first);
+
+        PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.update", {{"jql", "summary ~ zqxnamed"}}).Ok);
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, "summary ~ zqxnamed"));
+
+        // Without a sync asked for: the dropped query's rows would stay under the new view's name.
+        typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        const smatchet::cmd::CommandResult made =
+            DispatchFromWorker(ctx, app, "view.create", {{"name", "zz query second"}, {"jql", "summary ~ zqxsecond"}});
+        IM_CHECK(made.Ok && made.Data);
+        const std::string second = made.Data->value("id", std::string());
+        guard.created.push_back(second);
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, "summary ~ zqxsecond"));
+
+        // What Duplicate and New View in the Views editor post.
+        typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        ViewDefinition copy;
+        copy.Name = "zz query copy";
+        copy.Jql = "summary ~ zqxcopy";
+        copy.Fields = {"summary"};
+        g_ui.viewsPendingCreatePayload = copy;
+        g_ui.viewsPendingCreateToastTitle = "View duplicated";
+        g_ui.viewsPendingCreate = true;
+        IM_CHECK(YieldUntil(ctx, [&] { return !g_ui.viewsPendingCreate && g_ui.focusedPane().viewId != second; }));
+        guard.created.push_back(g_ui.focusedPane().viewId);
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, copy.Jql));
+
+        typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.activate", {{"id", first}}).Ok);
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, "summary ~ zqxnamed"));
+
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.activate", {{"id", second}}).Ok);
+        IM_CHECK(YieldUntil(ctx, [&] { return g_ui.focusedPane().viewId == second; }));
+        typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.delete", {{"id", second}}).Ok);
+        IM_CHECK(YieldUntil(ctx, [&] { return g_ui.focusedPane().viewId != second; }));
+        IM_CHECK_STR_NE(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxtyped");
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, g_ui.cfg.JqlQuery));
+    };
+}
+
+// Discard in one of two panes on the same view: both go back to the saved query's rows.
+static void RegisterUnsavedQueryDiscard(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_DiscardReachesEveryPaneOfTheView");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        guard.created.push_back(CreateView(ctx, app, "zz pane shared", saved.c_str()));
+        IM_CHECK(!guard.created.back().empty());
+        const std::string second = OpenPaneBeside(ctx, app, guard, nullptr);
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        const PaneSyncMark before = MarkOf(app, second);
+        IM_CHECK(FocusPane(ctx, app, second));
+        IM_CHECK(WaitForPaneQuery(ctx, app, second, before, "summary ~ zqxtyped"));
+
+        const PaneSyncMark other = MarkOf(app, second);
+        SmatchetToastManager::Instance().DismissAllLive();
+        ctx->Yield(2);
+        const ImGuiTestItemInfo strip =
+            ctx->WindowInfo(("//" + g_ui.gridPanes[1].cachedWindowName + "/##UnsavedQueryStrip").c_str());
+        IM_CHECK(strip.Window != nullptr);
+        ctx->SetRef(strip.Window->ID);
+        ctx->ItemClick("Discard");
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.viewsDirty; }));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPaneId.c_str(), second.c_str());
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, second, other, saved));
+        IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, saved));
+    };
+}
+
+// The unsaved query ends with the pane that is closed, when a pane of another view takes over. Neither view saves it.
+static void RegisterUnsavedQueryPaneClosed(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_EndsWithItsClosedPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string left = CreateView(ctx, app, "zz pane left", "summary ~ zqxsaved");
+        IM_CHECK(!left.empty());
+        guard.created.push_back(left);
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz pane right");
+        IM_CHECK(!second.empty());
+        const std::string right = guard.created.back();
+        IM_CHECK(ApplyUnsavedQuery(ctx, "summary ~ zqxtyped", g_ui.gridPanes[1].cachedWindowName));
+
+        IM_CHECK(DispatchFromWorker(ctx, app, "pane.close", {{"id", second}}).Ok);
+        IM_CHECK(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 1 && g_ui.focusedPaneId == "main"; }));
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.viewsDirty; }));
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxsaved");
+        // A later save writes every view: this one's own must not bring the closed pane's query along.
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.update", {{"name", "zz pane left again"}}).Ok);
+        IM_CHECK(
+            views_test::WaitWallClock(ctx, [&] { return views_test::ViewOnDisk(left).Name == "zz pane left again"; }));
+        IM_CHECK_STR_EQ_NO_RET(views_test::ViewOnDisk(right).Jql.c_str(), "summary ~ zqxright");
+        IM_CHECK_STR_EQ_NO_RET(views_test::ViewOnDisk(left).Jql.c_str(), "summary ~ zqxsaved");
+    };
+}
+
+// Save as new gives the unsaved query to the new view; the view it was typed in keeps its saved one.
+static void RegisterUnsavedQuerySaveAsNew(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_SaveAsNewLeavesTheOldViewAsSaved");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string old = CreateView(ctx, app, "zz query old", "summary ~ zqxsaved");
+        IM_CHECK(!old.empty());
+        guard.created.push_back(old);
+        RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        ImGui::ClearActiveID();
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiMod_Shift | ImGuiKey_S);
+        IM_CHECK(YieldUntil(ctx, [] { return smatchet::ui::AnyModalDialogOpen(); }));
+        ctx->Yield(2);
+        ctx->KeyCharsReplaceEnter("zz query new"); // the suggested name is selected
+        IM_CHECK(YieldUntil(ctx, [&] { return g_ui.focusedPane().viewId != old; }));
+        const std::string made = g_ui.focusedPane().viewId;
+        guard.created.push_back(made);
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        IM_CHECK(views_test::WaitWallClock(ctx, [&] { return views_test::ViewOnDisk(made).Id == made; }));
+        IM_CHECK_STR_EQ_NO_RET(views_test::ViewOnDisk(made).Jql.c_str(), "summary ~ zqxtyped");
+        IM_CHECK_STR_EQ_NO_RET(views_test::ViewOnDisk(old).Jql.c_str(), "summary ~ zqxsaved");
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.activate", {{"id", old}}).Ok);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxsaved");
+    };
+}
+
+// A pane of another tracker takes the focus: the strip does not follow it there, and the pane left asks for its saved
+// query again.
+static void RegisterUnsavedQueryTrackerPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_EndsWhenAPaneOfAnotherTrackerTakesOver");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        const std::string left = CreateView(ctx, app, "zz tracker left", saved.c_str());
+        IM_CHECK(!left.empty());
+        guard.created.push_back(left);
+        const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+        two_tracker::GitHubPane gitHub;
+        const bool open = gitHub.Open(ctx, *app);
+        IM_CHECK_NO_RET(open);
+        if (open) {
+            IM_CHECK_NO_RET(!g_ui.viewsDirty);
+            IM_CHECK_STR_NE_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxtyped");
+            IM_CHECK_NO_RET(WaitForPaneQuery(ctx, app, "main", typed, saved));
+            IM_CHECK_STR_EQ_NO_RET(views_test::ViewOnDisk(left).Jql.c_str(), saved.c_str());
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+        // Adopted on one of the next frames: a finished field list of the other tracker is thrown away first.
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return g_ui.cfg.JqlQuery == saved; }, 30));
+    };
+}
+
+namespace {
+
+// Chooses `tracker` in Preferences and saves with Ctrl+S. The window must be closed; it is closed again afterwards.
+bool SaveTrackerInPreferences(ImGuiTestContext* ctx, AppController* app, const char* tracker) {
+    prefs_test::DescribeLiveMcpServerInConfig(app); // or the save would stop the server that drives this run
+    g_ui.preferencesCategory = PreferencesCategory::Connections;
+    g_ui.prefsSearch.clear();
+    if (!prefs_test::OpenPreferences(ctx) || !YieldUntil(ctx, [] {
+            g_ui.requestPreferencesFocus = true;
+            return g_ui.preferencesBuffersLoaded;
+        })) {
+        return false;
+    }
+    ctx->Yield(3);
+    std::snprintf(g_ui.trackerTypeBuf, sizeof(g_ui.trackerTypeBuf), "%s", tracker);
+    ctx->Yield();
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_S);
+    const bool saved = YieldUntil(ctx, [&] { return g_ui.cfg.TrackerType == tracker; }, 60);
+    g_ui.requestPreferencesFocus = false;
+    g_ui.showPreferences = false;
+    return YieldUntil(ctx, [] { return !g_ui.showPreferences && !g_ui.preferencesBuffersLoaded; }) &&
+           YieldUntil(ctx, [app] { return !app->IsSyncPendingOrActive(); }, 600) && saved;
+}
+
+} // namespace
+
+// The same through Preferences, where the save itself moves the views to the other tracker.
+static void RegisterUnsavedQueryTrackerSaved(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_EndsWhenPreferencesChangeTheTracker");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string saved = "summary ~ zqxsaved";
+        const std::string left = CreateView(ctx, app, "zz tracker saved", saved.c_str());
+        IM_CHECK(!left.empty());
+        guard.created.push_back(left);
+        const std::string home = g_ui.cfg.TrackerType;
+        RunUnsavedQuery(ctx, app, "summary ~ zqxtyped");
+
+        IM_CHECK_NO_RET(SaveTrackerInPreferences(ctx, app, "GitHub"));
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        IM_CHECK_STR_NE_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxtyped");
+        IM_CHECK_STR_EQ_NO_RET(views_test::ViewOnDisk(left).Jql.c_str(), saved.c_str());
+        IM_CHECK(SaveTrackerInPreferences(ctx, app, home.c_str()));
+        IM_CHECK(DispatchFromWorker(ctx, app, "view.activate", {{"id", left}}).Ok);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
+    };
+}
+
+// A name or a query longer than the editor's fields hold is refused, and nothing changes.
+static void RegisterViewCommandsLengths(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "ViewCommands_RefuseTextLongerThanTheEditorHolds");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        const std::string view = CreateView(ctx, app, "zz lengths", "summary ~ zqxsaved");
+        IM_CHECK(!view.empty());
+        guard.created.push_back(view);
+        const std::string longName(1025, 'n');
+        const std::string longQuery(32768, 'q');
+        for (const char* command : {"view.create", "view.update"}) {
+            IM_CHECK_NO_RET(!DispatchFromWorker(ctx, app, command, {{"name", longName}}).Ok);
+            IM_CHECK_NO_RET(!DispatchFromWorker(ctx, app, command, {{"name", "zz too long"}, {"jql", longQuery}}).Ok);
+        }
+        IM_CHECK_STR_EQ_NO_RET(g_ui.focusedPane().viewId.c_str(), view.c_str());
+        IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "summary ~ zqxsaved");
+        const smatchet::cmd::CommandResult fits = DispatchFromWorker(
+            ctx, app, "view.update", {{"name", std::string(1024, 'n')}, {"jql", std::string(32767, 'q')}});
+        IM_CHECK_NO_RET(fits.Ok);
+    };
+}
+
+// Types a title into the new-issue row of `gitHub`'s own grid, leaves the issue type empty and presses Create.
+static void CreateOnGitHubPane(ImGuiTestContext* ctx, AppController* app, const two_tracker::GitHubPane& gitHub,
+                               const smatchet_tests::FakeTrackerClient& jira) {
+    const char* const kKey = "ui-test-owner/ui-test-repo#41";
+    const char* const kTitle = "Filed on the second tracker";
+    IM_CHECK(DispatchFromWorker(ctx, app, "view.update", {{"fields", {"status", "summary"}}}).Ok);
+    gitHub.Client()->SetRequiresIssueType(false); // as GitHub answers; the fake's own default is Jira's
+    gitHub.Client()->EnqueueCreateIssueSuccess(kKey);
+    const std::size_t jiraCreates = jira.CreateIssueCallCount();
+
+    const std::string window = gitHub.WindowName();
+    ctx->SetRef(window.c_str());
+    IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists("**/+ New Issue"); }));
+    ctx->ItemClick("**/+ New Issue");
+    IM_CHECK(YieldUntil(ctx, [] {
+        return g_ui.newIssueDraftActive && !g_ui.newIssueFocusSummaryPending && ImGui::GetIO().WantTextInput;
+    }));
+    g_ui.newIssueDraft.ProjectKey = "ui-test-owner/ui-test-repo";
+    ctx->Yield(2);
+    ctx->KeyChars(kTitle);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.newIssueDraft.IssueTypeId.empty() && g_ui.newIssueDraft.IssueTypeName.empty());
+
+    ctx->ItemClick("**/Create");
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight && !g_ui.newIssueDraftActive; }));
+    IM_CHECK_STR_EQ(g_ui.gridEditError.c_str(), "");
+    IM_CHECK_EQ(gitHub.Client()->CreateIssueCallCount(), static_cast<std::size_t>(1));
+    IM_CHECK_EQ(jira.CreateIssueCallCount(), jiraCreates); // the other pane's tracker was not asked
+    IM_CHECK(YieldUntil(ctx, [&] {
+        const auto rows = app->GetPaneTicketsSnapshot(gitHub.Id());
+        return rows != nullptr && std::any_of(rows->begin(), rows->end(), [&](const CachedTicket& row) {
+                   return row.id == kKey && row.GetFieldValue("summary") == kTitle;
+               });
+    }));
+}
+
+// GridPanes / SecondTracker_CreatesWithoutAnIssueType: GitHub and Linear have no issue types, and creating there was
+// refused for the lack of one (#2882). The row of a GitHub pane beside a Jira one must file the issue on GitHub.
+static void RegisterSecondTrackerCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "SecondTracker_CreatesWithoutAnIssueType");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        const std::shared_ptr<ITrackerBackend> home = app->BackendShared();
+        const auto* const jira = dynamic_cast<const smatchet_tests::FakeTrackerClient*>(home.get());
+        IM_CHECK(jira != nullptr);
+        const BucketE::UiTestWriteScope writable; // a fresh profile is read-only
+        two_tracker::GitHubPane gitHub;
+        const bool ready = gitHub.Open(ctx, *app) && gitHub.LoadCatalog(ctx, *app);
+        IM_CHECK_NO_RET(ready);
+        if (ready) {
+            CreateOnGitHubPane(ctx, app, gitHub, *jira);
+        }
+        // Only a failed case leaves the row open; the next one must not find it.
+        g_ui.newIssueDraftActive = false;
+        g_ui.gridEditSuccess.clear();
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterGridPaneNewSplitFocusClose(engine);
     RegisterNonFocusedVisiblePaneSyncs(engine);
     RegisterTwoJiraSitesShowPickerCaret(engine);
     RegisterTwoJiraSitesRowOpensPaneOnSite(engine);
+    RegisterTwoJiraSitesRowOpensPaneOffline(engine);
     RegisterTabKeys(engine);
     RegisterPaneFocusById(engine);
     RegisterCtrlTabHeld(engine);
@@ -1130,7 +1931,24 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterCloseKeepsLog(engine);
     RegisterAddReplacesLatch(engine);
     RegisterHiddenPaneRetires(engine);
+    RegisterSortReachesOtherPane(engine);
+    RegisterPaneSaveAtExit(engine);
+    RegisterColumnChangeKeepsDraft(engine);
     RegisterCatalogCue(engine);
+    RegisterSecondTrackerCreate(engine);
+    RegisterUnsavedQueryPaneSwitch(engine);
+    RegisterUnsavedQueryHiddenPaneKeepsRow(engine);
+    RegisterUnsavedQueryEarlySearch(engine);
+    RegisterUnsavedQuerySameView(engine);
+    RegisterUnsavedQueryNewPane(engine);
+    RegisterUnsavedQueryOffline(engine);
+    RegisterUnsavedQueryViewCommands(engine);
+    RegisterUnsavedQueryDiscard(engine);
+    RegisterUnsavedQueryPaneClosed(engine);
+    RegisterUnsavedQuerySaveAsNew(engine);
+    RegisterUnsavedQueryTrackerPane(engine);
+    RegisterUnsavedQueryTrackerSaved(engine);
+    RegisterViewCommandsLengths(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

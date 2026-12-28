@@ -2,6 +2,9 @@
 
 #include "AiErrorRedact.h"
 
+#include <chrono>
+#include <string>
+
 using smatchet::ai::pure::kMaxProviderErrorBodyChars;
 using smatchet::ai::pure::RedactProviderErrorBody;
 
@@ -105,6 +108,15 @@ TEST_CASE("RedactProviderErrorBody strips id-prefix tokens (sk-/org-/proj_/asst_
     SUBCASE("Short suffix (<8 chars) is left alone — not enough entropy to be a secret") {
         const std::string out = RedactProviderErrorBody("see sk-abc");
         CHECK(out.find("sk-abc") != std::string::npos);
+    }
+}
+
+TEST_CASE("RedactProviderErrorBody strips Linear and Plane keys sent without a scheme") {
+    for (const char* prefix : {"lin_api_", "lin_oauth_", "plane_api_"}) {
+        const std::string out =
+            RedactProviderErrorBody(std::string("invalid header Authorization: ") + prefix + "abcdefghij1234567890");
+        CHECK(out.find("abcdefghij") == std::string::npos);
+        CHECK(out.find(std::string(prefix) + "[REDACTED]") != std::string::npos);
     }
 }
 
@@ -318,4 +330,28 @@ TEST_CASE("RedactProviderErrorBody strips Basic-auth and raw api-key header line
         CHECK(out.find("tok-not-prefixed-99887766xy") == std::string::npos);
         CHECK(out.find("BEARER [REDACTED]") != std::string::npos);
     }
+}
+
+TEST_CASE("RedactProviderErrorBody bounds its work on a hostile body" * doctest::test_suite("[high-risk]")) {
+    // Every "Bearer a" grows the text and moves its tail: over the whole 4 MiB an SSE event may have, that took
+    // minutes and could not be cancelled.
+    std::string body;
+    while (body.size() < 4u * 1024u * 1024u) {
+        body += "Bearer a ";
+    }
+    const auto start = std::chrono::steady_clock::now();
+    const std::string out = RedactProviderErrorBody(body);
+    CHECK(std::chrono::steady_clock::now() - start < std::chrono::seconds(2));
+    CHECK(out.compare(0, 17, "Bearer [REDACTED]") == 0);
+}
+
+TEST_CASE("RedactProviderErrorBody removes the key that was sent, whatever its shape" *
+          doctest::test_suite("[high-risk]")) {
+    const std::string key = "zz99-opaque-gateway-key";
+    CHECK(RedactProviderErrorBody("'x': '" + key + "' <td>" + key + "</td>", key) ==
+          "'x': '[REDACTED]' <td>[REDACTED]</td>");
+    CHECK(RedactProviderErrorBody(R"(got Zm9v\/YmFyYmF6)", "Zm9v/YmFyYmF6") ==
+          "got [REDACTED]");                                                                   // as JSON may write it
+    CHECK(RedactProviderErrorBody("the model a is unknown", "a") == "the model a is unknown"); // too short to match
+    CHECK(RedactProviderErrorBody(R"({"X-API-KEY":"zz99-opaque"})").find("zz99") == std::string::npos);
 }

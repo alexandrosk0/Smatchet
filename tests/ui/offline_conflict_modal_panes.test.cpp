@@ -38,14 +38,17 @@
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
 #include "AppController.h"
+#include "DictationInsertionRouter.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "DraftStore.h"
 #include "FakeNetworkSwitch.h" // hold the fixture tracker down so a resolved edit is not replayed mid-case
 #include "SmatchetUiSession.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
-#include "Ui/SmatchetGridUiSupport.h" // SmatchetOfflineConflictUnsavedHintShownForTest
-#include "Ui/SmatchetInlineError.h"   // InlineErrorKindForTests — the parser's reason is on screen
+#include "Ui/SmatchetConflictPanesUi.h" // ConflictPaneMarksForTest
+#include "Ui/SmatchetGridUiSupport.h"   // SmatchetOfflineConflictUnsavedHintShownForTest
+#include "Ui/SmatchetInlineError.h"     // InlineErrorKindForTests — the parser's reason is on screen
 #include "OfflineFieldConflictPolicy.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h" // SmatchetOfflineConflictDraft*ForTest
 #include "Ui/SmatchetSubmitKeys.h"            // KeyHintDrawnForTest
 #include "Ui/SmatchetToast.h"                 // the "Edit discarded" Undo toast (#116)
@@ -56,6 +59,7 @@
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdlib> // getenv — fixture / local-cache env gates
 #include <cstring>
@@ -357,7 +361,7 @@ void CaseScalarEnterSaves(ImGuiTestContext* ctx, const KeyboardCase& c) {
     ctx->KeyCharsReplace("6");
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "6");
@@ -409,7 +413,7 @@ std::string TurnedDownScalarSave(ImGuiTestContext* ctx, const char* contextJson,
     }
     ctx->KeyCharsReplace(typed);
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     return g_ui.conflictResolveError;
 }
@@ -461,6 +465,7 @@ void CaseTextCtrlEnterBlockedByMarkers(ImGuiTestContext* ctx, const KeyboardCase
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
     ctx->Yield(5);
     IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictResolvingForTest()); // no save is on its way, and none was answered
     IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), before.c_str());
     // Turned down: the caret is back in the text, where the markers are fixed.
@@ -477,7 +482,7 @@ void CaseTextCtrlEnterSavesWhenClean(ImGuiTestContext* ctx, const KeyboardCase& 
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
     ctx->KeyChars("merged");
     ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "merged");
     const ImGuiID fieldId = ctx->GetID(kTextField);
@@ -515,7 +520,7 @@ void CaseScalarCtrlEnterDoesNotPressFocusedButton(ImGuiTestContext* ctx, const K
     const bool ctrlEnterPressedTheirs = HeldKeyPressedButton(ctx, theirsId);
     ctx->KeyUp(ImGuiMod_Ctrl | ImGuiKey_Enter);
     IM_CHECK_NO_RET(!ctrlEnterPressedTheirs);
-    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); }, 30);
+    const bool saveRan = YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); });
     IM_CHECK_NO_RET(saveRan);
     IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "6");
 
@@ -786,6 +791,22 @@ const char* MarkConflictAndFindRow(ImGuiTestContext* ctx, const KeyboardCase& c)
     return rowFound ? rowRef : nullptr;
 }
 
+// True while the published queue, which the panel draws from, lists the case's edit.
+bool QueueListsEdit(const KeyboardCase& c) {
+    const std::shared_ptr<const OfflineQueueSnapshot> snap = c.App->GetOfflineQueueSnapshot();
+    return std::any_of(snap->PendingEdits.begin(), snap->PendingEdits.end(),
+                       [&](const PendingFieldEditRecord& row) { return row.Id == c.EditId; });
+}
+
+// After an Undo: the queue lists the edit again and its row is drawn. The panel was gone meanwhile, so a low pane is
+// back at its top with the row below the visible part, where nothing is drawn. The wildcard search scrolls to it, as a
+// user would; a lookup by ID alone does not.
+bool RowIsBack(ImGuiTestContext* ctx, const KeyboardCase& c, const char* rowRef, ImGuiID rowId) {
+    const bool listed = YieldUntil(ctx, [&] { return QueueListsEdit(c); }, 60);
+    ctx->SetRef(kHostTitle);
+    return listed && ctx->ItemExists(rowRef) && ctx->ItemExists(rowId);
+}
+
 // Enter on the row opens the resolver with the caret in the value field; closing it
 // with Esc puts the keyboard cursor back on the row.
 void CaseRowEnterOpensResolver(ImGuiTestContext* ctx, const KeyboardCase& c) {
@@ -874,7 +895,7 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Mine").c_str(), "Alt+M");
         IM_CHECK_STR_EQ_NO_RET(smatchet::ui::KeyHintDrawnForTest("Use Theirs").c_str(), "Alt+T");
         ctx->KeyPress(pick.Chord);
-        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
         if (!resolved) {
             ctx->LogError("the pick key did not resolve the conflict");
         }
@@ -887,6 +908,21 @@ void CasePickKeysResolveToEachSide(ImGuiTestContext* ctx, const KeyboardCase& c)
         IM_CHECK_NO_RET(payload.find(pick.Chosen) != std::string::npos);
         IM_CHECK_NO_RET(payload.find(pick.Other) == std::string::npos);
     }
+}
+
+// Alt+M on a long text sends the edit as it was queued, not the pane's Markdown view converted back.
+void CaseTextUseMineKeepsQueuedPayload(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId, kTextField)) {
+        return;
+    }
+    const std::string before = QueuedPayload(c);
+    ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
+    IM_CHECK_NO_RET(resolved);
+    IM_CHECK_NO_RET(!before.empty());
+    IM_CHECK_STR_EQ_NO_RET(QueuedPayload(c).c_str(), before.c_str());
 }
 
 // A queued value with no readable form (#3291): the pane has no Mine field, the value box opens empty, and Enter
@@ -910,7 +946,7 @@ void CaseScalarUnknownMineKeepsQueuedPayload(ImGuiTestContext* ctx, const Keyboa
         IM_CHECK_NO_RET(QueuedPayload(c) == before);
 
         ctx->KeyPress(ImGuiMod_Alt | ImGuiKey_M);
-        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+        const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
         IM_CHECK_NO_RET(resolved);
         if (!resolved) {
             return;
@@ -969,7 +1005,7 @@ void CaseScalarUntouchedEnterKeepsQueuedPayload(ImGuiTestContext* ctx, const Key
         return;
     }
     ctx->KeyPress(ImGuiKey_Enter);
-    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 60);
+    const bool resolved = YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); });
     IM_CHECK_NO_RET(resolved);
     IM_CHECK_NO_RET(QueuedPayload(c).find(kQueuedSummary) != std::string::npos);
 }
@@ -989,9 +1025,11 @@ bool DiscardFromUnverifiedPane(ImGuiTestContext* ctx, const KeyboardCase& c) {
     return closed;
 }
 
+bool DiscardIsHeld(const KeyboardCase& c) { return c.App->QueueDiscards()->IsHeld(SyncQueue::FieldEdits, c.EditId); }
+
 // "Discard my edit" is undoable (INPUT_UX_AUDIT.md #116): the row is held, hidden from the panel and still
 // queued while the toast is live. Undo brings it back; a toast that settles (DismissAllLive commits) deletes
-// it. The fixture tracker is held down, though a conflict row is never replayed anyway.
+// it on a worker. The fixture tracker is held down, though a conflict row is never replayed anyway.
 void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     smatchet_tests::ScopedFakeNetworkReset networkReset;
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
@@ -1011,7 +1049,7 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     if (!DiscardFromUnverifiedPane(ctx, c)) {
         return;
     }
-    IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
+    IM_CHECK_NO_RET(DiscardIsHeld(c));
     IM_CHECK_NO_RET(toasts.LiveUndoableCount() == 1);
     IM_CHECK_NO_RET(toasts.HasLive(title, body));
     IM_CHECK_NO_RET(!QueuedPayload(c).empty());
@@ -1019,10 +1057,10 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     const bool hidden = YieldUntil(ctx, [&] { return !ctx->ItemExists(rowId); }, 30);
     IM_CHECK_NO_RET(hidden);
     IM_CHECK_NO_RET(toasts.UndoNewest());
-    IM_CHECK_NO_RET(!SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
     IM_CHECK_NO_RET(toasts.LiveUndoableCount() == 0);
-    const bool back = YieldUntil(ctx, [&] { return ctx->ItemExists(rowId); }, 30);
+    const bool back = RowIsBack(ctx, c, rowRef, rowId);
     IM_CHECK_NO_RET(back);
+    IM_CHECK_NO_RET(!DiscardIsHeld(c));
     IM_CHECK_NO_RET(!QueuedPayload(c).empty());
 
     // Discard again and let the toast settle: the row is deleted, and it stays hidden until the published
@@ -1030,22 +1068,192 @@ void CaseDiscardMyEditUndo(ImGuiTestContext* ctx, const KeyboardCase& c) {
     if (!DiscardFromUnverifiedPane(ctx, c)) {
         return;
     }
-    IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldForTest(c.EditId));
-    toasts.DismissAllLive();
-    IM_CHECK_NO_RET(QueuedPayload(c).empty());
+    IM_CHECK_NO_RET(DiscardIsHeld(c));
     ctx->SetRef(kHostTitle);
+    const bool hiddenAgain = YieldUntil(ctx, [&] { return !ctx->ItemExists(rowId); }, 60);
+    IM_CHECK_NO_RET(hiddenAgain);
+    toasts.DismissAllLive();
     bool flashed = false;
     const bool forgotten = YieldUntil(
         ctx,
         [&] {
-            flashed = flashed || ctx->ItemExists(rowId);
-            return !SmatchetOfflineConflictDiscardHeldForTest(c.EditId);
+            flashed = flashed || QueueListsEdit(c) || ctx->ItemExists(rowId); // a low pane does not draw the row
+            return !DiscardIsHeld(c);
         },
         60);
     IM_CHECK_NO_RET(forgotten);
     IM_CHECK_NO_RET(!flashed);
+    IM_CHECK_NO_RET(!QueueListsEdit(c));
     IM_CHECK_NO_RET(!ctx->ItemExists(rowId));
-    IM_CHECK_NO_RET(SmatchetOfflineConflictDiscardHeldCountForTest() == 0);
+    IM_CHECK_NO_RET(QueuedPayload(c).empty());
+}
+
+// Every marker line blocks Save, the separator alone included; Keep both takes the markers out and keeps what was
+// typed.
+void CaseTextKeepBothClearsMarkers(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    ctx->KeyCharsReplace("hand merged\n=======\nb");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    ctx->Yield(5);
+    IM_CHECK_NO_RET(!SmatchetOfflineConflictResolvingForTest());
+    IM_CHECK_NO_RET(g_ui.conflictResolveError.empty()); // no save was tried
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+
+    ctx->ItemClick("Keep both");
+    ctx->Yield(3);
+    IM_CHECK_STR_EQ_NO_RET(ResolvedText().c_str(), "hand merged\nb");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.conflictResolveError.empty(); })); // the save ran
+}
+
+const char* const kThreeWayJson = "{\"kind\":\"text\",\"base\":\"one\\ntwo\\nthree\","
+                                  "\"mine\":\"one\\nTWO\\nthree\\nfour\",\"theirs\":\"one\\nthree\"}";
+
+// Each version shows which lines it changed against the text both started from; without that text, against the other
+// version.
+void CaseTextPanesMarkChangedLines(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    using smatchet::ui::ConflictPaneMarksForTest;
+    if (!OpenWithCaretIn(ctx, kThreeWayJson, c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    IM_CHECK_STR_EQ_NO_RET(ConflictPaneMarksForTest(true).c_str(), "2~ 4+");
+    IM_CHECK_STR_EQ_NO_RET(ConflictPaneMarksForTest(false).c_str(), "2-");
+    CancelConflictModal(ctx);
+    if (!OpenWithCaretIn(ctx, kTextJson, c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    IM_CHECK_STR_EQ_NO_RET(ConflictPaneMarksForTest(true).c_str(), "1~");
+    IM_CHECK_STR_EQ_NO_RET(ConflictPaneMarksForTest(false).c_str(), "1~");
+}
+
+// "Copy to resolved" fills the field without saving, and the text it replaced can be put back until something is
+// typed.
+void CaseTextCopyToResolved(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    if (!OpenWithCaretIn(ctx, kThreeWayJson, c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    ctx->KeyCharsReplace("half merged");
+    ctx->Yield(2);
+    ctx->ItemClick("##CRTheirs/Copy to resolved");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ResolvedText() == "one\nthree"; }, 10));
+    ctx->ItemClick("##CRMine/Copy to resolved");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ResolvedText() == "one\nTWO\nthree\nfour"; }, 10));
+    IM_CHECK_NO_RET(g_ui.conflictResolveError.empty()); // no save was tried
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    ctx->ItemClick("Undo copy");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return ResolvedText() == "half merged"; }, 10));
+
+    ctx->ItemClick("##CRTheirs/Copy to resolved");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(ctx->ItemExists("Undo copy"));
+    ctx->KeyChars("X"); // the caret went back into the field
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(ResolvedText().find('X') != std::string::npos);
+    IM_CHECK_NO_RET(!ctx->ItemExists("Undo copy"));
+
+#if defined(SMATCHET_WITH_WHISPER)
+    // Dictated text, which reaches the field without a key press, counts as typed.
+    ctx->ItemClick("##CRTheirs/Copy to resolved");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(ctx->ItemExists("Undo copy"));
+    g_dictationRouter.InsertIntoFocusedInputText(" dictated", ImGui::GetActiveID());
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(ResolvedText().find(" dictated") != std::string::npos);
+    IM_CHECK_NO_RET(!ctx->ItemExists("Undo copy"));
+#endif
+}
+
+// "Discard selected" in the panel: the selected rows are held and hidden, Undo brings them back, and a toast that
+// settles deletes them.
+void CasePanelDiscardSelected(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    smatchet_tests::ScopedFakeNetworkReset networkReset;
+    smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    toasts.DismissAllLive();
+    const char* rowRef = MarkConflictAndFindRow(ctx, c);
+    if (rowRef == nullptr) {
+        return;
+    }
+    const ImGuiID rowId = ctx->ItemInfo(rowRef).ID;
+    for (const bool undo : {true, false}) {
+        ctx->SetRef(kHostTitle);
+        ctx->ItemClick("**/##check"); // the row's tick box: the fixture queues one edit
+        ctx->Yield(2);
+        ctx->ItemClick("**/Discard selected##unifiedoff");
+        ctx->Yield(2);
+        IM_CHECK(DiscardIsHeld(c));
+        IM_CHECK_NO_RET(toasts.LiveUndoableCount() == 1);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !ctx->ItemExists(rowId); }, 60));
+        if (undo) {
+            IM_CHECK_NO_RET(toasts.UndoNewest());
+            IM_CHECK(RowIsBack(ctx, c, rowRef, rowId));
+            IM_CHECK_NO_RET(!QueuedPayload(c).empty());
+        }
+    }
+    toasts.DismissAllLive(); // commits
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return !DiscardIsHeld(c); }, 60));
+    IM_CHECK_NO_RET(QueuedPayload(c).empty());
+}
+
+std::string LongTextJson(std::size_t bytesPerSide) {
+    const std::string side(bytesPerSide, 'm');
+    return "{\"kind\":\"text\",\"mine\":\"" + side + "\",\"theirs\":\"" + side + "\"}";
+}
+
+// A conflict longer than the old 64 KB field opens whole, closing marker included. The field still takes text, in the
+// buffer it opened with: the dictation hook holds that pointer.
+void CaseTextLongConflictIsNotCut(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    const std::size_t kSide = 50 * 1024;
+    if (!OpenWithCaretIn(ctx, LongTextJson(kSide).c_str(), c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    char* const buffer = g_ui.conflictResolveBuf.data();
+    const std::string opened = ResolvedText();
+    IM_CHECK_NO_RET(opened.size() > 2 * kSide);
+    IM_CHECK_NO_RET(opened.compare(opened.size() - 14, 14, ">>>>>>> theirs") == 0);
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_End);
+    ctx->KeyChars("tail");
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(ResolvedText() == opened + "tail");
+    IM_CHECK_NO_RET(g_ui.conflictResolveBuf.data() == buffer);
+
+    // Closed from outside while the caret is still in the field, the resolver leaves no pointer to its buffer with
+    // the dictation router: taking it out changes nothing. A click on Cancel would take the caret, and the pointer,
+    // first.
+    ctx->WindowFocus("//Smatchet - Active Project", ImGuiTestOpFlags_NoError);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30));
+    const std::size_t registered = g_dictationRouter.RegisteredCountForTest();
+    g_dictationRouter.UnregisterInputText(buffer);
+    IM_CHECK_EQ_NO_RET(g_dictationRouter.RegisteredCountForTest(), registered);
+}
+
+// A text over the draft bound: the first Cancel keeps the resolver open and says so, the second closes it. An edit in
+// between takes the warning back, so the text typed since then is not dropped on one press.
+void CaseTextCancelWarnsWhenTooLongToKeep(ImGuiTestContext* ctx, const KeyboardCase& c) {
+    if (!OpenWithCaretIn(ctx, LongTextJson(300 * 1024).c_str(), c.EditId + kNotQueuedOffset, kTextField)) {
+        return;
+    }
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Home);
+    ctx->KeyChars("typed ");
+    ctx->Yield(2);
+    const std::string typed = ResolvedText();
+    ctx->ItemClick("Cancel");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!g_ui.conflictResolveError.empty());
+    IM_CHECK_NO_RET(ResolvedText() == typed);
+    ctx->ItemClick(kTextField);
+    ctx->KeyChars("more ");
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(g_ui.conflictResolveError.empty());
+    ctx->ItemClick("Cancel");
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(WindowIsLive(kModalTitle));
+    IM_CHECK_NO_RET(!g_ui.conflictResolveError.empty());
+    ctx->ItemClick("Cancel");
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kModalTitle); }, 30));
 }
 
 void RegisterKeyboardCase(ImGuiTestEngine* engine, const char* name, KeyboardCaseBody body) {
@@ -1073,6 +1281,13 @@ extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* 
                          CaseScalarCtrlEnterDoesNotPressFocusedButton);
     RegisterKeyboardCase(engine, "Text_CtrlEnterBlockedByMarkers", CaseTextCtrlEnterBlockedByMarkers);
     RegisterKeyboardCase(engine, "Text_CtrlEnterSavesWhenClean", CaseTextCtrlEnterSavesWhenClean);
+    RegisterKeyboardCase(engine, "Text_AltMKeepsQueuedPayload", CaseTextUseMineKeepsQueuedPayload);
+    RegisterKeyboardCase(engine, "Text_KeepBothClearsMarkers", CaseTextKeepBothClearsMarkers);
+    RegisterKeyboardCase(engine, "Text_PanesMarkChangedLines", CaseTextPanesMarkChangedLines);
+    RegisterKeyboardCase(engine, "Text_CopyToResolvedAndBack", CaseTextCopyToResolved);
+    RegisterKeyboardCase(engine, "Panel_DiscardSelectedAndUndo", CasePanelDiscardSelected);
+    RegisterKeyboardCase(engine, "Text_LongConflictIsNotCut", CaseTextLongConflictIsNotCut);
+    RegisterKeyboardCase(engine, "Text_CancelWarnsWhenTooLongToKeep", CaseTextCancelWarnsWhenTooLongToKeep);
     RegisterKeyboardCase(engine, "Text_EscKeepsTypedText", CaseTextEscKeepsTypedText);
     RegisterKeyboardCase(engine, "Text_EscHintAgreesWithCancelMessage", CaseTextEscHintAgreesWithCancelMessage);
     RegisterKeyboardCase(engine, "Text_EscAfterClickIntoReadOnlyPane", CaseTextEscAfterClickIntoReadOnlyPane);

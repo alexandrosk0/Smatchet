@@ -13,11 +13,31 @@
 #include "Logger.h"
 #include "PendingActionTypes.h"
 #include "ScopeExit.h"
+#include "SmatchetLocalization.h"
 
 #include <exception>
 
 namespace smatchet {
 namespace ui {
+
+/// Why a write waits until the settings name its server again.
+inline const char* WaitsForSiteText() {
+    return SmatchetLocalization::T("offline.waits_for_site",
+                                   "Not sent: the settings name another server than this issue's. It waits in the "
+                                   "offline queue until those settings are back.");
+}
+
+/// What to tell the user about a queued write: `untilReachable`, or that it waits for its API key or its server.
+inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
+    if (result.HeldForSite) {
+        return WaitsForSiteText();
+    }
+    return result.HeldForAccount
+               ? SmatchetLocalization::T("offline.waits_for_key",
+                                         "Not sent: the API key was changed after you saved this. It waits in the "
+                                         "offline queue until that key is back.")
+               : untilReachable;
+}
 
 /// Runs `submit()` (returns PendingActionSubmitResult) on a background task, then `apply(result)` on
 /// the UI thread. Throws only when the launch itself fails; the caller then releases its latch.

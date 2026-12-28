@@ -72,6 +72,11 @@ struct PendingCreate {
     int Attempts = 0;
     std::string LastError;
     std::int64_t CreatedAtEpochSec = 0;
+    /// When the row was claimed for a send (ISyncCache::ClaimPendingCreate); 0 while it is not. A claimed row was
+    /// sent, or is being sent, and nobody stored the outcome: it is never sent again on its own (#2892).
+    std::int64_t ClaimedAtEpochSec = 0;
+    /// True when this cache connection made the claim. Another connection is another process, or an earlier run.
+    bool ClaimIsOwn = false;
 };
 
 /**
@@ -87,12 +92,15 @@ struct PendingFieldEditRecord {
     /// 4). Same contract as PendingCreate::BackendKey: stamped at enqueue, strict-equality
     /// replay match, legacy rows backfilled by the one-time stamp migration.
     std::string BackendKey;
+    /// The account the edit was made with (cache_keys::QueuedAccountMark). Empty except on Linear, where it is also
+    /// empty for an edit queued before accounts were recorded.
+    std::string QueuedAccount;
     /// Original rich-content payload (ADF JSON or HTML) at edit-open time. Used by
     /// `TickOfflineFieldEdits` to perform a 3-way merge with the current server content
     /// before replaying (base=this, mine=FieldsPayloadJson, theirs=server). Empty for
     /// non-ADF fields and edits queued before this field was introduced.
     std::string OriginalRichValue;
-    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) at edit-commit time — the
+    /// Original scalar DISPLAY value (CachedTicket::GetFieldValue) the edit was made from — the
     /// scalar twin of OriginalRichValue. Used by `TickOfflineFieldEdits` to detect a concurrent
     /// server change for non-rich fields (base=this vs theirs=re-fetched display) via
     /// OfflineFieldConflictPolicy::ServerMovedFromBase. Empty for rich fields and for edits
@@ -109,7 +117,7 @@ struct PendingFieldEditRecord {
     bool HasMergeConflict = false;
     /// JSON blob populated when HasMergeConflict is true. Top-level `kind` ∈ {text, scalar,
     /// unverified} selects the conflict category (absent = legacy rich "text"); the rich `text`
-    /// shape additionally carries `richKind` ∈ {adf, html} for reconversion. See ADR-0016 /
+    /// shape additionally carries `richKind` ∈ {adf, html, markdown} for reconversion. See ADR-0016 /
     /// docs/plans/rich-text-editing-v2-remaining.md.
     std::string ConflictContextJson;
     int Attempts = 0;

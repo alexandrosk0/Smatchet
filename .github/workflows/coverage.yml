@@ -28,7 +28,7 @@ name: Coverage
 # the context is absent. So the workflow's `pull_request` trigger carries NO
 # `paths:` filter (it runs on every PR), and the single `windows-coverage` job
 # SELF-GATES internally: a `Detect coverage-relevant changes` step decides
-# whether to run the real (40-min) coverage build or no-op green. On a docs-only
+# whether to run the real (15 to 45 min) coverage build or no-op green. On a docs-only
 # / shell-only PR every heavy step skips and the job completes green — the
 # required context is reported exactly once and NEVER fake-greens a real coverage
 # failure on a code PR (the detect predicate runs the full gate whenever any
@@ -46,9 +46,13 @@ on:
   # full gate re-runs green) so the required context reports on the queued merge.
   merge_group:
 
+# Only a pull request's superseded run is cancelled. A push to develop, a
+# scheduled run and a dispatch each get a group of their own and always finish:
+# the release gate needs a complete verdict for the exact commit it releases
+# (scripts/publish/release-gate.py).
 concurrency:
-  group: coverage-${{ github.ref }}
-  cancel-in-progress: true
+  group: coverage-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 # sccache (local-dir backend) — docs/plans/ci-build-time-reduction.md Phase 1.
 # Local disk (not SCCACHE_GHA_ENABLED) so a GH-cache-service outage can't fail the build.
@@ -64,7 +68,10 @@ jobs:
   windows-coverage:
     name: Coverage (windows-2022 + OpenCppCoverage)
     runs-on: windows-2022
-    timeout-minutes: 40
+    # On 2026-12-26/27 38 finished runs took 15 to 38 minutes with develop's objects.
+    # Without them (evicted) three needed 38, 40 and about 46: tests and capture alone take
+    # 12 to 17. The limit is for a hang, not for a slow runner.
+    timeout-minutes: 60
     continue-on-error: false  # BLOCKING — graduated 2026-06-04 (coverage-threshold-graduation)
 
     steps:
@@ -121,14 +128,17 @@ jobs:
         if: steps.detect.outputs.run == 'true'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
 
-      - name: Cache sccache objects (coverage)
+      # The "Windows + MSVC" job's objects: it builds this same preset. sccache compares the
+      # preprocessed source, so only files that read SMATCHET_COVERAGE differ. Nothing is
+      # saved here, because this workflow never runs on develop.
+      - name: Cache sccache objects (msvc)
         if: steps.detect.outputs.run == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}\.sccache
-          key: ${{ runner.os }}-sccache-coverage-${{ github.sha }}
+          key: ${{ runner.os }}-sccache-msvc-x64-dev-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-sccache-coverage-
+            ${{ runner.os }}-sccache-msvc-x64-dev-
 
       # Pinned, checksum-verified installer from the upstream release; the script
       # fails the step when the tool cannot be obtained.
@@ -142,18 +152,16 @@ jobs:
 
       - name: Cache FetchContent _deps
         if: steps.detect.outputs.run == 'true'
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           # FETCHCONTENT_BASE_DIR defaults to .fetchcontent-src (CMakeLists.txt:280).
           # The previous path (build/ninja-test-msvc/_deps) was wrong — that dir
           # holds only the subbuild CMakeCache, not the downloaded sources — so
           # every coverage run cold-fetched all deps. Aligned to .fetchcontent-src
-          # with a restore-key fallback to the main msvc build cache so a warm
-          # build-and-test.yml run can seed this job too.
+          # and to the copy that build-and-test.yml's windows-msvc job saves.
           path: .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-coverage-${{ hashFiles('CMakeLists.txt', '**/CMakeLists.txt', 'CMakePresets.json') }}
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
           restore-keys: |
-            ${{ runner.os }}-fetchcontent-msvc-coverage-
             ${{ runner.os }}-fetchcontent-msvc-
             ${{ runner.os }}-fetchcontent-
 
@@ -175,7 +183,7 @@ jobs:
       - name: Run ctest (sanity — must pass before coverage capture)
         if: steps.detect.outputs.run == 'true'
         working-directory: build/ninja-test-msvc
-        run: ctest --output-on-failure
+        run: ctest --output-on-failure --no-tests=error
 
       - name: Report sccache stats
         if: always() && steps.detect.outputs.run == 'true'

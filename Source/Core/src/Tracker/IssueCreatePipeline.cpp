@@ -73,7 +73,7 @@ std::string DumpPayload(const nlohmann::json& payload) {
 }
 
 // True when the create or update request carried everything `update` holds.
-bool AlreadySent(const nlohmann::json& sent, const nlohmann::json& update) {
+bool CarriesAll(const nlohmann::json& sent, const nlohmann::json& update) {
     if (!sent.is_object() || !update.is_object() || update.empty()) {
         return false;
     }
@@ -114,7 +114,7 @@ bool ApplyPostIssueStatusStep(ITrackerIssueMutations& client, const std::string&
         AddFieldFailure(result, *statusField, statusRaw, statusUpdate.error(), std::string());
         return false;
     }
-    if (AlreadySent(sent, statusUpdate.value())) {
+    if (CarriesAll(sent, statusUpdate.value())) {
         return true;
     }
     const TrackerError transitionErr = client.UpdateIssueFields(issueKey, statusUpdate.value());
@@ -487,18 +487,16 @@ IssueCreateResult Run(ITrackerIssueMutations& client, ISyncCache* cache, const s
     IssueCreateResult result;
 
     IssueDraft work = draft;
-    if (work.ExistingIssueKey.empty()) {
-        const auto kit = work.FieldValues.find("key");
-        if (kit != work.FieldValues.end() && !TrimCopy(kit->second).empty()) {
-            std::string ev = TrackerFieldPayload::ExtractIssueKey(kit->second);
-            work.ExistingIssueKey = ev.empty() ? TrimCopy(kit->second) : ev;
-        }
-    }
+    work.ExistingIssueKey = IssueDraftHelpers::UpdatedIssueKey(draft);
     if (!work.ExistingIssueKey.empty()) {
         return RunUpdateExisting(client, cache, cacheBackendKey, work, catalog, mayUpload);
     }
 
-    result.MissingFieldIds = IssueDraftHelpers::MissingRequiredFields(work, required);
+    // The tracker that receives the issue decides whether it needs a type; `required` can come from a caller that
+    // does not know it (an offline replay, a script).
+    RequiredFieldSet effective = required;
+    effective.RequiresIssueType = required.RequiresIssueType && client.RequiresIssueType();
+    result.MissingFieldIds = IssueDraftHelpers::MissingRequiredFields(work, effective);
     if (!result.MissingFieldIds.empty()) {
         std::vector<std::string> names = IssueDraftHelpers::MapFieldIdsToNames(result.MissingFieldIds, catalog);
         result.Error = "Missing required field(s): " + JoinStrings(names, ", ");

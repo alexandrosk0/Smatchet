@@ -49,6 +49,9 @@ TEST_CASE("StateAfterFailedSend — a rejection is final, a maybe-landed send is
     CHECK(StateAfterFailedSend(PendingActionKind::WorklogAdd, TrackerErrorTransport("timeout")) == ambiguous);
     // Watching twice is harmless, so a watch is simply retried.
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, TrackerErrorTransport("timeout")) == pending);
+    TrackerError waits = TrackerErrorInvalidRequest("no project yet");
+    waits.WaitsForSetup = true;
+    CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, waits) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, TrackerErrorServer("503", 503)) == pending);
 }
 
@@ -74,6 +77,25 @@ TEST_CASE("StateAfterFailedSend — a request that never left the machine stays 
     CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, refused) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WorklogAdd, refused) == pending);
     CHECK(StateAfterFailedSend(PendingActionKind::WatchAdd, refused) == pending);
+    // So does an unreadable answer to a lookup the send needs; an unreadable answer to the send itself does not.
+    TrackerError unread = TrackerErrorParse("the answer is not JSON");
+    CHECK(std::string(StateAfterFailedSend(PendingActionKind::CommentAdd, unread)).empty());
+    unread.RequestNotSent = true;
+    CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, unread) == pending);
+}
+
+TEST_CASE("StateAfterFailedSend — a temporary redirect can pass, a permanent one is a wrong address") {
+    const std::string ambiguous = PendingActionState::kAmbiguous;
+    for (const int status : {302, 303}) {
+        CAPTURE(status);
+        // Not proof that nothing was posted, so the tracker is asked before the comment goes out again.
+        CHECK(StateAfterFailedSend(PendingActionKind::CommentAdd, TrackerErrorFromHttpStatus(status, "")) == ambiguous);
+    }
+    for (const int status : {301, 304, 307, 308}) {
+        CAPTURE(status);
+        CHECK(std::string(StateAfterFailedSend(PendingActionKind::CommentAdd, TrackerErrorFromHttpStatus(status, "")))
+                  .empty());
+    }
 }
 
 TEST_CASE("NormalizeCommentForDedupe — keeps letters, digits and non-ASCII; drops formatting") {
@@ -104,6 +126,8 @@ TEST_CASE("CommentAlreadyPosted — different text, or nothing fetched, is not a
     fetched.push_back(Comment("hello there", kQueuedAt));
     CHECK_FALSE(CommentAlreadyPosted(fetched, "hello", kQueuedAt));
     CHECK_FALSE(CommentAlreadyPosted(fetched, "", kQueuedAt));
+    fetched.push_back(Comment(":)", kQueuedAt)); // a token with an empty id leaves no login to compare
+    CHECK_FALSE(CommentAlreadyPosted(fetched, "[@Bob](mention:)", kQueuedAt));
 }
 
 TEST_CASE("CommentAlreadyPosted — a body with no letters or digits compares its trimmed text") {
@@ -112,6 +136,22 @@ TEST_CASE("CommentAlreadyPosted — a body with no letters or digits compares it
     CHECK_FALSE(CommentAlreadyPosted(fetched, ":)", kQueuedAt));
     fetched.push_back(Comment(" :)\r\n", kQueuedAt));
     CHECK(CommentAlreadyPosted(fetched, ":)", kQueuedAt));
+}
+
+TEST_CASE("CommentAlreadyPosted — a mention comes back as a name or as a login") {
+    const std::string queued = "[@Jo Doe](mention:jdoe) and [@Al](mention:al-b), please look";
+    CHECK(CommentAlreadyPosted({Comment("@Jo Doe and @Al, please look", kQueuedAt)}, queued, kQueuedAt));
+    CHECK(CommentAlreadyPosted({Comment("@jdoe and @al-b, please look", kQueuedAt)}, queued, kQueuedAt));
+    CHECK_FALSE(CommentAlreadyPosted({Comment("@someone and @al-b, please look", kQueuedAt)}, queued, kQueuedAt));
+}
+
+TEST_CASE("CommentAlreadyPosted — a Linear profile address typed by hand comes back as a name") {
+    const std::string address = "https://linear.app/acme/profiles/jdoe";
+    CHECK(CommentAlreadyPosted({Comment("see @jdoe please", kQueuedAt)}, "see " + address + " please", kQueuedAt));
+    CHECK(CommentAlreadyPosted({Comment("see @jdoe", kQueuedAt)}, "see [this person](" + address + ")", kQueuedAt));
+    CHECK(CommentAlreadyPosted({Comment("see " + address, kQueuedAt)}, "see " + address, kQueuedAt)); // elsewhere
+    // A name without letters or digits leaves nothing to compare.
+    CHECK_FALSE(CommentAlreadyPosted({Comment(":)", kQueuedAt)}, "https://linear.app/acme/profiles/-", kQueuedAt));
 }
 
 TEST_CASE("Comment action payload — round trip, and malformed input is rejected") {

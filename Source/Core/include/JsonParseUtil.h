@@ -46,6 +46,14 @@ inline bool TruncatesIntoInt64(double d) {
            d < -static_cast<double>((std::numeric_limits<long long>::min)());
 }
 
+// True when a JSON integer is within long long's range. One above it wraps when read with get<long long>(): 2^64 - 1
+// comes back as -1, which passes any check for a maximum.
+inline bool FitsInt64(const nlohmann::json& integer) {
+    return !integer.is_number_unsigned() ||
+           integer.get<unsigned long long>() <=
+               static_cast<unsigned long long>((std::numeric_limits<long long>::max)());
+}
+
 } // namespace json_parse_util_detail
 
 // A number outside the target range takes `fallback`, whatever its JSON encoding,
@@ -78,13 +86,8 @@ inline int ParseJsonIntLoose(const nlohmann::json& v, int fallback = 0) {
 }
 
 inline long long ParseJsonInt64Loose(const nlohmann::json& v, long long fallback = 0) {
-    if (v.is_number_unsigned()) {
-        const unsigned long long u = v.get<unsigned long long>();
-        return u <= static_cast<unsigned long long>((std::numeric_limits<long long>::max)()) ? static_cast<long long>(u)
-                                                                                             : fallback;
-    }
     if (v.is_number_integer()) {
-        return v.get<long long>();
+        return json_parse_util_detail::FitsInt64(v) ? v.get<long long>() : fallback;
     }
     if (v.is_number_float()) {
         const double d = v.get<double>();

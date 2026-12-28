@@ -376,21 +376,8 @@ TEST_CASE("IssueDraftHelpers::ComputeFieldChanges includes parent change") {
     auto it = std::find_if(changes.begin(), changes.end(),
                            [](const IssueDraftHelpers::FieldChange& c) { return c.FieldId == "parent"; });
     REQUIRE(it != changes.end());
-    CHECK(it->OldValue == "PROJ-100");
+    CHECK(it->OldValue == "PROJ-100 - Some summary");
     CHECK(it->NewValue == "PROJ-200");
-}
-
-TEST_CASE("IssueDraftHelpers::ComputeFieldChanges: the same parent is no change (#3295)") {
-    CachedTicket existing = MakeTicket("PROJ-1");
-    existing.fieldValues["parent"] = "PROJ-100 - Some summary";
-    for (const char* cell : {"PROJ-100", " PROJ-100 ", "PROJ-100 - Some summary"}) {
-        CAPTURE(cell);
-        IssueDraft d;
-        d.ParentKey = cell;
-        CHECK(IssueDraftHelpers::ComputeFieldChanges(d, existing).empty());
-        IssueDraftHelpers::PruneUnchangedFields(d, existing);
-        CHECK(d.ParentKey.empty());
-    }
 }
 
 TEST_CASE("IssueDraftHelpers::ComputeFieldChanges skips suppressed and synthetic ids") {
@@ -514,4 +501,66 @@ TEST_CASE("IssueDraftHelpers::DefaultNewIssueInheritFieldIds returns the canonic
     CHECK(std::find(ids.begin(), ids.end(), "issuetype") != ids.end());
     CHECK(std::find(ids.begin(), ids.end(), "priority") != ids.end());
     CHECK(std::find(ids.begin(), ids.end(), "labels") != ids.end());
+}
+
+TEST_CASE("MakeFreshCreate: a queued draft opened again has no issue key and no account mark (#2882)") {
+    IssueDraft draft;
+    draft.ExistingIssueKey = "ENG-12";
+    draft.QueuedAccount = "0123456789ab";
+    draft.FieldValues["issuekey"] = "ENG-12";
+    draft.FieldValues["key"] = "ENG-12";
+    draft.FieldValues["summary"] = "X";
+    IssueDraftHelpers::MakeFreshCreate(draft);
+    CHECK(draft.ExistingIssueKey.empty());
+    CHECK(draft.QueuedAccount.empty()); // kept, the new issue would wait for the account it was first written with
+    CHECK(draft.FieldValues.size() == 1u);
+    CHECK(draft.FieldValues.count("summary") == 1u);
+}
+
+TEST_CASE(
+    "ScrubFreshCreatePayload: a restored create keeps its account mark, without it the replay holds it for good") {
+    IssueDraft draft;
+    draft.FieldValues["issuekey"] = "ENG-12"; // stray: an ExistingIssueKey would make it an update, restored as it is
+    draft.QueuedAccount = "0123456789ab";
+    std::string err;
+    IssueDraft restored;
+    REQUIRE(IssueDraftHelpers::FromJson(
+        IssueDraftHelpers::ScrubFreshCreatePayload(IssueDraftHelpers::ToJson(draft), err), restored, err));
+    CHECK(restored.FieldValues.count("issuekey") == 0u);
+    CHECK(restored.QueuedAccount == "0123456789ab");
+}
+
+TEST_CASE("IssueDraft: the account mark survives the queue and is left out of a listing") {
+    IssueDraft draft;
+    draft.ProjectKey = "ENG";
+    draft.FieldValues["description"] = R"(x,"queuedAccount":"kept")"; // typed text is never taken for the mark
+    const std::string plain = IssueDraftHelpers::ToJson(draft);
+    CHECK(IssueDraftHelpers::WithoutQueuedAccount(plain) == plain);
+    draft.QueuedAccount = "0123456789ab";
+    const std::string queued = IssueDraftHelpers::ToJson(draft);
+    IssueDraft parsed;
+    std::string err;
+    REQUIRE(IssueDraftHelpers::FromJson(queued, parsed, err));
+    CHECK(parsed.QueuedAccount == "0123456789ab");
+    CHECK(IssueDraftHelpers::WithoutQueuedAccount(queued) == plain);
+}
+
+TEST_CASE("IssueDraftHelpers: a parent is compared by its key (#3295)") {
+    IssueDraft draft;
+    CachedTicket existing;
+    existing.fieldValues["parent"] = "PROJ-100 - The epic";
+    SUBCASE("the same parent, with or without its summary, is no change") {
+        for (const char* same : {"PROJ-100", " PROJ-100 ", "PROJ-100 - The epic", "PROJ-100 - Its old name"}) {
+            draft.ParentKey = same;
+            CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).empty());
+            IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+            CHECK(draft.ParentKey.empty());
+        }
+    }
+    SUBCASE("another parent is a change") {
+        draft.ParentKey = "PROJ-10";
+        CHECK(IssueDraftHelpers::ComputeFieldChanges(draft, existing).size() == 1);
+        IssueDraftHelpers::PruneUnchangedFields(draft, existing);
+        CHECK(draft.ParentKey == "PROJ-10");
+    }
 }

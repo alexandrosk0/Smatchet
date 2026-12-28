@@ -57,6 +57,16 @@ TEST_CASE("AssistantAiFieldsDiffer — an edit to any staged AI field reads as d
         work.AgentsMdGlobalPath = "/new/agents.md";
         CHECK(AssistantAiFieldsDiffer(work, saved));
     }
+    SUBCASE("each custom-server consent alone") {
+        bool TrackerConfig::*const flags[] = {
+            &TrackerConfig::AiAllowCustomEndpointOpenAi, &TrackerConfig::AiAllowCustomEndpointAnthropic,
+            &TrackerConfig::AiAllowCustomEndpointDeepSeek, &TrackerConfig::AiAllowCustomEndpointOllama};
+        for (bool TrackerConfig::*const flag : flags) {
+            TrackerConfig work = saved;
+            work.*flag = !(saved.*flag);
+            CHECK(AssistantAiFieldsDiffer(work, saved));
+        }
+    }
     SUBCASE("auto-discover toggle") {
         TrackerConfig work = saved;
         work.AgentsMdAutoDiscoverProject = true;
@@ -80,6 +90,8 @@ TEST_CASE("CopyAssistantAiFields — Save semantics: working AI fields flush int
     work.AiReasoningEffort = "medium";
     work.AiAllowCustomEndpointOpenAi = true;
     work.AiAllowCustomEndpointAnthropic = true;
+    work.AiAllowCustomEndpointDeepSeek = true;
+    work.AiAllowCustomEndpointOllama = true;
     work.AgentsMdGlobalPath = "/g/agents.md";
     work.ProjectAgentsMdPath = "/p/agents.md";
     work.AgentsMdAutoDiscoverProject = true;
@@ -102,6 +114,8 @@ TEST_CASE("CopyAssistantAiFields — Save semantics: working AI fields flush int
     CHECK(cfg.AiReasoningEffort == "medium");
     CHECK(cfg.AiAllowCustomEndpointOpenAi);
     CHECK(cfg.AiAllowCustomEndpointAnthropic);
+    CHECK(cfg.AiAllowCustomEndpointDeepSeek);
+    CHECK(cfg.AiAllowCustomEndpointOllama);
     CHECK(cfg.AgentsMdGlobalPath == "/g/agents.md");
     CHECK(cfg.ProjectAgentsMdPath == "/p/agents.md");
     CHECK(cfg.AgentsMdAutoDiscoverProject);

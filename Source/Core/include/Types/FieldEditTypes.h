@@ -19,11 +19,23 @@ struct FieldEditResult {
     /// pipeline flattens the mutation's TrackerError (N12 item 13b). Local-validation errors
     /// keep the default false — they are never offline-queueable.
     bool ErrorTransient = false;
+    /// The client holds this one edit back (TrackerError::WaitsForSetup), which says nothing about whether the tracker
+    /// can be reached: queued without a probe, and other edits go on.
+    bool ErrorWaits = false;
     /// The mutation was cancelled (TrackerErrorKind::Cancelled: the app-lifetime shutdown token stops a request, or its
     /// retry, before it is sent). Queued like a transient failure: a field edit replaces the value and replay checks
     /// the conflict base, so sending it again is safe even when an earlier, failed attempt may have landed.
     bool ErrorCancelled = false;
+    /// Nothing of this edit was sent (TrackerError::RequestNotSent), so a message may say so.
+    bool ErrorNotSent = false;
+    /// The settings named another account or GitHub server between a refused send and its retry, which was not sent.
+    bool ErrorOtherTarget = false;
+    /// The tracker refused the sign-in or the permission (TrackerErrorKind::Auth).
+    bool ErrorAuth = false;
     std::unordered_map<std::string, std::string> UpdatedDisplayValues;
+    /// The document this edit writes (ADF JSON text or HTML), by field id, for fields the tracker stores as one.
+    /// Applied to CachedTicket::fieldRichValues; a field updated without an entry here loses its old rich value.
+    std::unordered_map<std::string, std::string> UpdatedRichValues;
 };
 
 #endif // SMATCHET_TYPES_FIELD_EDIT_TYPES_H

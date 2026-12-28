@@ -68,10 +68,15 @@ void DrawTicketGridHeaderContextMenu(const TicketGridColumn& col, const TrackerF
 /// short-circuits before the classifier runs. Defined in SmatchetGridSearchUi.cpp.
 bool GridSearchFiltersRows(const GridPane& pane);
 
+/// True when emptying `pane`'s search box also takes back the query its Enter applied: that query is still the view's
+/// unsaved one. Defined in SmatchetGridSearchUi.cpp.
+bool GridSearchClearRevertsQuery(const UiDrawSession& d, const GridPane& pane);
+
 /// The text the row filter should match for `pane`: its trimmed search-box content when
 /// GridSearchFiltersRows holds, otherwise empty (which TicketMatchesGridFilter treats as
 /// "match everything"). Defined in SmatchetGridSearchUi.cpp.
-std::string GridSearchRowFilterText(const GridPane& pane);
+/// `cfg` names this pane's site: an issue link to another site is kept as text and matches no row.
+std::string GridSearchRowFilterText(const GridPane& pane, const TrackerConfig& cfg);
 
 /// What the line under `pane`'s search box says about `input` read as a query: a structural fault (blocking), an
 /// unknown field (Jira, against the pane's own catalog), or the part of the query a GitHub or Linear pane's
@@ -86,6 +91,9 @@ std::string GetCellRawForCopy(const CachedTicket& ticket, const TicketGridColumn
 void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vector<size_t>& sortedIdx,
                        const std::vector<TicketGridColumn>& columns, const TrackerFieldCatalogIndex& catalog,
                        const GridRectSelection& sel);
+
+/// AppController::CopyIssueTypeCreateMeta, for files that do not include AppController.h.
+std::vector<TrackerIssueTypeCreateMeta> CopyIssueTypeCreateMeta(const AppController& app);
 
 /// What the last CopyGridRectAsTsv put on the clipboard, with the stored date behind each date cell: a paste of that
 /// very text reads the dates from here (the copied text shows them in display form). UI thread only.
@@ -104,6 +112,38 @@ std::uint64_t ComputeGridSortSignature(const std::string& sortFingerprint, std::
 /// seeding PrimaryRow / SortSignature / ActiveIssueId. Shared by the menu-bar
 /// "Select All" item and the grid-local Ctrl+A handler so the two stay in sync.
 void GridSelectAllRows(GridPane& pane, const std::vector<CachedTicket>& tickets);
+
+/// True when `view`, resolved from the loaded views bucket, is `pane`'s own view and not a stand-in for it.
+inline bool PaneOwnsView(const GridPane& pane, const ViewDefinition* view) {
+    return view != nullptr && pane.viewBucketIsOwn && view->Id == pane.viewId;
+}
+
+/// Records the view and the query `pane` shows now. True when either differs from the last call's: an open new-issue
+/// draft then belongs to a view or a query that is gone. Allocates only on a change.
+inline bool UpdateDraftContext(GridPane& pane, const std::string& query) {
+    if (pane.draftContextKnown && pane.draftContextViewId == pane.viewId && pane.draftContextQuery == query) {
+        return false;
+    }
+    const bool changed = pane.draftContextKnown;
+    pane.draftContextViewId = pane.viewId;
+    pane.draftContextQuery = query;
+    pane.draftContextKnown = true;
+    return changed;
+}
+
+namespace smatchet {
+namespace ui {
+/// `changed` rewrote the sort rules of its view: every other pane showing that view applies them on its next draw, else
+/// its table keeps the old order and its next header click writes its own rules over the new ones.
+inline void FlagSortSpecsForPanesOnSameView(std::vector<GridPane>& panes, const GridPane& changed) {
+    for (GridPane& other : panes) {
+        if (&other != &changed && other.viewId == changed.viewId && other.backendKey == changed.backendKey) {
+            other.forceApplySortSpecs = true;
+        }
+    }
+}
+} // namespace ui
+} // namespace smatchet
 
 std::string BuildGridContextSignature(const ViewDefinition* view, const std::string& jqlQuery);
 /// Closes the new-issue row because the grid under it changes, and says what became of its text.
@@ -144,6 +184,10 @@ bool NewIssueRowDropZoneForTests(float& minY, float& maxY);
 bool ImGuiEffectiveKeyCtrl();
 bool ImGuiEffectiveKeyShift();
 std::string BuildCellKey(const std::string& issueId, const std::string& fieldId);
+
+/// The cell a write targets, scoped by tracker site (`backendKey` is the pane's cache backend key): two sites can both
+/// have an issue with the same key. Keys UiDrawSession::cellFeedbackByKey and the edit queue's latest-per-cell rule.
+std::string CellWriteKey(const std::string& backendKey, const std::string& issueId, const std::string& fieldId);
 /// `mode` Delta (default) downloads only changed tickets; Full forces the whole-view download (Shift+Refresh).
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory,
                          smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);
@@ -171,8 +215,9 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 /// AppController to it, so the chip row's TU does not include AppController.h.
 class GridFacetPaneSource {
   public:
-    /// The pane's resolved-view snapshot (the query its rows were fetched with), or null.
-    virtual std::shared_ptr<const ViewDefinition> ResolvedView(const std::string& paneId) const = 0;
+    /// The pane's own view as its tracker's views bucket holds it now, loaded or not, or null. Read it and drop it in
+    /// the same frame: a store change moves it.
+    virtual const ViewDefinition* StoredView(const GridPane& pane) const = 0;
     /// The pane's saved user roster.
     virtual const std::vector<TrackerUser>& Roster(const std::string& paneId) const = 0;
     /// The pane's field catalog, or null.
@@ -273,6 +318,9 @@ bool QueueSingleCellFieldEdit(AppController& app, UiDrawSession& d, const std::s
 /// `entryId` and queues its inverse as ordinary edits. A no-op when the entry is gone. An entry whose pane switched
 /// tracker or site (or Jira account) since is dropped, with the "nothing to undo" toast and no write.
 void UndoGridEntryById(AppController& app, UiDrawSession& d, std::uint64_t entryId);
+
+/// Drops the pane's undo and redo entries that were written to a tracker, site or account it no longer shows.
+void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::string& paneId);
 
 /// Grid Ctrl+Z: undoes the newest entry of `paneId`, after dropping the pane's entries written to a tracker it has
 /// since left (so an older entry of the tracker shown now is next). An entry whose save has not landed yet answers with

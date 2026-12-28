@@ -24,7 +24,7 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58759}"
 # imgui_test_engine filter is substring match.
-FILTER="${UI_TEST_FILTER:-ThumbnailLoadingCue}"
+FILTER="${UI_TEST_FILTER:-Thumbnail}"
 
 if [ ! -f "$EXE" ]; then
     echo "FAIL: $EXE not found. Build with: cmake --build --preset ninja-ui-test-msvc --target SmatchetStandalone" >&2
@@ -39,8 +39,9 @@ ui_test_require_fresh_exe "$EXE" || exit 2
 ui_test_isolate_home --seed
 
 echo "[test-ui-attachment-thumbnail-loading-cue] launching ephemeral Smatchet (port $TEST_PORT)..."
-RAW_OUTPUT="$("$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
-    --mcp-port="$TEST_PORT" 2>&1 || true)"
+ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    --mcp-port="$TEST_PORT" || exit 1
+RAW_OUTPUT="$UI_TEST_OUTPUT"
 
 echo "$RAW_OUTPUT" | tail -40
 

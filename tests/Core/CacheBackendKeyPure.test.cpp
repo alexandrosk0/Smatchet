@@ -371,6 +371,123 @@ TEST_CASE("StartedKeyCoversKey: a tracker set up after the start is the one star
     CHECK_FALSE(smatchet::cache_keys::StartedKeyCoversKey("Jira", ""));
 }
 
+TEST_CASE("ConfigNamesOtherGitHubServer: only the server counts, not the repository") {
+    using smatchet::cache_keys::ConfigNamesOtherGitHubServer;
+    TrackerConfig cfg;
+    cfg.TrackerType = "GitHub";
+    cfg.GitHubBaseUrl = "https://git.example.com:8443/api/v3";
+    cfg.GitHubOwner = "Octo";
+    cfg.GitHubRepo = "One";
+    const std::string key = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    cfg.GitHubOwner = "other";
+    cfg.GitHubRepo.clear();
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    cfg.TrackerType = "Jira"; // another pane's tracker is active
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    // The host after a login part is where a request goes.
+    for (const char* const login : {"https://git.example.com:x@evil.example/api/v3",
+                                    "https://git.example.com:@evil.example", "https://git.example.com@evil.example",
+                                    "git.example.com:x@evil.example", "https://git.example.com:1\\@evil.example",
+                                    "https://git.example.com%40evil.example", "https://git.example .com"}) {
+        CAPTURE(login);
+        cfg.GitHubBaseUrl = login;
+        CHECK(ConfigNamesOtherGitHubServer(cfg, key));
+        // The client refuses it, so a queued write waits as well, even under the key this very address gives.
+        TrackerConfig same = cfg;
+        same.GitHubOwner = "octo";
+        same.GitHubRepo = "one";
+        const std::string own = smatchet::cache_keys::ResolvePaneCacheKey(same, "GitHub");
+        REQUIRE(own != "GitHub");
+        CHECK(ConfigNamesOtherGitHubServer(same, own));
+        CHECK(smatchet::cache_keys::QueuedSiteHoldReason(same, own).find("address") != std::string::npos);
+        CHECK(smatchet::cache_keys::QueuedSiteHoldReason(same, "GitHub").empty()); // the client sends these
+    }
+    cfg.GitHubBaseUrl = " https://git.example.com/api/v3/@x "; // no login part
+    CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, key));
+    cfg.GitHubBaseUrl.clear(); // github.com
+    CHECK(ConfigNamesOtherGitHubServer(cfg, key));
+    for (const char* const siteless : {"", "GitHub", "GitHub@", "GitHub@host", "Plane@git.example.com/one",
+                                       "Linear@api.linear.app/eng", "Jira@a.example.com#0123456789ab"}) {
+        CAPTURE(siteless);
+        CHECK_FALSE(ConfigNamesOtherGitHubServer(cfg, siteless));
+    }
+}
+
+TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds the API key") {
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::QueuedCreateAccountMark;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = " lin_api_one ";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    const std::string mark = QueuedAccountMark(cfg, key);
+    CHECK(mark.size() == 12u);
+    CHECK(QueuedAccountMark(cfg, "Linear") == mark); // no team configured: the draft names it
+    cfg.LinearApiKey = "lin_api_one";
+    CHECK(QueuedAccountMark(cfg, key) == mark);
+    cfg.LinearApiKey = "lin_api_two";
+    CHECK(QueuedAccountMark(cfg, key) != mark);
+    CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
+    CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
+    CHECK(QueuedCreateAccountMark(cfg, key, "ENG") == QueuedAccountMark(cfg, key));
+    CHECK(QueuedCreateAccountMark(cfg, key, "Mobile-App") == QueuedAccountMark(cfg, key)); // a project, no team id
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; // another workspace has no such team
+    const std::string idKey = TrackerCacheBackendKey(cfg);
+    CHECK(QueuedCreateAccountMark(cfg, idKey, "").empty());
+    CHECK(QueuedCreateAccountMark(cfg, idKey, "eng").empty());
+    CHECK(QueuedCreateAccountMark(cfg, idKey, cfg.LinearTeamId).empty());
+    CHECK(QueuedCreateAccountMark(cfg, idKey, "OPS") == QueuedAccountMark(cfg, idKey)); // looked up by its key
+    CHECK_FALSE(QueuedAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty()); // but it can have the same issue key
+    cfg.LinearTeamId.clear();
+    cfg.LinearApiKey.clear();
+    CHECK(QueuedAccountMark(cfg, key) == "none");
+}
+
+TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was queued for") {
+    using smatchet::cache_keys::QueuedSiteHoldReason;
+    using smatchet::cache_keys::QueuedWriteHoldReason;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_one";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
+    CHECK(QueuedWriteHoldReason(cfg, key, mark).empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "").empty()); // queued before marks existed: its account is unknown
+    // Written without a key: there is none to switch back to.
+    CHECK(QueuedWriteHoldReason(cfg, key, "none") == QueuedWriteHoldReason(cfg, key, ""));
+    CHECK(QueuedSiteHoldReason(cfg, key).empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Linear", mark).empty());
+    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    const std::string idKey = TrackerCacheBackendKey(cfg);
+    CHECK(QueuedWriteHoldReason(cfg, idKey, "").empty());
+    CHECK(QueuedWriteHoldReason(cfg, idKey, mark).empty());
+    using smatchet::cache_keys::QueuedCreateHoldReason;
+    CHECK(QueuedCreateHoldReason(cfg, idKey, "", "ENG").empty());
+    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "", "OPS").empty());
+    CHECK(QueuedCreateHoldReason(cfg, idKey, mark, "OPS").empty());
+    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "0123456789ab", "OPS").empty());
+    CHECK(QueuedCreateHoldReason(cfg, "Plane", "", "OPS").empty());
+    TrackerConfig noTeam;
+    noTeam.LinearApiKey = "lin_api_one";
+    CHECK(QueuedCreateHoldReason(noTeam, "Linear", "", cfg.LinearTeamId).empty()); // sent by the team id it names
+    CHECK_FALSE(QueuedCreateHoldReason(noTeam, "Linear", "", "OPS").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, idKey, "0123456789ab").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, "Linear", "0123456789ab").empty());
+    cfg.LinearTeamId.clear();
+    cfg.LinearTeamKey = "OPS";
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, mark).empty());
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, key).empty());
+
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Jira@elsewhere.example.com#0123456789ab", "").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Plane", "").empty());
+}
+
 TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
     using smatchet::cache_keys::ConfigNamesCacheKeySite;
     TrackerConfig cfg;
@@ -393,4 +510,25 @@ TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only whil
 
     CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no site in the key
     CHECK(ConfigNamesCacheKeySite(cfg, ""));
+}
+
+// #2971: an issue key read from a pasted link means that issue only on the link's own site.
+TEST_CASE("LinkIsOnAnotherSite compares the host of a pasted link with the site of the cache key") {
+    using smatchet::cache_keys::LinkIsOnAnotherSite;
+    const std::string jira = "Jira@acme.atlassian.net#0123abcd";
+    CHECK_FALSE(LinkIsOnAnotherSite("https://acme.atlassian.net/browse/PROJ-7", jira));
+    CHECK_FALSE(LinkIsOnAnotherSite("HTTPS://ACME.atlassian.net/browse/PROJ-7?focus=1", jira));
+    CHECK(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https://acme.atlassian.net.example.com/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https://acme.atlassian.net@example.com/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https://acme.atlassian.net:x@evil.example/browse/PROJ-7", jira));
+    CHECK(LinkIsOnAnotherSite("https:///other.atlassian.net/browse/PROJ-7", jira));
+    CHECK_FALSE(LinkIsOnAnotherSite("https://acme.atlassian.net:443/browse/PROJ-7", jira));
+    CHECK_FALSE(LinkIsOnAnotherSite("acme.atlassian.net/login?dest=https://other.atlassian.net/browse/PROJ-7", jira));
+
+    CHECK_FALSE(LinkIsOnAnotherSite("https://app.plane.so/acme/browse/A-1", "Plane@api.plane.so/acme"));
+    CHECK(LinkIsOnAnotherSite("https://plane.example.com/acme/browse/A-1", "Plane@api.plane.so/acme"));
+
+    CHECK_FALSE(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", "Jira")); // the key names no site
+    CHECK_FALSE(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", ""));
 }

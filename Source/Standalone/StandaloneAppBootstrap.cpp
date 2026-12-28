@@ -10,6 +10,7 @@
 
 #include "StandaloneAppBootstrap.h"
 
+#include "SmatchetCrashHandler.h"
 #include "StandaloneBoot_detail.h"
 #include "StandaloneTouchBridge.h"
 #include "Ui/TouchInputRouter.h"
@@ -394,6 +395,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
             auto mcp = std::make_unique<McpPlugin>(mcpPort);
             if (forceMcp) {
                 mcp->AcceptSpawnToken(); // --ephemeral
+                ctx.pluginHost->PinMcpEndpoint(mcpPort);
             }
             ctx.pluginHost->Register(std::move(mcp));
         }
@@ -546,6 +548,10 @@ bool Initialize(BootstrapContext& ctx, int argc, char** argv, HeadlessCliMode /*
 
     SetupRuntimePaths(!ConfigManager::GetUserDataDirectory().empty());
 
+    // debug.dump_self's writer, before InitAppAndPlugins starts the server that can ask for it: a hung spawned
+    // instance is what the command is for.
+    smatchet::InstallSelfDumpProvider();
+
     const TrackerConfig windowStateCfg = ConfigManager::Load();
     int initialWindowW = std::max(320, windowStateCfg.WindowWidth);
     int initialWindowH = std::max(240, windowStateCfg.WindowHeight);
@@ -656,6 +662,12 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
         // command by one frame; the in-Draw drain still runs every frame.
         if (g_ui.cfgInitialized) {
             ctx.app->mainThreadDispatcher.Drain();
+        }
+
+        // As RenderOneFrame does (main.cpp): only the GL backend keeps the atlas texture itself.
+        if (SmatchetCheckAndApplyFontReload() && !useDx12) {
+            ImGui_ImplOpenGL3_DestroyDeviceObjects();
+            ImGui_ImplOpenGL3_CreateDeviceObjects();
         }
 
         if (useDx12) {

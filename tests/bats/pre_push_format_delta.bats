@@ -9,6 +9,9 @@
 # carries deliberate drift. Skips when clang-format / git-clang-format are
 # absent (the hook fails open / falls back whole-file in that case).
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     HOOK="$REPO_ROOT/scripts/git-hooks/pre-push"

@@ -26,6 +26,7 @@
 #include "Ui/SmatchetInlineError.h"
 #include "Ui/SmatchetAutocompleteUi.h"
 #include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetUnsavedQuery.h"
 #include "Ui/SmatchetViewSwitchTooltip.h"
 #include "SmatchetImGuiFonts.h"
 
@@ -280,7 +281,8 @@ void DrawSortByPopupBody(UiDrawSession& d, ViewDefinition*& activeViewForGrid,
     sortChanged |= DrawAddSortRule(pane, specs, columns);
 
     if (sortChanged) {
-        d.pane().forceApplySortSpecs = true; // per-pane since Slice 2
+        pane.forceApplySortSpecs = true; // per-pane since Slice 2
+        smatchet::ui::FlagSortSpecsForPanesOnSameView(d.gridPanes, pane);
         // Autosaved (column-view-save-simplification): no dirty flag, no strip. See
         // ActiveProjectDrawCtx::requestedColumnWidths / the grid-table write-back for the
         // sibling width/order autosave; this popup edits SortSpecs/HideParents/StoryGroupSort
@@ -299,8 +301,8 @@ void ArmPaneAdd(UiDrawSession& d, const std::string& sourceId) {
 // Header "+" / "▾" split-button (pane-backend-picker Slice 2; moved from the pane
 // strip to the left of the view selector). Bare "+" always duplicates this pane (no
 // backend arg = same-backend path). "▾" caret renders only when the picker has ≥2 rows
-// (PaneBackendTargetsPure: one per credentialed backend, one per Jira site when there are
-// 2+ sites); a Jira site row switches the global active site before the pane opens.
+// (PaneBackendTargetsPure: one per credentialed backend, one per Jira site when 2+ sites
+// are usable); a Jira site row switches the global active site before the pane opens.
 // Selecting a backend (with no specific view) opens its default/active view; an
 // optional view submenu lists saved views. The host applies requests after the pane
 // loop (never mutates gridPanes mid-iteration).
@@ -393,6 +395,19 @@ const char* GridSearchModeTooltip(smatchet::gridsearch::GridSearchInputKind kind
 void ClearGridSearchRejection(GridPane& pane) {
     pane.gridSearchRejection = TrackerParseExplain::ParseMessage();
     pane.gridSearchRejectWatch.Armed = false;
+    pane.gridSearchRejectWatch.Refused = false;
+}
+
+// The box was emptied by Clear or Esc: the answer to its last apply goes with the text, and so does the query that
+// apply put on the view, unless something else has replaced or saved it since. The view is re-run after the pane
+// loop, like the Enter that applied it.
+void NoteGridSearchCleared(UiDrawSession& d, GridPane& pane) {
+    ClearGridSearchRejection(pane);
+    if (GridSearchClearRevertsQuery(d, pane)) {
+        d.paneDeferredActionPaneId = pane.id;
+        d.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchRevert;
+        d.paneDeferredWaitFrames = 0;
+    }
 }
 
 // Re-validates the box's text only when it, the pane's backend or its field catalog changed since the last check.
@@ -426,8 +441,8 @@ void RefreshGridSearchValidation(const AppController& app, GridPane& pane,
 // whether or not the pane is focused (each pane counts its own request ids, so the focused pane's stats would be
 // another tracker's answer). A view switch drops a pending or shown answer: it was about another view's query. So
 // does any other change of the view's query once the answer shows (a Discard, the Views editor, User Info's "add to
-// query"), read from the chip row's memo of the pane's own view when that memo came from the live views store, not
-// the kick-time snapshot a pane on another tracker reads, which keeps the saved query through an unsaved apply; a
+// query"), read from the chip row's memo of the pane's own view when that memo came from the loaded view, not from the
+// stored bucket a pane on another tracker reads, which holds the confirmed query; a
 // pending answer is left alone, because that memo catches up with an apply only when the chip row next draws. An empty
 // box is no reason to drop it, because a facet chip applies from an empty box and arms this same watch; Esc, Clear and
 // an edit drop the answer where they change the box.
@@ -441,7 +456,7 @@ void PollGridSearchRejectWatch(const AppController& app, GridPane& pane) {
         ClearGridSearchRejection(pane);
         return;
     }
-    if (!watch.Armed) {
+    if (!watch.Armed && !watch.Refused) {
         return;
     }
     const double now = ImGui::GetTime();
@@ -504,7 +519,7 @@ void HandleGridSearchEscape(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
         return;
     }
     if (SmatchetInput::ClearSearchOnEscape(pane.gridSearchInputId, pane.gridSearchBuf)) {
-        ClearGridSearchRejection(pane); // the answer was about the text Esc just cleared
+        NoteGridSearchCleared(d, pane);
     }
 }
 
@@ -517,8 +532,18 @@ bool DrawGridSearchSuggestions(const AppController& app, UiDrawSession& d, const
                                const ImVec2& rectMin, const ImVec2& rectSize, bool boxHot) {
     namespace gs = smatchet::gridsearch;
     JqlEditorState& acp = d.gridSearchAcp;
+    // A press on the list ends the box's edit in this same frame, before the list is drawn: without this last draw no
+    // row would ever see the click. The second press of a double click picks nothing more; it only keeps the caret.
+    const bool pressInList = ImGui::IsMouseClicked(ImGuiMouseButton_Left) &&
+                             acp.jqlAcpPopupMax.y > acp.jqlAcpPopupMin.y &&
+                             ImGui::IsMouseHoveringRect(acp.jqlAcpPopupMin, acp.jqlAcpPopupMax, false);
+    if (pressInList && ImGui::GetMouseClickedCount(ImGuiMouseButton_Left) > 1) {
+        acp.jqlAcpWantsJqlInputFocus = true;
+        return false;
+    }
     TrackerQueryAcp_TickPaneUserSearch(app, d.gridSearchAcpCacheKey, acp, meta, kind);
-    if (!boxHot || acp.jqlAcpListDismissed || built != modeNow || modeNow == gs::GridSearchSuggestMode::Off) {
+    if ((!boxHot && !pressInList) || acp.jqlAcpListDismissed || built != modeNow ||
+        modeNow == gs::GridSearchSuggestMode::Off) {
         return false;
     }
     std::vector<QuerySuggestion> merged = build.Items;
@@ -580,6 +605,9 @@ void DrawGridSearchModeGlyph(smatchet::gridsearch::GridSearchInputKind kind,
 // only by the box it came from.
 void TakeGridSearchFocusRequests(UiDrawSession& d, GridPane& pane, bool ownsAcp) {
     if (ownsAcp && d.gridSearchAcp.jqlAcpWantsJqlInputFocus) {
+        if (ImGui::IsMouseDown(ImGuiMouseButton_Left)) {
+            return; // still the pick's press: the box would read a small move of the mouse as selecting its text
+        }
         d.gridSearchAcp.jqlAcpWantsJqlInputFocus = false;
         ImGui::SetKeyboardFocusHere();
         return;
@@ -700,6 +728,7 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
     if (commit) {
         d.paneDeferredActionPaneId = pane.id;
         d.paneDeferredActionKind = UiDrawSession::PaneDeferredActionKind::GridSearchCommit;
+        d.paneDeferredWaitFrames = 0;
         d.paneDeferredSearchText.assign(pane.gridSearchBuf);
     }
 
@@ -722,7 +751,14 @@ void DrawGridSearchBox(const AppController& app, UiDrawSession& d, GridPane& pan
         ImGui::SameLine();
         if (ImGui::Button("Clear")) {
             pane.gridSearchBuf[0] = '\0';
-            ClearGridSearchRejection(pane);
+            NoteGridSearchCleared(d, pane);
+        }
+        if (ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", GridSearchClearRevertsQuery(d, pane)
+                                        ? SmatchetLocalization::T("gridsearch.clear_tip_revert",
+                                                                  "Empty the box and go back to the view's saved "
+                                                                  "query (Esc in the box)")
+                                        : SmatchetLocalization::T("gridsearch.clear_tip", "Empty the box (Esc in it)"));
         }
     }
 }
@@ -766,7 +802,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     GridPane& pane = d.pane();
     ImGui::Separator();
     // "+" (new grid pane) sits immediately left of the view selector; its backend
-    // picker caret rides along when ≥2 backends are credentialed. Suppressed on the
+    // picker caret rides along when the picker has ≥2 rows. Suppressed on the
     // embedded (mobile) draw: mobile is single-pane and its shell never runs
     // ApplyPaneAddAndCloseRequests, so a click would latch a paneAddRequest that only
     // a later desktop frame could (stale) apply.
@@ -780,7 +816,7 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
     // view's identity into the wrong pane's header. Strict-Id ownership (same discipline as
     // the columns/widths/sort gates): when not the pane's own, show the pane's OWN persisted
     // view name (pane.title) and never highlight a focused-bucket view as this pane's.
-    const bool headerViewIsPanesOwn = activeViewForGrid && activeViewForGrid->Id == pane.viewId;
+    const bool headerViewIsPanesOwn = PaneOwnsView(pane, activeViewForGrid);
     const char* headerViewLabel = headerViewIsPanesOwn
                                       ? activeViewForGrid->Name.c_str()
                                       : (!pane.title.empty() ? pane.title.c_str() : "(no active view)");
@@ -800,8 +836,12 @@ void DrawHeaderViewToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
         const std::string recentsScope = smatchet::recents::MakeScopeKey(app.PaneCacheBackendKey(pane.id), "view");
         const smatchet::dropdown::Event ev =
             smatchet::dropdown::DrawBody(items, smatchet::dropdown::SingleSelect(recentsScope));
+        // The view the pane already shows: picking it is no switch, and must not drop an unsaved query.
+        const bool samePick = headerViewIsPanesOwn && activeViewForGrid->Id == ev.Id;
         // `items` points into the store Activate may change: nothing reads it past this line.
-        if (ev.Kind == smatchet::dropdown::EventKind::Picked && viewState.Activate(ev.Id)) {
+        if (ev.Kind == smatchet::dropdown::EventKind::Picked && !samePick && viewState.Find(ev.Id) != nullptr) {
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(app, d, viewState);
+            viewState.Activate(ev.Id);
             activeViewForGrid = viewState.GetActiveViewMutable();
             if (activeViewForGrid) {
                 d.cfg.JqlQuery = activeViewForGrid->Jql;
@@ -905,7 +945,7 @@ void ResolveTrackerChip(AppController& app, const TrackerConnectivityBannerForUi
             c.trLabel = "● TRACKER DOWN";
             c.trColor = ImVec4(1.0f, 0.35f, 0.35f, 1.0f);
             {
-                const std::string& tw = app.GetLastTicketSyncWarning();
+                const std::string tw = app.GetLastTicketSyncWarning();
                 c.trTip = tw.empty() ? std::string("Tracker not reachable.") : tw;
             }
             break;
@@ -1183,9 +1223,9 @@ void DrawHeaderRightChips(AppController& app, UiDrawSession& d, ViewDefinition* 
 // The chip row's view of the app (SmatchetGridUiSupport.h): forwards each read to AppController.
 class AppFacetPaneSource final : public GridFacetPaneSource {
   public:
-    explicit AppFacetPaneSource(const AppController& app) : app_(app) {}
-    std::shared_ptr<const ViewDefinition> ResolvedView(const std::string& paneId) const override {
-        return app_.GetPaneResolvedView(paneId);
+    AppFacetPaneSource(const AppController& app, const Views& views) : app_(app), views_(views) {}
+    const ViewDefinition* StoredView(const GridPane& pane) const override {
+        return views_.FindInBucket(pane.backendKey, pane.viewId);
     }
     const std::vector<TrackerUser>& Roster(const std::string& paneId) const override {
         return app_.GetPaneAvailableUsers(paneId);
@@ -1198,6 +1238,7 @@ class AppFacetPaneSource final : public GridFacetPaneSource {
 
   private:
     const AppController& app_;
+    const Views& views_;
 };
 
 } // namespace
@@ -1238,7 +1279,7 @@ void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*
 
     // The facet chips are their own row, so the toolbar above keeps its layout; the line under the search box is an
     // overlay and may cover the row's start while it shows.
-    DrawGridFacetChips(AppFacetPaneSource(app), d, d.pane(), activeViewForGrid);
+    DrawGridFacetChips(AppFacetPaneSource(app, viewState), d, d.pane(), activeViewForGrid);
 
     ImGui::Separator();
 }

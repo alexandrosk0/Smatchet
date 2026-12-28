@@ -14,7 +14,10 @@ Related: [`test-authoring` skill](../../agent-layer/agents/_shared/skills/test-a
 5-bucket taxonomy authority, the verification gate and the unit-rig rules), [`quality-pillars.md`](../../agent-layer/docs/agent-rules/quality-pillars.md)
 (the invariants tests defend), [`merge-gates.md`](../../agent-layer/docs/agent-rules/merge-gates.md)
 (how checks become merge-blocking), [`ci-required-check-pattern.md`](../../agent-layer/docs/agent-rules/ci-required-check-pattern.md)
-(why a check is/ isn't *required*).
+(why a check is/ isn't *required*). The dated whole-tree audit — measured coverage, what
+ships untested, the path to 100% and the release gate — is
+[`TESTING_INFRA_AUDIT.md`](../audits/TESTING_INFRA_AUDIT.md) (2026-12-25); where the
+counts below differ from it, the audit is newer.
 
 ---
 
@@ -57,7 +60,7 @@ infrastructure**, never "manual forever."
 | **A** Headless CLI probe | "fn X returns Y" / Lua outputs Z | `debug.<feature>_test` JSON + bash assert | required (non-UI subset) |
 | **B** Scenario + `perf.snapshot` | "frame ≤ N ms" / "cache hit 100%" | `IScenario` drives N frames, asserts rows | perf-fast subset required |
 | **C** Screenshot diff | "cell renders red" / "icon visible" | PNG sentinel-colour scan vs golden | lane blocks on broken harness; golden-diff verdict advisory (step mask) |
-| **D** Sanitizer build | "no UAF on shutdown" / "no leak" | run scenario under ASan (`ninja-msvc-asan`; every Windows ASan preset is ASan-only, UBSan needs a native-Clang build — [BUILD.md § Stack facts](../../BUILD.md#stack-facts)); exit code = assertion | required (Slice C) |
+| **D** Sanitizer build | "no UAF on shutdown" / "no leak" | run scenario under ASan (`ninja-msvc-asan`) or ASan + UBSan (`ninja-clang-asan`, clang-cl from LLVM 22 — [BUILD.md § Stack facts](../../BUILD.md#stack-facts)); exit code = assertion | required (Slice C) |
 | **E** ImGui Test Engine | "drag column" / "type → autocomplete" | drives real ImGui widget tree | lane blocks on broken harness and on per-test failures (llvmpipe-only tests self-skip) |
 
 ### 2.1 Bucket-E traps — docked Preferences + modals
@@ -182,7 +185,7 @@ the `test-authoring` skill § Unit rig. The project facts they apply to:
 
 **Outside branch protection** — but NOT free-running: the all-gates-blocking flip
 (`MERGE_GATES_BLOCK_ALLOWLIST_RE="."`,
-[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):42)
+[`merge-gates.d/00-common.sh`](../../agent-layer/agents/scripts/core/merge-gates.d/00-common.sh):43)
 makes the merge-poller block on EVERY check-run unless its name contains
 `advisory`. The only check exempt by name is `Mobile texture-guard smoke (…,
 advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:
@@ -191,7 +194,7 @@ advisory)`. What remains soft is *step-level*, inside otherwise-blocking checks:
 |---|---|---|---|
 | **Bucket-C screenshot diff** | PR (`needs: windows-msvc`) | per-scenario golden-diff step mask (goldens are per-developer, 0/7 CI-native) — lane-integrity + zero-pass teeth DO block | visual regression verdict advisory until CI-native goldens |
 | **Bucket-E UI tests** | PR | nothing per-test since 2026-08-29 (PR #2161): lane-integrity fails on sentinel `status=fail`; the run step's `continue-on-error` masks only the unreliable exe exit code (4 llvmpipe-only tests self-skip) | — |
-| **Mobile texture-guard smoke (advisory)** | PR | whole check (name-exempt; `--spawn` child hangs ~half of runs under llvmpipe) | no mobile texture gating until hang fix + re-graduation |
+| **Mobile texture-guard smoke (advisory)** | PR | whole check (name-exempt; until 2026-12-22 its command lacked the `cmd` token and never ran the scenario) | no mobile texture gating until green runs of the corrected command + re-graduation |
 | **TSan (Linux)** | PR (paths-scoped) + nightly cron | not branch-`required` (path-filter deadlock) — but a red run still blocks the poller | data-race gating poller-level only |
 | **Sanitizer-nightly / perf-full / tsan nightly** | cron | backstop, not PR-gating | regressions surface next day |
 
@@ -254,7 +257,7 @@ one-glance summary.
 3. **No fuzz / property tests.** Parsers eat untrusted input (tracker JSON, AI
    SSE/NDJSON, p4 annotate, callstacks, markdown/ADF, WAV, image dims) — all
    example-tested only. Direct miss against the "Never crash" pillar.
-   (`grep fuzz` hits only `FuzzyMatch`.) — **[partial]** `tests/fuzz/` now covers image-dims, cpp-lex, callstack, markdown/ADF, AI SSE/NDJSON (E2a/E2b) and the tracker-response *consuming* layer — GitHub/Plane/Linear JSON→`CachedTicket` mappers (E2c); MCP-dispatch + config/locale-override + p4-annotate + WAV parsers still unbacklogged (E2d note: `test/2026-07-05-fuzz-surfaces-next-batch.md`).
+   (`grep fuzz` hits only `FuzzyMatch`.) — **[partial]** `tests/fuzz/` now covers image-dims, cpp-lex, callstack, markdown/ADF, AI SSE/NDJSON (E2a/E2b) and the tracker-response *consuming* layer — GitHub/Plane/Linear JSON→`CachedTicket` mappers (E2c). MCP requests are mutated through the server's real routes in `tests/Plugins/Mcp/McpRequestFuzz.posix.test.cpp` (seeded, not coverage-guided); p4-annotate + WAV parsers still unbacklogged.
 4. **Test-delta gate ≠ assertion quality.** Gate checks a test file *changed*,
    not that it *exercises* the diff — a no-op assertion passes. No mutation signal.
    — **[partial]** infra.md tracks the *inverse* (false-RED on no-runtime-surface); the false-GREEN / mutation-signal half unbacklogged.
@@ -289,7 +292,7 @@ the false-GREEN/mutation half of Gap 4 stays unbacklogged.
 |---|---|---|---|
 | 1 — visual verdicts advisory | Slice B residual (b): CI-native goldens for bucket-C (residual (a) — bucket-E per-test verdicts — DONE 2026-08-29, PR #2161) | [`testing-surface-roadmap.md`](../plans/testing-surface-roadmap.md) § Deviations | open — **narrowed**: only bucket-C's golden-diff step mask remains |
 | 2 — no HTTP-transport tests | extend scripted-HTTP fixture (`JiraCatalogHttpFixture.h`) to search/mutation/user-meta paths | [`debt.md`](../self-improvement/categories/debt.md):65 | open — **partial**: catalog-path coverage only; no general `FakeHttpTransport` fault injection |
-| 3 — no fuzz / property tests | crafted-PNG-dims fuzz against `GoldenImage.h` cap | [`security.md`](../self-improvement/categories/security.md):59-60 | open — **partial**: image-dims/cpp-lex/callstack/ADF/SSE/NDJSON + tracker GitHub/Plane/Linear mappers (E2a-c) covered; MCP-dispatch/config-locale/p4/WAV unbacklogged ([`test/2026-07-05-fuzz-surfaces-next-batch.md`](../self-improvement/categories/test/2026-07-05-fuzz-surfaces-next-batch.md)) |
+| 3 — no fuzz / property tests | crafted-PNG-dims fuzz against `GoldenImage.h` cap | [`security.md`](../self-improvement/categories/security.md):59-60 | open — **partial**: image-dims/cpp-lex/callstack/ADF/SSE/NDJSON + tracker GitHub/Plane/Linear mappers (E2a-c) covered, MCP requests by a seeded mutation test; p4/WAV unbacklogged ([`test/2026-07-05-fuzz-surfaces-next-batch.md`](../self-improvement/categories/applied-2026-07.md)) |
 | 4 — test-delta ≠ assertion quality | auto-PASS classifier for no-runtime-surface diffs | [`infra.md`](../self-improvement/categories/infra.md):60-61 | open — **inverse direction**: tracks false-RED, not the false-GREEN/mutation-signal half (unbacklogged) |
 | 5 — agent fleet near-untested | subagent-eval harness graduation + trace flywheel | [`tooling.md`](../self-improvement/categories/tooling.md):505-507 + plan [`subagent-eval-agentic-coverage.md`](../plans/active/subagent-eval-agentic-coverage.md) | open — Phase 2 (flywheel) gated on Phase 0 judge calibration |
 | 6 — persistence corruption untested | Slice G — cache-open corruption: Phase 1 characterization (this slice) → Phase 2 graceful-rebuild fix → G2 `SQLITE_BUSY` | plan [`slice-g-db-corruption.md`](../plans/shipped/slice-g-db-corruption.md) | open — **partial**: Phase 1 characterizes `LocalCacheManager` corrupt/truncated/empty-on-open ([`LocalCacheManagerCorruption.test.cpp`](../../tests/Core/LocalCacheManagerCorruption.test.cpp), in review); Phase 2 fix + the config open path + `SQLITE_BUSY` (G2) still open |

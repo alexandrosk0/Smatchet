@@ -7,10 +7,11 @@
 // Scope (ADR-0016): scalar conflict detection is 2-way on DISPLAY values — `base`
 // (the persisted pre-edit display string) vs `theirs` (the re-fetched display
 // string). The queued payload ("mine") is in backend format (account / transition
-// ids, ADF) and plays no part in the detection decision; it is shown in the resolve
-// modal for the user's benefit only.
+// ids, ADF) and plays no part in that comparison. Only a plain text, number or date
+// field also compares it with `theirs`, in OfflineQueueService::ServerHoldsQueuedValue.
 
 #include "Sha256.h"
+#include "Sync/RemoteVersionPure.h"
 
 #include <cstddef>
 #include <string>
@@ -64,6 +65,12 @@ inline bool ServerMovedFromBase(const std::string& base, const std::string& thei
     return baseTrimmed != TrimWhitespace(theirs);
 }
 
+/// True when two scalar values are the same value: equal once trimmed, or two date-time stamps of one instant
+/// (a tracker may return the stamp we wrote in another zone, which is not a change).
+inline bool SameFieldValue(const std::string& a, const std::string& b) {
+    return smatchet::sync::IsSameRemoteVersion(TrimWhitespace(a), TrimWhitespace(b));
+}
+
 /// Presence-aware scalar move detection (ADR-0016). When `hasBase` is true the base was CAPTURED
 /// — even a blank base is a real reference, so a server value that differs from it (including
 /// blank→non-blank) is a move worth asking about. When `hasBase` is false there is no reference
@@ -74,7 +81,7 @@ inline bool ServerMovedFromCapturedBase(bool hasBase, const std::string& base, c
     if (!hasBase) {
         return false;
     }
-    return TrimWhitespace(base) != TrimWhitespace(theirs);
+    return !SameFieldValue(base, theirs);
 }
 
 /// Whether a recorded scalar conflict's `mine` text is the user's queued value, so the dialog may show it. A

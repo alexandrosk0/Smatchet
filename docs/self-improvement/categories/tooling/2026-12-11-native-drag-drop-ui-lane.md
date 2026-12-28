@@ -3,7 +3,7 @@
 - **Category**: tooling
 - **Priority**: P3
 - **Date**: 2026-12-11
-- **Observed on**: slice S6b of `docs/plans/active/input-ux-w3-attachments-drop-paste.md` (the standalone Win32 OLE drop target).
+- **Observed on**: slice S6b of `docs/plans/input-ux-w3-attachments-drop-paste.md` (the standalone Win32 OLE drop target).
 - **Status**: open
 
 ## What happened

@@ -4,6 +4,8 @@
 #include "SmatchetUiSession.h"
 #include "SmatchetWindowExpand.h"
 
+#include "imgui_internal.h" // ImGuiWindow::DockNode, ImGuiDockNode
+
 #include <algorithm>
 
 namespace SmatchetToolWindowLayout {
@@ -74,6 +76,25 @@ void Repair(UiDrawSession& d, const Spec& spec) {
     size.x = (std::min)((std::max)(size.x, spec.MinSize.x), vp->WorkSize.x * 0.92f);
     size.y = (std::min)((std::max)(size.y, spec.MinSize.y), vp->WorkSize.y * 0.88f);
     ImGui::SetWindowPos(RightEdgePos(*vp, size), ImGuiCond_Always);
+    ImGui::SetWindowSize(size, ImGuiCond_Always);
+}
+
+void FitOnAppear(const UiDrawSession& d) {
+    const ImGuiViewport* vp = ImGui::GetMainViewport();
+    // A minimised app has no work area to fit into.
+    if (vp == nullptr || vp->WorkSize.x <= 0.0f || vp->WorkSize.y <= 0.0f || !ImGui::IsWindowAppearing() ||
+        SmatchetWindowExpand::IsCurrentWindowExpanded(d)) {
+        return;
+    }
+    // IsWindowDocked can still say no on the first frame of a docked window, so the node decides. A window alone in a
+    // floating node (the other tabs are closed) is drawn as a plain floating window and keeps its own place.
+    const ImGuiDockNode* node = ImGui::GetCurrentWindowRead()->DockNode;
+    if (ImGui::IsWindowDocked() || (node != nullptr && !(node->IsFloatingNode() && node->Windows.Size <= 1))) {
+        return;
+    }
+    const ImVec2 old = ImGui::GetWindowSize();
+    const ImVec2 size((std::min)(old.x, vp->WorkSize.x), (std::min)(old.y, vp->WorkSize.y));
+    ImGui::SetWindowPos(ClampToWorkArea(*vp, ImGui::GetWindowPos(), size), ImGuiCond_Always);
     ImGui::SetWindowSize(size, ImGuiCond_Always);
 }
 

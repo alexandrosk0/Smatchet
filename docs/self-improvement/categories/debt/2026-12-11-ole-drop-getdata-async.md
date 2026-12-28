@@ -3,7 +3,7 @@
 - **Category**: debt
 - **Priority**: P2
 - **Date**: 2026-12-11
-- **Observed on**: slice S6b of `docs/plans/active/input-ux-w3-attachments-drop-paste.md`, raised by both the opus `code-review` and the `security-review` passes as a Medium (Pillar 2).
+- **Observed on**: slice S6b of `docs/plans/input-ux-w3-attachments-drop-paste.md`, raised by both the opus `code-review` and the `security-review` passes as a Medium (Pillar 2).
 - **Status**: open
 
 ## What happened

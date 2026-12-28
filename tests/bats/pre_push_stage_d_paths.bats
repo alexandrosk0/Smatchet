@@ -15,6 +15,9 @@
 # each is planted as a stub that exits 1 (a violation), so a refused push names
 # exactly which check the changed file triggered.
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     # A hook or linked worktree exports these; left set, every `git -C "$FIX"`
     # below would act on the caller's repository instead of the fixture.

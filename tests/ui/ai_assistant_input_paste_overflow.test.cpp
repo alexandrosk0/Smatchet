@@ -2,37 +2,20 @@
 // Issue #1699: pasting > cap bytes into the Assistant chat input must NOT
 // overflow the fixed process-static buffer.
 //
-// THE BUG (pre-fix): SmatchetAiAssistantUi.cpp draws the chat input with
-//   ImGui::InputTextMultiline("##AiAssistantInput", s_inputCharBuf.data(),
-//                             s_inputCharBuf.size(), ..., ImGuiInputTextFlags_CallbackResize,
-//                             &InputBufferResizeCallback);
-// The CallbackResize flag sets `is_resizable=true` inside ImGui, which DISABLES
-// the insert-time capacity clamp (STB_TEXTEDIT_INSERTCHARS) and lets ImGui grow
-// its internal edit state to hold the full over-cap paste. At apply time
-// (InputTextEx, imgui_widgets.cpp) ImGui calls the resize callback with BufSize
-// enlarged to needed+1, then reads that BufSize back as its working capacity,
-// clamps the applied length to capacity minus one, and ImStrncpy's that many
-// bytes into the buffer — copying the full over-cap paste into the fixed cap-byte
-// buffer. The original callback recorded the dropped-byte count and returned 0
-// WITHOUT resetting BufSize, so it stayed enlarged → static-buffer overflow.
+// THE BUG: the chat input used ImGuiInputTextFlags_CallbackResize to learn about an over-cap paste. That
+// flag DISABLES ImGui's insert-time cut to the room left (STB_TEXTEDIT_INSERTCHARS), and the callback left
+// BufSize enlarged, so the apply step copied the full paste into the fixed cap-byte buffer.
 //
-// THE FIX (under test): InputBufferResizeCallback now sets `data->BufSize =
-// kInputBufCap` (leaving Buf/BufTextLen), so apply_new_text_length clamps to
-// kInputBufCap-1 and the copy fits exactly.
+// NOW: SmatchetAiAssistantUi.cpp does not pass CallbackResize. ImGui cuts the insert itself, on a whole
+// character, and a CallbackCharFilter callback counts what went in, for the "Paste truncated" message.
 //
-// THIS TEST replicates the exact ImGui interaction (a fixed cap-byte buffer +
-// an InputTextMultiline with CallbackResize + a callback that clamps BufSize)
-// and pastes a 2*cap-byte string via ImGui's internal clipboard. PASS CONDITION:
-// built + run under AddressSanitizer, the process exits with ZERO reports AND
-// the buffer content is clamped to cap-1 + NUL-terminated. Pre-fix (callback
-// WITHOUT `data->BufSize = cap`) this body writes 2*cap bytes into a cap-byte
-// buffer and ASan aborts with a global-buffer-overflow — so removing the clamp
-// re-reds this test under the ASan bucket-E lane.
+// THIS TEST replicates that ImGui interaction (a fixed cap-byte buffer, the same flags, a counting callback)
+// and pastes 2*cap-1 bytes. PASS CONDITION: under AddressSanitizer there is no report, the buffer holds
+// exactly cap-1 bytes + NUL, and the callback counted the whole paste.
 //
-// Drift warning — this REPLICATES SmatchetAiAssistantUi.cpp's
-// InputBufferResizeCallback (the production callback + s_inputCharBuf are
-// anonymous-namespace and unreachable from a test TU). IF YOU CHANGE that
-// callback's BufSize-clamp contract, update this replica to match.
+// Drift warning: the production buffer and callback are anonymous-namespace and unreachable from here. IF
+// YOU CHANGE the flags of ##AiAssistantInput, update this replica. The live panel is covered by the
+// OverlongPaste cases in ai_chat_panel.test.cpp.
 
 #if defined(SMATCHET_BUILD_UI_TESTS) && defined(SMATCHET_WITH_AI)
 
@@ -50,26 +33,22 @@ namespace {
 // buffer being a process-static std::array.
 constexpr int kCap = 8 * 1024; // == SmatchetAiAssistantUi.cpp kInputBufCap
 char g_pasteBuf[kCap] = {0};
-bool g_resizeCallbackFired = false;
+int g_acceptedBytes = 0;
 
-// Replica of SmatchetAiAssistantUi.cpp:InputBufferResizeCallback — the #1699 fix.
-int PasteResizeCallbackReplica(ImGuiInputTextCallbackData* data) {
-    if (data != nullptr && data->EventFlag == ImGuiInputTextFlags_CallbackResize) {
-        g_resizeCallbackFired = true;
-        // The fix: clamp the reported capacity back to the real fixed cap so
-        // ImGui's post-callback ImStrncpy copies at most kCap bytes. We do NOT
-        // resize Buf. (Removing this line reproduces the #1699 overflow: ASan
-        // aborts on the apply-time copy of the full over-cap paste.)
-        data->BufSize = kCap;
+// Replica of SmatchetAiAssistantUi.cpp:CountAcceptedInputBytes.
+int CountAcceptedBytesReplica(ImGuiInputTextCallbackData* data) {
+    if (data->EventFlag == ImGuiInputTextFlags_CallbackCharFilter) {
+        char utf8[5];
+        g_acceptedBytes += ImTextCharToUtf8(utf8, data->EventChar);
     }
-    return 0; // did NOT resize Buf
+    return 0; // keep the character
 }
 
 void DrawPasteReplica() {
-    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_CtrlEnterForNewLine | ImGuiInputTextFlags_CallbackResize;
+    const ImGuiInputTextFlags flags = ImGuiInputTextFlags_CtrlEnterForNewLine | ImGuiInputTextFlags_CallbackCharFilter;
     const float h = ImGui::GetTextLineHeight() * 3.0f;
     ImGui::InputTextMultiline("##AiAssistantInput", g_pasteBuf, kCap, ImVec2(-1.0f, h), flags,
-                              &PasteResizeCallbackReplica);
+                              &CountAcceptedBytesReplica);
 }
 
 void RegisterPasteOverflowVariant(ImGuiTestEngine* engine) {
@@ -86,7 +65,7 @@ void RegisterPasteOverflowVariant(ImGuiTestEngine* engine) {
 
     t->TestFunc = [](ImGuiTestContext* ctx) {
         std::memset(g_pasteBuf, 0, kCap);
-        g_resizeCallbackFired = false;
+        g_acceptedBytes = 0;
 
         // A paste TWICE the buffer capacity — the exact over-cap scenario #1699
         // is about (the truncation toast is meant to report it, not corrupt memory).
@@ -100,19 +79,15 @@ void RegisterPasteOverflowVariant(ImGuiTestEngine* engine) {
         ctx->Yield();
 
         ctx->ItemClick("##AiAssistantInput");
-        // Ctrl+V paste — routes clipboard text into a single InsertChars, the
-        // over-cap grow that (pre-fix) overflowed at apply time.
+        // Ctrl+V routes the clipboard text into a single InsertChars.
         ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
         ctx->Yield();
         ctx->Yield();
 
-        // The resize callback must have fired (over-cap paste hit the grow path).
-        IM_CHECK(g_resizeCallbackFired);
-        // Content clamped to cap-1 + NUL-terminated — no overflow. (ASan is the
-        // primary oracle for the memory-safety half; these assert the observable
-        // clamp.)
-        const std::size_t len = std::strlen(g_pasteBuf);
-        IM_CHECK(len <= static_cast<std::size_t>(kCap - 1));
+        // The whole paste was seen, and only what fits was kept. (ASan is the oracle for the memory-safety
+        // half; these assert the observable clamp.)
+        IM_CHECK_EQ(g_acceptedBytes, 2 * kCap - 1);
+        IM_CHECK_EQ(std::strlen(g_pasteBuf), static_cast<std::size_t>(kCap - 1));
         IM_CHECK_EQ(g_pasteBuf[kCap - 1], '\0');
     };
 }

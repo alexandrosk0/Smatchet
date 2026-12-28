@@ -1,4 +1,5 @@
 #include "SmatchetGridUiSupport.h"
+#include "SmatchetDestructiveButton.h"
 #include "SmatchetNewIssueDraftUi_detail.h"
 
 #include "AppController.h"
@@ -6,8 +7,6 @@
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DraftStore.h"
-#include "FilterDropdown.h"
-#include "TrackerOptionDropdown.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
@@ -16,8 +15,9 @@
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetFileDrop.h"
+#include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetNewIssueDraftFields.h"
 #include "ProjectResolver.h"
-#include "RecentSelections.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerHttpUtils.h"
 #include "SmatchetFieldRender.h"
@@ -26,11 +26,13 @@
 #include "Ui/GuardedFutureGet.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetTheme.h"
+#include "Ui/SmatchetRequiredMark.h"
 #include "SmatchetToast.h"
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
 #include "Tracker/ParentHierarchyPure.h"
+#include "Tracker/TrackerLabelsEditor.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -40,11 +42,12 @@
 #define ImGui SmatchetLocalizedImGui
 #include <ghc/filesystem.hpp>
 #include <algorithm>
-#include <cstring>
 #include <string>
 #include <thread>
 #include <vector>
 #include <unordered_set>
+
+using namespace SmatchetNewIssueDraft;
 
 namespace {
 
@@ -56,6 +59,18 @@ constexpr std::size_t kMissingRequiredBannerLen = sizeof(kMissingRequiredBanner)
 // caret. Item ids are stable across frames, so the key reader can tell before the row draws
 // whether the active item is one of this row's text fields.
 ImGuiID s_draftTextActiveId = 0;
+ImGuiID s_summaryInputId = 0;
+// The field texts the running create sent. A field that holds other text when it finishes is the next issue, already
+// being typed.
+std::unordered_map<std::string, std::string> s_sentFields;
+
+const std::string& SentRowText(const std::string& fieldId) {
+    static const std::string s_none;
+    const auto it = s_sentFields.find(fieldId);
+    return it != s_sentFields.end() ? it->second : s_none;
+}
+// The row stayed open for the next issue: put the caret in its summary on the next draw, if nobody types elsewhere.
+bool s_focusSummaryForNextIssue = false;
 // Esc in a draft field with text in the draft asks before discarding. The key reader runs before
 // the Id cell, so it leaves this set and the Id cell opens the popup inside its own id stack.
 bool s_openDiscardConfirmPending = false;
@@ -83,6 +98,9 @@ void ClearWaitBannerWhenReady(UiDrawSession& d) {
 // a plain text field copies its buffer into FieldValues on every keystroke.
 std::unordered_map<std::string, std::string> s_draftEditSeeds;
 
+// "Create another": the fields the row took over from the issue before. Not typed, but kept with what is typed next.
+std::unordered_set<std::string> s_carriedOverFields;
+
 // Kept field texts (RestoreNewIssueRowDraft) whose input has not drawn yet, such as a column the view
 // does not show. EnsureDraftEditBuf puts each into its buffer when it makes that buffer; until then the
 // text still counts as typed and is still kept.
@@ -106,7 +124,7 @@ template <typename Fn> void ForEachTypedRowField(const UiDrawSession& d, Fn&& fn
         if (kv.second.empty()) {
             continue;
         }
-        const std::string live(kv.second.data());
+        const std::string live(kv.second.c_str());
         if (RowFieldTextTyped(kv.first, live)) {
             fn(kv.first, live);
         }
@@ -150,7 +168,7 @@ constexpr const char* kNewIssueRowMaybeCreatedSurface = "newissue.row.maybe_crea
 // loaded ("Open as draft") is not, since the queue holds that one.
 enum class RowDraftKeep { Undecided, Kept, NotKept };
 RowDraftKeep s_rowDraftKeep = RowDraftKeep::Undecided;
-// The scope of the open row's entry: the connection focused at its first frame.
+// The scope of the open row, kept or not: the connection focused at its first frame.
 std::string s_rowDraftScope;
 // The tracker site the open row was started on (its cache key), kept or not. Its project, type and people belong to
 // that site, so the row is locked while another site is active (#3178). A row opened before a tracker was set up takes
@@ -164,6 +182,10 @@ bool s_rowPaneShowsOtherSite = false;
 bool s_rowGridReadOnly = false;
 // The scope of a create still running for a kept row the user has since closed; its result settles it.
 std::string s_rowDraftClosedInFlightScope;
+// What that row held: the next issue ("Create another"), kept once the sent one exists and empty when no text was
+// changed since the send, and the whole row, kept when the sent one was refused.
+std::string s_rowClosedNextIssue;
+std::string s_rowClosedText;
 // The entry was marked "may have been created" before the running create started, so a definite refusal of this one
 // leaves the mark.
 bool s_rowMarkedBeforeSend = false;
@@ -182,11 +204,30 @@ std::string RowDraftScopeForSite(const std::string& siteKey) {
     return siteKey.empty() ? std::string("grid") : "grid|" + siteKey;
 }
 
-std::string BuildRowDraftText(const UiDrawSession& d) {
+// `nextIssueOnly`: without the sent summary and description. Empty when no field holds other text than the running
+// create sent; else the unchanged fields come along, as "Create another" carries them over.
+std::string BuildRowDraftText(const UiDrawSession& d, bool nextIssueOnly = false) {
     nlohmann::json fields = nlohmann::json::object();
-    ForEachTypedRowField(d, [&fields](const std::string& fieldId, const std::string& text) { fields[fieldId] = text; });
+    std::vector<std::string> carried(s_carriedOverFields.begin(), s_carriedOverFields.end());
+    ForEachTypedRowField(d, [&](const std::string& fieldId, const std::string& text) {
+        if (!nextIssueOnly || text != SentRowText(fieldId)) {
+            fields[fieldId] = text;
+        } else if (fieldId != "summary" && fieldId != "description") {
+            carried.push_back(fieldId);
+        }
+    });
     if (fields.empty()) {
         return std::string(); // nothing typed: erases the kept entry
+    }
+    for (const std::string& fieldId : carried) {
+        const auto buf = d.newIssueDraftEditBufs.find(fieldId);
+        if (buf != d.newIssueDraftEditBufs.end() && !TrimCopy(buf->second.c_str()).empty()) {
+            fields[fieldId] = buf->second.c_str();
+        }
+        const auto unseen = s_rowDraftPending.find(fieldId); // no column shows it
+        if (buf == d.newIssueDraftEditBufs.end() && unseen != s_rowDraftPending.end()) {
+            fields[fieldId] = unseen->second;
+        }
     }
     nlohmann::json j = nlohmann::json::object();
     j["project"] = d.newIssueDraft.ProjectKey;
@@ -231,6 +272,8 @@ void ResetRowDraftKeep() {
     s_rowDraftPending.clear();
     s_rowRetiredTexts.clear();
     s_rowTypeCarried = false;
+    s_carriedOverFields.clear();
+    s_focusSummaryForNextIssue = false;
 }
 
 // The user discarded the row, or it was created or queued: the kept entry goes with it.
@@ -359,12 +402,12 @@ void DecideNewIssueRowDraftKeep(const AppController& app, UiDrawSession& d) {
     s_rowPaneId = d.focusedPaneId;
     s_rowPaneShowsOtherSite = false;
     smatchet::ui::composer::LatchPane(s_rowComposer, s_rowSiteKey, app.FocusedBackendSupportsMentions());
+    s_rowDraftScope = NewIssueRowDraftScope(app);
     if (!d.newIssueFocusSummaryPending) {
         s_rowDraftKeep = RowDraftKeep::NotKept;
         return;
     }
     s_rowDraftKeep = RowDraftKeep::Kept;
-    s_rowDraftScope = NewIssueRowDraftScope(app);
     s_rowDraftSyncedProject = d.newIssueDraft.ProjectKey;
     s_rowDraftSyncedTypeId = d.newIssueDraft.IssueTypeId;
     s_rowDraftSyncedTypeName = d.newIssueDraft.IssueTypeName;
@@ -381,9 +424,14 @@ bool SettleRowDraftCreate(const IssueCreateResult& r, bool rowClosedMeanwhile) {
                               : s_rowDraftKeep == RowDraftKeep::Kept ? s_rowDraftScope
                                                                      : std::string();
     s_rowDraftClosedInFlightScope.clear();
+    const std::string nextIssue = rowClosedMeanwhile ? s_rowClosedNextIssue : std::string();
+    const std::string changedText = rowClosedMeanwhile ? s_rowClosedText : std::string();
+    s_rowClosedNextIssue.clear();
+    s_rowClosedText.clear();
     if (r.Ok || r.QueuedOfflineId > 0) {
         EraseKeptRowDraft(scope);
-        return false;
+        return !scope.empty() && !nextIssue.empty() &&
+               smatchet::drafts::Put(kNewIssueRowDraftSurface, scope, nextIssue);
     }
     if (scope.empty()) {
         return false;
@@ -392,6 +440,9 @@ bool SettleRowDraftCreate(const IssueCreateResult& r, bool rowClosedMeanwhile) {
         smatchet::drafts::Put(kNewIssueRowMaybeCreatedSurface, scope, "1");
     } else if (!s_rowMarkedBeforeSend) {
         smatchet::drafts::Erase(kNewIssueRowMaybeCreatedSurface, scope);
+    }
+    if (!changedText.empty()) {
+        (void)smatchet::drafts::Put(kNewIssueRowDraftSurface, scope, changedText); // as an open row keeps it
     }
     smatchet::drafts::DraftEntry kept;
     return smatchet::drafts::Get(kNewIssueRowDraftSurface, scope, kept);
@@ -422,25 +473,83 @@ void DiscardNewIssueDraftAndFiles(AppController& app, UiDrawSession& d) {
 // Every typed text goes into the draft's field values, including the kept text of a field the view does not show.
 void PrepareNewIssueDraftForSubmit(UiDrawSession& d) {
     for (const auto& kv : d.newIssueDraftEditBufs) {
-        if (!kv.second.empty()) {
-            d.newIssueDraft.FieldValues[kv.first] = std::string(kv.second.data());
-        }
+        d.newIssueDraft.FieldValues[kv.first] = std::string(kv.second.c_str());
     }
     smatchet::newissue::ApplyUndrawnKeptTexts(d.newIssueDraft, s_rowDraftPending, d.newIssueDraftEditBufs);
+    s_sentFields = d.newIssueDraft.FieldValues; // last: also the texts no column shows
 }
 
-// The draft is in the offline queue: close it and say so.
-void FinishQueuedNewIssueDraft(UiDrawSession& d, const std::string& okMessage) {
-    EraseOpenRowDraftAndReset(); // the queue holds it now
+// Empties a field for the next issue. False when it holds other text than the one sent: that stays.
+bool ClearSentRowField(UiDrawSession& d, const std::string& fieldId, ImGuiID inputId) {
+    const auto buf = d.newIssueDraftEditBufs.find(fieldId);
+    if (buf != d.newIssueDraftEditBufs.end()) {
+        const std::string live(buf->second.c_str());
+        if (live != SentRowText(fieldId)) {
+            d.newIssueDraft.FieldValues[fieldId] = live;
+            return false;
+        }
+        SmatchetInput::DropFieldEdit(inputId); // ImGui's own copy would write the sent text back
+        d.newIssueDraftEditBufs.erase(buf);
+    }
+    d.newIssueDraft.FieldValues.erase(fieldId);
+    return true;
+}
+
+// A row loaded from the offline queue is not kept, since the queue holds it. The next issue typed into it is held
+// nowhere else, so it is kept, unless an unsaved issue of another row waits under the same entry.
+void KeepNextIssueOfUnkeptRow() {
+    smatchet::drafts::DraftEntry other;
+    if (s_rowDraftKeep == RowDraftKeep::NotKept &&
+        !smatchet::drafts::Get(kNewIssueRowDraftSurface, s_rowDraftScope, other)) {
+        s_rowDraftKeep = RowDraftKeep::Kept;
+    }
+}
+
+// "Create another": the issue was created or queued, and the row stays open for the next one. The project, the type and
+// the other fields stay as they are; they count as the row's own text now, not as typed, so an untouched next issue is
+// neither kept as a draft nor asked about on Esc.
+void StartNextIssueInRow(UiDrawSession& d) {
+    IssueDraft& draft = d.newIssueDraft;
+    const bool summaryCleared = ClearSentRowField(d, "summary", s_summaryInputId);
+    const bool descriptionCleared = ClearSentRowField(d, "description", s_rowComposer.inputId);
+    if (descriptionCleared) {
+        smatchet::ui::composer::ResetForNextText(s_rowComposer);
+    }
+    for (const auto& kv : d.newIssueDraftEditBufs) {
+        if (kv.first != "summary" && kv.first != "description") {
+            s_draftEditSeeds[kv.first] = SentRowText(kv.first); // typed while the create ran: typed text
+            s_carriedOverFields.insert(kv.first);
+        }
+    }
+    draft.ExistingIssueKey.clear();
+    draft.StagedAttachments.clear();
     smatchet::ui::ForgetChips(s_rowChips);
+    s_rowDraftPending.clear();
+    s_rowRetiredTexts.clear(); // carried over like the other fields, not typed for this issue
+    KeepNextIssueOfUnkeptRow();
+    s_rowDraftDirty = true;
+    s_focusSummaryForNextIssue = summaryCleared && descriptionCleared;
+}
+
+// The issue is created or in the offline queue: says so, and closes the row or readies it for the next issue.
+void FinishSentNewIssueDraft(UiDrawSession& d, const std::string& okMessage) {
     d.gridEditError.clear();
-    d.gridEditSuccess = okMessage.empty() ? "Queued offline." : okMessage;
-    d.newIssueDraftActive = false;
-    d.newIssueDraft = IssueDraft{};
-    d.newIssueDraftEditBufs.clear();
+    d.gridEditSuccess = okMessage;
     d.newIssueMissingFieldIds.clear();
     d.newIssueQueueFallbackVisible = false;
     d.newIssueQueueFallbackError.clear();
+    if (s_rowDraftKeep == RowDraftKeep::Kept) {
+        EraseKeptRowDraft(s_rowDraftScope); // the tracker or the queue holds it now
+    }
+    if (d.cfg.CreateAnotherIssue && d.newIssueDraftActive) {
+        StartNextIssueInRow(d);
+        return;
+    }
+    ResetRowDraftKeep();
+    smatchet::ui::ForgetChips(s_rowChips);
+    d.newIssueDraftActive = false;
+    d.newIssueDraft = IssueDraft{};
+    d.newIssueDraftEditBufs.clear();
 }
 
 // The draft as it is sent or queued: the Parent cell as the parent key, and mention tokens only for the site whose
@@ -499,7 +608,7 @@ bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::
         d.newIssueQueueFallbackError.clear();
         return false;
     }
-    FinishQueuedNewIssueDraft(d, okMessage);
+    FinishSentNewIssueDraft(d, okMessage.empty() ? "Queued offline." : okMessage);
     return true;
 }
 
@@ -565,31 +674,31 @@ void ClearMissingMark(const AppController& app, UiDrawSession& d, const std::str
     d.gridEditError = std::string(kMissingRequiredBanner) + JoinStrings(names, ", ");
 }
 
-// Room for each text field of the row: more than a tracker takes in one field, so a paste is not cut (#3259). A field
-// that is full all the same says so (DrawFieldFullNotice).
-constexpr std::size_t kDraftFieldBytes = 64U * 1024U;
-
-std::vector<char>& EnsureDraftEditBuf(UiDrawSession& d, const std::string& fieldId, const std::string& seed) {
-    auto& buf = d.newIssueDraftEditBufs[fieldId];
-    if (buf.empty()) {
+// The text a field's input edits, made on its first draw from the kept text waiting for it, else from `seed`. It grows
+// with the text (#3259); only the description's composer needs a fixed size, NUL-padded, which `fixedSize` gives.
+std::string& EnsureDraftEditBuf(UiDrawSession& d, const std::string& fieldId, const std::string& seed,
+                                size_t fixedSize = 0) {
+    const auto made = d.newIssueDraftEditBufs.emplace(fieldId, std::string());
+    std::string& buf = made.first->second;
+    if (made.second) {
         s_draftEditSeeds[fieldId] = seed;
+        buf = seed;
         const auto pending = s_rowDraftPending.find(fieldId);
-        const std::string& text = pending != s_rowDraftPending.end() ? pending->second : seed;
-        buf.resize((std::max)(kDraftFieldBytes, text.size() + 64), '\0');
-        std::memcpy(buf.data(), text.data(), (std::min)(buf.size() - 1, text.size()));
         if (pending != s_rowDraftPending.end()) {
-            d.newIssueDraft.FieldValues[fieldId] = text;
+            buf = pending->second;
+            d.newIssueDraft.FieldValues[fieldId] = buf;
             s_rowDraftPending.erase(pending);
         }
         const auto retired = s_rowRetiredTexts.find(fieldId);
         if (retired != s_rowRetiredTexts.end()) {
-            if (retired->second == text) {
+            if (retired->second == buf) {
                 s_draftEditSeeds[fieldId].clear(); // typed before the field was a dropdown: still not an opening text
             }
             s_rowRetiredTexts.erase(retired);
         }
-        // Previously description newlines were stripped to work around the single-line InputText.
-        // The description field now uses InputTextMultiline so newlines are preserved.
+        if (fixedSize > 0) {
+            buf.resize((std::max)(fixedSize, buf.size() + 64), '\0');
+        }
     }
     return buf;
 }
@@ -620,10 +729,9 @@ void ToastClosedRowResult(const IssueCreateResult& r, bool textKept) {
         if (IsAmbiguousCreateFailure(r)) {
             text = r.Error + " " + kAmbiguousCreateHint;
         }
-        if (textKept) {
-            text +=
-                std::string(" ") + SmatchetLocalization::T("newissue.text_kept", "+ New Issue brings your text back.");
-        }
+    }
+    if (textKept) {
+        text += std::string(" ") + SmatchetLocalization::T("newissue.text_kept", "+ New Issue brings your text back.");
     }
     SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.new_issue", "New issue"), text, type);
 }
@@ -664,52 +772,6 @@ void DrawNewIssueInactiveCell(AppController& app, UiDrawSession& d, const Tracke
         // render doesn't redundantly refetch a catalog AppController already loaded at startup.
         d.newIssueDraftLastFetchedProjectKey = d.newIssueDraft.ProjectKey;
     }
-}
-
-// When the draft's project changed mid-session, kick a per-project catalog refresh on the
-// joined background-task pool so the next submit sees per-project required-fields.
-void MaybeRefetchCatalogForProjectChange(AppController& app, UiDrawSession& d, const TrackerConfig& cfg) {
-    if (!d.newIssueDraft.ProjectKey.empty() && d.newIssueDraft.ProjectKey != d.newIssueDraftLastFetchedProjectKey) {
-        d.newIssueDraftLastFetchedProjectKey = d.newIssueDraft.ProjectKey;
-        // Project is plumbed as an explicit per-call argument; no global cfg.ProjectKey /
-        // cfg.PlaneProjectId exist.
-        const TrackerConfig refetchCfg = cfg;
-        const std::string projectKey = d.newIssueDraft.ProjectKey;
-        // Fire-and-forget on the joined pool (not a raw detached thread — forbidden by the
-        // no-detach lint). Joined at shutdown, so the by-ref `&app` capture stays valid for the
-        // task's whole life. AppController serializes catalog writes via its own mutex.
-        app.LaunchBackgroundTask([&app, refetchCfg, projectKey]() {
-            try {
-                app.RefreshFieldCatalog(refetchCfg, projectKey);
-            } catch (...) {
-                // RefreshFieldCatalog / SetFieldCatalog log internally; this catch-all only guards
-                // against an unexpected escape so it never crosses the worker boundary.
-                LOG_DEBUG("SmatchetNewIssueDraftUi: catalog refresh worker caught exception");
-            }
-        });
-    }
-}
-
-// Collect the required-field ids for the draft's active issue type (memory-only create-meta lookup).
-std::unordered_set<std::string> BuildDraftRequiredFieldIds(AppController& app, const UiDrawSession& d) {
-    std::unordered_set<std::string> requiredIds;
-    for (const auto& meta : app.GetTrackerIssueTypeCreateMeta()) {
-        const bool projectMatch = meta.ProjectKey.empty() || d.newIssueDraft.ProjectKey.empty() ||
-                                  meta.ProjectKey == d.newIssueDraft.ProjectKey;
-        if (!projectMatch) {
-            continue;
-        }
-        const bool idMatch = !d.newIssueDraft.IssueTypeId.empty() && meta.IssueTypeId == d.newIssueDraft.IssueTypeId;
-        const bool nameMatch =
-            !d.newIssueDraft.IssueTypeName.empty() && meta.IssueTypeName == d.newIssueDraft.IssueTypeName;
-        if (idMatch || nameMatch) {
-            for (const auto& id : meta.RequiredFieldIds) {
-                requiredIds.insert(id);
-            }
-            break;
-        }
-    }
-    return requiredIds;
 }
 
 ImRect s_lastDropZone;
@@ -817,6 +879,7 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
         ImGui::SetTooltip(
             "%s", SmatchetLocalization::T("draft.create_tooltip", "Create the issue (Ctrl+Enter in any field)"));
     }
+    DrawCreateAnotherCheckbox(d);
     const bool canOfferFallbackQueue = !disabled && d.newIssueQueueFallbackVisible;
     if (canOfferFallbackQueue) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.82f, 0.35f, 1.0f));
@@ -874,62 +937,8 @@ void ShowDraftType(IssueDraft& draft) {
     draft.FieldValues["issuetype"] = draft.IssueTypeId.empty() ? draft.IssueTypeName : draft.IssueTypeId;
 }
 
-// Catalog-option dropdown for a draft field (issuetype + single-valued select/user fields):
-// preview resolution, then the shared dropdown body (filter, recent picks, keyboard) and selection
-// apply. Owns its BeginCombo/EndCombo. Recents share the grid editors' scope for the same field.
-void DrawDraftOptionCombo(const AppController& app, UiDrawSession& d, const TrackerField* field,
-                          const std::string& fieldId, const std::string& current) {
-    std::string preview = current;
-    if (fieldId == "project" && preview.empty())
-        preview = d.newIssueDraft.ProjectKey;
-    if (fieldId == "issuetype" && preview.empty())
-        preview = d.newIssueDraft.IssueTypeName;
-    if (field && !field->AllowedValueOptions.empty()) {
-        auto optIt = std::find_if(field->AllowedValueOptions.begin(), field->AllowedValueOptions.end(),
-                                  [&](const auto& opt) { return opt.HasId(current) || opt.HasName(current); });
-        if (optIt != field->AllowedValueOptions.end()) {
-            preview = optIt->Value;
-        }
-    }
-    if (!ImGui::BeginCombo("##combo", preview.empty() ? "(choose)" : preview.c_str(), ImGuiComboFlags_HeightLargest)) {
-        return;
-    }
-    std::vector<smatchet::dropdown::Item> items;
-    if (field) {
-        items.reserve(field->AllowedValueOptions.size());
-        for (const auto& opt : field->AllowedValueOptions) {
-            smatchet::dropdown::Item item = smatchet::dropdown::ItemForOption(opt);
-            item.Checked = opt.HasId(current) || opt.HasName(current);
-            items.push_back(item);
-        }
-    }
-    const std::string recentsScope = smatchet::recents::MakeScopeKey(app.FocusedCacheBackendKey(), fieldId);
-    const smatchet::dropdown::Event ev =
-        smatchet::dropdown::DrawBody(items, smatchet::dropdown::SingleSelect(recentsScope));
-    if (ev.Kind == smatchet::dropdown::EventKind::Picked && field && ev.ItemIndex >= 0) {
-        const TrackerFieldOption& opt = field->AllowedValueOptions[static_cast<size_t>(ev.ItemIndex)];
-        d.newIssueQueueFallbackVisible = false;
-        d.newIssueQueueFallbackError.clear();
-        s_rowDraftDirty = true; // the pick can replace a text that was typed there
-        if (fieldId == "issuetype") {
-            // From another project's list the id would be that project's: the name waits for this one's.
-            d.newIssueDraft.IssueTypeId = s_rowTypeCarried ? std::string() : opt.Id;
-            d.newIssueDraft.IssueTypeName = opt.Value;
-            ShowDraftType(d.newIssueDraft);
-        } else if (fieldId == "project") {
-            d.newIssueDraft.ProjectKey = ev.Id;
-            d.newIssueDraft.FieldValues[fieldId] = d.newIssueDraft.ProjectKey;
-        } else {
-            // Store option id (e.g. accountId for users) so create payload matches grid edits.
-            d.newIssueDraft.FieldValues[fieldId] = ev.Id;
-        }
-        ClearMissingMark(app, d, fieldId);
-    }
-    ImGui::EndCombo();
-}
-
 // Under a field that takes no more text: a paste was cut, or the next one will be.
-void DrawFieldFullNotice(const std::vector<char>& buf) {
+void DrawFieldFullNotice(const std::string& buf) {
     if (smatchet::newissue::FieldIsFull(buf)) {
         ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s",
                            SmatchetLocalization::T("draft.field_full", "This field is full. Longer text was cut."));
@@ -977,14 +986,15 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
         // Markdown. The create-payload layer (TrackerFieldPayload / PlaneClient) converts
         // Markdown → ADF or → HTML on submit. Buffer sized to match the grid modal.
         namespace composer = smatchet::ui::composer;
-        auto& buf = EnsureDraftEditBuf(d, fieldId, current);
+        constexpr size_t kDescBuf = 64 * 1024;
+        std::string& buf = EnsureDraftEditBuf(d, fieldId, current, kDescBuf);
         const float descHeight = ImGui::GetTextLineHeightWithSpacing() * 7.0f;
         const auto onEdited = [&] {
             d.newIssueQueueFallbackVisible = false;
             d.newIssueQueueFallbackError.clear();
-            d.newIssueDraft.FieldValues[fieldId] = std::string(buf.data());
+            d.newIssueDraft.FieldValues[fieldId] = std::string(buf.c_str());
             s_rowDraftDirty = true;
-            if (!TrimCopy(std::string(buf.data())).empty()) {
+            if (!TrimCopy(std::string(buf.c_str())).empty()) {
                 ClearMissingMark(app, d, fieldId);
             }
         };
@@ -993,19 +1003,19 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
         opts.preview = true;
         opts.mentions = true;
         // The bar (Template picker, Preview toggle, Markdown hint) sits above the box.
-        if (composer::DrawBar(s_rowComposer, opts, d.cfg.DescriptionTemplates, buf.data(), buf.size(),
+        if (composer::DrawBar(s_rowComposer, opts, d.cfg.DescriptionTemplates, &buf[0], buf.size(),
                               d.newIssueDraft.ProjectKey)) {
             onEdited();
         }
         if (composer::PreviewActive(s_rowComposer)) {
-            composer::DrawPreview(s_rowComposer, buf.data(), ImVec2(-FLT_MIN, descHeight));
+            composer::DrawPreview(s_rowComposer, buf.c_str(), ImVec2(-FLT_MIN, descHeight));
             return;
         }
         if (composer::ConsumeFocusInput(s_rowComposer)) {
             ImGui::SetKeyboardFocusHere();
         }
         // No AllowTabInput: Tab moves to the next field like every other input in the row.
-        if (ImGui::InputTextMultiline("##input", buf.data(), buf.size(), ImVec2(-FLT_MIN, descHeight),
+        if (ImGui::InputTextMultiline("##input", &buf[0], buf.size(), ImVec2(-FLT_MIN, descHeight),
                                       ImGuiInputTextFlags_CallbackAlways, composer::InputCallback(),
                                       composer::CallbackUserData(s_rowComposer))) {
             onEdited();
@@ -1019,45 +1029,61 @@ void DrawDraftTextFieldInput(AppController& app, UiDrawSession& d, const std::st
         return;
     }
 
-    auto& buf = EnsureDraftEditBuf(d, fieldId, current);
-    // Summary field gets two affordances tied to "+ New Issue" workflow:
-    //   1. Auto-focus on first frame after the draft row opens (newIssueFocusSummaryPending).
-    //   2. Enter submits the draft (EnterReturnsTrue) iff the same disable/project-pick
-    //      gates the Create button uses are clear AND the trimmed buffer is non-empty.
-    //      Mirrors the Create button at the Id-column branch above.
+    std::string& buf = EnsureDraftEditBuf(d, fieldId, current);
+    // Summary gets two affordances of the "+ New Issue" flow: the caret when the row opens (or stays open for the next
+    // issue), and Enter submits the draft under the same gates as the Create button.
     const bool isSummary = (fieldId == "summary");
     if (isSummary && d.newIssueFocusSummaryPending) {
         ImGui::SetKeyboardFocusHere();
         d.newIssueFocusSummaryPending = false;
     }
-    const ImGuiInputTextFlags textFlags = isSummary ? ImGuiInputTextFlags_EnterReturnsTrue : ImGuiInputTextFlags_None;
-    const bool submitted = ImGui::InputText("##input", buf.data(), buf.size(), textFlags);
-    if (ImGui::IsItemEdited()) {
+    const SmatchetInput::TextResult typed = SmatchetInput::Text("##input", buf);
+    const ImGuiID inputId = ImGui::GetItemID();
+    if (typed.active) {
+        s_draftTextActiveId = inputId;
+    }
+    if (isSummary) {
+        s_summaryInputId = inputId;
+    }
+    if (typed.edited) {
         s_rowDraftDirty = true;
-        // The text reaches FieldValues only on Enter or Create, so the mark is cleared from the buffer here.
-        if (!TrimCopy(std::string(buf.data())).empty()) {
+        // The summary reaches FieldValues only on Enter or Create, so the mark is cleared from the text here.
+        if (!TrimCopy(buf).empty()) {
             ClearMissingMark(app, d, fieldId);
         }
     }
-    if (ImGui::IsItemActive()) {
-        s_draftTextActiveId = ImGui::GetItemID();
+    if (!(isSummary ? typed.enterCommitted : typed.edited)) {
+        return;
     }
-    DrawFieldFullNotice(buf);
-    if (submitted) {
-        d.newIssueQueueFallbackVisible = false;
-        d.newIssueQueueFallbackError.clear();
-        d.newIssueDraft.FieldValues[fieldId] = std::string(buf.data());
+    d.newIssueQueueFallbackVisible = false;
+    d.newIssueQueueFallbackError.clear();
+    d.newIssueDraft.FieldValues[fieldId] = buf;
+    if (!isSummary || d.newIssueCreateInFlight) {
+        return;
     }
-    if (submitted && isSummary && !d.newIssueCreateInFlight && d.newIssueDraft.ProjectKey.empty()) {
+    if (d.newIssueDraft.ProjectKey.empty()) {
         // Enter cannot create without a project: say so, the way Ctrl+Enter does.
         d.gridEditSuccess.clear();
         d.gridEditError = SmatchetLocalization::T("draft.project.submit_disabled_tooltip", "Pick a project");
+    } else if (!TrimCopy(buf).empty()) {
+        TrySubmitNewIssueDraft(app, d);
     }
-    if (submitted && isSummary && !d.newIssueCreateInFlight && !d.newIssueDraft.ProjectKey.empty()) {
-        const std::string trimmed = TrimCopy(std::string(buf.data()));
-        if (!trimmed.empty()) {
-            TrySubmitNewIssueDraft(app, d);
-        }
+}
+
+// The labels cell. Its value lives in the row's edit buffers like a typed field's, so the kept draft holds it and Esc
+// asks before it is lost.
+void DrawDraftLabelsCell(const AppController& app, UiDrawSession& d, const TrackerField* field,
+                         const std::string& fieldId, const std::string& current) {
+    std::string& buf = EnsureDraftEditBuf(d, fieldId, current);
+    if (!DrawDraftLabelsCombo(app, d, field, fieldId, buf)) {
+        return;
+    }
+    d.newIssueDraft.FieldValues[fieldId] = buf;
+    d.newIssueQueueFallbackVisible = false;
+    d.newIssueQueueFallbackError.clear();
+    s_rowDraftDirty = true;
+    if (!buf.empty()) {
+        ClearMissingMark(app, d, fieldId);
     }
 }
 
@@ -1116,12 +1142,7 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
     ImGui::PushID(fieldId.c_str());
 
     if (isRequired) {
-        ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
-        ImGui::TextUnformatted("*");
-        ImGui::PopStyleColor();
-        if (ImGui::IsItemHovered()) {
-            ImGui::SetTooltip("%s", SmatchetLocalization::T("field.required_tooltip", "Required field"));
-        }
+        smatchet::ui::DrawRequiredMark();
         ImGui::SameLine(0.0f, 4.0f);
     }
 
@@ -1156,7 +1177,19 @@ void DrawDraftFieldColumnCell(AppController& app, UiDrawSession& d, const std::v
     // IssueType / other catalog-option dropdowns come from catalog option sets when available.
     if (SmatchetNewIssueDraft::detail::FieldUsesOptionDropdown(fieldId, field)) {
         RetireDraftTextInput(d, fieldId);
-        DrawDraftOptionCombo(app, d, field, fieldId, current);
+        if (DrawDraftOptionCombo(app, d, field, fieldId, current)) {
+            s_rowDraftDirty = true; // the pick can replace a text that was typed there
+            if (fieldId == "issuetype") {
+                if (s_rowTypeCarried) {
+                    // From another project's list the id would be that project's: the name waits for this one's.
+                    d.newIssueDraft.IssueTypeId.clear();
+                }
+                ShowDraftType(d.newIssueDraft);
+            }
+            ClearMissingMark(app, d, fieldId);
+        }
+    } else if (TrackerLabelsEditor::IsLabelsField(fieldId)) {
+        DrawDraftLabelsCell(app, d, field, fieldId, current);
     } else {
         DrawDraftTextFieldInput(app, d, fieldId, current);
     }
@@ -1285,19 +1318,10 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             ReportCreatedWithFailures(d, r);
             ToastClosedRowResult(r, textKept);
         } else if (r.Ok) {
-            ResetRowDraftKeep();
-            smatchet::ui::ForgetChips(s_rowChips);
-            d.newIssueMissingFieldIds.clear();
-            d.newIssueDraftActive = false;
-            d.newIssueDraft = IssueDraft{};
-            d.newIssueDraftEditBufs.clear();
-            d.newIssueQueueFallbackVisible = false;
-            d.newIssueQueueFallbackError.clear();
-            d.gridEditError.clear();
-            d.gridEditSuccess = "Created " + r.IssueKey + ".";
+            FinishSentNewIssueDraft(d, "Created " + r.IssueKey + ".");
             ReportCreatedWithFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
-            FinishQueuedNewIssueDraft(d, "Offline detected; queued offline.");
+            FinishSentNewIssueDraft(d, "Offline detected; queued offline.");
         } else {
             s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
             d.newIssueMissingFieldIds = r.MissingFieldIds;
@@ -1381,7 +1405,14 @@ bool TellNewIssueRowIsBusy(const AppController& app, const UiDrawSession& d) {
 RowCloseOutcome KeepNewIssueRowDraftOnClose(const UiDrawSession& d) {
     const bool kept = d.newIssueDraftActive && s_rowDraftKeep == RowDraftKeep::Kept;
     if (d.newIssueDraftActive && d.newIssueCreateInFlight) {
-        s_rowDraftClosedInFlightScope = kept ? s_rowDraftScope : std::string(); // the result settles the entry
+        const std::string next = BuildRowDraftText(d, /*nextIssueOnly=*/true);
+        // The result settles the entry. A row that is not kept gets one for text it did not send, unless another waits.
+        smatchet::drafts::DraftEntry other;
+        const bool ownsEntry =
+            kept || (!next.empty() && !smatchet::drafts::Get(kNewIssueRowDraftSurface, s_rowDraftScope, other));
+        s_rowDraftClosedInFlightScope = ownsEntry ? s_rowDraftScope : std::string();
+        s_rowClosedNextIssue = d.cfg.CreateAnotherIssue ? next : std::string();
+        s_rowClosedText = BuildRowDraftText(d);
         return RowCloseOutcome::StillCreating;
     }
     if (!kept) {
@@ -1435,6 +1466,11 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     if (!drawsRow) {
         DrawNewIssueInactiveCell(app, d, cfg, lastVisibleTicket); // with the row in another pane, a click says so
         return;
+    }
+    if (s_focusSummaryForNextIssue) {
+        const NextIssueCaret caret = CaretForNextIssue();
+        s_focusSummaryForNextIssue = caret == NextIssueCaret::Wait;
+        d.newIssueFocusSummaryPending = caret == NextIssueCaret::Take;
     }
     // Before the project check below, so a kept entry's own project gets its catalog fetched.
     DecideNewIssueRowDraftKeep(app, d);

@@ -1,6 +1,7 @@
 #include "ChildProcessSpawn.h"
 
 #include "Logger.h"
+#include "SubprocessCapture.h"     // BuildInheritedEnvBlock
 #include "SubprocessCapturePure.h" // BuildCommandLineWindows
 
 #include <cstdio>
@@ -129,43 +130,6 @@ UniqueHandle OpenNullDevice(DWORD access, SECURITY_ATTRIBUTES& sa) {
                                    FILE_ATTRIBUTE_NORMAL, nullptr));
 }
 
-/// Case-insensitive "NAME=" prefix test (Windows env-var names are case-insensitive).
-bool EntryHasName(const char* entry, size_t entryLen, const std::string& name) {
-    return entryLen > name.size() && entry[name.size()] == '=' && _strnicmp(entry, name.c_str(), name.size()) == 0;
-}
-
-/// The child's ANSI environment block: the parent's entries minus any whose name
-/// matches an extraEnv name (case-insensitively, so a case-mismatched inherited
-/// duplicate cannot resolve ahead of ours), then the extraEnv entries,
-/// double-NUL terminated. Empty when there is nothing to add (plain inherit).
-std::vector<char> BuildAnsiEnvBlock(const std::vector<std::pair<std::string, std::string>>& extraEnv) {
-    std::vector<char> block;
-    if (extraEnv.empty()) {
-        return block;
-    }
-    char* parentEnv = GetEnvironmentStringsA();
-    if (parentEnv) {
-        for (const char* p = parentEnv; *p; p += std::strlen(p) + 1) {
-            const size_t len = std::strlen(p);
-            bool shadowed = false;
-            for (size_t i = 0; i < extraEnv.size() && !shadowed; ++i) {
-                shadowed = EntryHasName(p, len, extraEnv[i].first);
-            }
-            if (!shadowed) {
-                block.insert(block.end(), p, p + len + 1); // entry incl. its NUL
-            }
-        }
-        FreeEnvironmentStringsA(parentEnv);
-    }
-    for (size_t i = 0; i < extraEnv.size(); ++i) {
-        const std::string entry = extraEnv[i].first + "=" + extraEnv[i].second;
-        block.insert(block.end(), entry.begin(), entry.end());
-        block.push_back('\0');
-    }
-    block.push_back('\0'); // double-NUL terminate the block
-    return block;
-}
-
 } // namespace
 
 bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResult) {
@@ -213,11 +177,15 @@ bool SpawnDetached(const DetachedSpawnRequest& req, DetachedSpawnResult& outResu
     si.StartupInfo.hStdError = static_cast<HANDLE>(out.get());
     si.lpAttributeList = static_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(inherit.AttributeList());
     const BOOL inheritHandles = inherit.HasHandles() ? TRUE : FALSE;
-    const DWORD flags = inherit.HasHandles() ? EXTENDED_STARTUPINFO_PRESENT : 0;
+    const DWORD flags =
+        CREATE_UNICODE_ENVIRONMENT | (inherit.HasHandles() ? static_cast<DWORD>(EXTENDED_STARTUPINFO_PRESENT) : 0u);
 
     std::string cmdLine = SubprocessCapturePure::BuildCommandLineWindows(req.exePath, req.args);
-    std::vector<char> envBlock = BuildAnsiEnvBlock(req.extraEnv);
-    LPVOID env = envBlock.empty() ? nullptr : static_cast<LPVOID>(envBlock.data());
+    // UTF-16, with the flag for it above: an ANSI block damages names and values outside the system code page, and one
+    // over 32,767 characters is refused. Without extra entries the child simply inherits ours.
+    std::wstring envBlock =
+        req.extraEnv.empty() ? std::wstring() : SubprocessCapture::BuildInheritedEnvBlock(req.extraEnv);
+    LPVOID env = envBlock.empty() ? nullptr : static_cast<LPVOID>(&envBlock[0]);
 
     PROCESS_INFORMATION pi = {};
     // lpApplicationName = the absolute exe path, so the loader never re-parses the

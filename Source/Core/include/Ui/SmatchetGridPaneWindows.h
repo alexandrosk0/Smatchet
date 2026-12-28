@@ -21,6 +21,7 @@
 #include <vector>
 
 class AppController;
+class Views;
 struct UiDrawSession;
 
 namespace SmatchetGridPaneWindows {
@@ -43,6 +44,9 @@ void MarkPanesDirty(UiDrawSession& d);
 
 /// Flush the debounced save when due. Called once per frame by the host.
 void DrainPanesSaveIfDue(UiDrawSession& d, bool viewsFromUnreadableFile);
+
+/// Writes a panes save that is still waiting for its window, at exit. Does nothing when none is pending. Never throws.
+void FlushPanesSave(UiDrawSession& d, bool viewsFromUnreadableFile);
 
 /// "pane-N" id not colliding with any existing pane id.
 std::string GenerateUniquePaneId(const std::vector<GridPane>& panes);

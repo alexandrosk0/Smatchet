@@ -3,6 +3,7 @@
 // The Offline Queue panel's "Other queued changes" table (Quality Pillar 6): queued and failed comments,
 // worklogs and watches, read from the IAppPendingActions snapshot, never SQLite. UI thread only.
 
+#include <cstddef>
 #include <cstdint>
 #include <string>
 
@@ -13,8 +14,12 @@ namespace SmatchetOfflineQueueActionsUi {
 /// True when there is a queued or failed action to list.
 bool HasRows(const IAppPendingActions& app);
 
-/// Draws the table (nothing when empty) with discard (confirmed), send-again, retry and delete actions.
+/// Draws the table (nothing when empty) with discard (undoable), send-again, retry and delete actions.
 void Draw(IAppPendingActions& app);
+
+/// Outer height of a queue table with `rowCount` rows: up to ten are visible, the rest scroll. Both queue tables pass
+/// it: a scrolling table without a height takes the rest of the window and hides the ticket grid below (#3455).
+float TableOuterHeight(std::size_t rowCount);
 
 /// A queued row is held when it was written for a tracker site no live pane uses (#2268): replay keeps it
 /// until that site is active again. Both queue tables show it with this state label, and this hover tooltip
@@ -35,6 +40,5 @@ bool SmatchetOfflineConflictDraftRestoredForTest();
 void SmatchetOfflineConflictDraftsClearForTest();
 /// The text of the resolver's "not saved" hint, shown after an Esc around a typed resolution.
 const char* SmatchetOfflineConflictUnsavedHintTextForTest();
-/// Conflict rows held by "Discard my edit" while its Undo toast is live (#116), and whether `id` is one.
-int SmatchetOfflineConflictDiscardHeldCountForTest();
-bool SmatchetOfflineConflictDiscardHeldForTest(std::int64_t id);
+/// True while a worker writes a resolution, and until its answer is shown.
+bool SmatchetOfflineConflictResolvingForTest();

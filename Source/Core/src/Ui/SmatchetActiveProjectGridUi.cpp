@@ -27,6 +27,7 @@
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
+#include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
 #include "UiPerfMonitor.h"
 
@@ -502,15 +503,19 @@ void SmatchetUI::drawActiveProjectWindow(AppController& app, UiDrawSession& d, G
 // (per-pane column isolation — the frozen bind-time capture wins). Returns null only
 // when the loaded bucket has no views at all.
 ViewDefinition* SmatchetUI::resolvePaneView(UiDrawSession& d, GridPane& pane) {
-    ViewsStore& store = ViewState.GetStoreMutable();
-    for (auto& view : store.Views) {
-        if (view.Id == pane.viewId) {
-            return &view;
+    // Two trackers' buckets can hold the same id ("New View" is new_view in each), so an id match counts only in the
+    // pane's own bucket; elsewhere the active view is returned as the fallback and PaneOwnsView says it is not owned.
+    pane.viewBucketIsOwn = SmatchetGridPaneWindows::detail::PaneViewSelfRepairAllowed(
+        pane.backendKey, ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType));
+    if (pane.viewBucketIsOwn) {
+        for (auto& view : ViewState.GetStoreMutable().Views) {
+            if (view.Id == pane.viewId) {
+                return &view;
+            }
         }
     }
     ViewDefinition* active = ViewState.GetActiveViewMutable();
-    if (SmatchetGridPaneWindows::detail::PaneViewSelfRepairAllowed(
-            pane.backendKey, ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType))) {
+    if (pane.viewBucketIsOwn) {
         pane.viewId = active ? active->Id : std::string();
     }
     return active;
@@ -578,6 +583,17 @@ SmatchetUI::resolvePaneCatalogAndColumns_(AppController& app, GridPane& pane, Vi
     return resolvePaneColumns(pane, catalogIndex, activeView, paneOwnResolvedView.get(), effectiveCatalogRevision);
 }
 
+// Stores `columns`, built from `view` with the catalog the pane reads this frame, as the pane's own column set.
+static void CapturePaneColumns(GridPane& pane, std::vector<TicketGridColumn> columns, const ViewDefinition& view,
+                               std::uint64_t catalogRevision, std::uint64_t viewsRevision) {
+    pane.cachedColumns = std::move(columns);
+    pane.cachedColumnsCatalogRevision = catalogRevision;
+    pane.cachedColumnsViewsRevision = viewsRevision;
+    pane.cachedColumnsViewId = view.Id;
+    pane.cachedColumnsValid = true;
+    pane.cachedColumnsFromOwnCatalog = pane.cachedPaneCatalogValid;
+}
+
 // Column set for a pane (per-pane column isolation — the unfocused pane must keep ITS
 // OWN view's field set across focus switches). Source policy is the pure
 // ChoosePaneColumnsSource core (bucket-A covered): the shared per-frame GridFrameContext
@@ -599,8 +615,22 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     // shared-index pane it equals gridFrameCtx_.catalogRevision, so behaviour is preserved.
     typedef SmatchetGridPaneWindows::detail::PaneColumnsSource PaneColumnsSource;
     const PaneColumnsSource source = SmatchetGridPaneWindows::detail::ChoosePaneColumnsSource(
-        pane.viewId, paneView ? paneView->Id : std::string(), gridFrameCtx_.activeViewId, pane.cachedColumnsValid,
-        pane.cachedColumnsViewId);
+        pane.viewId, PaneOwnsView(pane, paneView) ? paneView->Id : std::string(), gridFrameCtx_.activeViewId,
+        pane.cachedColumnsValid, pane.cachedColumnsViewId);
+    // A capture whose own tracker's catalog lands or changes later is rebuilt once from the pane's own view, or its
+    // headers would keep the raw ids it was built with (#3222). Without its own catalog the capture stays as it is.
+    if (source == PaneColumnsSource::CachedFrozen && pane.cachedPaneCatalogValid &&
+        (!pane.cachedColumnsFromOwnCatalog || pane.cachedColumnsCatalogRevision != effectiveCatalogRevision)) {
+        const ViewDefinition* ownView = ViewState.FindInBucket(pane.backendKey, pane.viewId);
+        if (ownView == nullptr && paneOwnResolvedView != nullptr && paneOwnResolvedView->Id == pane.viewId) {
+            ownView = paneOwnResolvedView;
+        }
+        if (ownView != nullptr) {
+            CapturePaneColumns(pane, TicketGridColumnsBuilder::Build(*ownView, catalogIndex), *ownView,
+                               effectiveCatalogRevision, gridFrameCtx_.viewsRevision);
+        }
+        return pane.cachedColumns;
+    }
     // Cold-start frozen-capture hole (Slice 4): a cross-backend pane with no session capture
     // would render the focused view's column set (SharedFallback). Its OWN view, resolved by
     // its context sync (paneOwnResolvedView, matched on viewId), builds the pane's real
@@ -608,15 +638,8 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     // result is captured below so subsequent frames hit CachedFrozen — never per cell.
     if (paneOwnResolvedView != nullptr && SmatchetGridPaneWindows::detail::ShouldBuildColumnsFromOwnResolvedView(
                                               source, pane.viewId, paneOwnResolvedView->Id)) {
-        if (!pane.cachedColumnsValid || pane.cachedColumnsViewId != paneOwnResolvedView->Id ||
-            pane.cachedColumnsCatalogRevision != effectiveCatalogRevision ||
-            pane.cachedColumnsViewsRevision != gridFrameCtx_.viewsRevision) {
-            pane.cachedColumns = TicketGridColumnsBuilder::Build(*paneOwnResolvedView, catalogIndex);
-            pane.cachedColumnsCatalogRevision = effectiveCatalogRevision;
-            pane.cachedColumnsViewsRevision = gridFrameCtx_.viewsRevision;
-            pane.cachedColumnsViewId = paneOwnResolvedView->Id;
-            pane.cachedColumnsValid = true;
-        }
+        CapturePaneColumns(pane, TicketGridColumnsBuilder::Build(*paneOwnResolvedView, catalogIndex),
+                           *paneOwnResolvedView, effectiveCatalogRevision, gridFrameCtx_.viewsRevision);
         return pane.cachedColumns;
     }
     if (source == PaneColumnsSource::SharedFallback) {
@@ -630,13 +653,11 @@ const std::vector<TicketGridColumn>& SmatchetUI::resolvePaneColumns(GridPane& pa
     // later cross-backend focus switch still finds this pane's own column set cached.
     if (!pane.cachedColumnsValid || pane.cachedColumnsCatalogRevision != effectiveCatalogRevision ||
         pane.cachedColumnsViewsRevision != gridFrameCtx_.viewsRevision || pane.cachedColumnsViewId != paneView->Id) {
-        pane.cachedColumns = (source == PaneColumnsSource::SharedActive)
-                                 ? gridFrameCtx_.columns
-                                 : TicketGridColumnsBuilder::Build(*paneView, catalogIndex);
-        pane.cachedColumnsCatalogRevision = effectiveCatalogRevision;
-        pane.cachedColumnsViewsRevision = gridFrameCtx_.viewsRevision;
-        pane.cachedColumnsViewId = paneView->Id;
-        pane.cachedColumnsValid = true;
+        CapturePaneColumns(pane,
+                           (source == PaneColumnsSource::SharedActive)
+                               ? gridFrameCtx_.columns
+                               : TicketGridColumnsBuilder::Build(*paneView, catalogIndex),
+                           *paneView, effectiveCatalogRevision, gridFrameCtx_.viewsRevision);
     }
     return (source == PaneColumnsSource::SharedActive) ? gridFrameCtx_.columns : pane.cachedColumns;
 }
@@ -655,25 +676,25 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     // id in lastGridActiveViewId flipped viewChanged on every focus switch, which reset
     // the pane's sort and applied the FOCUSED view's SortSpecs onto it. A non-owned
     // resolution leaves the pane's view-change tracking and sort environment untouched.
-    const bool viewIsPanesOwn = activeViewForGrid && activeViewForGrid->Id == pane.viewId;
+    const bool viewIsPanesOwn = PaneOwnsView(pane, activeViewForGrid);
     const bool viewChanged = viewIsPanesOwn && (activeViewForGrid->Id != pane.lastGridActiveViewId);
     if (viewChanged) {
         pane.lastGridActiveViewId = activeViewForGrid->Id;
         // Session-level unsaved-edit state belongs to the focused pane's view only. Layout
         // (widths/order/sort/hide-parents/story-group) autosaves and carries no such state to
         // abandon here — only a not-yet-saved query-apply does (applyQueryToPaneView).
-        if (pane.focused) {
-            // Active view switched — abandon an unsaved query edit that belonged to the old
-            // view (no confirmation in the grid path; Views editor has its own modal).
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+        // A query applied to THIS view while the grid was not drawn (the mobile Views page, a tab behind another)
+        // keeps its unsaved state; any other one belonged to the view that was left.
+        const bool unsavedIsThisViews =
+            d.viewsHasOriginalSnapshot && d.viewsOriginalSnapshot.Id == activeViewForGrid->Id;
+        if (pane.focused && !unsavedIsThisViews) {
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(ctx.app, d, ViewState);
         }
     }
     if (!activeViewForGrid) {
         pane.lastGridActiveViewId.clear();
         if (pane.focused) {
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(ctx.app, d, ViewState);
         }
     }
 
@@ -696,18 +717,16 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     }
     const bool gridContextChanged =
         !pane.lastGridContextSignature.empty() && gridContextSignature != pane.lastGridContextSignature;
-    if (viewIsPanesOwn) {
-        // The new-issue row closes on a change of the pane's own view or query. Another tracker in the pane, or the
-        // frozen signature it has while the focus moves between trackers, is neither: the row waits for its own tracker
-        // (FollowNewIssueRowPane).
-        if (pane.focused && !pane.lastOwnGridContextSignature.empty() &&
-            pane.lastOwnGridContextBackendKey == pane.backendKey &&
-            pane.lastOwnGridContextSignature != gridContextSignature &&
-            NewIssueRowClosesWithView(ctx.app, d, pane.id)) {
+    if (viewIsPanesOwn && pane.focused && ViewState.GetActiveView() != nullptr &&
+        ViewState.GetActiveView()->Id == pane.viewId) {
+        // The new-issue row belongs to the pane's own view and its query. A column moved, added or removed changes the
+        // signature too (the sort cache needs that) but leaves the row open. Another tracker in the pane, or the focus
+        // moving away and back, is no change either: the row waits for its own tracker (FollowNewIssueRowPane).
+        const bool sameTracker = pane.draftContextBackendKey == pane.backendKey;
+        pane.draftContextBackendKey = pane.backendKey;
+        if (UpdateDraftContext(pane, d.cfg.JqlQuery) && sameTracker && NewIssueRowClosesWithView(ctx.app, d, pane.id)) {
             CancelUnfinishedNewIssueForGridChange(d);
         }
-        pane.lastOwnGridContextSignature = gridContextSignature;
-        pane.lastOwnGridContextBackendKey = pane.backendKey;
     }
     pane.lastGridContextSignature = gridContextSignature;
 
@@ -812,30 +831,7 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
         }
         ImGui::SameLine();
         if (ImGui::Button("Discard")) {
-            // Restore only the Jql this strip actually gates, from the pre-dirty snapshot
-            // taken when the query-apply first dirtied it (SnapshotActiveViewIfNeeded, in
-            // applyQueryToPaneView). A wholesale `*mutableActiveForDiscard = snapshot`
-            // clobbers any layout (column width/order, sort, hide-parents, story-group) that
-            // autosaved into this same live ViewDefinition after the snapshot was taken —
-            // the snapshot is a point-in-time full copy, but layout keeps writing after it's
-            // taken (Cursor Bugbot finding). Narrowing the restore to Jql keeps Discard
-            // meaning exactly "undo the query edit", matching what the strip displays.
-            ViewDefinition* mutableActiveForDiscard = ViewState.GetActiveViewMutable();
-            if (mutableActiveForDiscard && d.viewsHasOriginalSnapshot) {
-                mutableActiveForDiscard->Jql = d.viewsOriginalSnapshot.Jql;
-            }
-            const ViewDefinition* restoreSource = mutableActiveForDiscard ? mutableActiveForDiscard : activeViewForGrid;
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
-            ViewState.BumpRevision(); // force grid to redraw columns/rows from the restored view
-            // The query is what this strip gates, so restoring the definition must also
-            // restore the visible rows: re-adopt the saved JQL and re-run it.
-            if (d.cfg.JqlQuery != restoreSource->Jql) {
-                d.cfg.JqlQuery = restoreSource->Jql;
-                SmatchetViewsDashboardUiDetail::SyncWithCurrentView(app, d, ViewState.GetStore(), true);
-            }
-            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.reverted_layout", "Reverted query"),
-                                                  restoreSource->Name, ToastType::Info, 1500);
+            revertUnsavedQuery(app, d);
         }
         ImGui::EndChild();
         ImGui::PopStyleColor();
@@ -854,7 +850,7 @@ void SmatchetUI::drawActiveProjectUnsavedStrip(ActiveProjectDrawCtx& ctx) {
 void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     ViewDefinition* activeViewForGrid = ctx.activeViewForGrid;
-    char* s_newViewName = activeProjectState_.newViewNameBuf; // hoisted from `static char s_newViewName[128]`
+    std::string& newViewName = activeProjectState_.newViewName;
 
     if (activeProjectState_.openSaveAsNewModal) {
         ImGui::OpenPopup("Save view as new");
@@ -867,10 +863,10 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
     if (smatchet::ui::BeginDialog(s_saveAsNewDialog, "Save view as new", nullptr, ImGuiWindowFlags_AlwaysAutoResize)) {
         const std::string suggestedName = activeViewForGrid->Name + " (copy)";
         if (ImGui::IsWindowAppearing()) {
-            std::snprintf(s_newViewName, sizeof(activeProjectState_.newViewNameBuf), "%s", suggestedName.c_str());
+            newViewName = suggestedName;
         }
         const smatchet::ui::DialogKeys keys =
-            smatchet::ui::DialogReadKeys(s_saveAsNewDialog, suggestedName == s_newViewName);
+            smatchet::ui::DialogReadKeys(s_saveAsNewDialog, suggestedName == newViewName);
         if (keys.Esc == smatchet::dialogkeys::EscapeAction::Cancel) {
             ImGui::CloseCurrentPopup();
         }
@@ -878,9 +874,8 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
         ImGui::SetNextItemWidth(300.0f);
         smatchet::ui::DialogFocusHere(s_saveAsNewDialog);
         const bool committed =
-            ImGui::InputText("##NewViewName", s_newViewName, sizeof(activeProjectState_.newViewNameBuf),
-                             ImGuiInputTextFlags_EnterReturnsTrue);
-        const bool disabled = s_newViewName[0] == '\0';
+            SmatchetInput::Text("##NewViewName", newViewName, SmatchetInput::ReplaceValueOptions()).enterCommitted;
+        const bool disabled = newViewName.empty();
         if (disabled) {
             ImGui::BeginDisabled();
         }
@@ -903,15 +898,14 @@ void SmatchetUI::drawActiveProjectSaveAsNewModal(ActiveProjectDrawCtx& ctx) {
             // it, and a query-apply (if any) already landed its Jql there too — no separate
             // buffers to reconcile (column-view-save-simplification).
             ViewDefinition created = *activeViewForGrid;
-            created.Name = s_newViewName;
+            created.Name = newViewName;
             created.Id.clear();
             d.viewsPendingCreate = true;
             d.viewsPendingCreatePayload = std::move(created);
             d.viewsPendingCreateToastTitle = "View created";
             d.viewsPendingCreateToastMs = 1500;
-            d.viewsPendingCreateAdoptCfg = true;
-            d.viewsDirty = false;
-            d.viewsHasOriginalSnapshot = false;
+            // The query goes to the new view; this one keeps the query it was saved with.
+            SmatchetViewsDashboardUiDetail::DropUnsavedQuery(ctx.app, d, ViewState);
             ImGui::CloseCurrentPopup();
         }
         smatchet::ui::EndDialog(s_saveAsNewDialog);

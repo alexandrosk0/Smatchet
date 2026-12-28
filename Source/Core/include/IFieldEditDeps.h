@@ -21,6 +21,7 @@
 #include <cstdint>
 #include <memory>
 #include <string>
+#include <unordered_set>
 #include <vector>
 
 #include "CachedTicketTypes.h"  // CachedTicket (per-pane snapshot + UpdateTicketFor arg)
@@ -54,11 +55,18 @@ class IFieldEditDeps {
     /// override satisfies both interfaces.
     virtual void RequestDeferredLiveTrackerBackendSuccessNotify() const = 0;
 
-    /// Worker-safe: persists to the offline queue (SQLite) off the UI thread, under `backendKey` (the
-    /// namespace replay filters on). Returns the queue row id, or 0 with `outError` set when the edit
-    /// could not be queued (read-only, no cache, DB error).
-    virtual std::int64_t EnqueueOfflineFieldEdit(const std::string& backendKey, const std::string& issueKey,
-                                                 const std::string& fieldId, const std::string& fieldsPayloadJson,
-                                                 const std::string& originalRichValue, const std::string& originalValue,
-                                                 bool hasOriginalValue, std::string& outError) = 0;
+    /// Worker-safe: persists to the offline queue (SQLite) off the UI thread, under `edit.BackendKey` (the
+    /// namespace replay filters on). Returns the queue row id, or 0 with `outError` set when the edit could not be
+    /// queued (read-only, no cache, DB error).
+    virtual std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) = 0;
+
+    /// Worker-safe: true when the offline queue holds an edit of this cell that has not been replayed yet, or
+    /// cannot be read. Reads the queue itself, not the asynchronously refreshed snapshot, so a row enqueued a moment
+    /// ago is seen.
+    virtual bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                    const std::string& fieldId) const = 0;
+
+    /// HasQueuedFieldEdit for a whole batch with one read of the queue: the issues with a queued edit of this field.
+    virtual std::unordered_set<std::string> IssuesWithQueuedFieldEdit(const std::string& backendKey,
+                                                                      const std::string& fieldId) const = 0;
 };

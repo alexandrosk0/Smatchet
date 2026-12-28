@@ -2,6 +2,7 @@
 // merge, the summary counts, the mixed-value label, the confirm threshold, the field classification and the
 // shared ADR-0016 scalar-base capture. No ImGui, no network, no SQLite.
 
+#include "PendingActionTypes.h"
 #include "SpreadsheetState.h"
 #include "Ui/BulkFieldEditPure.h"
 
@@ -24,6 +25,7 @@ BulkRow MakeRow(const std::string& id, const std::string& before, BulkRowState s
 }
 
 struct FakeEdit {
+    std::string OriginalRichValue;
     std::string OriginalValue;
     bool HasOriginalValue = false;
 };
@@ -62,6 +64,11 @@ TEST_CASE("ComputeValuesForRow compares ignoring case only when asked (labels)")
     CHECK(ComputeValuesForRow(BulkMode::Remove, {"Bug", "ui"}, {"BUG"}, true) == std::vector<std::string>{"ui"});
     CHECK(ComputeValuesForRow(BulkMode::Remove, {"Bug", "ui"}, {"BUG"}, false) ==
           std::vector<std::string>{"Bug", "ui"});
+}
+
+TEST_CASE("ComputeValuesForRow keeps labels in the order the label editor and the rows use") {
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, true) == std::vector<std::string>{"bug", "Zed"});
+    CHECK(ComputeValuesForRow(BulkMode::Add, {"bug"}, {"Zed"}, false) == std::vector<std::string>{"Zed", "bug"});
 }
 
 TEST_CASE("Summarize counts each state and reports Done only when nothing is pending or saving") {
@@ -118,6 +125,44 @@ TEST_CASE("BulkSkippedText names each skipped row with its reason, capped, and i
     CHECK(capped.find("+ 1 more") != std::string::npos); // the rest are counted
 }
 
+TEST_CASE("BulkAffectedText lists the issue keys per outcome, capped, and leaves skipped rows out") {
+    BulkFieldEditJob job;
+    CHECK(BulkAffectedText(job, 3).empty());
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Skipped));
+    job.Rows.push_back(MakeRow("A-2", "x", BulkRowState::Pending));
+    CHECK(BulkAffectedText(job, 3).empty());
+
+    job.Rows.push_back(MakeRow("A-3", "x", BulkRowState::Saved));
+    job.Rows.push_back(MakeRow("A-4", "x", BulkRowState::Failed));
+    job.Rows.push_back(MakeRow("A-5", "x", BulkRowState::Queued));
+    job.Rows.push_back(MakeRow("A-6", "x", BulkRowState::Saved));
+    CHECK(BulkAffectedText(job, 3) == "Saved: A-3, A-6\nQueued: A-5\nFailed: A-4");
+    CHECK(BulkAffectedText(job, 1) == "Saved: A-3 + 1 more\nQueued: A-5\nFailed: A-4");
+}
+
+TEST_CASE("An unconfirmed row ends the job, has its own count and line, and makes the summary a warning") {
+    BulkFieldEditJob job;
+    job.Rows.push_back(MakeRow("A-1", "x", BulkRowState::Saved));
+    job.Rows.push_back(MakeRow("A-2", "x", BulkRowState::Unconfirmed));
+    const BulkSummary mixed = Summarize(job);
+    CHECK(mixed.Done);
+    CHECK(mixed.Saved == 1);
+    CHECK(mixed.Unconfirmed == 1);
+    CHECK(mixed.Failed == 0);
+    CHECK(BulkSummaryText(mixed) == "1 saved, 1 not confirmed");
+    CHECK(BulkSummaryToastType(mixed) == ToastType::Warning);
+    CHECK(BulkAffectedText(job, 3) == "Saved: A-1\nNot confirmed: A-2");
+
+    // Never an error, not even beside a failed row: some of the job may have been saved.
+    BulkSummary beside;
+    beside.Unconfirmed = 1;
+    beside.Failed = 2;
+    CHECK(BulkSummaryToastType(beside) == ToastType::Warning);
+    // A late report cannot turn it into something else.
+    CHECK(SetRowState(job, "A-2", BulkRowState::Saved, ""));
+    CHECK(job.Rows[1].State == BulkRowState::Unconfirmed);
+}
+
 TEST_CASE("SetRowState finds a row by issue id and keeps the first final outcome") {
     BulkFieldEditJob job;
     job.Rows.push_back(MakeRow("A-1", "x"));
@@ -172,6 +217,19 @@ TEST_CASE("CaptureScalarBase records the display value and marks the base as cap
     CaptureScalarBase(std::string(), blank);
     CHECK(blank.OriginalValue.empty());
     CHECK(blank.HasOriginalValue);
+}
+
+TEST_CASE("CaptureLongTextBase always leaves a base: the rich value, or the opened text without one") {
+    FakeEdit rich;
+    CaptureLongTextBase("<p>old</p>", "old", rich);
+    CHECK(rich.OriginalRichValue == "<p>old</p>");
+    CHECK_FALSE(rich.HasOriginalValue);
+
+    FakeEdit plain;
+    CaptureLongTextBase(std::string(), "old", plain);
+    CHECK(plain.OriginalRichValue.empty());
+    CHECK(plain.OriginalValue == "old");
+    CHECK(plain.HasOriginalValue);
 }
 
 TEST_CASE("ClassifyBulkField follows the grid editor dispatch for choice fields") {
@@ -553,4 +611,117 @@ TEST_CASE("GridRectSelection::Remap keeps the Shift anchor row on its issue") {
     CHECK(sel.PrimaryRow == 2); // C, not the lowest selected row
     sel.ClearAll();
     CHECK(sel.PrimaryIssueId.empty());
+}
+
+TEST_CASE("GridRectSelection::Remap: a selected row that left the view comes back unselected (#3159)") {
+    std::vector<std::string> ids = {"A-1", "A-2", "A-3"};
+    const std::vector<std::string> fields = {"key", "summary"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    GridRectSelection sel;
+    sel.Rows = {0, 1};
+    sel.SyncRows(3, idAt);
+
+    ids = {"A-1", "A-3"};
+    sel.Remap(2, idAt, 2, fieldAt, 2);
+    CHECK(sel.Rows == std::set<int>{0});
+    ids = {"A-1", "A-2", "A-3"};
+    sel.Remap(3, idAt, 2, fieldAt, 3);
+    CHECK(sel.Rows == std::set<int>{0});
+    CHECK(sel.KeepIssueIds == std::set<std::string>{"A-1"});
+}
+
+TEST_CASE("GridRectSelection::Remap: a range member that left the view comes back outside the range (#3159)") {
+    std::vector<std::string> ids = {"A-1", "A-2", "A-3"};
+    std::vector<std::string> fields = {"key", "priority", "summary"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    GridRectSelection sel;
+    sel.SetRange(0, 1, 2, 2, 3, idAt, 3, fieldAt);
+
+    ids = {"A-1", "A-3"};
+    fields = {"key", "summary"};
+    sel.Remap(2, idAt, 2, fieldAt, 2);
+    CHECK(sel.RectContains(0, 1));
+    CHECK(sel.RectContains(1, 1));
+    ids = {"A-1", "A-2", "A-3"};
+    fields = {"key", "priority", "summary"};
+    sel.Remap(3, idAt, 3, fieldAt, 3);
+    CHECK(sel.RectContains(0, 2));
+    CHECK_FALSE(sel.RectContains(1, 2)); // A-2 left the view once
+    CHECK_FALSE(sel.RectContains(0, 1)); // so did its priority column
+    CHECK(sel.RectContains(2, 2));
+}
+
+TEST_CASE("SpreadsheetState::BindBackend: another tracker or site starts with no selection (#3160)") {
+    const std::vector<std::string> ids = {"PROJ-1", "PROJ-2"};
+    const std::vector<std::string> fields = {"key", "summary"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    SpreadsheetState gs;
+    gs.BindBackend("Jira@site-a");
+    gs.RectSel.Rows = {0, 1};
+    gs.RectSel.SyncRows(2, idAt);
+    gs.SetActiveCell("PROJ-1", "summary", 0, 1, 1);
+    gs.RectSel.SetRange(0, 1, 1, 1, 2, idAt, 2, fieldAt);
+    gs.BulkCommand = GridBulkCommand::Clear;
+    gs.RequestKeyEdit(GridEditStart::Typed, "PROJ-1", "summary", "x");
+    gs.StartEditing("PROJ-1", 1, "text typed on site a");
+
+    gs.BindBackend("Jira@site-a"); // the same site: nothing changes
+    CHECK(gs.RectSel.Rows.size() == 2);
+    CHECK(gs.RectSel.Active);
+    CHECK(gs.ActiveIssueId == "PROJ-1");
+
+    gs.BindBackend("Jira@site-b"); // the same keys on another site are other issues
+    gs.RectSel.Remap(2, idAt, 2, fieldAt, 2);
+    CHECK_FALSE(gs.RectSel.HasAnySelection());
+    CHECK(gs.RectSel.KeepIssueIds.empty());
+    CHECK(gs.ActiveIssueId.empty());
+    CHECK(gs.BulkCommand == GridBulkCommand::None);
+    CHECK(gs.KeyEditKind == GridEditStart::None);
+    CHECK(gs.EditingId.empty());
+}
+
+TEST_CASE("GridRectSelection::Remap: rows that are still being synced lose no member (#3159)") {
+    std::vector<std::string> ids = {"A", "B"};
+    const std::vector<std::string> fields = {"key"};
+    const auto idAt = [&ids](int row) -> const std::string& { return ids[static_cast<std::size_t>(row)]; };
+    const auto fieldAt = [&fields](int col) -> const std::string& { return fields[static_cast<std::size_t>(col)]; };
+    GridRectSelection sel;
+    sel.Rows = {0, 1};
+    sel.SyncRows(2, idAt);
+    ids = {"B"}; // the row order still describes the older tickets, so A only seems gone
+    sel.Remap(1, idAt, 1, fieldAt, 2, /*rowsAreCurrent=*/false);
+    CHECK(sel.Rows.size() == 1);
+    ids = {"A", "B"};
+    sel.Remap(2, idAt, 1, fieldAt, 3);
+    CHECK(sel.Rows.size() == 2);
+    ids = {"B"};
+    sel.Remap(1, idAt, 1, fieldAt, 4);
+    ids = {"A", "B"};
+    sel.Remap(2, idAt, 1, fieldAt, 5);
+    CHECK(sel.Rows.size() == 1); // really gone: a later sync does not bring it back selected
+}
+
+TEST_CASE("Grid edits name the account they are made with, and an undo keeps its own (#2922)") {
+    struct Edit {
+        PendingActionTarget Target;
+    };
+    std::vector<Edit> edits(4);
+    edits[0].Target.BackendKey = "Linear:ENG";
+    edits[1].Target.BackendKey = "Linear:ENG";
+    edits[1].Target.QueuedAccount = "earlier";
+    edits[2].Target.BackendKey = "Linear:ENG";
+    edits[3].Target.BackendKey = "Jira";
+    int asked = 0;
+    smatchet::grid::bulk::StampAccounts(edits, [&asked](const std::string& key) {
+        ++asked;
+        return key == "Jira" ? std::string() : std::string("now");
+    });
+    CHECK(edits[0].Target.QueuedAccount == "now");
+    CHECK(edits[1].Target.QueuedAccount == "earlier");
+    CHECK(edits[2].Target.QueuedAccount == "now");
+    CHECK(edits[3].Target.QueuedAccount.empty());
+    CHECK(asked == 2); // once per tracker, not once per row
 }

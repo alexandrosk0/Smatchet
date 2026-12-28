@@ -4,6 +4,7 @@
 #include <string>
 #include <cstdio>
 #include <cstdint>
+#include <memory>
 #include <set>
 #include <vector>
 
@@ -138,11 +139,25 @@ struct GridRectSelection {
         RangeMulti = (MaxRow() > MinRow()) || (MaxCol() > MinCol());
     }
 
+    /// A row that left the view is no longer selected, so it must not come back selected with a later sync.
+    template <class IdAt> void ForgetHiddenRows(IdAt idAt) {
+        if (Rows.size() >= KeepIssueIds.size()) {
+            return;
+        }
+        KeepIssueIds.clear();
+        for (int row : Rows) {
+            KeepIssueIds.insert(idAt(row));
+        }
+    }
+
     /// Re-expresses the selection and the range in a new order (a sort, a sync, a landed edit, a shrunk row set).
     /// Rows come back from KeepIssueIds, the range from RangeIssueIds / RangeFieldIds; whatever is no longer shown
-    /// drops out. Stamps `sortSignature`. An in-flight row drag ends (its indices describe the old order).
+    /// drops out. Stamps `sortSignature`. With `rowsAreCurrent` false the shown rows still describe older tickets (a
+    /// sync streams, and the projection waits), so a member that is not shown is kept for the next call, as long
+    /// as another one is shown. An in-flight row drag ends (its indices describe the old order).
     template <class IdAt, class FieldAt>
-    void Remap(int rowCount, IdAt idAt, int colCount, FieldAt fieldAt, std::uint64_t sortSignature) {
+    void Remap(int rowCount, IdAt idAt, int colCount, FieldAt fieldAt, std::uint64_t sortSignature,
+               bool rowsAreCurrent = true) {
         if (Dragging || DragRowMode) {
             Dragging = false;
             DragRowMode = false;
@@ -150,6 +165,9 @@ struct GridRectSelection {
             DragBaseRows.clear();
         }
         RestoreKeptRows(rowCount, idAt, sortSignature);
+        if (rowsAreCurrent) {
+            ForgetHiddenRows(idAt);
+        }
         if (!PrimaryIssueId.empty()) {
             // The Shift anchor row follows its issue (RestoreKeptRows put it on the lowest selected row).
             for (int row : Rows) {
@@ -164,6 +182,8 @@ struct GridRectSelection {
         }
         RowInRange.assign(static_cast<size_t>(rowCount > 0 ? rowCount : 0), 0);
         ColInRange.assign(static_cast<size_t>(colCount > 0 ? colCount : 0), 0);
+        std::set<std::string> shownIssueIds; // the members still shown: only they stay in the range
+        std::set<std::string> shownFieldIds;
         int minRow = -1;
         int maxRow = -1;
         int minCol = -1;
@@ -178,6 +198,7 @@ struct GridRectSelection {
                 continue;
             }
             RowInRange[static_cast<size_t>(row)] = 1;
+            shownIssueIds.insert(id);
             minRow = minRow < 0 ? row : minRow;
             maxRow = row;
             anchorRow = (id == AnchorIssueId) ? row : anchorRow;
@@ -189,6 +210,7 @@ struct GridRectSelection {
                 continue;
             }
             ColInRange[static_cast<size_t>(col)] = 1;
+            shownFieldIds.insert(field);
             minCol = minCol < 0 ? col : minCol;
             maxCol = col;
             anchorCol = (field == AnchorFieldId) ? col : anchorCol;
@@ -197,6 +219,10 @@ struct GridRectSelection {
         if (minRow < 0 || minCol < 0) {
             Clear(); // every row or every column of the range left the view
             return;
+        }
+        if (rowsAreCurrent) {
+            RangeIssueIds.swap(shownIssueIds);
+            RangeFieldIds.swap(shownFieldIds);
         }
         // The corners are the bounding box of the members; the anchor / extent are where their identities now sit,
         // else the box corners (a missing anchor must not leave Shift+arrow growing from nowhere).
@@ -267,6 +293,14 @@ struct GridRectSelection {
         BoxMinRow = BoxMaxRow = BoxMinCol = BoxMaxCol = -1;
         UseBox = false;
     }
+    /// Deselects the whole rows for good. ClearAll keeps the ids, so that a bulk edit gets its rows back.
+    void DropRows() {
+        Rows.clear();
+        PrimaryRow = -1;
+        PrimaryIssueId.clear();
+        KeepIssueIds.clear();
+        KeepRows.clear();
+    }
     void ClearAll() {
         Clear();
         Rows.clear();
@@ -289,6 +323,19 @@ enum class GridEditStart {
 /// Where the active cell goes after an inline editor ends on a key: Enter / Shift+Enter commit and move down / up,
 /// Tab / Shift+Tab commit and move right / left. Reported by the editor, consumed by the grid's cursor keys.
 enum class GridEditExit { None, Down, Up, Right, Left };
+
+struct PendingFieldEdit;
+
+/// The open tick-box dropdown of one grid cell (a multi-select, components or labels cell). Its ticks collect here
+/// and go out as ONE edit once the dropdown is gone: an edit per tick would turn the cell into its read-only
+/// "saving" look, which closes the dropdown. GridListEdit.h owns the rules.
+struct GridListEdit {
+    std::string Key;                        ///< ticket.id + "::" + field.Id; "" = no dropdown open
+    std::shared_ptr<PendingFieldEdit> Edit; ///< the edit so far, for the pane it was opened in; null before a tick
+    std::vector<std::string> Start;         ///< the values before the first tick
+    std::vector<std::string> Seen;          ///< every value ticked since it opened, also when unticked again
+    int DrawnFrame = -1;                    ///< ImGui frame the dropdown last drew in
+};
 
 /// A keyboard bulk write: Ctrl+Enter in an inline editor (ApplyValue), Ctrl+V / Ctrl+D or the cell menu's Paste and
 /// Fill down, Delete (Clear) and Ctrl+X (Cut: copy the selection or the active cell, then Clear), each also an Edit
@@ -342,6 +389,21 @@ struct SpreadsheetState {
     /// Set each frame a control above the table that uses Delete itself (a focused facet chip) holds the focus; the
     /// cursor keys then leave Delete alone, and reset it.
     bool DeleteKeyElsewhere = false;
+    /// Set each frame the visible keyboard cursor is on a control of the new-issue row: Enter and Space then press that
+    /// control instead of editing the active cell. The cursor keys reset it.
+    bool ActivateKeysElsewhere = false;
+    /// Enter or Space went to a control of the new-issue row and is still held: its repeats are not the active cell's.
+    bool ActivateKeyHeldElsewhere = false;
+    /// The new-issue row's control (an ImGui id) the user left for the cells. ImGui keeps it as the window's last item
+    /// and shows the cursor on it again after a popup closes; Enter stays the active cell's until Tab or another item
+    /// is reached. 0: none.
+    unsigned int LeftRowControlId = 0;
+    /// The ImGui frame of the last Tab press in the grid window. ImGui shows a hidden cursor a frame later, on the
+    /// same item, so until then a hidden cursor does not mean that the user left it.
+    int RowTabFrame = -1000;
+    /// Set each frame ImGui's focused item is a control of the new-issue row, its cursor shown or not. The cursor keys
+    /// reset it.
+    bool RowControlFocused = false;
     std::string EditingId;
     std::string EditingFieldId;
     int EditingColumn = -1;
@@ -350,20 +412,25 @@ struct SpreadsheetState {
     bool PendingGridInputTextDeselect = false;
     /** Enter opened the editor: select the whole value on its first active frame, so typing replaces it. */
     bool PendingGridInputTextSelectAll = false;
+    /** The text being edited in a text cell, whole: the editor grows it as the user types. */
+    std::string EditText;
+    /** The same start value in a fixed buffer, cut to fit: the duration and date editors type into this one. */
     char EditBuffer[512] = "";
-    /** The buffer's content at edit-start — the dirty-check baseline for the inline editor. The
-     *  value AS LOADED into EditBuffer, captured once so the "did the user change it?" verdict is
-     *  stable: a background grid refresh / sync can mutate the field's live value mid-edit, and
-     *  comparing the buffer against that live value would read an untouched edit as dirty → spurious
-     *  PUT. Captured in CopyToEditBuffer, cleared in ClearEditing. */
+    /** The whole value at edit-start — the dirty-check baseline for the inline editor. Captured once so the "did the
+     *  user change it?" verdict is stable: a background grid refresh / sync can mutate the field's live value mid-edit,
+     *  and comparing the text against that live value would read an untouched edit as dirty → spurious PUT. Captured in
+     *  SeedEditText, cleared in ClearEditing. */
     std::string EditInitialValue;
     /** A cell whose last save the tracker rejected hands its rejected value and message to the editor that opens on it
      *  (input UX Wave 3, S3). The cell draw points these at the feedback entry for the span of its RenderFieldCell call
-     *  only (null otherwise); the text editor copies the value into EditBuffer on its first frame and keeps the message
+     *  only (null otherwise); the text editor copies the value into EditText on its first frame and keeps the message
      *  to draw under the field while it is open. */
     const std::string* CellRejectedValue = nullptr;
     const std::string* CellRejectedMessage = nullptr;
     std::string EditRejectedMessage;
+    /** The rejected value the open editor was reseeded with, empty otherwise. A click away that leaves it untouched
+     * ends the edit without sending the value the tracker already refused. */
+    std::string EditRejectedSeed;
     /** The cell whose editor was reseeded from a rejected value. Kept past the edit's end so the grid can tell an Esc
      *  (the rejected value is dropped) from a commit (the next save replaces the feedback anyway). */
     std::string EditRejectedIssueId;
@@ -433,6 +500,30 @@ struct SpreadsheetState {
             }
         }
     }
+    /// Names the tracker, site and account the shown rows come from. The selection, the active cell, an open cell
+    /// editor and any pending key command are kept by issue key, and another site can have the same keys on other
+    /// issues, so a change drops them. ListEdit stays: its ticks belong to the issue and site latched in its edit, and
+    /// they are sent there when the dropdown closes.
+    void BindBackend(const std::string& backendKey) {
+        if (BoundBackendKey == backendKey) {
+            return;
+        }
+        if (!BoundBackendKey.empty()) {
+            RectSel.ClearAll();
+            RectSel.KeepIssueIds.clear();
+            RectSel.KeepRows.clear();
+            ClearActiveCell();
+            ClearKeyEdit();
+            ClearBulkCommand();
+            ClearEditing();
+            PendingEditExit = GridEditExit::None;
+            EditRejectedIssueId.clear();
+            EditRejectedFieldId.clear();
+        }
+        BoundBackendKey = backendKey;
+    }
+    std::string BoundBackendKey;
+
     void ClearEditing() {
         EditingId = "";
         EditingFieldId = "";
@@ -440,8 +531,10 @@ struct SpreadsheetState {
         EditJustStarted = false;
         PendingGridInputTextDeselect = false;
         PendingGridInputTextSelectAll = false;
+        EditText.clear();
         EditInitialValue.clear();
         EditRejectedMessage.clear();
+        EditRejectedSeed.clear();
     }
 
     void StartEditing(const std::string& id, int col, const std::string& val) {
@@ -450,7 +543,7 @@ struct SpreadsheetState {
         EditingColumn = col;
         EditJustStarted = true;
         PendingGridInputTextDeselect = true;
-        CopyToEditBuffer(val);
+        SeedEditText(val);
     }
 
     void StartEditingField(const std::string& id, const std::string& fieldId, const std::string& val) {
@@ -459,16 +552,18 @@ struct SpreadsheetState {
         EditingColumn = -1;
         EditJustStarted = true;
         PendingGridInputTextDeselect = true;
-        CopyToEditBuffer(val);
+        PendingGridInputTextSelectAll = false; // Enter asks for it after this call
+        EditRejectedSeed.clear();              // another cell's; the caller sets this cell's after this call
+        SeedEditText(val);
     }
 
-    /// Type-to-edit: the buffer holds `seed` (the typed text replaces the value) while the dirty baseline stays the
-    /// original value as loaded (truncated like the buffer), so an edit that ends equal to it never PUTs.
+    /// Type-to-edit: the text is `seed` (what was typed replaces the value) while the dirty baseline stays the
+    /// original value, so an edit that ends equal to it never PUTs.
     void StartEditingFieldWithText(const std::string& id, const std::string& fieldId, const std::string& originalValue,
                                    const std::string& seed) {
         StartEditingField(id, fieldId, originalValue);
-        std::snprintf(EditBuffer, sizeof(EditBuffer), "%s", seed.c_str());
-        EditBuffer[sizeof(EditBuffer) - 1] = '\0';
+        CopyToEditBuffer(seed);
+        EditText = seed;
     }
 
     void ClearBulkCommand() {
@@ -524,13 +619,17 @@ struct SpreadsheetState {
      *  release arm). */
     bool EditArmedJustOpened = false;
 
+    GridListEdit ListEdit;
+
   private:
+    void SeedEditText(const std::string& val) {
+        CopyToEditBuffer(val);
+        EditText = val;
+        EditInitialValue = val;
+    }
     void CopyToEditBuffer(const std::string& val) {
         std::snprintf(EditBuffer, sizeof(EditBuffer), "%s", val.c_str());
         EditBuffer[sizeof(EditBuffer) - 1] = '\0';
-        // Baseline from the (possibly truncated) buffer content, so the dirty check stays exact even
-        // when val exceeds the buffer — the live buffer can only ever equal the truncated start.
-        EditInitialValue = EditBuffer;
     }
 };
 

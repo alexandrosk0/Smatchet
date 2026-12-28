@@ -111,4 +111,4 @@
   Scheduled Task) and for fix (3) (daemon heartbeat file) if the inferred
   evidence ever proves too coarse. Archive once the host daemon is confirmed
   alive by the new install check.
-  Last-reviewed: 2026-08-14
+  Last-reviewed: 2026-12-22 (needs a human: the installer registers a Windows Scheduled Task, which no cloud or agent session can do)

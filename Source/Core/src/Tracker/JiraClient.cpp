@@ -7,6 +7,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "JqlProjectScope.h"
 #include "Logger.h"
+#include "ProjectResolver.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
 
@@ -60,7 +61,8 @@ constexpr size_t kJiraListProjectsCap = 200;
 } // namespace
 
 JiraClient::JiraClient(const TrackerConfig& cfg)
-    : siteHost_(smatchet::jira_backends::NormalizeJiraHost(smatchet::cache_keys::LiveJiraDomain(cfg))) {}
+    : siteHost_(smatchet::jira_backends::NormalizeJiraHost(smatchet::cache_keys::LiveJiraDomain(cfg))),
+      accountKey_(smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Jira")) {}
 
 const TrackerConfig& JiraClient::SiteConfig(const TrackerConfig& cfg, TrackerConfig& storage,
                                             TrackerError& outError) const {
@@ -68,16 +70,27 @@ const TrackerConfig& JiraClient::SiteConfig(const TrackerConfig& cfg, TrackerCon
     outError = TrackerError::Ok();
     const std::string liveHost = sites::NormalizeJiraHost(cfg.Domain);
     // An unconfigured tracker (no live domain) is reported by the caller's own auth check.
-    if (siteHost_.empty() || liveHost.empty() || liveHost == siteHost_) {
+    if (siteHost_.empty() || liveHost.empty()) {
         return cfg;
     }
-    storage = cfg;
-    if (sites::SelectActive(storage, siteHost_)) {
-        return storage;
+    const char* problem = " is no longer configured; nothing was sent.";
+    const TrackerConfig* chosen = nullptr;
+    if (liveHost == siteHost_) {
+        chosen = &cfg;
+    } else {
+        storage = cfg;
+        chosen = sites::SelectActive(storage, siteHost_) ? &storage : nullptr;
     }
-    LOG_WARN("JiraClient: request for site '%s' not sent: that site is no longer configured.", siteHost_.c_str());
-    outError = TrackerErrorTransport("The Jira site " + siteHost_ + " is no longer configured; nothing was sent.");
+    if (chosen != nullptr) {
+        // Rows and queued writes are kept per account: another account on the same site must not serve them (#2922).
+        if (smatchet::cache_keys::ResolvePaneCacheKey(*chosen, "Jira") == accountKey_) {
+            return *chosen;
+        }
+        problem = " is now used with another account; nothing was sent.";
+    }
+    outError = TrackerErrorTransport("The Jira site " + siteHost_ + problem);
     outError.RequestNotSent = true;
+    LOG_WARN("JiraClient: %s", outError.Detail.c_str());
     return cfg;
 }
 
@@ -187,4 +200,16 @@ std::string JiraClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::stri
         return std::string();
     }
     return NormalizeBaseUrl(cfg.Domain) + "/browse/" + issueKey;
+}
+
+std::string JiraClient::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    if (cfg.Domain.empty() || query.empty()) {
+        return std::string();
+    }
+    return NormalizeBaseUrl(cfg.Domain) + "/issues/?jql=" + UrlEncode(query);
+}
+
+std::string JiraClient::BuildIssueKeyQuery(const std::string& issueKey) const {
+    // Only a real key: a quote in the text would otherwise end the JQL string.
+    return smatchet::ExtractIssueKeyPrefix(issueKey).empty() ? std::string() : "key = \"" + issueKey + "\"";
 }

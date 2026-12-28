@@ -122,6 +122,32 @@ TEST_CASE("ResolveQueryRejectWatch: a refusal of this view's query resolves the 
     CHECK(msg.Arg == "Field 'sprintt' does not exist");
 }
 
+TEST_CASE("ResolveQueryRejectWatch: a refusal ends when a later session runs the same query (#3245)") {
+    QueryRejectWatch w = ArmedWatch();
+    bool resolved = false;
+    SyncSessionStats s = FinishedSession(5);
+    s.Error = "401 Unauthorized";
+    CHECK(ResolveQueryRejectWatch(w, s, resolved).IsError());
+    ResolveQueryRejectWatch(w, s, resolved); // the same session is not a new answer
+    CHECK_FALSE(resolved);
+
+    s = FinishedSession(6);
+    s.Error = "timed out";
+    s.ErrorTransient = true;
+    ResolveQueryRejectWatch(w, s, resolved); // an outage leaves the message
+    CHECK_FALSE(resolved);
+
+    s = FinishedSession(7);
+    s.Error = "403 Forbidden";
+    CHECK(ResolveQueryRejectWatch(w, s, resolved).Arg == "403 Forbidden");
+    CHECK(resolved);
+
+    CHECK_FALSE(ResolveQueryRejectWatch(w, FinishedSession(8), resolved).IsError());
+    CHECK(resolved); // it ran: the message goes
+    ResolveQueryRejectWatch(w, FinishedSession(9), resolved);
+    CHECK_FALSE(resolved); // nothing left to wait for
+}
+
 TEST_CASE("ResolveQueryRejectWatch: a clean session resolves with nothing to show") {
     QueryRejectWatch w = ArmedWatch();
     bool resolved = false;
@@ -302,4 +328,21 @@ TEST_CASE("SuggestModeFor: a pane other than Jira gets no engine list") {
         CHECK(Mode("status = Done", b, &fields) == GridSearchSuggestMode::Off);
         CHECK(Mode("sta", b, &fields) == GridSearchSuggestMode::Off);
     }
+}
+
+TEST_CASE("ClearTakesBackQuery: only the query this box applied, while it is still the view's unsaved one") {
+    using smatchet::gridsearch::ClearTakesBackQuery;
+    smatchet::gridsearch::UnsavedViewQuery now;
+    now.Unsaved = true;
+    now.ViewId = "v1";
+    now.Query = "status = Open";
+    CHECK(ClearTakesBackQuery("status = Open", "v1", "v1", now));
+    CHECK_FALSE(ClearTakesBackQuery("", "", "v1", now));                // the box applied nothing
+    CHECK_FALSE(ClearTakesBackQuery("status = Done", "v1", "v1", now)); // a chip edit or another apply came after
+    CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v2", now)); // the pane shows another view now
+    now.ViewId = "v2";
+    CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v1", now)); // the unsaved query is another view's
+    now.ViewId = "v1";
+    now.Unsaved = false;
+    CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v1", now)); // saved since
 }

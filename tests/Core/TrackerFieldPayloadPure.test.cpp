@@ -969,6 +969,18 @@ TEST_CASE("TrackerFieldPayloadPure: TryDescribeQueuedFieldValueReadable shows th
         CHECK(describe("status", nullptr, json{{"status", {{"id", "31"}, {"name", "31"}}}}) == "<none>");
         CHECK(describe("assignee", nullptr, json{{"assignee", {{"accountId", "712020:abc"}}}}) == "<none>");
     }
+    SUBCASE("several assignees queued as one text") {
+        const std::string other = "9b2c1f7e-0d5a-4c1b-8f7d-2a6e5b4c3d21";
+        const json people = {{"assignee", kUuid + (", " + other)}};
+        field.Family = TrackerFieldFamily::UserMulti;
+        field.AllowedValueOptions = {option(kUuid, "Ann"), option(other, "Bo")};
+        CHECK(describe("assignee", &field, people) == "Ann, Bo");
+        CHECK(describe("assignee", nullptr, people) == "<none>"); // never bare account ids
+        field.AllowedValueOptions.pop_back();
+        CHECK(describe("assignee", &field, people) == "<none>"); // nor a partial list
+        CHECK(describe("assignee", nullptr, json{{"assignee", "octocat, hubot"}}) == "octocat, hubot");
+        CHECK(describe("assignee", &field, json{{"assignee", ""}}) == "");
+    }
     SUBCASE("cascading select") {
         TrackerFieldOption parent = option("10", "Hardware");
         parent.Children = {option("11", "Laptop")};
@@ -1026,6 +1038,58 @@ TEST_CASE("TrackerFieldPayloadPure: TryDescribeQueuedFieldValueReadable shows th
     }
 }
 
+TEST_CASE("TrackerFieldPayloadPure: TryReadQueuedPlainValue reads only fields whose text is their value") {
+    const auto read = [](const TrackerField* field, const json& payload) {
+        std::string out = "<unchanged>";
+        const bool ok = TrackerFieldPayloadPure::TryReadQueuedPlainValue("f", field, payload, out);
+        CHECK(ok == (out != "<unchanged>"));
+        return ok ? out : std::string("<none>");
+    };
+    TrackerField field;
+    field.Id = "f";
+    field.Type = "string";
+    field.Family = TrackerFieldFamily::Text;
+
+    SUBCASE("text, number and date") {
+        CHECK(read(&field, json{{"f", "Red"}}) == "Red");
+        CHECK(read(&field, json{{"f", nullptr}}) == "");
+        const json projectEdit = {{"f", {{"fieldId", "PVTF_1"}, {"value", {{"text", "Red"}}}}}};
+        CHECK(read(&field, projectEdit) == "<none>"); // another field's edit
+        field.SchemaCustom = "PVTF_1";
+        CHECK(read(&field, projectEdit) == "Red");
+        field.Type = "number";
+        field.Family = TrackerFieldFamily::Number;
+        CHECK(read(&field, json{{"f", 5.0}}) == "5");
+        CHECK(read(&field, json{{"f", 0.25}}) == "0.25");
+        CHECK(read(&field, json{{"timetracking", {{"originalEstimate", "1d"}}}}) == "<none>");
+        field.Type = "date";
+        field.Family = TrackerFieldFamily::Date;
+        CHECK(read(&field, json{{"f", "2026-12-20"}}) == "2026-12-20");
+    }
+    SUBCASE("a value that is not a plain one") {
+        CHECK(read(nullptr, json{{"f", "Red"}}) == "<none>");
+        CHECK(read(&field, json{{"other", "Red"}}) == "<none>");
+        CHECK(read(&field, json{{"f", {"Red"}}}) == "<none>");
+        CHECK(read(&field, json{{"f", {{"type", "doc"}, {"content", json::array()}}}}) == "<none>");
+        CHECK(read(&field, json{{"f", {{"id", "1"}, {"value", "Red"}}}}) == "<none>");
+    }
+    SUBCASE("a field that names something else") {
+        const json payload = {{"f", "Red"}};
+        SUBCASE("options") { field.AllowedValueOptions.resize(1); }
+        SUBCASE("people") { field.IsUserType = true; }
+        SUBCASE("several values") { field.IsArray = true; }
+        SUBCASE("a type with no options loaded") { field.Type = "priority"; }
+        SUBCASE("a select") { field.Family = TrackerFieldFamily::SelectSingle; }
+        SUBCASE("a sprint") { field.Family = TrackerFieldFamily::Sprint; }
+        SUBCASE("a status") { field.Family = TrackerFieldFamily::Status; }
+        SUBCASE("no family") { field.Family = TrackerFieldFamily::Unknown; }
+        SUBCASE("GitHub people") { field.Id = "assignee"; }
+        SUBCASE("a GitHub milestone") { field.Id = "milestone"; }
+        SUBCASE("a long text") { field.Id = "description"; }
+        CHECK(read(&field, payload) == "<none>");
+    }
+}
+
 TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued shape") {
     TrackerField sprint;
     sprint.Id = "customfield_sprint";
@@ -1048,6 +1112,16 @@ TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued
                                                                "Sprint 4, Sprint 5",
                                                                out) == SpecialPayloadRebuild::Unresolvable);
 
+    // Two boards can each have a sprint of the same name: only its id tells which.
+    s43.Id = "53";
+    sprint.AllowedValueOptions.push_back(s43);
+    CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint,
+                                                               " Sprint 43 ",
+                                                               out) == SpecialPayloadRebuild::Unresolvable);
+    CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(sprint.Id, json{{"sprint_add", "42"}}, &sprint, "53",
+                                                               out) == SpecialPayloadRebuild::Rebuilt);
+    CHECK(out == json{{"sprint_add", "53"}});
+
     const json estimate = {{"timetracking", {{"originalEstimate", "3d"}, {"remainingEstimate", "1d"}}}};
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload("timeestimate", estimate, nullptr, "6h", out) ==
           SpecialPayloadRebuild::Rebuilt);
@@ -1059,4 +1133,52 @@ TEST_CASE("TrackerFieldPayloadPure: RebuildSpecialQueuedPayload keeps the queued
 
     CHECK(TrackerFieldPayloadPure::RebuildSpecialQueuedPayload("summary", json{{"summary", "x"}}, nullptr, "y", out) ==
           SpecialPayloadRebuild::NotSpecial);
+}
+
+// #2948: JSON has no nan or inf; both were written as null, which clears the field.
+TEST_CASE("BuildValue: a number field takes plain decimal numbers only") {
+    TrackerField f = MakeField("customfield_points");
+    f.Type = "number";
+    json out;
+    std::string err;
+    for (const char* bad : {"nan", "NaN", "-nan", "inf", "-inf", "infinity", "0x10", "1e999", "1,5", "five", "1 2"}) {
+        INFO("input: " << std::string(bad));
+        err.clear();
+        CHECK_FALSE(BuildValue(f, {bad}, out, err));
+        CHECK_FALSE(err.empty());
+    }
+    const std::pair<const char*, double> good[] = {
+        {"3", 3.0}, {"-2.5", -2.5}, {"+4", 4.0}, {".5", 0.5}, {" 1e3 ", 1000.0}};
+    for (const auto& c : good) {
+        INFO("input: " << std::string(c.first));
+        REQUIRE(BuildValue(f, {c.first}, out, err));
+        CHECK(out.get<double>() == doctest::Approx(c.second));
+    }
+}
+
+// #2949: the new-issue form and ticket.set_field pass the whole text as one value.
+TEST_CASE("BuildValue: a comma-joined value of an array field becomes one item per name") {
+    TrackerField f = MakeField("components");
+    f.IsArray = true;
+    f.ItemsType = "component";
+    f.AllowedValueOptions.push_back(MakeOption("1", "Backend", "{\"id\":\"1\"}"));
+    f.AllowedValueOptions.push_back(MakeOption("2", "Frontend", "{\"id\":\"2\"}"));
+    f.AllowedValueOptions.push_back(MakeOption("3", "Audio, Video", "{\"id\":\"3\"}"));
+    json out;
+    std::string err;
+
+    REQUIRE(BuildValue(f, {"Backend, Frontend"}, out, err));
+    CHECK(out == json::parse(R"([{"id":"1"},{"id":"2"}])"));
+    REQUIRE(BuildValue(f, {"Audio, Video", "Backend"}, out, err));
+    CHECK(out == json::parse(R"([{"id":"3"},{"id":"1"}])"));
+
+    f.AllowedValueOptions.clear(); // no catalog loaded: by name
+    REQUIRE(BuildValue(f, {" Backend ,, Frontend,"}, out, err));
+    CHECK(out == json::parse(R"([{"name":"Backend"},{"name":"Frontend"}])"));
+
+    TrackerField users = MakeField("customfield_reviewers");
+    users.IsArray = true;
+    users.IsUserType = true;
+    REQUIRE(BuildValue(users, {R"({"accountId":"a1","displayName":"Smith, Jo"})"}, out, err));
+    CHECK(out == json::parse(R"([{"accountId":"a1"}])"));
 }

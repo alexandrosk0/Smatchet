@@ -299,3 +299,102 @@ TEST_CASE("Suggestion pool already holds every selected label (the old merge pas
         CHECK(ContainsLabelCaseInsensitive(suggestions, label));
     }
 }
+
+// #2951: labels are edited as comma-joined text, so "bug, urgent" comes back as two labels.
+TEST_CASE("RejoinCurrentLabels: a comma label the issue holds survives an edit of another label") {
+    using TrackerLabelsPure::RejoinCurrentLabels;
+    typedef std::vector<std::string> Labels;
+    std::string unclear;
+
+    SUBCASE("untouched parts become the label again") {
+        Labels intended{"bug", "new", "urgent"};
+        CHECK(RejoinCurrentLabels({"bug, urgent"}, intended, unclear));
+        CHECK(intended == Labels{"new", "bug, urgent"});
+    }
+    SUBCASE("a part that is also a label of its own stays") {
+        Labels intended{"bug", "urgent"};
+        CHECK(RejoinCurrentLabels({"bug, urgent", "bug"}, intended, unclear));
+        CHECK(intended == Labels{"bug", "bug, urgent"});
+    }
+    SUBCASE("two comma labels can share a part") {
+        Labels intended{"a", "b", "c"};
+        CHECK(RejoinCurrentLabels({"a, b", "b, c"}, intended, unclear));
+        CHECK(intended == Labels{"a, b", "b, c"});
+    }
+    SUBCASE("no part left: the label was removed") {
+        Labels intended{"new"};
+        CHECK(RejoinCurrentLabels({"bug, urgent"}, intended, unclear));
+        CHECK(intended == Labels{"new"});
+    }
+    SUBCASE("only some parts left is refused") {
+        Labels intended{"bug"};
+        CHECK_FALSE(RejoinCurrentLabels({"bug, urgent"}, intended, unclear));
+        CHECK(unclear == "bug, urgent");
+    }
+    SUBCASE("a part that is gone and was a label of its own makes the edit unclear") {
+        Labels intended{"bug"};
+        CHECK_FALSE(RejoinCurrentLabels({"bug, urgent", "bug", "urgent"}, intended, unclear));
+        CHECK(unclear == "bug, urgent");
+    }
+    SUBCASE("exactly the parts that are labels of their own are left: the comma label was removed") {
+        Labels intended{"bug"};
+        CHECK(RejoinCurrentLabels({"bug, urgent", "bug"}, intended, unclear));
+        CHECK(intended == Labels{"bug"});
+    }
+    SUBCASE("a kept part gets the issue's own spelling back") {
+        Labels intended{"Bug", "new", "urgent"}; // the editor folds "bug" and "Bug"
+        CHECK(RejoinCurrentLabels({"bug", "Bug, urgent"}, intended, unclear));
+        CHECK(intended == Labels{"bug", "new", "Bug, urgent"});
+    }
+    SUBCASE("a set that already names the label whole is left alone") {
+        Labels intended{"bug, urgent", "bug"};
+        CHECK(RejoinCurrentLabels({"bug, urgent"}, intended, unclear));
+        CHECK(intended == Labels{"bug, urgent", "bug"});
+    }
+    SUBCASE("labels without a comma are untouched") {
+        Labels intended{"bug", "urgent"};
+        CHECK(RejoinCurrentLabels({"bug"}, intended, unclear));
+        CHECK(intended == Labels{"bug", "urgent"});
+    }
+}
+
+TEST_CASE("RejoinKnownLabels: the catalog decides when the issue's own labels are not read") {
+    using TrackerLabelsPure::RejoinKnownLabels;
+    typedef std::vector<std::string> Labels;
+    std::string unclear;
+
+    Labels intended{"bug", "new", "urgent"};
+    CHECK(RejoinKnownLabels({"bug, urgent", "new"}, intended, unclear));
+    CHECK(intended == Labels{"new", "bug, urgent"});
+
+    Labels onePart{"bug", "urgent"}; // "bug" is a label too: it may be meant as well, or not
+    CHECK_FALSE(RejoinKnownLabels({"bug", "bug, urgent"}, onePart, unclear));
+    CHECK(unclear == "bug, urgent");
+
+    Labels both{"bug", "urgent"};
+    CHECK_FALSE(RejoinKnownLabels({"bug", "urgent", "bug, urgent"}, both, unclear));
+    CHECK(unclear == "bug, urgent");
+
+    Labels plain{"bug"};
+    CHECK(RejoinKnownLabels({"bug", "bug, urgent"}, plain, unclear));
+    CHECK(plain == Labels{"bug"});
+}
+
+TEST_CASE("EditCutsKnownLabel: an edit that keeps only some parts of a comma label the issue held") {
+    using TrackerLabelsPure::EditCutsKnownLabel;
+    std::string unclear;
+    CHECK(EditCutsKnownLabel({"bug, urgent", "urgent"}, {"bug", "urgent"}, {"urgent"}, unclear));
+    CHECK(unclear == "bug, urgent");
+    CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"bug", "new", "urgent"}, unclear));
+    CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"new"}, unclear));
+    CHECK(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"urgent, new"}, unclear)); // one joined value
+    CHECK_FALSE(EditCutsKnownLabel({"bug, urgent"}, {"bug", "urgent"}, {"bug, new, urgent"}, unclear));
+    CHECK_FALSE(EditCutsKnownLabel({"bug, urgent", "urgent"}, {"urgent"}, {"urgent", "new"}, unclear));
+}
+
+TEST_CASE("TrackerLabelsPure: LabelProjectOfIssueKey reads the project out of an issue key") {
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("PROJ-7") == "PROJ");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("owner/repo.js#12") == "owner/repo.js");
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("550e8400-e29b-41d4").empty());
+    CHECK(TrackerLabelsPure::LabelProjectOfIssueKey("").empty());
+}

@@ -55,7 +55,7 @@ TEST_CASE("GitHubCommitsForUser — unusable-source guards fail fast without HTT
     }
     SUBCASE("empty author") {
         CHECK_FALSE(Vcs::GitHubCommitsForUser(cfg, "", 5, rows, error));
-        CHECK(error == "empty git author");
+        CHECK(error == "No GitHub user (email unknown).");
     }
     CHECK(rows.empty());
     CHECK(fx.RequestCount("/repos/o/r/commits") == 0);
@@ -145,4 +145,21 @@ TEST_CASE("GitHubCommitsForUser — multi-repo feeds merge newest-first and trun
     CHECK(rows[0].Id == "d1");
     CHECK(rows[1].Id == "d2");
     CHECK(rows[2].Id == "d3");
+}
+
+TEST_CASE("GitHubCommitsForUser: a cancel between repos stops the requests (#3279)") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = CommitFeedConfig(fx);
+    cfg.GitCommitRepos = "o/r,o2/r2";
+    smatchet::ui::CancelToken cancel;
+    fx.ScriptHandler("/repos/o/r/commits", [&](const httplib::Request&) {
+        cancel.Cancel();
+        return nlohmann::json::array();
+    });
+    fx.ScriptJson("/repos/o2/r2/commits", nlohmann::json::array());
+    std::vector<Vcs::VcsSubmission> rows;
+    std::string error;
+    CHECK_FALSE(Vcs::GitHubCommitsForUser(cfg, "alice@example.com", 5, rows, error, cancel));
+    CHECK(fx.RequestCount("/repos/o/r/commits") == 1);
+    CHECK(fx.RequestCount("/repos/o2/r2/commits") == 0);
 }

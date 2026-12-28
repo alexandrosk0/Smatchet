@@ -5,6 +5,7 @@
 #include "MarkdownConvert.h"
 #include "TrackerFieldValueParser.h"
 
+#include <algorithm>
 #include <cstdint>
 #include <exception>
 
@@ -18,10 +19,9 @@ namespace plane {
 
 namespace {
 
-// Plain-text author for a Plane comment. Plane nests the actor under
-// `actor_detail.display_name`; when that object is absent it falls back to the
-// flat `created_by` id field. "" when neither is present as a string.
-std::string CommentAuthor(const nlohmann::json& obj) {
+// Author of a Plane comment: the nested `actor_detail`, which not every server sends, else the member behind the
+// `actor` or `created_by` id.
+std::string CommentAuthor(const nlohmann::json& obj, const std::vector<UserDisplayLookup>& people) {
     if (!obj.is_object()) {
         return std::string();
     }
@@ -32,7 +32,18 @@ std::string CommentAuthor(const nlohmann::json& obj) {
             return display;
         }
     }
-    return JsonGetStringIfString(obj, "created_by");
+    bool hasId = false;
+    for (const char* key : {"actor", "created_by"}) {
+        const std::string id = JsonGetStringIfString(obj, key);
+        hasId = hasId || !id.empty();
+        const auto person = std::find_if(people.begin(), people.end(), [&id](const UserDisplayLookup& p) {
+            return !id.empty() && p.AccountId == id;
+        });
+        if (person != people.end() && !person->DisplayName.empty()) {
+            return person->DisplayName;
+        }
+    }
+    return hasId ? std::string("(unknown)") : std::string();
 }
 
 // Markdown body: `comment_html` through the same HTML-subset converter the Plane description
@@ -60,11 +71,12 @@ std::string CommentBodyMarkdown(const nlohmann::json& obj) {
 
 } // namespace
 
-std::vector<TrackerIssueComment> MapPlaneIssueComments(const nlohmann::json& nodesArray) {
-    return smatchet::tracker::MapCommentNodeArray(nodesArray, [](const nlohmann::json& node) {
+std::vector<TrackerIssueComment> MapPlaneIssueComments(const nlohmann::json& nodesArray,
+                                                       const std::vector<UserDisplayLookup>& people) {
+    return smatchet::tracker::MapCommentNodeArray(nodesArray, [&people](const nlohmann::json& node) {
         TrackerIssueComment comment;
         comment.Id = JsonGetStringIfString(node, "id");
-        comment.Author = CommentAuthor(node);
+        comment.Author = CommentAuthor(node, people);
         comment.Body = CommentBodyMarkdown(node);
         smatchet::github::ParseIso8601CreatedUpdated(JsonGetStringIfString(node, "created_at"),
                                                      JsonGetStringIfString(node, "updated_at"), comment.CreatedAtSec,

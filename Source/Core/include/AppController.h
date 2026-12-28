@@ -129,6 +129,7 @@ class AiAssistantController;
 #include "Interfaces/IAppAutomation.h"
 #include "Interfaces/IAppTicketData.h"
 #include "Interfaces/IAppTicketMutations.h"
+#include "Interfaces/IAppTrackerLabels.h"
 #include "Interfaces/IAppCommands.h"
 #include "Interfaces/IAppScenarioHost.h"
 #include "Interfaces/IAppSync.h"
@@ -154,6 +155,7 @@ class PendingActionQueueService;
 class TicketSyncService;
 class EditMetaCacheService;
 class FieldEditPipelineService;
+struct FieldEditBatchRequest;
 struct FieldEditCommitRequest;
 struct FieldEditCommitOutcome;
 struct UnsentFieldEdits;
@@ -162,9 +164,11 @@ class AttachmentAppUpdateService;
 class IssueTransitionsCacheService;
 class LuaAutomationHost;
 class LuaScriptLibraryService;
+class LabelListCacheService;
 class ProjectComponentsCacheService;
 struct TrackerActivityEntry;
 struct TrackerActivityProgress;
+struct LabelListLookup;
 struct ProjectComponentsLookup;
 struct TransitionsLookup;
 struct TransitionsQuery;
@@ -189,6 +193,7 @@ class AppController : public IAppThreading,
                       public IAppDebug,
                       public IAppAutomation,
                       public IAppTicketData,
+                      public IAppTrackerLabels,
                       public IAppTicketMutations,
                       public IAppCommands,
                       public IAppScenarioHost,
@@ -544,8 +549,8 @@ class AppController : public IAppThreading,
     /// `LocalCacheManager::LoadChatMessages` so the AI panel's UI-side hydration path
     /// can pull persisted chat without needing direct access to the private `Cache`
     /// member. Output vectors are parallel — `outIds[i]` is the SQLite row id for
-    /// `outMessages[i]`. No-op (clears both vectors) if `Cache` is unset.
-    void LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
+    /// `outMessages[i]`. Clears both vectors and returns false when the read failed or `Cache` is unset.
+    bool LoadAiChatMessages(std::size_t cap, std::vector<AiMessage>& outMessages,
                             std::vector<std::int64_t>& outIds) const;
 #endif
 
@@ -596,6 +601,10 @@ class AppController : public IAppThreading,
 
     /** Opens a URL using the handler if set; otherwise falls back to default browser. */
     void OpenUrl(const std::string& url) const override;
+
+    /** The same; true when the launch was started or the URL was handed to the handler. A worker needs the answer:
+     *  the "Link not opened" toast is shown only for a call on the UI thread. */
+    bool TryOpenUrl(const std::string& url) const;
 
     /**
      * Optional host callback to hide the embedded overlay (e.g. Unreal plugin toggles Slate visibility).
@@ -677,13 +686,14 @@ class AppController : public IAppThreading,
      * - Otherwise, for image mime types: downloads and offers in-app preview handler.
      * - If no host/in-app handler path is available: falls back to OpenUrl(url).
      */
-    void OpenAttachment(const std::string& url, const std::string& filename, const std::string& mimeType) override;
+    AttachmentOpenOutcome OpenAttachment(const std::string& url, const std::string& filename,
+                                         const std::string& mimeType) override;
     /** Forwarder to AttachmentAppUpdateService::OpenAttachmentInSystemViewer; see that
      *  header for the outcome contract. Blocking network I/O. */
     // SMATCHET_DEVIATION(rule=duplication; reason=forwarder mirrors service header; owner=ui; revisit=2027-04-15)
     bool OpenAttachmentInSystemViewer(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError = nullptr, bool* outFellBackToUrl = nullptr,
-                                      bool* outRevealedInFolder = nullptr);
+                                      std::string* outRevealMessage = nullptr);
     bool DownloadAttachmentForPreview(const std::string& url, const std::string& filename, const std::string& mimeType,
                                       std::string* outError) override; // default (=nullptr) lives on IAppAttachments
 
@@ -735,14 +745,6 @@ class AppController : public IAppThreading,
     // silently-dropped script cannot run the app's high-privilege Lua bindings unseen. See
     // docs/agent-rules and the LuaScriptConsent.h pure core.
 
-    /// Consent decision for a resolved Scripts/*.lua path. Reads the file, fingerprints it, and
-    /// checks it against the persisted approvals (honoring the config kill-switch + the
-    /// SMATCHET_LUA_CONSENT=off env override). Returns true if execution may proceed. On refusal
-    /// returns false with a user-facing reason in outReason; when interactive it also raises the
-    /// scripting-window request so the UI can surface the approval affordance. Fail-closed: an
-    /// unreadable / oversized file is refused.
-    bool IsLuaScriptConsented(const std::string& resolvedPath, bool interactive, std::string& outReason);
-
     /// Approve a Scripts/*.lua file BY BASENAME at its current content, persisting the fingerprint
     /// so subsequent runs are permitted (until the content changes). Returns false with outError
     /// on an invalid name / unreadable file. Deliberate user action (CLI / console / palette).
@@ -771,12 +773,17 @@ class AppController : public IAppThreading,
     void NotePendingLuaScriptApproval(const std::string& scriptName);
     void ClearPendingLuaScriptApproval(const std::string& scriptName);
 
-    /// The Approve button: approves `scriptName` at its current content off the UI thread (file
-    /// read + hash + config write), then runs exactly those approved bytes as a setup script on the
-    /// main thread — no file I/O on the frame. The row leaves the pending list at once (so a second
+    /// The Approve button: approves `scriptName` off the UI thread (file read + hash + config write),
+    /// then runs exactly those approved bytes as a setup script on the main thread — no file I/O on
+    /// the frame. Approves only the version the user could review at the click: the one `editor` holds
+    /// when the script is open in the Scripting editor, else the version held back then. A file with
+    /// any other content is refused. The row leaves the pending list at once (so a second
     /// click cannot start a second approve); on failure it comes back and the reason goes to the
     /// Lua error sinks (the Scripting window's error panel).
-    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName);
+    void ApproveAndRunLuaSetupScriptAsync(const std::string& scriptName,
+                                          const smatchet::lua_consent::EditorScriptVersion& editor);
+    /// The Scripting editor showed `scriptName`: see LuaScriptLibraryService::NoteVersionInEditor.
+    void NoteLuaScriptVersionInEditor(const std::string& scriptName, const std::string& sha256);
 
     /// Main-thread half of ApproveAndRunLuaSetupScriptAsync: run `bytes` (already approved, read
     /// from `resolvedPath`) as the setup script `scriptName`, unless a revoke landed since the
@@ -972,6 +979,14 @@ class AppController : public IAppThreading,
      *  under the right per-project cache entry. Empty projectKey ≡ unscoped, identical to the
      *  no-argument overload. */
     bool RefreshFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey);
+    /// UI thread: loads `projectKey`'s catalog on a worker of `threading`, for the pane focused now. Focus may move
+    /// before the worker starts; the catalog still lands in this pane. The project pickers call this on a change.
+    void StartFieldCatalogRefresh(IAppThreading& threading, const TrackerConfig& cfg, const std::string& projectKey);
+    /// The refresh for the pane `latch` (LatchGridCatalogFetch) names, not the one focused when this runs. Nothing is
+    /// fetched, and false is returned, when the pane has switched tracker, been retired or had its catalog cleared
+    /// since the latch.
+    bool RefreshFieldCatalog(const GridCatalogFetchLatch& latch, const TrackerConfig& cfg,
+                             const std::string& projectKey);
     bool FetchFieldCatalog(const TrackerConfig& cfg, TrackerFieldCatalogResult& outCatalog,
                            std::string& outError) const;
     /** Scoped fetch overload. Used by the startup / view-switch catalog refresh in SmatchetUI
@@ -981,12 +996,12 @@ class AppController : public IAppThreading,
     bool FetchFieldCatalog(const TrackerConfig& cfg, const std::string& projectKey,
                            TrackerFieldCatalogResult& outCatalog, std::string& outError) const;
 
-    /** Resolve a raw tracker value (e.g. accountId, label UUID) to a display name. */
-    std::string ResolveDisplayValue(const std::string& fieldId, const TrackerField* field,
-                                    const std::string& value) const;
-
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
-    static std::string BuildJqlSearchUrl(const TrackerConfig& cfg, const std::string& jql);
+    /// The focused tracker's own search page for a view query; empty when it has none. Makes no request.
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const;
+    /// A view query, in the syntax of the tracker `backendKey` names, that lists only `issueKey`; empty when that
+    /// tracker cannot write one. Independent of the panes' live contexts, which a hidden pane loses. No I/O.
+    static std::string BuildIssueKeyQuery(const std::string& backendKey, const std::string& issueKey);
 
     /// The focused catalog as an immutable snapshot: the pointer is copied under the catalog mutex, so a catalog
     /// fetch, snapshot restore or backend switch landing on a worker thread swaps in a new generation instead of
@@ -1012,16 +1027,15 @@ class AppController : public IAppThreading,
     /// The project scope that startup snapshot was restored under ("" = the unscoped fallback). The startup fetch
     /// may only be skipped for a view that resolves to the same project.
     const std::string& StartupCatalogSnapshotProjectKey() const { return startupCatalogProjectKey_; }
-    const std::vector<TrackerComponent>& GetAvailableComponents() const { return fieldCatalog().AvailableComponents; }
     /// Last-fetched user catalog. May be empty before the first catalog fetch completes
     /// or when the active backend doesn't surface a users endpoint.
     const std::vector<TrackerUser>& GetAvailableUsers() const { return fieldCatalog().AvailableUsers; }
-    const std::string& GetFieldCatalogError() const override { return fieldCatalog().LastTrackerFieldCatalogError; }
-    const std::string& GetFieldCatalogWarning() const { return fieldCatalog().LastTrackerFieldCatalogWarning; }
+    std::string GetFieldCatalogError() const override { return fieldCatalog().ErrorCopy(); }
+    std::string GetFieldCatalogWarning() const { return fieldCatalog().WarningCopy(); }
     /** Set when a live JQL refresh failed with a transport-style error; UI may show cached tickets.
-     *  Returns a const reference (callers bind a reference); delegates to ConnectivityMonitorService.
+     *  A copy, safe on any thread; delegates to ConnectivityMonitorService.
      *  De-inlined (Phase 3) — the body lives in AppController.cpp where the service is a complete type. */
-    const std::string& GetLastTicketSyncWarning() const override;
+    std::string GetLastTicketSyncWarning() const override;
     smatchet::sync::SyncSessionStats GetLastSyncSessionStats() const override;
 
     /**
@@ -1094,8 +1108,8 @@ class AppController : public IAppThreading,
     /// the banner; "Plane" also selects the Plane catalog fix-ups).
     void HandleFieldCatalogError(const std::string& error, bool errorTransient, const std::string& catalogCacheKey,
                                  const std::string& backendKey);
-    /// UI thread, as the grid starts its field-catalog fetch: latches the focused pane, its backend generation,
-    /// catalog epoch and cache namespace, for ApplyGridFieldCatalogResult.
+    /// UI thread, as a field-catalog fetch starts: latches the focused pane, its backend generation, catalog epoch
+    /// and cache namespace, for ApplyGridFieldCatalogResult or RefreshFieldCatalog.
     GridCatalogFetchLatch LatchGridCatalogFetch();
     /// True when `latch` was taken for the pane that is focused now (UI thread).
     bool IsGridCatalogFetchForFocusedPane(const GridCatalogFetchLatch& latch) const;
@@ -1131,10 +1145,6 @@ class AppController : public IAppThreading,
     /// first. Lets the JQL autocomplete and assignee names work before, or without, a live fetch.
     void SeedAvailableUsersFromStoreAsync();
 
-    const std::vector<TrackerIssueTypeCreateMeta>& GetTrackerIssueTypeCreateMeta() const {
-        return fieldCatalog().AvailableIssueTypeMeta;
-    }
-
     /** Read-only accessor used by UI sites (e.g. `ResolveProjectForDraft`) to call
      *  `ITrackerConnectivity::ExtractProjectFromQuery` / `GetTrackerType`. May be null before
      *  `Initialize` has wired up the factory. Do not retain the pointer past the current frame. */
@@ -1167,6 +1177,12 @@ class AppController : public IAppThreading,
      */
     RequiredFieldSet GetRequiredFieldSet(const std::string& projectKey, const std::string& issueTypeId,
                                          const std::string& issueTypeName) const;
+    /// The createmeta part of GetRequiredFieldSet, for drawing: memory only, never loads the configuration.
+    RequiredFieldSet GetCreateMetaFieldSet(const std::string& projectKey, const std::string& issueTypeId,
+                                           const std::string& issueTypeName) const;
+    /// The focused pane's createmeta list, to look up many rows: a copy, since a worker replaces the list. For a
+    /// gesture, not for every frame.
+    std::vector<TrackerIssueTypeCreateMeta> CopyIssueTypeCreateMeta() const;
 
     /**
      * Fire-and-forget create. Seeds the cache with the new issue on success and
@@ -1232,6 +1248,16 @@ class AppController : public IAppThreading,
     /** Permanently remove active offline-queue rows by `pending_creates.id`. */
     PendingQueueDeleteSummary DeletePendingCreates(const std::vector<std::int64_t>& pendingIds);
 
+    /** Delete or restore the rows in `request` on a worker, then run `onDone` with the counts on the UI thread: each
+     * row can wait seconds for a locked database (#2984). A worker that cannot start fails every row, in this call. UI
+     *  thread. */
+    void RunOfflineRowActionAsync(OfflineRowActionRequest request,
+                                  std::function<void(const OfflineRowActionResult&)> onDone);
+
+    /** `ResolveFieldEditConflict` on a worker, in the database that is open now; `onDone(requeued)` runs on the UI
+     *  thread. A worker that cannot start answers false, in this call. UI thread. */
+    void ResolveFieldEditConflictAsync(FieldEditResolution resolution, std::function<void(bool)> onDone);
+
     /**
      * Persist a tracker field payload for later replay when connectivity returns.
      * @param fieldsPayloadJson JSON object map (field id -> backend-specific value).
@@ -1251,6 +1277,9 @@ class AppController : public IAppThreading,
     /** Replay queued actions (rate-limited; called from UI tick next to TickOfflineFieldEdits). */
     void TickPendingActions();
     PendingActionTarget LatchPendingActionTarget() const override;
+    /// The tracker of pane `paneId` with its site, and nothing else: cheap enough to ask on every frame, which the two
+    /// write targets are not (on Linear they read the settings). Without a live context: no backend. UI thread.
+    LatchedBackend LatchPaneBackend(const std::string& paneId) const;
     /// The pane `paneId` as a write target, for an edit made in a pane that may not hold focus (the grid).
     /// A pane without a live context yields a target with no backend, so the write fails rather than
     /// landing in another pane. UI thread.
@@ -1275,7 +1304,10 @@ class AppController : public IAppThreading,
     std::int64_t FindQueuedPendingActionId(PendingActionKind kind, const std::string& issueKey) const;
     /// Cache key of the focused backend; it namespaces the offline queues, so UI state tied to a queued row is
     /// scoped by it too.
-    std::string FocusedCacheBackendKey() const;
+    std::string FocusedCacheBackendKey() const override;
+    /// True when an open view, focused or not, shows the tracker site `backendKey` names. Its field options are what a
+    /// queued edit's conflict is resolved with (#2979). Never blocks on I/O.
+    bool HasOpenViewOf(const std::string& backendKey) const;
     /// The cache namespace key of pane `paneId`'s context (the focused one's when the pane has none). UI thread.
     std::string PaneCacheBackendKey(const std::string& paneId) const;
     std::vector<std::string> LiveCacheBackendKeys() const override;
@@ -1285,6 +1317,7 @@ class AppController : public IAppThreading,
     /// The same local cache as its ticket-store interface (null while the cache is not open). A worker holds the
     /// handle for its whole run, so a cache swap cannot free it underneath.
     std::shared_ptr<ISyncCache> SyncCacheShared() const;
+    smatchet::sync::QueuedRowDiscards* QueueDiscards() override;
     void DiscardPendingActions(const std::vector<std::int64_t>& ids) override;
     void RestoreDeadPendingActions(const std::vector<std::int64_t>& originalIds) override;
     void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) override;
@@ -1296,8 +1329,8 @@ class AppController : public IAppThreading,
     /// Replace the queued payload with a user-resolved version and clear the conflict flag.
     /// The edit will be retried on the next TickOfflineFieldEdits pass. `kind` (text|scalar|
     /// unverified, per ADR-0016) selects how the resolution is applied: `text` reconverts
-    /// `resolvedValue` Markdown→ADF/HTML via `richKind` into the payload key; `scalar` rebuilds the
-    /// payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
+    /// `resolvedValue` Markdown→ADF/HTML via `richKind` (`markdown`: unchanged) into the payload key; `scalar` rebuilds
+    /// the payload for `resolvedValue` (the field's own shape; no Markdown conversion); `unverified` ("Force Mine")
     /// ignores `resolvedValue`, replays the existing queued payload (an Original Estimate edit without its copy
     /// of the remaining estimate) and clears the conflict state + bases. Returns true when the edit was re-queued;
     /// false when it stays suspended (see OfflineQueueService::ResolveFieldEditConflict).
@@ -1370,6 +1403,10 @@ class AppController : public IAppThreading,
     /** The components editor's Refresh: asks the tracker for `projectKey`'s components now, even while a saved
      *  list is still inside its lifetime or a failure backoff is pending. True when a fetch started. */
     bool RefreshProjectComponents(const std::string& projectKey);
+    /** The tracker's own label names for a labels field of `projectKey` (LabelListCacheService): live or saved, with
+     *  how fresh it is. Starts a background fetch when one is allowed, so
+     *  call it while a labels list is open, not per closed cell. Never blocks. */
+    LabelListLookup TrackerLabelsForProject(const std::string& projectKey) const override;
 
     /**
      * Per-issue tracker edit metadata: true if the field may be edited for this issue.
@@ -1403,14 +1440,31 @@ class AppController : public IAppThreading,
     PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField& field,
                                                      const std::vector<std::string>& values) override;
+    /// The same for "assign this person": where an issue holds several assignees they are kept and `accountId` is
+    /// added, elsewhere that person becomes the assignee.
+    PendingActionSubmitResult AssignPersonOrQueue(const PendingActionTarget& target, const std::string& issueId,
+                                                  const TrackerField& assigneeField, const std::string& accountId);
     /// The same edit queued offline with no network request (IAppTicketMutations; the bulk command's quit path).
     PendingActionSubmitResult QueueFieldEditWithoutSending(const PendingActionTarget& target,
                                                            const std::string& issueId, const TrackerField& field,
                                                            const std::vector<std::string>& values) override;
+    PendingActionSubmitResult SubmitFieldEditWithBase(const PendingActionTarget& target, const std::string& issueId,
+                                                      const TrackerField& field, const std::vector<std::string>& values,
+                                                      const std::string& base, bool queueOnly) override;
+    void SubmitFieldEditBatch(const PendingActionTarget& target, const TrackerField& field,
+                              const std::vector<std::string>& values, const std::vector<std::string>& issueIds,
+                              const std::function<void(std::size_t, PendingActionSubmitResult&&)>& onRow) override;
     /// Worker-safe commit-or-queue seam (FieldEditPipelineService::CommitOrQueue, Quality Pillar 6):
     /// queue-first while the tracker is offline, else network-first with a queue fallback. The types
     /// are only forward-declared here; callers include FieldEditPipelineService.h.
     FieldEditCommitOutcome CommitOrQueueFieldEdit(const FieldEditCommitRequest& req);
+    /// How many rows one bulk request takes for this field and value on `target`'s tracker; 0 = none. Memory only.
+    std::size_t FieldEditBulkChunkSize(const PendingActionTarget& target, const TrackerField& field,
+                                       const std::vector<std::string>& values) const;
+    /// The same for many issues that get one value (FieldEditPipelineService::CommitBatchOrQueue). A quit stops the
+    /// sending; the rest is queued. Worker only.
+    void CommitFieldEditBatchOrQueue(const FieldEditBatchRequest& batch,
+                                     const std::function<void(std::size_t, FieldEditCommitOutcome&&)>& onRow);
     /// Shutdown, UI thread (#2448): keep the grid edits a quit left unsent. ~AppController queues them on a worker
     /// once every commit worker is joined, so they replay on the next start. Returns the stash it replaces (empty
     /// unless a stash was already held).
@@ -1525,6 +1579,12 @@ class AppController : public IAppThreading,
                           const std::string& dayTo, const std::string& projectScope,
                           TrackerActivityProgress& progress) const;
 
+    /// Group names for `accountId` via the pane's ITrackerActivity: the account belongs to that pane's tracker,
+    /// whatever pane has the focus by now (#3280),
+    /// unless the pane has been closed: then the fallback above applies.
+    Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId,
+                                                             const std::string& accountId) const;
+
     /// Cancel the pane's in-flight FetchPaneUserActivity (safe from any thread; no-op
     /// when the pane has no activity role).
     void ClearPaneUserActivity(const std::string& paneId) const;
@@ -1607,6 +1667,9 @@ class AppController : public IAppThreading,
     /// adapter; GetComponentOptionsForProject / EnsureProjectComponentsLoaded forward to it, and the
     /// post-sync warm (WarmIssueTypeEditMetaAtStartAsync) warms it next to the editmeta cache.
     std::unique_ptr<ProjectComponentsCacheService> components_;
+    /// Owns the tracker's own label lists (per site or per project, saved for offline use) behind
+    /// TrackerLabelsForProject. Constructed eagerly in `Initialize` on the focused-pane deps adapter.
+    std::unique_ptr<LabelListCacheService> labelLists_;
     /// Owns the field-edit network pipeline (SubmitFieldEdit / SubmitFieldEditNetworkOnly /
     /// TryPrepareOfflineFieldEdit / ApplyFieldEditResult + their branch helpers). Constructed
     /// eagerly in `Initialize` after `editMeta_` and `transitions_` (it holds an
@@ -1653,6 +1716,8 @@ class AppController : public IAppThreading,
     /// OUTERMOST then a per-context mutex; the worker snapshots the raw pointer under this mutex and
     /// releases it BEFORE taking the per-context mutex, so it never holds both at once.
     mutable std::mutex gridContextsMutex_;
+    /// The live context of `paneId`, or null. The pointer outlives the lock only on the UI thread, which retires panes.
+    const GridLiveContext* FindPaneContext_(const std::string& paneId) const;
 
     /// The context global actions target (permanent focused-pane semantics, ADR-0018).
     /// Cached raw pointer (focused-pane lookups sit under per-frame delegators — keep O(1));
@@ -1665,6 +1730,10 @@ class AppController : public IAppThreading,
     /// (unknown id / retired mid-flight). Never null — the default context is permanent.
     GridLiveContext& paneContextOrFocused_(const std::string& paneId);
     const GridLiveContext& paneContextOrFocused_(const std::string& paneId) const;
+    /// `paneId`'s backend for a worker thread (Issue #1457): resolved as paneContextOrFocused_ does, but under
+    /// gridContextsMutex_ and latched there. The latch (ADR-0012) is all the caller carries across its blocking
+    /// call. May be null.
+    std::shared_ptr<ITrackerBackend> latchPaneBackendOffUi_(const std::string& paneId) const;
     /// Ticket ids held by every live context OTHER than `self` that shares `self`'s cache
     /// backend key. Backs `ITicketSyncDeps::TicketIdsRetainedByOtherContexts` so a pane's
     /// full-sync stale-deletion does not delete rows a sibling pane is displaying (the SQLite
@@ -1840,6 +1909,10 @@ class AppController : public IAppThreading,
     /// since (its backend generation moved). Any thread: the map is read under gridContextsMutex_, and a
     /// context is never freed while the app runs (retired ones become husks).
     GridLiveContext* liveContextForTarget_(const PendingActionTarget& target) const;
+    /// Show rows that were just saved in the cache in `target`'s pane: `ids` join the ids that pane owns (its reads are
+    /// limited to those, #2982), then the pane is read again. Nothing happens when the pane was closed or switched
+    /// tracker since `target` was latched: the rows stay cached. A worker only (reads SQLite).
+    void ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids);
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
     void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket);
@@ -1847,7 +1920,12 @@ class AppController : public IAppThreading,
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,
                                                const TrackerField& field, const std::vector<std::string>& values,
-                                               bool queueOnly);
+                                               bool queueOnly, const std::string* base = nullptr);
+    /// Its second half, for a request that is already built.
+    PendingActionSubmitResult CommitAndApplyFieldEdit_(const FieldEditCommitRequest& req, bool queueOnly);
+    /// Turns an edit's outcome into the caller's result, and applies a saved or queued value on the UI thread.
+    PendingActionSubmitResult FinishFieldEditSubmit_(const PendingActionTarget& target, const std::string& issueId,
+                                                     const std::string& fieldId, FieldEditCommitOutcome&& outcome);
     /// The commit request for that edit: `target` (the focused pane's when it names none) and the conflict base and
     /// estimate / issue-type snapshots from the ticket as that pane shows it. Any thread.
     FieldEditCommitRequest BuildFieldEditRequest_(const PendingActionTarget& target, const std::string& issueId,
@@ -2034,6 +2112,8 @@ class AppController : public IAppThreading,
     /// feeds GLFW_FOCUSED each frame; targets with no focus signal leave it true. Read by
     /// TickChangeMonitors' poll gate so a backgrounded window stops polling.
     void SetWindowFocused(bool focused);
+    /// False while another program has the keyboard. True on targets with no focus signal.
+    bool IsWindowFocused() const { return windowFocused_.load(); }
 
   private:
     /// Main-thread completion of a change probe: re-find the pane context (dropped if retired)
@@ -2074,6 +2154,9 @@ class AppController : public IAppThreading,
                               const smatchet::MembershipReconcilePlan& plan);
     void persistProbeRows_(const std::string& paneId, const std::string& backendKey,
                            std::vector<CachedTicket> updatedTickets);
+    /// The cache files were deleted: a pane's rows from its last sync are no longer kept over what the new file holds
+    /// (GridLiveContext::syncAppliedIds_). UI thread.
+    void ForgetSyncAppliedRows_();
     /// The cache recreate failed after it deleted the cache files: refresh the focused pane and the queue
     /// snapshots so nothing keeps showing rows that are gone. UI thread.
     void RefreshAfterPartialCacheWipe_();
@@ -2333,18 +2416,23 @@ class AppController : public IAppThreading,
     /// pre-Initialize plugin OnEarlyInit callers (#2144). Defined in AppController.cpp, where Impl is complete.
     LuaScriptLibraryService& luaScriptLibrary() const;
 
-    /// Prefetch `issueKeys` from one latched backend into its cache namespace (not the focused pane's):
-    /// e.g. a re-read after a write sent to a PendingActionTarget. Skips keys already in flight, and keys
-    /// whose last prefetch failed less than `kLookupRetryAfterSeconds` ago.
-    void PrefetchIssueTicketsFrom(const std::shared_ptr<ITrackerBackend>& backend, const std::string& cacheBackendKey,
-                                  const std::vector<std::string>& issueKeys);
+    /// What a prefetch is for. FillMissing asks for rows the pane does not show, every frame while a window is open, so
+    /// a key that was answered a moment ago is not asked for again (#2983). Reread wants the tracker's newest values
+    /// (after a create, a worklog or an edit) and always sends.
+    enum class PrefetchPurpose : unsigned char { FillMissing, Reread };
+    /// Prefetch `issueKeys` from `target`'s latched backend into its cache namespace (not the focused pane's), and show
+    /// them in its pane. Skips keys already in flight, and keys whose last prefetch failed less than
+    /// `kLookupRetryAfterSeconds` ago.
+    void PrefetchIssueTicketsFrom(const PendingActionTarget& target, const std::vector<std::string>& issueKeys,
+                                  PrefetchPurpose purpose);
     /// Background-task body of PrefetchIssueTicketsFrom: fetch the keys off the UI thread, clear
-    /// their in-flight markers (`inFlightKeys`, as inserted), persist results under `cacheBackendKey`,
-    /// and refresh local data.
+    /// their in-flight markers (`inFlightKeys`, as inserted), persist results under the target's cache key,
+    /// and show them in the target's pane: FillMissing adds them to it, Reread only updates the rows it has.
     void FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
-                                        const std::vector<std::string>& inFlightKeys,
-                                        const std::shared_ptr<ITrackerBackend>& backend,
-                                        const std::string& cacheBackendKey);
+                                        const std::vector<std::string>& inFlightKeys, const PendingActionTarget& target,
+                                        PrefetchPurpose purpose);
+    /// Clears `inFlightKeys` from the in-flight set and marks them answered, under one lock.
+    void NotePrefetchAnswered_(const std::vector<std::string>& inFlightKeys);
 
     /// Memoised result of `ResolveFieldIconAssetPath` keyed on the raw path-or-url input.
     /// Resolution does 2-3 `fs::weakly_canonical` syscalls on identical inputs hot-path-per-frame
@@ -2419,6 +2507,13 @@ class AppController : public IAppThreading,
     // the adapter's CONST RequestDeferredLiveTrackerBackendSuccessNotify override) stay one-line; it
     // forwards into the global connectivity service.
     void requestDeferredLiveTrackerBackendSuccessNotify_() const;
+
+    /// Runs `work` on a worker and hands its answer to `onDone` on the UI thread; `failed` is the answer when `work`
+    /// threw, no worker could start (then in this call), or there is no offline queue. Defined next to its callers in
+    /// AppController_Connectivity.cpp.
+    template <typename Answer>
+    void RunOfflineQueueWork_(const char* what, Answer failed, std::function<Answer()> work,
+                              std::function<void(const Answer&)> onDone);
     /// Runs `call` on the focused tracker's collaboration surface with the error kind kept. The backend is
     /// latched for the call (a live tracker swap must not free it mid-call, ADR 0012); a missing backend
     /// or collaboration support is InvalidRequest; a failure is logged with `what` and `subject`; a
@@ -2504,6 +2599,9 @@ class AppController : public IAppThreading,
     /// so without it a reachable-but-failing tracker got the same request each frame. Cleared on
     /// connectivity recovery; guarded by bulkImportPrefetchKeysMutex_.
     std::unordered_map<std::string, std::chrono::steady_clock::time_point> bulkImportPrefetchRetryAfter_;
+    /// Same keys and mutex: until when a FillMissing prefetch counts as answered, whether or not the tracker had the
+    /// issue. Expired entries are dropped when a prefetch lands.
+    std::unordered_map<std::string, std::chrono::steady_clock::time_point> bulkImportPrefetchAnsweredUntil_;
 
     PluginHost* runtimePluginHost_ = nullptr;
 
@@ -2670,6 +2768,8 @@ class AppController : public IAppThreading,
         std::string FocusedCacheKey;
         std::vector<std::pair<std::string, std::string>> Rekeys;
         std::string ActiveTrackerType;
+        /// The worker fills `Rekeys`, and an empty `ActiveTrackerType`, from the config.
+        bool ReadConfigOnWorker = false;
     };
     /// What the open worker hands back to the UI thread.
     struct StartupCacheOpenOutcome {
@@ -2702,7 +2802,7 @@ class AppController : public IAppThreading,
                                                  const std::atomic<bool>& abort, StartupCacheOpenOutcome& outcome);
     /// Worker: opens the file (interruptible), runs the one-time migrations and sweeps, falls back to a memory-only
     /// cache when the file will not open. Never throws.
-    StartupCacheOpenOutcome OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request) noexcept;
+    StartupCacheOpenOutcome OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexcept;
     /// UI thread, no SQLite: publishes the cache and the status, lifts the gate, refreshes what read the missing
     /// cache, and (after a retry) starts the full sync.
     void FinishStartupCacheOpen_(StartupCacheOpenOutcome outcome, bool isReopen);

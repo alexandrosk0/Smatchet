@@ -316,11 +316,18 @@ std::string AppController::ImportLegacyCacheForOpen_(const std::string& target,
 }
 
 AppController::StartupCacheOpenOutcome
-AppController::OpenStartupCacheOnWorker_(const StartupCacheOpenRequest& request) noexcept {
+AppController::OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexcept {
     /* PILLAR2_WORKER_ONLY */ // est-latency: 50-25000 ms (open, busy wait, migrations, legacy sweeps)
     StartupCacheOpenOutcome outcome;
     outcome.OpenedPath = request.TargetPath;
     try {
+        if (request.ReadConfigOnWorker) {
+            const TrackerConfig cfg = ConfigManager::Load();
+            request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
+            if (request.ActiveTrackerType.empty()) {
+                request.ActiveTrackerType = cfg.TrackerType;
+            }
+        }
         const std::string openPath =
             ImportLegacyCacheForOpen_(request.TargetPath, request.LegacyCandidates, cacheRecreateAbort_, outcome);
         if (cacheRecreateAbort_.load()) {
@@ -607,10 +614,11 @@ VoidResult AppController::StartReopenLocalCache() {
     request.TargetPath = localCacheDbPath_;
     request.LegacyCandidates = legacyCacheCandidates_;
     request.FocusedCacheKey = focusedContext().CacheBackendKeyCopy();
-    request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
     ITrackerBackend* const backend = focusedContext().Backend.get();
-    request.ActiveTrackerType =
-        backend != nullptr ? backend->Connectivity().GetTrackerType() : ConfigManager::Load().TrackerType;
+    if (backend != nullptr) {
+        request.ActiveTrackerType = backend->Connectivity().GetTrackerType();
+    }
+    request.ReadConfigOnWorker = true; // a button handler: a config read can wait on a save (#2986)
     LaunchStartupCacheOpen_(std::move(request));
     return VoidOk();
 }
@@ -667,6 +675,11 @@ void AppController::FlushTicketSavesBeforeShutdown_(std::chrono::steady_clock::t
         LOG_WARN("AppController shutdown: a queued ticket cache save did not finish within the %lld s budget.",
                  static_cast<long long>(kShutdownPreFlagBudget.count()));
     }
+    // The undo windows closed just before this: their discards become final here.
+    if (impl_->queuedDiscards_ && !impl_->queuedDiscards_->Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_WARN("AppController shutdown: a queued-row discard did not finish within the %lld s budget.",
+                 static_cast<long long>(kShutdownPreFlagBudget.count()));
+    }
     // After the ticket saves: a save can admit an id into a pane's owned set, which queues a write here. The post
     // first: a mark a failed or withdrawn write kept has no queued drain of its own.
     PostPaneOwnedPersistDrain_();
@@ -701,6 +714,9 @@ void AppController::FlushSerialQueuesOnShutdownThread_() {
             LOG_INFO("AppController shutdown: tail flush ran %zu stranded %s task(s).", pending, entry.Name);
         }
     }
+    if (impl_->queuedDiscards_ && !impl_->queuedDiscards_->Flush(smatchet::RemainingUntil(deadline))) {
+        LOG_ERROR("AppController shutdown: queued-row discards still pending after the %lld s tail flush.", budgetSec);
+    }
     if (leftViewHistory_ && !leftViewHistory_->Flush(smatchet::RemainingUntil(deadline))) {
         LOG_ERROR("AppController shutdown: left-view history writes still pending after the %lld s tail flush.",
                   budgetSec);
@@ -715,6 +731,9 @@ bool AppController::FlushPendingCacheWrites(std::chrono::milliseconds budget) {
     // catalogSnapshotIo_ writes a JSON file, not the cache, so it stays out.
     const auto deadline = std::chrono::steady_clock::now() + budget;
     bool drained = ticketSaves_.Flush(smatchet::RemainingUntil(deadline));
+    if (impl_->queuedDiscards_) {
+        drained = impl_->queuedDiscards_->Flush(smatchet::RemainingUntil(deadline)) && drained;
+    }
     if (leftViewHistory_) {
         drained = leftViewHistory_->Flush(smatchet::RemainingUntil(deadline)) && drained;
     }

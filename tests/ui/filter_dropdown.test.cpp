@@ -46,6 +46,7 @@
 #include "AppController.h"
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "FilterDropdown.h"
+#include "GridListEdit.h"
 #include "RecentSelections.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
@@ -57,10 +58,12 @@
 #include "imgui_internal.h"
 #include "imgui_te_context.h"
 #include "imgui_te_engine.h"
+#include "imgui_te_internal.h" // ImGuiTestInput: two inputs queued into one frame
 
 #include <algorithm>
 #include <cstddef>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -828,7 +831,7 @@ void DrawCellHarness() {
         if (app != nullptr) {
             CachedTicket ticket;
             ticket.id = "UIT-1";
-            ticket.fieldValues["labels"] = "Alpha,Gamma"; // what a labels cell suggests
+            ticket.fieldValues["labels"] = "Alpha,Gamma"; // offered in a labels cell, with the catalog's own
             TicketGridColumn column;
             column.ColumnKind = TicketGridColumn::Kind::FieldValue;
             column.FieldId = g_cell.field.Id;
@@ -837,9 +840,20 @@ void DrawCellHarness() {
                                                /*tooltipsEnabled=*/false, /*allowEdits=*/true, g_cell.state,
                                                g_cell.edits, g_ui.trackerGridAsync, std::string(), 0,
                                                /*singleClickToEdit=*/true, std::string(), kUnfocusedPaneKey);
+            smatchet::gridlist::FinishClosed(g_cell.state, ImGui::GetFrameCount(), g_cell.edits); // as the grid host
         }
     }
     ImGui::End();
+}
+
+// Opens the harness cell: it is the window's only item, so click just inside the content's top-left corner (past the
+// mark a required field draws once it is being edited).
+void OpenHarnessCell(ImGuiTestContext* ctx) {
+    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
+    IM_CHECK(window != nullptr);
+    ctx->MouseMoveToPos(ImVec2(window->ContentRegionRect.Min.x + 12.0f, window->ContentRegionRect.Min.y + 8.0f));
+    ctx->MouseClick(0);
+    ctx->Yield(4);
 }
 
 // Pick "Gamma" in the cell and check whose recents got it. `pickedId` is what that cell stores for the row.
@@ -852,12 +866,7 @@ void PickInCellAndCheckRecents(ImGuiTestContext* ctx, const char* fieldId, Track
     AppController* app = SmatchetActiveUiTestAppController();
     IM_CHECK(app != nullptr);
     ctx->Yield(2);
-    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
-    IM_CHECK(window != nullptr);
-    // The cell is the window's only item: click just inside the content's top-left corner.
-    ctx->MouseMoveToPos(ImVec2(window->ContentRegionRect.Min.x + 12.0f, window->ContentRegionRect.Min.y + 8.0f));
-    ctx->MouseClick(0);
-    ctx->Yield(4);
+    OpenHarnessCell(ctx);
     ctx->KeyChars("gam");
     ctx->Yield(2);
     ctx->KeyPress(ImGuiKey_Enter);
@@ -890,6 +899,102 @@ void RegisterCellRecentsFollowTheDrawnPane(ImGuiTestEngine* engine) {
     labels->TestFunc = [](ImGuiTestContext* ctx) {
         PickInCellAndCheckRecents(ctx, "labels", TrackerFieldFamily::SelectMulti, TicketGridColumn::RenderPlan::Labels,
                                   "Gamma");
+    };
+}
+
+// R3. Several ticks in one opening of a multi-select or labels cell: the dropdown stays open, and one edit with the
+//     whole set leaves when it closes. A required field shows its mark while the cell is edited.
+/// The cell drew the red "*" in the last frame.
+bool HarnessCellShowsRequiredMark(ImGuiTestContext* ctx) {
+    ImGuiWindow* window = ctx->GetWindowByRef(kCellWindowRef);
+    if (window == nullptr) {
+        return false;
+    }
+    const ImU32 red = ImGui::GetColorU32(ImVec4(1.0f, 0.4f, 0.4f, 1.0f));
+    const ImVector<ImDrawVert>& vertices = window->DrawList->VtxBuffer;
+    return std::any_of(vertices.begin(), vertices.end(), [red](const ImDrawVert& v) { return v.col == red; });
+}
+
+/// The ticks the open dropdown of the harness cell holds so far.
+std::vector<std::string> CollectedCellValues() {
+    const std::shared_ptr<PendingFieldEdit>& edit = g_cell.state.ListEdit.Edit;
+    return edit ? edit->Values : std::vector<std::string>();
+}
+
+void TickTwoInCell(ImGuiTestContext* ctx, const char* fieldId, TicketGridColumn::RenderPlan plan,
+                   const std::vector<std::string>& expected) {
+    ResetFixture(/*multiSelect=*/false);
+    g_cell = CellFixture();
+    g_cell.field = MakeCellField(fieldId, TrackerFieldFamily::SelectMulti);
+    g_cell.field.IsRequired = true;
+    g_cell.plan = plan;
+    ctx->Yield(2);
+    IM_CHECK(!HarnessCellShowsRequiredMark(ctx));
+    OpenHarnessCell(ctx);
+    IM_CHECK(HarnessCellShowsRequiredMark(ctx));
+    ctx->KeyPress(ImGuiKey_DownArrow); // the second row
+    ctx->KeyPress(ImGuiKey_Space);
+    ctx->Yield(2);
+    IM_CHECK(!g_cell.state.EditArmedKey.empty());
+    IM_CHECK(g_cell.edits.empty());
+    ctx->KeyPress(ImGuiKey_UpArrow); // the first row
+    ctx->KeyPress(ImGuiKey_Space);
+    ctx->Yield(2);
+    IM_CHECK(!g_cell.state.EditArmedKey.empty());
+    IM_CHECK(g_cell.edits.empty());
+    ctx->KeyPress(ImGuiKey_Escape);
+    ctx->Yield(3);
+    IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+    IM_CHECK(g_cell.edits[0].Values == expected);
+    ctx->Yield(2);
+    IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+}
+
+void RegisterCellTicksLeaveAsOneEdit(ImGuiTestEngine* engine) {
+    ImGuiTest* multi = RegisterDropdownTest(engine, "Cell_MultiSelectTicksLeaveAsOneEdit");
+    multi->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    multi->TestFunc = [](ImGuiTestContext* ctx) {
+        TickTwoInCell(ctx, "customfield_uiticks", TicketGridColumn::RenderPlan::MultiSelect, {"1", "2"});
+    };
+    ImGuiTest* labels = RegisterDropdownTest(engine, "Cell_LabelsTicksLeaveAsOneEdit");
+    labels->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    labels->TestFunc = [](ImGuiTestContext* ctx) {
+        TickTwoInCell(ctx, "labels", TicketGridColumn::RenderPlan::Labels, {"Alpha", "beta"});
+    };
+    // A label made with 'Add "<text>"' is a row like any other until the dropdown closes: it can be unticked, and
+    // ticked again.
+    ImGuiTest* created = RegisterDropdownTest(engine, "Cell_LabelsNewLabelCanBeUntickedBeforeClosing");
+    created->GuiFunc = [](ImGuiTestContext*) { DrawCellHarness(); };
+    created->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/false);
+        g_cell = CellFixture();
+        g_cell.field = MakeCellField("labels", TrackerFieldFamily::SelectMulti);
+        g_cell.plan = TicketGridColumn::RenderPlan::Labels;
+        ctx->Yield(2);
+        OpenHarnessCell(ctx);
+        for (const char* label : {"fresh", "fern"}) {
+            ctx->KeyChars(label);
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiKey_Enter); // the Add row
+            ctx->Yield(2);
+        }
+        ctx->KeyChars("fre"); // "fresh" first, then the ticked "fern" and the Add "fre" row
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow); // off "fresh" and back: an arrow key makes Space toggle
+        ctx->KeyPress(ImGuiKey_UpArrow);
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK(CollectedCellValues() == std::vector<std::string>{"fern"});
+        ctx->KeyPress(ImGuiKey_Space); // its row is still there: tick it again, then untick it
+        ctx->Yield(2);
+        IM_CHECK(CollectedCellValues() == (std::vector<std::string>{"fern", "fresh"}));
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK(g_cell.edits.empty());
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK_EQ(static_cast<int>(g_cell.edits.size()), 1);
+        IM_CHECK(g_cell.edits[0].Values == std::vector<std::string>{"fern"});
     };
 }
 
@@ -1194,6 +1299,186 @@ void RegisterCreateBeatsLettersInOrder(ImGuiTestEngine* engine) {
     };
 }
 
+// ============================================================================
+// Y. Tick-box lists: a Space pressed on the frame its row leaves the list toggles nothing.
+// ============================================================================
+void RegisterSpaceOnAVanishedRowTogglesNothing(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterDropdownTest(engine, "MultiSelect_SpaceOnAVanishedRow_TogglesNothing");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/true);
+        OpenCombo(ctx);
+        ctx->KeyPress(ImGuiKey_DownArrow); // "beta"
+        ctx->Yield(2);
+        // No yield in between: the next frame gets the shorter list and the key press together.
+        g_fixture.skipFirst = 2;
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK_EQ(EventCount(), 0);
+        IM_CHECK(g_fixture.comboOpen);
+
+        // The row now shown as highlighted takes the next Space.
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK_EQ(EventCount(), 1);
+        IM_CHECK_STR_EQ(EventId(0), "gamma");
+    };
+}
+
+// ============================================================================
+// Z. Tick-box lists: a row the mouse highlights is not a row an arrow key chose. With text typed, Space
+//    after that is filter text again.
+// ============================================================================
+void RegisterMouseTakesTheHighlightFromTheArrows(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterDropdownTest(engine, "MultiSelect_MouseTakesHighlightFromArrows");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/true);
+        OpenCombo(ctx);
+        ctx->KeyChars("e"); // several rows
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow); // the second row
+        ctx->Yield(2);
+        IM_CHECK(g_fixture.rowsWindow != nullptr);
+        if (g_fixture.rowsWindow == nullptr) {
+            return;
+        }
+        const ImRect list = g_fixture.rowsWindow->Rect();
+        ctx->MouseMoveToPos(ImVec2(list.GetCenter().x, list.Min.y + ImGui::GetFontSize())); // the first row
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK_EQ(EventCount(), 0);
+
+        // An arrow key makes Space the toggle again.
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK_EQ(EventCount(), 1);
+    };
+}
+
+// ============================================================================
+// AA. Tick-box lists: a character and a Space that arrive in one frame are filter text, not a toggle.
+// ============================================================================
+void RegisterTextAndSpaceInOneFrameToggleNothing(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterDropdownTest(engine, "MultiSelect_TextAndSpaceInOneFrame_TogglesNothing");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/true);
+        OpenCombo(ctx);
+        // Queued straight into ImGui with no yield between them, as a frame hitch delivers fast typing.
+        ImGuiIO& io = ImGui::GetIO();
+        const bool trickle = io.ConfigInputTrickleEventQueue;
+        io.ConfigInputTrickleEventQueue = false;
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForChar('a'));
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_Space, true));
+        ctx->Yield(2);
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_Space, false));
+        ctx->Yield(2);
+        io.ConfigInputTrickleEventQueue = trickle;
+        IM_CHECK_EQ(EventCount(), 0);
+        IM_CHECK(g_fixture.comboOpen);
+    };
+}
+
+// ============================================================================
+// AC. Tick-box lists: Space with an arrow key in the same frame toggles the row the key moved to; with a mouse move,
+// the
+//     row that was highlighted before it; with typed text as well it toggles nothing.
+// ============================================================================
+void RegisterSpaceWithAMoveInOneFrame(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterDropdownTest(engine, "MultiSelect_SpaceWithAMoveInOneFrame");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/true);
+        OpenCombo(ctx);
+        ctx->KeyChars("e"); // several rows
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow); // the second row
+        ctx->Yield(2);
+        IM_CHECK(g_fixture.rowsWindow != nullptr);
+        ctx->KeyPress(ImGuiKey_Space);
+        ctx->Yield(2);
+        IM_CHECK_EQ(EventCount(), 1);
+        const std::string shownId = EventId(EventCount() - 1); // the second row's option, now ticked
+        const ImRect list = g_fixture.rowsWindow->Rect();
+        ImGuiIO& io = ImGui::GetIO();
+        const bool trickle = io.ConfigInputTrickleEventQueue;
+        io.ConfigInputTrickleEventQueue = false;
+        const auto pressTogether = [ctx](ImGuiTestInput with) {
+            ctx->Inputs->Queue.push_back(with);
+            ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_Space, true));
+            ctx->Yield(2);
+            ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_Space, false));
+            ctx->Yield(2);
+        };
+
+        // Down and Space together, as a frame hitch delivers them: the next row is ticked, the shown one stays ticked.
+        pressTogether(ImGuiTestInput::ForKeyChord(ImGuiKey_DownArrow, true));
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_DownArrow, false));
+        ctx->Yield(2);
+        const int afterArrow = EventCount();
+        const std::string arrowId = EventId(EventCount() - 1);
+
+        // The mouse onto the first row: the second row, shown before the move, is the one toggled.
+        ctx->KeyPress(ImGuiKey_UpArrow); // back to the second row
+        ctx->Yield(2);
+        ctx->Inputs->MousePosValue = ImVec2(list.GetCenter().x, list.Min.y + ImGui::GetFontSize());
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_Space, true));
+        ctx->Yield(2);
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_Space, false));
+        ctx->Yield(2);
+        const int afterMouse = EventCount();
+        const std::string mouseId = EventId(EventCount() - 1);
+
+        // Typed text, an arrow key and Space together: filter text, although an arrow key vouched for Space before and
+        // presses again now.
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield(2);
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForChar('t'));
+        pressTogether(ImGuiTestInput::ForKeyChord(ImGuiKey_DownArrow, true));
+        ctx->Inputs->Queue.push_back(ImGuiTestInput::ForKeyChord(ImGuiKey_DownArrow, false));
+        ctx->Yield(2);
+        io.ConfigInputTrickleEventQueue = trickle;
+
+        IM_CHECK_EQ(afterArrow, 2);
+        IM_CHECK(!arrowId.empty() && arrowId != shownId);
+        IM_CHECK_EQ(afterMouse, 3);
+        IM_CHECK_STR_EQ(mouseId.c_str(), shownId.c_str());
+        IM_CHECK_EQ(EventCount(), 3);
+    };
+}
+
+// ============================================================================
+// AB. Tick-box lists with kept checked rows: Enter after an arrow key and then the mouse finishes the list. It
+//     does not untick the checked row the pointer is on, which the filter does not match.
+// ============================================================================
+void RegisterEnterAfterTheMouseFinishes(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterDropdownTest(engine, "MultiSelect_EnterAfterMouse_FinishesAndKeepsTicks");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        ResetFixture(/*multiSelect=*/true);
+        g_fixture.keepCheckedVisible = true;
+        OpenCombo(ctx);
+        ctx->KeyPress(ImGuiKey_Space); // tick the first row
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->KeyPress(ImGuiKey_Space); // and the second
+        ctx->Yield(2);
+        IM_CHECK_EQ(EventCount(), 2);
+        ctx->KeyChars("zzz"); // matches nothing: the two ticked rows stay listed
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_DownArrow); // the second row
+        ctx->Yield(2);
+        IM_CHECK(g_fixture.rowsWindow != nullptr);
+        if (g_fixture.rowsWindow == nullptr) {
+            return;
+        }
+        const ImRect list = g_fixture.rowsWindow->Rect();
+        ctx->MouseMoveToPos(ImVec2(list.GetCenter().x, list.Min.y + ImGui::GetFontSize())); // the first row
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(3);
+        IM_CHECK_EQ(EventCount(), 2); // neither row was unticked
+        IM_CHECK(!g_fixture.comboOpen);
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterFilterDropdownTests(ImGuiTestEngine* engine) {
@@ -1222,7 +1507,13 @@ extern "C" void SmatchetRegisterFilterDropdownTests(ImGuiTestEngine* engine) {
     RegisterReplacedOptionsRefreshDefault(engine);               // Q: options replaced, same row count
     RegisterProjectPickerRecentsFollowTheFocusedTracker(engine); // R: project picker recents follow the focused tracker
     RegisterCellRecentsFollowTheDrawnPane(engine);               // R2: a cell's recents follow its own pane
+    RegisterCellTicksLeaveAsOneEdit(engine);                     // R3: several ticks leave as one edit
     RegisterMultiSelectSpaceToggleEnterFinishes(engine);         // S: Space toggles, Enter finishes
+    RegisterSpaceOnAVanishedRowTogglesNothing(engine);           // Y: Space on a row that just left the list
+    RegisterMouseTakesTheHighlightFromTheArrows(engine);         // Z: the mouse takes the highlight back
+    RegisterSpaceWithAMoveInOneFrame(engine);                    // AC: Space with an arrow key or a mouse move
+    RegisterTextAndSpaceInOneFrameToggleNothing(engine);         // AA: typed text and Space in one frame
+    RegisterEnterAfterTheMouseFinishes(engine);                  // AB: Enter after an arrow key, then the mouse
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

@@ -8,9 +8,11 @@
 // redo is an undo of the undo. Entries one key press recorded share a group and are taken together. In memory only,
 // bounded, UI thread only.
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <set>
 #include <string>
 #include <utility>
 #include <vector>
@@ -19,7 +21,9 @@ namespace smatchet {
 namespace grid {
 namespace undo {
 
-// Landed = saved online or queued offline.
+// Landed = saved online or queued offline, and shown in the grid. A write the tracker or the queue took but the grid
+// could not show is Failed on purpose: the cell still shows the old value, so an undo would read it as changed by
+// someone else and refuse.
 enum class ChangeState { Pending, Landed, Failed };
 
 struct CellChange {
@@ -39,12 +43,13 @@ struct Entry {
     std::vector<CellChange> Changes;
     std::uint64_t BulkJobId = 0;
     std::uint64_t GroupId = 0; // entries one command recorded (a clear or paste over columns); 0 = on its own
+    bool Ended = false;        // a redo entry of a chain that has ended, kept only until its own write settles
 };
 
 // Undo holds what Ctrl+Z takes back, Redo what Ctrl+Y puts back.
 enum class Stack { Undo, Redo };
 
-// The oldest entry of a stack is dropped past this.
+// A stack holds the entries of this many commands: past it the oldest command goes, with every entry it recorded.
 constexpr std::size_t kMaxEntries = 50;
 
 class History {
@@ -57,8 +62,8 @@ class History {
         const std::uint64_t id = e.Id;
         std::vector<Entry>& entries = Entries(stack);
         entries.push_back(std::move(e));
-        if (entries.size() > kMaxEntries) {
-            entries.erase(entries.begin());
+        if (CommandCount(entries) > kMaxEntries) {
+            DropOldestCommand(entries);
         }
         return id;
     }
@@ -80,7 +85,21 @@ class History {
             if (c.IssueId == issueId && c.FieldId == fieldId) {
                 c.State = ChangeState::Landed;
                 c.AfterDisplay = afterDisplay;
+                RemoveIfDone(*entries, at);
                 return true;
+            }
+        }
+        return false;
+    }
+
+    // The same for a cell whose row has left the view, so what it shows cannot be read: the value is the one the entry
+    // already expects (an inverse knows it), which stays the conflict base.
+    bool MarkLanded(std::uint64_t id, const std::string& issueId, const std::string& fieldId) {
+        const Entry* e = Find(id);
+        for (std::size_t i = 0; e != nullptr && i < e->Changes.size(); ++i) {
+            if (e->Changes[i].IssueId == issueId && e->Changes[i].FieldId == fieldId) {
+                const std::string expected = e->Changes[i].AfterDisplay;
+                return MarkLanded(id, issueId, fieldId, expected);
             }
         }
         return false;
@@ -97,9 +116,7 @@ class History {
         for (std::vector<CellChange>::iterator c = changes.begin(); c != changes.end(); ++c) {
             if (c->IssueId == issueId && c->FieldId == fieldId) {
                 changes.erase(c);
-                if (changes.empty()) {
-                    entries->erase(entries->begin() + static_cast<std::ptrdiff_t>(at));
-                }
+                RemoveIfDone(*entries, at);
                 return true;
             }
         }
@@ -120,16 +137,17 @@ class History {
 
     // Grid Ctrl+Z (Ctrl+Y with Stack::Redo): the pane's newest entry. Nothing is taken while it, or a group mate,
     // still has a Pending change, so the caller can say "still saving" and keep them (an undo issued before the save
-    // lands would invert nothing).
+    // lands would invert nothing). The same while the pane's last undo or redo is unsaved (a Pending entry on the other
+    // stack): the cell does not show its value yet, so the next step would read as changed by someone else.
     enum class TakeResult { Taken, StillSaving, Empty };
     TakeResult TakeNewest(const std::string& paneId, Entry& out, Stack stack = Stack::Undo) {
         std::vector<Entry>& entries = Entries(stack);
         for (std::size_t n = entries.size(); n > 0; --n) {
             const Entry& e = entries[n - 1];
-            if (e.PaneId != paneId) {
+            if (e.PaneId != paneId || e.Ended) {
                 continue;
             }
-            if (IsPending(e) || GroupPending(e.GroupId, stack)) {
+            if (IsPending(e) || GroupPending(e.GroupId, stack) || PanePending(paneId, Other(stack))) {
                 return TakeResult::StillSaving;
             }
             out = std::move(entries[n - 1]);
@@ -163,10 +181,33 @@ class History {
         return false;
     }
 
+    // True while `paneId` has an entry on `stack` with a change that has not landed.
+    bool PanePending(const std::string& paneId, Stack stack) const {
+        const std::vector<Entry>& entries = Entries(stack);
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            if (entries[i].PaneId == paneId && IsPending(entries[i])) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     // The group of an entry still in the history; 0 when it has none or is gone.
     std::uint64_t GroupOf(std::uint64_t id) const {
         const Entry* e = Find(id);
         return e == nullptr ? 0 : e->GroupId;
+    }
+
+    // How many cells one undo of `entry` takes back: its own changes and those of the entries its key press recorded.
+    std::size_t CellsUndoneWith(const Entry& entry) const {
+        if (entry.GroupId == 0) {
+            return entry.Changes.size();
+        }
+        std::size_t cells = 0;
+        for (const Entry& e : m_undo) {
+            cells += e.GroupId == entry.GroupId ? e.Changes.size() : 0;
+        }
+        return cells;
     }
 
     // The pane's newest undo entry, in whatever state its changes are (the context menu names it); null when none.
@@ -179,15 +220,68 @@ class History {
         return nullptr;
     }
 
-    // A new edit in a pane ends its redo chain.
+    // The pane's newest undo entry a bulk job recorded, however many single edits are newer; null when none.
+    const Entry* PeekNewestBulk(const std::string& paneId) const {
+        for (std::size_t n = m_undo.size(); n > 0; --n) {
+            if (m_undo[n - 1].PaneId == paneId && m_undo[n - 1].BulkJobId != 0) {
+                return &m_undo[n - 1];
+            }
+        }
+        return nullptr;
+    }
+
+    // True while taking entry `id` back would have to wait: it, or a group mate, has a change that has not landed.
+    bool StepPending(std::uint64_t id) const {
+        const Entry* e = Find(id);
+        return e != nullptr && (IsPending(*e) || GroupPending(e->GroupId));
+    }
+
+    // True when taking entry `id` back also takes a bulk edit back: its own, or a group mate's.
+    bool StepHasBulk(std::uint64_t id) const {
+        const Entry* step = Find(id);
+        if (step == nullptr) {
+            return false;
+        }
+        return std::any_of(m_undo.begin(), m_undo.end(), [&](const Entry& e) {
+            return e.BulkJobId != 0 && (e.Id == id || (step->GroupId != 0 && e.GroupId == step->GroupId));
+        });
+    }
+
+    // How many issues taking entry `id` back writes: its own and its group mates'.
+    std::size_t StepIssueCount(std::uint64_t id) const {
+        const Entry* step = Find(id);
+        if (step == nullptr) {
+            return 0;
+        }
+        std::set<std::string> issues;
+        for (const Entry& e : m_undo) {
+            if (e.Id == id || (step->GroupId != 0 && e.GroupId == step->GroupId)) {
+                for (const CellChange& c : e.Changes) {
+                    issues.insert(c.IssueId);
+                }
+            }
+        }
+        return issues.size();
+    }
+
+    // A new edit in a pane ends its redo chain. The entry of an undo that is not saved yet can no longer be redone, but
+    // it stays until its write settles: the next undo must still wait for it (TakeNewest).
     void ClearRedo(const std::string& paneId) {
         for (std::vector<Entry>::iterator e = m_redo.begin(); e != m_redo.end();) {
-            e = e->PaneId == paneId ? m_redo.erase(e) : e + 1;
+            if (e->PaneId != paneId) {
+                ++e;
+            } else if (IsPending(*e)) {
+                e->Ended = true;
+                ++e;
+            } else {
+                e = m_redo.erase(e);
+            }
         }
     }
 
     // Removes every entry of `paneId`, on both stacks, for which `stale(entry)` is true. Another pane's entries are
-    // not offered to it. `stale` sees each offered entry once and may update what the caller keeps beside it.
+    // not offered to it, nor is an ended one, which goes by itself. `stale` sees each offered entry once and may update
+    // what the caller keeps beside it.
     template <typename Stale> void DropIf(const std::string& paneId, Stale stale) {
         DropFrom(m_undo, paneId, stale);
         DropFrom(m_redo, paneId, stale);
@@ -198,7 +292,7 @@ class History {
     bool Has(const std::string& paneId, Stack stack) const {
         const std::vector<Entry>& entries = Entries(stack);
         for (std::size_t i = 0; i < entries.size(); ++i) {
-            if (entries[i].PaneId == paneId) {
+            if (entries[i].PaneId == paneId && !entries[i].Ended) {
                 return true;
             }
         }
@@ -209,12 +303,36 @@ class History {
     std::size_t Size() const { return m_undo.size(); }
     std::size_t RedoSize() const { return m_redo.size(); }
 
-    // True when `id` is still in the history, on either stack (the toast's Undo checks before it acts).
-    bool Contains(std::uint64_t id) const { return Find(id) != nullptr; }
+    // True when `id` can still be taken back or put back, on either stack (the toast's Undo checks before it acts).
+    bool Contains(std::uint64_t id) const {
+        const Entry* e = Find(id);
+        return e != nullptr && !e->Ended;
+    }
 
   private:
+    static Stack Other(Stack stack) { return stack == Stack::Undo ? Stack::Redo : Stack::Undo; }
+
     std::vector<Entry>& Entries(Stack stack) { return stack == Stack::Undo ? m_undo : m_redo; }
     const std::vector<Entry>& Entries(Stack stack) const { return stack == Stack::Undo ? m_undo : m_redo; }
+
+    // The entries of one group are pushed in a row, so a command starts where the group changes.
+    static std::size_t CommandCount(const std::vector<Entry>& entries) {
+        std::size_t count = 0;
+        for (std::size_t i = 0; i < entries.size(); ++i) {
+            count += (entries[i].GroupId == 0 || i == 0 || entries[i].GroupId != entries[i - 1].GroupId) ? 1 : 0;
+        }
+        return count;
+    }
+
+    // A group goes whole: an undo of what is left of it would restore only some of the columns it changed.
+    static void DropOldestCommand(std::vector<Entry>& entries) {
+        const std::uint64_t group = entries.front().GroupId;
+        std::vector<Entry>::iterator end = entries.begin() + 1;
+        while (group != 0 && end != entries.end() && end->GroupId == group) {
+            ++end;
+        }
+        entries.erase(entries.begin(), end);
+    }
 
     static bool IsPending(const Entry& e) {
         for (std::size_t i = 0; i < e.Changes.size(); ++i) {
@@ -225,10 +343,17 @@ class History {
         return false;
     }
 
+    // Removes the entry at `at` once nothing is left of it: no change, or an ended one with no write under way.
+    static void RemoveIfDone(std::vector<Entry>& entries, std::size_t at) {
+        if (entries[at].Changes.empty() || (entries[at].Ended && !IsPending(entries[at]))) {
+            entries.erase(entries.begin() + static_cast<std::ptrdiff_t>(at));
+        }
+    }
+
     template <typename Stale>
     static void DropFrom(std::vector<Entry>& entries, const std::string& paneId, Stale& stale) {
         for (std::vector<Entry>::iterator e = entries.begin(); e != entries.end();) {
-            if (e->PaneId == paneId && stale(static_cast<const Entry&>(*e))) {
+            if (e->PaneId == paneId && !e->Ended && stale(static_cast<const Entry&>(*e))) {
                 e = entries.erase(e);
             } else {
                 ++e;
@@ -285,6 +410,14 @@ inline TargetState CheckTarget(const std::string& latchedKey, std::uint64_t latc
         return TargetState::Switched;
     }
     return latchedGeneration == paneGeneration ? TargetState::Current : TargetState::Rebound;
+}
+
+// Binds the latched target of an entry to the pane's new client. The account stays the one the edit was made with, so
+// an undo never writes to the account the settings name by now.
+template <class TargetT> void Rebind(TargetT& latched, const TargetT& now) {
+    std::string account = std::move(latched.QueuedAccount);
+    latched = now;
+    latched.QueuedAccount = std::move(account);
 }
 
 // The inverse edits of an entry, newest change first. Each writes the change's Before values and carries its

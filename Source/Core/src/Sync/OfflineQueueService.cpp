@@ -6,6 +6,7 @@
 #include "Config/TunableLimits.h"
 #include "ConfigManager.h"
 #include "FieldEditAuditSource.h"
+#include "FieldRereadViewPure.h"
 #include "IOfflineQueueDeps.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
@@ -15,7 +16,9 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/LazyEnrichmentCarryForwardPure.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "SmatchetLocalization.h"
 #include "MarkdownConvert.h"
 #include "OfflineFieldConflictPolicy.h"
@@ -228,9 +231,14 @@ std::string RichToMarkdown(const std::string& rich) {
     return rich;
 }
 
+static bool IsAdfDocument(const nlohmann::json& value) {
+    const auto type = value.is_object() ? value.find("type") : value.end();
+    return value.is_object() && type != value.end() && *type == "doc";
+}
+
 // Convert the queued "mine" payload value (ADF doc object or HTML/markdown string) to markdown.
 std::string MineValueToMarkdown(const nlohmann::json& myVal) {
-    if (myVal.is_object() && myVal.value("type", std::string()) == "doc") {
+    if (IsAdfDocument(myVal)) {
         return MarkdownConvert::AdfToMarkdown(myVal);
     }
     if (myVal.is_string()) {
@@ -244,12 +252,56 @@ std::string MineValueToMarkdown(const nlohmann::json& myVal) {
 }
 } // namespace OfflineFieldEditMergeDetail
 
+namespace {
+
+// The payload value of a text the user resolved in Markdown. `richKind` is what the tracker stores.
+nlohmann::json RichTextPayloadValue(const std::string& richKind, const std::string& markdown) {
+    if (richKind == "adf") {
+        return MarkdownConvert::MarkdownToAdf(markdown);
+    }
+    return richKind == "markdown" ? nlohmann::json(markdown)
+                                  : nlohmann::json(MarkdownConvert::MarkdownToHtml(markdown));
+}
+
+// A long text without a rich base: the tracker stores plain Markdown (Linear), or its value was blank (Jira, Plane).
+// Turns the scalar conflict in `ctx` into a `text` one, whose dialog holds a long text and keeps its formatting.
+void DescribeLongTextConflict(const nlohmann::json& fieldsPayload, const CachedTicket& fresh, nlohmann::json& ctx) {
+    const std::string fieldId = ctx["fieldId"].get<std::string>();
+    const char* richKind = nullptr;
+    auto queued = fieldsPayload.find(fieldId);
+    if (queued == fieldsPayload.end()) {
+        queued = fieldsPayload.find(fieldId + "_html");
+        richKind = "html";
+    } else if (OfflineFieldEditMergeDetail::IsAdfDocument(*queued)) {
+        richKind = "adf";
+    } else if (fieldId == "description" && queued->is_string()) {
+        richKind = "markdown";
+    }
+    if (queued == fieldsPayload.end() || richKind == nullptr) {
+        return;
+    }
+    ctx["kind"] = "text";
+    ctx["richKind"] = richKind;
+    ctx["mine"] = std::string(richKind) == "markdown" ? queued->get<std::string>()
+                                                      : OfflineFieldEditMergeDetail::MineValueToMarkdown(*queued);
+    const std::string theirsRich = fresh.GetFieldRichValue(fieldId);
+    if (!theirsRich.empty()) {
+        ctx["theirs"] = OfflineFieldEditMergeDetail::RichToMarkdown(theirsRich);
+    }
+}
+
+} // namespace
+
 OfflineQueueService::OfflineQueueService(IOfflineQueueDeps& deps)
-    : deps_(deps), snapshot_("OfflineQueueService", deps, [](ISyncCache& cache, OfflineQueueSnapshot& next) {
+    : deps_(deps), snapshot_("OfflineQueueService", deps, [&deps](ISyncCache& cache, OfflineQueueSnapshot& next) {
           next.PendingCreates = cache.LoadPendingCreates();
           next.DeadCreates = cache.LoadDeadPendingCreates();
           next.PendingEdits = cache.LoadPendingFieldEdits();
           next.DeadEdits = cache.LoadDeadPendingFieldEdits();
+          if (const smatchet::sync::QueuedRowDiscards* const discards = deps.QueuedDiscards()) {
+              discards->DropHeldRows(SyncQueue::Creates, next.PendingCreates, next.DeadCreates);
+              discards->DropHeldRows(SyncQueue::FieldEdits, next.PendingEdits, next.DeadEdits);
+          }
       }) {}
 
 std::shared_ptr<const OfflineQueueSnapshot> OfflineQueueService::Snapshot() const { return snapshot_.Get(); }
@@ -268,11 +320,12 @@ bool OfflineQueueService::EnsureSnapshotLoaded() {
 }
 
 std::size_t OfflineQueueService::GetPendingCreateCount() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return 0;
     }
     try {
-        return deps_.Cache()->LoadPendingCreates().size();
+        return cache->LoadPendingCreates().size();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetPendingCreateCount failed: %s", ex.what());
         return 0;
@@ -283,11 +336,12 @@ std::size_t OfflineQueueService::GetPendingCreateCount() const {
 }
 
 std::size_t OfflineQueueService::GetDeadPendingCreateCount() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return 0;
     }
     try {
-        return deps_.Cache()->GetDeadPendingCreateCount();
+        return cache->GetDeadPendingCreateCount();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingCreateCount failed: %s", ex.what());
         return 0;
@@ -298,11 +352,12 @@ std::size_t OfflineQueueService::GetDeadPendingCreateCount() const {
 }
 
 std::vector<PendingCreate> OfflineQueueService::GetPendingCreates() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadPendingCreates();
+        return cache->LoadPendingCreates();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetPendingCreates failed: %s", ex.what());
         return {};
@@ -313,11 +368,17 @@ std::vector<PendingCreate> OfflineQueueService::GetPendingCreates() const {
 }
 
 std::vector<DeadPendingCreate> OfflineQueueService::GetDeadPendingCreates() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadDeadPendingCreates();
+        std::vector<DeadPendingCreate> dead = cache->LoadDeadPendingCreates();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            std::vector<PendingCreate> live;
+            discards->DropHeldRows(SyncQueue::Creates, live, dead);
+        }
+        return dead;
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingCreates failed: %s", ex.what());
         return {};
@@ -370,14 +431,16 @@ bool OfflineQueueService::RunLegacyProjectSweepOn(ISyncCache& cache, const std::
         SweepOneLegacyPendingCreate(cache, pc, legacyForBackend, tally);
     }
 
-    try {
-        cache.SetCacheMetaFlag(kSweepFlag);
-    } catch (const std::exception& ex) {
-        LOG_ERROR("OfflineQueueService::RunLegacyProjectSweep flag set failed: %s", ex.what());
+    if (tally.Failed == 0) { // otherwise the next start tries those rows again
+        try {
+            cache.SetCacheMetaFlag(kSweepFlag);
+        } catch (const std::exception& ex) {
+            LOG_ERROR("OfflineQueueService::RunLegacyProjectSweep flag set failed: %s", ex.what());
+        }
     }
 
-    LOG_INFO("Legacy-project sweep (%s): recovered=%d, dead-lettered=%d, untouched=%d", trackerType.c_str(),
-             tally.Recovered, tally.DeadLettered, tally.Untouched);
+    LOG_INFO("Legacy-project sweep (%s): recovered=%d, dead-lettered=%d, untouched=%d, failed=%d", trackerType.c_str(),
+             tally.Recovered, tally.DeadLettered, tally.Untouched, tally.Failed);
     return tally.Recovered > 0 || tally.DeadLettered > 0;
 }
 
@@ -428,7 +491,7 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(ISyncCache& cache, const P
         } catch (const std::exception& ex) {
             LOG_ERROR("Sweep: UpdatePendingCreatePayload failed id=%lld err=%s", static_cast<long long>(pc.Id),
                       ex.what());
-            ++tally.Untouched;
+            ++tally.Failed;
         }
         return;
     }
@@ -445,18 +508,10 @@ void OfflineQueueService::SweepOneLegacyPendingCreate(ISyncCache& cache, const P
             "offline_dead_letter", "startup_migration", std::string(), std::to_string(pc.Id), true, std::string(),
             nlohmann::json{{"pending_create_id", pc.Id}, {"reason", "legacy_missing_project"}});
     } catch (const std::exception& ex) {
-        LOG_ERROR("Sweep: ArchivePendingCreate failed id=%lld err=%s; falling back to delete",
+        // The row stays queued as it is, and the sweep runs again at the next start (#2995).
+        LOG_ERROR("Sweep: ArchivePendingCreate failed id=%lld err=%s; the row stays queued",
                   static_cast<long long>(pc.Id), ex.what());
-        try {
-            cache.DeletePendingCreate(pc.Id);
-            ++tally.DeadLettered;
-            LOG_WARN("Sweep: pending_create id=%lld dropped (archive unavailable). payload_preview=%.200s",
-                     static_cast<long long>(pc.Id), pc.Payload.c_str());
-        } catch (const std::exception& ex2) {
-            LOG_ERROR("Sweep: DeletePendingCreate fallback failed id=%lld err=%s", static_cast<long long>(pc.Id),
-                      ex2.what());
-            ++tally.Untouched;
-        }
+        ++tally.Failed;
     }
 }
 
@@ -496,15 +551,20 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
         }
         return 0;
     }
-    const std::string payload = IssueDraftHelpers::ToJson(draft);
+    // The enqueuing context's backend namespace (multi-grid Slice 1c) — replay strictly matches this key, so a create
+    // queued under Jira never replays against Plane.
+    const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
+    IssueDraft queued = draft;
+    if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
+        queued.QueuedAccount =
+            smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey, draft.ProjectKey);
+    }
+    const std::string payload = IssueDraftHelpers::ToJson(queued);
     // The live queue payload above is the FULL, unredacted draft — replay must reconstruct the
     // real field values. The audit copy is a SEPARATE, structurally-redacted view of the same
     // draft (security #10): `auditDraft` is the only form that touches the audit trail.
-    const nlohmann::json auditDraft = MakeAuditDraft(payload);
+    const nlohmann::json auditDraft = MakeAuditDraft(IssueDraftHelpers::WithoutQueuedAccount(payload));
     try {
-        // Stamp the enqueuing context's backend namespace (multi-grid Slice 1c) — replay
-        // strictly matches this key, so a create queued under Jira never replays against Plane.
-        const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
         LOG_TRACE("OfflineQueueService::QueueCreateOffline: stamping namespace=%s (%s) project=%s", stampKey.c_str(),
                   backendKey.empty() ? "focused pane at insert" : "latched by caller", draft.ProjectKey.c_str());
         const std::int64_t id = cache->EnqueuePendingCreate(stampKey, payload);
@@ -524,141 +584,129 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     }
 }
 
+namespace {
+
+struct RowTally {
+    int Done = 0;
+    int Failed = 0;
+};
+
+// Runs `apply` for each row the user picked in the panel and records each outcome in the audit log. `apply` returns
+// false when it changed no row; `refusal` is the reason recorded for that. `idMember` names the row id in the record.
+RowTally ApplyToRows(const std::vector<std::int64_t>& ids, const char* auditAction, const char* idMember,
+                     const char* refusal, const std::function<bool(std::int64_t)>& apply) {
+    RowTally tally;
+    for (const std::int64_t id : ids) {
+        std::string error;
+        try {
+            if (!apply(id)) {
+                error = refusal;
+            }
+        } catch (const std::exception& ex) {
+            error = ex.what();
+            if (error.empty()) {
+                error = "Unknown error.";
+            }
+        } catch (...) {
+            error = "Unknown exception.";
+        }
+        if (error.empty()) {
+            ++tally.Done;
+        } else {
+            ++tally.Failed;
+            LOG_WARN("OfflineQueueService: %s id=%lld failed: %s", auditAction, static_cast<long long>(id),
+                     error.c_str());
+        }
+        BackendAuditTrail::AppendResult(auditAction, "ui", std::string(), std::to_string(id), error.empty(), error,
+                                        nlohmann::json{{idMember, id}});
+    }
+    return tally;
+}
+
+constexpr const char* kRowNotFound = "Row not found.";
+constexpr const char* kRowGoneOrSending = "The row is gone, or is being sent right now.";
+
+} // namespace
+
 ::DeadLetterRestoreSummary
 OfflineQueueService::RestoreDeadPendingCreates(const std::vector<std::int64_t>& originalIds) {
+    return RestoreDeadPendingCreates_(deps_.CacheShared(), originalIds);
+}
+
+::DeadLetterRestoreSummary
+OfflineQueueService::RestoreDeadPendingCreates_(const std::shared_ptr<ISyncCache>& cache,
+                                                const std::vector<std::int64_t>& originalIds) {
     ::DeadLetterRestoreSummary summary;
-    if (!deps_.Cache() || originalIds.empty()) {
+    if (!cache || originalIds.empty()) {
         return summary;
     }
     // A new issue is re-queued as a FRESH create, an update as the update it was: the cache
     // restore applies `IssueDraftHelpers::ScrubFreshCreatePayload`
     // INSIDE its own transaction (CR-951-1, CR-959) — atomic with the restore, no full
     // dead-table pre-load, and no exception path that can skip the scrub.
-    for (const std::int64_t id : originalIds) {
-        try {
-            if (deps_.Cache()->RestoreDeadPendingCreate(id)) {
-                ++summary.Restored;
-                BackendAuditTrail::AppendResult("offline_dead_letter_restore", "ui", std::string(), std::to_string(id),
-                                                true, std::string(),
-                                                nlohmann::json{{"original_pending_create_id", id}});
-            } else {
-                ++summary.Failed;
-                BackendAuditTrail::AppendResult("offline_dead_letter_restore", "ui", std::string(), std::to_string(id),
-                                                false, "Row not found.",
-                                                nlohmann::json{{"original_pending_create_id", id}});
-            }
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::RestoreDeadPendingCreates id=%lld err=%s", static_cast<long long>(id),
-                      ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_restore", "ui", std::string(), std::to_string(id),
-                                            false, ex.what(), nlohmann::json{{"original_pending_create_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::RestoreDeadPendingCreates id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_restore", "ui", std::string(), std::to_string(id),
-                                            false, "Unknown exception.",
-                                            nlohmann::json{{"original_pending_create_id", id}});
-        }
-    }
+    const RowTally rows =
+        ApplyToRows(originalIds, "offline_dead_letter_restore", "original_pending_create_id", kRowNotFound,
+                    [&](std::int64_t id) { return cache->RestoreDeadPendingCreate(id); });
+    summary.Restored = rows.Done;
+    summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
     return summary;
 }
 
 ::DeadFieldEditRestoreSummary
 OfflineQueueService::RestoreDeadPendingFieldEdits(const std::vector<std::int64_t>& originalIds) {
+    return RestoreDeadPendingFieldEdits_(deps_.CacheShared(), originalIds);
+}
+
+::DeadFieldEditRestoreSummary
+OfflineQueueService::RestoreDeadPendingFieldEdits_(const std::shared_ptr<ISyncCache>& cache,
+                                                   const std::vector<std::int64_t>& originalIds) {
     ::DeadFieldEditRestoreSummary summary;
-    if (!deps_.Cache() || originalIds.empty()) {
+    if (!cache || originalIds.empty()) {
         return summary;
     }
-    for (const std::int64_t id : originalIds) {
-        try {
-            if (deps_.Cache()->RestoreDeadPendingFieldEdit(id)) {
-                ++summary.Restored;
-                BackendAuditTrail::AppendResult("offline_dead_letter_restore_field_edit", "ui", std::string(),
-                                                std::to_string(id), true, std::string(),
-                                                nlohmann::json{{"original_pending_field_edit_id", id}});
-            } else {
-                ++summary.Failed;
-                BackendAuditTrail::AppendResult("offline_dead_letter_restore_field_edit", "ui", std::string(),
-                                                std::to_string(id), false, "Row not found.",
-                                                nlohmann::json{{"original_pending_field_edit_id", id}});
-            }
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::RestoreDeadPendingFieldEdits id=%lld err=%s", static_cast<long long>(id),
-                      ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_restore_field_edit", "ui", std::string(),
-                                            std::to_string(id), false, ex.what(),
-                                            nlohmann::json{{"original_pending_field_edit_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::RestoreDeadPendingFieldEdits id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_restore_field_edit", "ui", std::string(),
-                                            std::to_string(id), false, "Unknown exception.",
-                                            nlohmann::json{{"original_pending_field_edit_id", id}});
-        }
-    }
+    const RowTally rows =
+        ApplyToRows(originalIds, "offline_dead_letter_restore_field_edit", "original_pending_field_edit_id",
+                    kRowNotFound, [&](std::int64_t id) { return cache->RestoreDeadPendingFieldEdit(id); });
+    summary.Restored = rows.Done;
+    summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
     return summary;
 }
 
 ::DeadLetterDeleteSummary OfflineQueueService::DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) {
+    return DeleteDeadPendingCreates_(deps_.CacheShared(), deadIds);
+}
+
+::DeadLetterDeleteSummary OfflineQueueService::DeleteDeadPendingCreates_(const std::shared_ptr<ISyncCache>& cache,
+                                                                         const std::vector<std::int64_t>& deadIds) {
     ::DeadLetterDeleteSummary summary;
-    if (!deps_.Cache() || deadIds.empty()) {
+    if (!cache || deadIds.empty()) {
         return summary;
     }
-    for (const std::int64_t id : deadIds) {
-        try {
-            deps_.Cache()->DeleteDeadPendingCreate(id);
-            ++summary.Deleted;
-            BackendAuditTrail::AppendResult("offline_dead_letter_delete", "ui", std::string(), std::to_string(id), true,
-                                            std::string(), nlohmann::json{{"dead_id", id}});
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingCreates dead_id=%lld err=%s", static_cast<long long>(id),
-                      ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_delete", "ui", std::string(), std::to_string(id),
-                                            false, ex.what(), nlohmann::json{{"dead_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingCreates dead_id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_letter_delete", "ui", std::string(), std::to_string(id),
-                                            false, "Unknown exception.", nlohmann::json{{"dead_id", id}});
-        }
-    }
+    const RowTally rows = ApplyToRows(deadIds, "offline_dead_letter_delete", "dead_id", kRowNotFound,
+                                      [&](std::int64_t id) { return cache->DeleteDeadPendingCreate(id); });
+    summary.Deleted = rows.Done;
+    summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
     return summary;
 }
 
 ::PendingQueueDeleteSummary OfflineQueueService::DeletePendingCreates(const std::vector<std::int64_t>& pendingIds) {
+    return DeletePendingCreates_(deps_.CacheShared(), pendingIds);
+}
+
+::PendingQueueDeleteSummary OfflineQueueService::DeletePendingCreates_(const std::shared_ptr<ISyncCache>& cache,
+                                                                       const std::vector<std::int64_t>& pendingIds) {
     ::PendingQueueDeleteSummary summary;
-    if (!deps_.Cache() || pendingIds.empty()) {
+    if (!cache || pendingIds.empty()) {
         return summary;
     }
-    for (const std::int64_t id : pendingIds) {
-        try {
-            deps_.Cache()->DeletePendingCreate(id);
-            ++summary.Deleted;
-            BackendAuditTrail::AppendResult("offline_queue_delete", "ui", std::string(), std::to_string(id), true,
-                                            std::string(), nlohmann::json{{"pending_create_id", id}});
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::DeletePendingCreates id=%lld err=%s", static_cast<long long>(id),
-                      ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_queue_delete", "ui", std::string(), std::to_string(id), false,
-                                            ex.what(), nlohmann::json{{"pending_create_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::DeletePendingCreates id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_queue_delete", "ui", std::string(), std::to_string(id), false,
-                                            "Unknown exception.", nlohmann::json{{"pending_create_id", id}});
-        }
-    }
+    const RowTally rows =
+        ApplyToRows(pendingIds, "offline_queue_delete", "pending_create_id", kRowGoneOrSending,
+                    [&](std::int64_t id) { return id != sendingCreateId_.load() && cache->DiscardPendingCreate(id); });
+    summary.Deleted = rows.Done;
+    summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
     return summary;
 }
@@ -667,9 +715,11 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
                                                         const std::string& fieldsPayloadJson, std::string& outError,
                                                         const std::string& originalRichValue,
                                                         const std::string& originalValue, bool hasOriginalValue,
-                                                        const std::string& backendKey) {
+                                                        const std::string& backendKey,
+                                                        const std::string& queuedAccount) {
     outError.clear();
-    if (ConfigManager::Load().ReadOnlyMode) {
+    const TrackerConfig cfg = ConfigManager::Load();
+    if (cfg.ReadOnlyMode) {
         outError = "Read-only mode is enabled in Preferences.";
         LOG_WARN("OfflineQueueService::QueueFieldEditOffline blocked by read-only mode issue=%s field=%s",
                  issueKey.c_str(), fieldId.c_str());
@@ -706,9 +756,12 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
     try {
         // Stamp the backend namespace of the pane the edit was made in (multi-grid Slice 1c) — see
         // QueueCreateOffline.
+        const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
+        const std::string account =
+            queuedAccount.empty() ? smatchet::cache_keys::QueuedAccountMark(cfg, stampKey) : queuedAccount;
         const std::int64_t id =
-            cache->EnqueuePendingFieldEdit(backendKey.empty() ? deps_.CacheBackendKey() : backendKey, issueKey, fieldId,
-                                           fieldsPayloadJson, originalRichValue, originalValue, hasOriginalValue);
+            cache->EnqueuePendingFieldEdit(stampKey, issueKey, fieldId, fieldsPayloadJson, originalRichValue,
+                                           originalValue, hasOriginalValue, account);
         LOG_INFO("OfflineQueueService: queued offline field edit id=%lld issue=%s field=%s", static_cast<long long>(id),
                  issueKey.c_str(), fieldId.c_str());
         BackendAuditTrail::AppendResult("offline_queue_field_edit", "ui", issueKey, std::to_string(id), true,
@@ -727,12 +780,33 @@ std::int64_t OfflineQueueService::QueueFieldEditOffline(const std::string& issue
     }
 }
 
+bool OfflineQueueService::MayHaveQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
+                                                 const std::string& fieldId) const {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
+        return true; // withdrawn for a repair, or one that failed: the queue is still on disk
+    }
+    try {
+        const std::vector<PendingFieldEditRecord> rows = cache->LoadPendingFieldEdits();
+        return std::any_of(rows.begin(), rows.end(), [&](const PendingFieldEditRecord& row) {
+            return row.BackendKey == backendKey && row.IssueKey == issueKey && row.FieldId == fieldId;
+        });
+    } catch (const std::exception& ex) {
+        LOG_WARN("OfflineQueueService: the queue could not be read, so an earlier edit of issue=%s field=%s may wait "
+                 "in it: %s",
+                 issueKey.c_str(), fieldId.c_str(), ex.what());
+        return true;
+    }
+}
+
 std::vector<PendingFieldEditRecord> OfflineQueueService::GetPendingFieldEdits() const {
-    if (!deps_.Cache()) {
+    // Held for the read: workers call this, and a cache rebuild must not free the cache under them.
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadPendingFieldEdits();
+        return cache->LoadPendingFieldEdits();
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetPendingFieldEdits failed: %s", ex.what());
         return {};
@@ -743,11 +817,17 @@ std::vector<PendingFieldEditRecord> OfflineQueueService::GetPendingFieldEdits() 
 }
 
 std::vector<DeadPendingFieldEdit> OfflineQueueService::GetDeadPendingFieldEdits() const {
-    if (!deps_.Cache()) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache) {
         return {};
     }
     try {
-        return deps_.Cache()->LoadDeadPendingFieldEdits();
+        std::vector<DeadPendingFieldEdit> dead = cache->LoadDeadPendingFieldEdits();
+        if (const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards()) {
+            std::vector<PendingFieldEditRecord> live;
+            discards->DropHeldRows(SyncQueue::FieldEdits, live, dead);
+        }
+        return dead;
     } catch (const std::exception& ex) {
         LOG_ERROR("OfflineQueueService::GetDeadPendingFieldEdits failed: %s", ex.what());
         return {};
@@ -757,32 +837,23 @@ std::vector<DeadPendingFieldEdit> OfflineQueueService::GetDeadPendingFieldEdits(
     }
 }
 
-std::shared_ptr<const TrackerField> OfflineQueueService::FindCatalogField(const std::string& fieldId) const {
-    const std::shared_ptr<const std::vector<TrackerField>> catalog = deps_.AvailableFields();
-    const auto it =
-        std::find_if(catalog->begin(), catalog->end(), [&](const TrackerField& f) { return f.Id == fieldId; });
-    if (it == catalog->end()) {
+namespace {
+
+// The field `fieldId` in `tracker`'s catalog; null when no pane shows that tracker, its catalog is not loaded, or the
+// field is not in it. The result shares the snapshot's lifetime, so a catalog swap cannot free it.
+std::shared_ptr<const TrackerField> FindCatalogField(const QueuedRowTracker& tracker, const std::string& fieldId) {
+    if (!tracker.Fields) {
         return nullptr;
     }
-    // Aliasing constructor: the field shares the snapshot's lifetime, so a catalog swap cannot free it.
-    return std::shared_ptr<const TrackerField>(catalog, &(*it));
+    const auto it = std::find_if(tracker.Fields->begin(), tracker.Fields->end(),
+                                 [&](const TrackerField& f) { return f.Id == fieldId; });
+    return it == tracker.Fields->end() ? nullptr : std::shared_ptr<const TrackerField>(tracker.Fields, &(*it));
 }
 
-OfflineQueueService::RowFieldSchema OfflineQueueService::FieldSchemaForRow(const PendingFieldEditRecord& row) const {
-    RowFieldSchema schema;
-    LatchedReplayBackend latched = deps_.LatchReplayBackend();
-    std::shared_ptr<const TrackerField> field = FindCatalogField(row.FieldId);
-    // The catalog is not part of the latch: a switch in between could have loaded another site's.
-    schema.OtherSite = latched.CacheKey != row.BackendKey || deps_.BackendGeneration() != latched.Generation;
-    if (field && !schema.OtherSite) {
-        schema.Field = std::move(field);
-        schema.Mutations = std::move(latched.Mutations);
-    }
-    return schema;
-}
+} // namespace
 
 bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditRecord& row,
-                                                         const RowFieldSchema& schema, nlohmann::json& payload,
+                                                         const QueuedRowTracker& tracker, nlohmann::json& payload,
                                                          const std::string& payloadKey,
                                                          const std::string& resolvedValue) const {
     // Scalar (#854): rebuild the payload through the SAME production builder the live edit path uses
@@ -802,10 +873,12 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
                  static_cast<long long>(row.Id), row.FieldId.c_str(), reason.c_str());
         return false;
     };
-    if (schema.OtherSite) {
-        return keepSuspended("the active view is on another tracker site than the edit");
+    if (!tracker.Fields) {
+        return keepSuspended("no open view shows the tracker this edit belongs to");
     }
-    if (!schema.Field || !schema.Mutations) {
+    const std::shared_ptr<const TrackerField> field = FindCatalogField(tracker, row.FieldId);
+    const std::shared_ptr<ITrackerIssueMutations> mutations = field ? tracker.Mutations : nullptr;
+    if (!mutations) {
         const auto queued = payload.find(payloadKey);
         if (queued == payload.end() || !tracker_field_text::IsPlainTextValue(*queued)) {
             return keepSuspended("the field's options are not loaded");
@@ -814,11 +887,11 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
         return true;
     }
     const Result<std::vector<std::string>> values =
-        tracker_field_text::ValuesFromText(*schema.Field, resolvedValue, ChoiceRefFor(row.BackendKey));
+        tracker_field_text::ValuesFromText(*field, resolvedValue, ChoiceRefFor(row.BackendKey));
     if (!values) {
         return keepSuspended(values.error());
     }
-    Result<nlohmann::json, TrackerError> built = schema.Mutations->BuildFieldPayload(*schema.Field, values.value());
+    Result<nlohmann::json, TrackerError> built = mutations->BuildFieldPayload(*field, values.value());
     if (!built) {
         return keepSuspended(built.error().Detail);
     }
@@ -826,14 +899,46 @@ bool OfflineQueueService::RebuildScalarResolutionPayload(const PendingFieldEditR
     return true;
 }
 
+// True when `now` is the very object `latched` was taken from. By owner: an expired one never matches a new cache.
+static bool IsSameCache(const std::weak_ptr<const void>& latched, const std::shared_ptr<ISyncCache>& now) {
+    return !latched.owner_before(now) && !now.owner_before(latched);
+}
+
 bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::string& resolvedValue,
                                                    const std::string& richKind, const std::string& kind) {
-    if (!deps_.Cache())
+    FieldEditResolution resolution;
+    resolution.Id = id;
+    resolution.Value = resolvedValue;
+    resolution.RichKind = richKind;
+    resolution.Kind = kind;
+    return ResolveFieldEditConflict_(deps_.CacheShared(), resolution);
+}
+
+bool OfflineQueueService::ResolveFieldEditConflictIn(const std::weak_ptr<const void>& database,
+                                                     const FieldEditResolution& resolution) {
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (cache && !IsSameCache(database, cache)) {
+        LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld: the local cache was recreated since; nothing "
+                 "was changed",
+                 static_cast<long long>(resolution.Id));
         return false;
+    }
+    return ResolveFieldEditConflict_(cache, resolution);
+}
+
+bool OfflineQueueService::ResolveFieldEditConflict_(const std::shared_ptr<ISyncCache>& cache,
+                                                    const FieldEditResolution& resolution) {
+    if (!cache) {
+        return false;
+    }
+    const std::int64_t id = resolution.Id;
+    const std::string& resolvedValue = resolution.Value;
+    const std::string& richKind = resolution.RichKind;
+    const std::string& kind = resolution.Kind;
     ScopeExit republish([this]() { RefreshSnapshotAsync(true); });
     // ADR-0016 resolution shapes. A rich `text` resolution reconverts the resolved Markdown to
-    // ADF/HTML via `richKind` and writes it into the payload key. A `scalar` resolution rebuilds
-    // the payload through the production `BuildFieldPayload` builder so structured fields keep
+    // ADF/HTML via `richKind` (`markdown` keeps it as it is) and writes it into the payload key. A `scalar` resolution
+    // rebuilds the payload through the production `BuildFieldPayload` builder so structured fields keep
     // their `{"id":...}` / array shape (#854 — a bare display string dead-letters with HTTP 400).
     // An `unverified` resolution ("Force Mine") keeps the original queued payload, minus an Original Estimate
     // edit's copy of the remaining estimate. A queued sprint / estimate edit is rebuilt in its own shape (sprint id /
@@ -844,7 +949,7 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
     const bool isRichText = (kind != "scalar" && !isUnverified && !isScalarMine);
     try {
         try {
-            auto existing = deps_.Cache()->LoadPendingFieldEdits();
+            auto existing = cache->LoadPendingFieldEdits();
             const auto rowIt =
                 std::find_if(existing.begin(), existing.end(), [&](const auto& row) { return row.Id == id; });
             if (rowIt != existing.end()) {
@@ -861,7 +966,7 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                                  static_cast<long long>(id), row.FieldId.c_str());
                         return false;
                     }
-                    deps_.Cache()->ResolveFieldEditConflict(id, forced);
+                    cache->ResolveFieldEditConflict(id, forced);
                     return true;
                 }
                 nlohmann::json newPayload;
@@ -879,12 +984,16 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                     if (newPayload.contains(altKey))
                         payloadKey = altKey;
                 }
-                const RowFieldSchema schema = isRichText ? RowFieldSchema() : FieldSchemaForRow(row);
+                // The row's own tracker, not the focused pane's: that one can be another site, or another tracker
+                // (#2979).
+                const QueuedRowTracker tracker =
+                    isRichText ? QueuedRowTracker() : deps_.TrackerForQueuedRow(row.BackendKey);
                 std::string queuedSprintId;
-                if (schema.OtherSite && TrackerFieldPayloadPure::TryParseSprintAddPayload(newPayload, queuedSprintId)) {
+                if (!isRichText && !tracker.Fields &&
+                    TrackerFieldPayloadPure::TryParseSprintAddPayload(newPayload, queuedSprintId)) {
                     // Digits are an id or a sprint's name; only that site's sprints tell which. An estimate needs none.
-                    LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the active view is on "
-                             "another tracker site than the edit; the edit stays suspended",
+                    LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — no open view shows the "
+                             "edit's tracker site; the edit stays suspended",
                              static_cast<long long>(id), row.FieldId.c_str());
                     return false;
                 }
@@ -892,25 +1001,22 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
                 const TrackerFieldPayloadPure::SpecialPayloadRebuild special =
                     isRichText ? TrackerFieldPayloadPure::SpecialPayloadRebuild::NotSpecial
                                : TrackerFieldPayloadPure::RebuildSpecialQueuedPayload(
-                                     row.FieldId, newPayload, schema.Field.get(), resolvedValue, specialPayload);
+                                     row.FieldId, newPayload, FindCatalogField(tracker, row.FieldId).get(),
+                                     resolvedValue, specialPayload);
                 if (special == TrackerFieldPayloadPure::SpecialPayloadRebuild::Unresolvable) {
                     LOG_WARN("OfflineQueueService::ResolveFieldEditConflict id=%lld field=%s — the chosen value is "
-                             "not a known sprint or a non-empty estimate; the edit stays suspended",
+                             "not one known sprint or a non-empty estimate; the edit stays suspended",
                              static_cast<long long>(id), row.FieldId.c_str());
                     return false;
                 }
                 if (special == TrackerFieldPayloadPure::SpecialPayloadRebuild::Rebuilt) {
                     newPayload = std::move(specialPayload);
                 } else if (isRichText) {
-                    if (richKind == "adf") {
-                        newPayload[payloadKey] = MarkdownConvert::MarkdownToAdf(resolvedValue);
-                    } else {
-                        newPayload[payloadKey] = MarkdownConvert::MarkdownToHtml(resolvedValue);
-                    }
-                } else if (!RebuildScalarResolutionPayload(row, schema, newPayload, payloadKey, resolvedValue)) {
+                    newPayload[payloadKey] = RichTextPayloadValue(richKind, resolvedValue);
+                } else if (!RebuildScalarResolutionPayload(row, tracker, newPayload, payloadKey, resolvedValue)) {
                     return false;
                 }
-                deps_.Cache()->ResolveFieldEditConflict(id, newPayload.dump());
+                cache->ResolveFieldEditConflict(id, newPayload.dump());
                 return true;
             }
         } catch (...) { // catch-all-ok: load/find failure → log-and-skip below (never fabricate a payload)
@@ -928,61 +1034,68 @@ bool OfflineQueueService::ResolveFieldEditConflict(std::int64_t id, const std::s
     return false;
 }
 
+OfflineRowActionResult OfflineQueueService::RunRowActionIn(const std::weak_ptr<const void>& database,
+                                                           const OfflineRowActionRequest& request) {
+    OfflineRowActionResult total;
+    total.Failed = static_cast<int>(request.Size());
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared(); // one handle for the whole request
+    if (!cache || !IsSameCache(database, cache)) {
+        LOG_WARN("OfflineQueueService::RunRowActionIn: the local cache is gone or was recreated since; %d row(s) left "
+                 "alone",
+                 total.Failed);
+        return total;
+    }
+    total.Done += DeleteDeadPendingCreates_(cache, request.DeleteDeadCreates).Deleted;
+    total.Done += DeleteDeadPendingFieldEdits_(cache, request.DeleteDeadFieldEdits).Deleted;
+    total.Done += RestoreDeadPendingCreates_(cache, request.RestoreCreates).Restored;
+    total.Done += RestoreDeadPendingFieldEdits_(cache, request.RestoreFieldEdits).Restored;
+    total.Failed -= total.Done;
+    return total;
+}
+
 ::PendingFieldEditDeleteSummary OfflineQueueService::DeletePendingFieldEdits(const std::vector<std::int64_t>& ids) {
+    return DeletePendingFieldEdits_(deps_.CacheShared(), ids);
+}
+
+::PendingFieldEditDeleteSummary OfflineQueueService::DeletePendingFieldEdits_(const std::shared_ptr<ISyncCache>& cache,
+                                                                              const std::vector<std::int64_t>& ids) {
     ::PendingFieldEditDeleteSummary summary;
-    if (!deps_.Cache() || ids.empty()) {
+    if (!cache || ids.empty()) {
         return summary;
     }
-    for (const std::int64_t id : ids) {
-        try {
-            deps_.Cache()->DeletePendingFieldEdit(id);
-            ++summary.Deleted;
-            BackendAuditTrail::AppendResult("offline_queue_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            true, std::string(), nlohmann::json{{"pending_field_edit_id", id}});
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::DeletePendingFieldEdits id=%lld err=%s", static_cast<long long>(id),
-                      ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_queue_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            false, ex.what(), nlohmann::json{{"pending_field_edit_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::DeletePendingFieldEdits id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_queue_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            false, "Unknown exception.", nlohmann::json{{"pending_field_edit_id", id}});
-        }
-    }
+    const RowTally rows = ApplyToRows(ids, "offline_queue_field_edit_delete", "pending_field_edit_id",
+                                      kRowGoneOrSending, [&](std::int64_t id) {
+                                          // The send gate: a row is deleted before its send, or not at all.
+                                          std::lock_guard<std::mutex> gate(fieldEditSendMutex_);
+                                          if (id == sendingFieldEditId_) {
+                                              return false;
+                                          }
+                                          const bool deleted = cache->DeletePendingFieldEdit(id);
+                                          summary.Missing += deleted ? 0 : 1;
+                                          return deleted;
+                                      });
+    summary.Deleted = rows.Done;
+    summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
     return summary;
 }
 
 ::DeadFieldEditDeleteSummary
 OfflineQueueService::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) {
+    return DeleteDeadPendingFieldEdits_(deps_.CacheShared(), deadIds);
+}
+
+::DeadFieldEditDeleteSummary
+OfflineQueueService::DeleteDeadPendingFieldEdits_(const std::shared_ptr<ISyncCache>& cache,
+                                                  const std::vector<std::int64_t>& deadIds) {
     ::DeadFieldEditDeleteSummary summary;
-    if (!deps_.Cache() || deadIds.empty()) {
+    if (!cache || deadIds.empty()) {
         return summary;
     }
-    for (const std::int64_t id : deadIds) {
-        try {
-            deps_.Cache()->DeleteDeadPendingFieldEdit(id);
-            ++summary.Deleted;
-            BackendAuditTrail::AppendResult("offline_dead_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            true, std::string(), nlohmann::json{{"dead_field_edit_id", id}});
-        } catch (const std::exception& ex) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingFieldEdits dead_id=%lld err=%s",
-                      static_cast<long long>(id), ex.what());
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            false, ex.what(), nlohmann::json{{"dead_field_edit_id", id}});
-        } catch (...) {
-            LOG_ERROR("OfflineQueueService::DeleteDeadPendingFieldEdits dead_id=%lld unknown exception",
-                      static_cast<long long>(id));
-            ++summary.Failed;
-            BackendAuditTrail::AppendResult("offline_dead_field_edit_delete", "ui", std::string(), std::to_string(id),
-                                            false, "Unknown exception.", nlohmann::json{{"dead_field_edit_id", id}});
-        }
-    }
+    const RowTally rows = ApplyToRows(deadIds, "offline_dead_field_edit_delete", "dead_field_edit_id", kRowNotFound,
+                                      [&](std::int64_t id) { return cache->DeleteDeadPendingFieldEdit(id); });
+    summary.Deleted = rows.Done;
+    summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
     return summary;
 }
@@ -991,14 +1104,25 @@ OfflineQueueService::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>
 
 void OfflineQueueService::PushReplayTimersForward(std::chrono::steady_clock::time_point pushTo) {
     std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-    nextOfflineReplayAt_ = (std::max)(nextOfflineReplayAt_, pushTo);
-    nextOfflineFieldEditReplayAt_ = (std::max)(nextOfflineFieldEditReplayAt_, pushTo);
+    // The tracker is down, so a settings change starts no pass before `pushTo` either. The long wait of a pass that
+    // only held rows ends there too: that pass notes again what it holds.
+    const auto push = [pushTo](std::chrono::steady_clock::time_point& nextAt, std::uint64_t& heldAtSettings) {
+        nextAt = heldAtSettings == kNothingHeld ? (std::max)(nextAt, pushTo) : pushTo;
+        heldAtSettings = kNothingHeld;
+    };
+    push(nextOfflineReplayAt_, createsHeldAtSettings_);
+    push(nextOfflineFieldEditReplayAt_, fieldEditsHeldAtSettings_);
 }
 
 void OfflineQueueService::RestartReplayTimersNow(std::chrono::steady_clock::time_point now) {
     std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
     nextOfflineReplayAt_ = now;
     nextOfflineFieldEditReplayAt_ = now;
+}
+
+bool OfflineQueueService::IsPassDue(std::chrono::steady_clock::time_point nextAt, std::uint64_t heldAtSettings) {
+    const bool settingsChanged = heldAtSettings != kNothingHeld && heldAtSettings != ConfigManager::ChangeCount();
+    return settingsChanged || std::chrono::steady_clock::now() >= nextAt;
 }
 
 void OfflineQueueService::TickOfflineFieldEdits() {
@@ -1037,8 +1161,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
         if (offlineFieldEditReplayInFlight_) {
             return;
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextOfflineFieldEditReplayAt_) {
+        if (!IsPassDue(nextOfflineFieldEditReplayAt_, fieldEditsHeldAtSettings_)) {
             return;
         }
         offlineFieldEditReplayInFlight_ = true;
@@ -1055,11 +1178,17 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             // Defaults to a conservative 30s retry delay; the normal-completion path overwrites it.
             // The view is republished first, so the next tick decides from what this pass left.
             std::chrono::seconds nextDelay{30};
-            ScopeExit resetInFlight([this, &nextDelay, cache]() {
+            const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
+            FieldEditReplayTally tally;
+            ScopeExit resetInFlight([this, &nextDelay, &tally, settingsAtStart, cache]() {
                 PublishSnapshot(*cache);
                 const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
                 std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
                 nextOfflineFieldEditReplayAt_ = nextAt;
+                fieldEditsHeldAtSettings_ = kNothingHeld;
+                if (tally.Held && tally.Failures == 0) { // a failed send keeps its backoff
+                    fieldEditsHeldAtSettings_ = settingsAtStart;
+                }
                 offlineFieldEditReplayInFlight_ = false;
             });
 
@@ -1074,9 +1203,9 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             // backend are replayed; other backends' rows stay queued for their own context.
             FilterRowsToReplayBackendKey(pending, backendKey, "TickOfflineFieldEdits");
 
-            FieldEditReplayTally tally;
             for (const auto& row : pending) {
-                if (row.HasMergeConflict) {
+                if (row.HasMergeConflict ||
+                    !smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::FieldEdits, row.Id)) {
                     continue;
                 }
                 ReplayOneFieldEdit(row, cache.get(), reader.get(), mutations.get(), depsRef, tally);
@@ -1103,7 +1232,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
             std::chrono::seconds delay{5};
             if (!tally.RanUpdate && !pending.empty()) {
                 delay = std::chrono::seconds(300);
-            } else if (tally.Failures > 0 && tally.Successes == 0) {
+            } else if ((tally.Failures > 0 || tally.Held) && tally.Successes == 0) {
                 delay = std::chrono::seconds(30);
             }
             nextDelay = delay;
@@ -1112,6 +1241,7 @@ void OfflineQueueService::TickOfflineFieldEdits() {
         LOG_WARN("OfflineQueueService: could not start a field-edit replay pass: %s", ex.what());
         std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
         offlineFieldEditReplayInFlight_ = false;
+        fieldEditsHeldAtSettings_ = kNothingHeld;
         nextOfflineFieldEditReplayAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     }
 }
@@ -1157,22 +1287,25 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
 
     // Single server re-fetch shared by both kinds. Decision (c): a based edit never dies
-    // silently — a transient failure retries (until the cap, then asks); a permanent failure
-    // (4xx, TrackerError::IsRetryable()==false) asks immediately.
+    // silently — a transient failure or an answer that cannot be read (a captive portal's page) retries
+    // (until the cap, then asks); a permanent failure (4xx) asks immediately.
     std::vector<CachedTicket> freshTickets;
     bool fetchOk = false;
     bool fetchErrTransient = false;
     try {
         const TrackerConfig cfgForFetch = ConfigManager::Load();
-        const ViewsStore viewsForFetch = ConfigManager::LoadViewsOrBootstrap(cfgForFetch);
         const std::vector<std::string> keysForFetch = {row.IssueKey};
-        auto fetchResult = reader->FetchIssuesForKeys(cfgForFetch, keysForFetch, viewsForFetch);
+        auto fetchResult = reader->FetchIssuesForKeys(cfgForFetch, keysForFetch, ViewsForFieldReread(row.FieldId));
         fetchOk = static_cast<bool>(fetchResult);
         if (fetchOk) {
             freshTickets = std::move(fetchResult.value());
         } else {
             // N12 item 13: the backend's structured kind decides retryability — no text sniff.
-            fetchErrTransient = fetchResult.error().IsRetryable();
+            fetchErrTransient = fetchResult.error().KeepsCachedData();
+            if (fetchResult.error().WaitsForSetup) {
+                LeaveFieldEditQueued(row, *cache, fetchResult.error().Detail, tally);
+                return FieldEditConflictOutcome::Held;
+            }
         }
     } catch (const std::exception& ex) {
         fetchOk = false;
@@ -1184,6 +1317,11 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
         fetchErrTransient = false;
         LOG_WARN("TickOfflineFieldEdits: conflict re-fetch threw (unknown) issue=%s field=%s", row.IssueKey.c_str(),
                  row.FieldId.c_str());
+    }
+
+    if (HoldFieldEditForOtherSite(row, *cache, tally)) {
+        return FieldEditConflictOutcome::Held; // the settings changed during the re-read: it may be another site's
+                                               // issue
     }
 
     // An estimate edit with no captured base takes this path too when its payload carries the untouched
@@ -1204,10 +1342,10 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     }
 
     const CachedTicket& fresh = freshTickets.front();
-    if (estimatePayload) {
-        TrackerFieldPayloadPure::RefreshUntouchedEstimate(
-            row.FieldId, fresh.GetFieldValue(TrackerFieldPayloadPure::OtherEstimateFieldId(row.FieldId)),
-            fieldsPayload);
+    // Also an Original Estimate edit queued without the other one: the issue has been read, so nothing is left to Jira.
+    if (const char* const otherEstimate = TrackerFieldPayloadPure::OtherEstimateFieldId(row.FieldId)) {
+        TrackerFieldPayloadPure::RefreshUntouchedEstimate(row.FieldId, fresh.GetFieldValue(otherEstimate),
+                                                          fieldsPayload);
     }
     if (hasRichBase) {
         return ResolveFieldEditThreeWayMerge(row, fieldsPayload, fresh, cache, tally);
@@ -1215,7 +1353,29 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     if (!hasScalarBase) {
         return FieldEditConflictOutcome::Proceed;
     }
-    return ResolveFieldEditScalarConflict(row, fieldsPayload, fresh, cache, tally);
+    if (smatchet::sync::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
+        // The issue was read, its project board was not: "no value" would be a guess (#2935).
+        // This cannot tell a short outage from an issue the board read never reaches, so it tries again before it asks.
+        if (!OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
+            LOG_INFO("TickOfflineFieldEdits: board value not read issue=%s field=%s — retry next tick",
+                     row.IssueKey.c_str(), row.FieldId.c_str());
+            return FieldEditConflictOutcome::RetryTransient;
+        }
+        LOG_WARN("TickOfflineFieldEdits: board value not read issue=%s field=%s — recording unverified conflict",
+                 row.IssueKey.c_str(), row.FieldId.c_str());
+        return RecordUnverifiedFieldEditConflict(row, fieldsPayload, cache, tally);
+    }
+    // A new issue's row keeps the description as typed until the next sync, while the tracker can keep another form of
+    // it (GitHub: "@login" for a mention token). That is no change by anybody.
+    std::string shownBase = row.OriginalValue;
+    if (row.FieldId == "description") {
+        shownBase = reader->ResolveDisplayValue(row.FieldId, nullptr, row.OriginalValue);
+        if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(true, shownBase,
+                                                                     fresh.GetFieldValue(row.FieldId))) {
+            return FieldEditConflictOutcome::Proceed;
+        }
+    }
+    return ResolveFieldEditScalarConflict(row, shownBase, fieldsPayload, fresh, cache, tally);
 }
 
 OfflineQueueService::FieldEditConflictOutcome
@@ -1242,8 +1402,23 @@ OfflineQueueService::RecordUnverifiedFieldEditConflict(const PendingFieldEditRec
     return FieldEditConflictOutcome::Suspend;
 }
 
+bool OfflineQueueService::ServerHoldsQueuedValue(const PendingFieldEditRecord& row, const nlohmann::json& fieldsPayload,
+                                                 const CachedTicket& fresh) const {
+    // A field the re-read does not name is unknown, not blank, and a rich value holds more than the text shows.
+    const auto theirs = fresh.fieldValues.find(row.FieldId);
+    if (theirs == fresh.fieldValues.end() || !fresh.GetFieldRichValue(row.FieldId).empty()) {
+        return false;
+    }
+    std::string mine;
+    // The schema is the row's own site's or none: another site's field of the same id can be of another kind.
+    const std::shared_ptr<const TrackerField> field =
+        FindCatalogField(deps_.TrackerForQueuedRow(row.BackendKey), row.FieldId);
+    return TrackerFieldPayloadPure::TryReadQueuedPlainValue(row.FieldId, field.get(), fieldsPayload, mine) &&
+           OfflineFieldConflictPolicy::SameFieldValue(mine, theirs->second);
+}
+
 OfflineQueueService::FieldEditConflictOutcome
-OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row,
+OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord& row, const std::string& shownBase,
                                                     const nlohmann::json& fieldsPayload, const CachedTicket& fresh,
                                                     ISyncCache* cache, FieldEditReplayTally& tally) {
     const std::string& fid = row.FieldId;
@@ -1252,7 +1427,13 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
     if (!OfflineFieldConflictPolicy::ServerMovedFromCapturedBase(row.HasOriginalValue, row.OriginalValue, theirs)) {
         return FieldEditConflictOutcome::Proceed; // server unchanged → replay the queued value.
     }
-    const std::shared_ptr<const TrackerField> catalogField = FindCatalogField(fid);
+    if (ServerHoldsQueuedValue(row, fieldsPayload, fresh)) {
+        LOG_INFO("TickOfflineFieldEdits: the tracker already holds the queued value issue=%s field=%s — no conflict",
+                 row.IssueKey.c_str(), fid.c_str());
+        return FieldEditConflictOutcome::Proceed; // both sides made the same change → nothing to ask.
+    }
+    const std::shared_ptr<const TrackerField> catalogField =
+        FindCatalogField(deps_.TrackerForQueuedRow(row.BackendKey), fid);
     // "mine" is the queued value in readable form, or absent. The pre-edit value never stands in for it: the user
     // would read it as their edit, and send it back (#3291).
     std::string mine;
@@ -1262,13 +1443,14 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
              row.IssueKey.c_str(), fid.c_str());
     nlohmann::json ctx;
     ctx["kind"] = "scalar";
-    ctx["base"] = row.OriginalValue;
+    ctx["base"] = shownBase;
     ctx["mineKnown"] = mineKnown;
     if (mineKnown) {
         ctx["mine"] = mine;
     }
     ctx["theirs"] = theirs;
     ctx["fieldId"] = fid;
+    DescribeLongTextConflict(fieldsPayload, fresh, ctx);
     // The resolver's hint and rejection text depend on what the field takes, and a Jira sprint is a custom field
     // whose id does not say so (#2513). The queued sprint payload shape needs no loaded catalog, and the catalog
     // check covers a sprint field queued in another shape. Other fields carry no kind member at all.
@@ -1278,7 +1460,7 @@ OfflineQueueService::ResolveFieldEditScalarConflict(const PendingFieldEditRecord
         ctx["fieldKind"] = "sprint";
     }
     const std::string auditOp = BackendAuditTrail::MakeOperationId("offline-field-conflict");
-    const nlohmann::json auditData{{"pending_field_edit_id", row.Id}, {"field_id", fid}, {"kind", "scalar"}};
+    const nlohmann::json auditData{{"pending_field_edit_id", row.Id}, {"field_id", fid}, {"kind", ctx["kind"]}};
     BackendAuditTrail::AppendBegin("offline_field_edit_conflict", FieldEditAuditSource::Current(), row.IssueKey,
                                    auditOp, auditData);
     RunFieldEditCacheMutation(
@@ -1355,6 +1537,28 @@ bool OfflineQueueService::ApplyOrRecordMergeResult(const PendingFieldEditRecord&
     return true;
 }
 
+bool OfflineQueueService::HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache,
+                                                    FieldEditReplayTally& tally) {
+    const std::string hold =
+        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), row.BackendKey, row.QueuedAccount);
+    if (hold.empty()) {
+        return false;
+    }
+    LeaveFieldEditQueued(row, cache, hold, tally);
+    return true;
+}
+
+void OfflineQueueService::LeaveFieldEditQueued(const PendingFieldEditRecord& row, ISyncCache& cache,
+                                               const std::string& why, FieldEditReplayTally& tally) {
+    tally.Held = true;
+    LOG_INFO("OfflineQueueService: field edit id=%lld left queued: %s", static_cast<long long>(row.Id), why.c_str());
+    if (row.LastError != why) {
+        (void)RunFieldEditCacheMutation(
+            "hold_pending_field_edit", row.Id, [&]() { cache.UpdatePendingFieldEdit(row.Id, row.Attempts, why); },
+            tally);
+    }
+}
+
 void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, ISyncCache* cache,
                                              ITrackerIssueReader* reader, ITrackerIssueMutations* mutations,
                                              IOfflineQueueDeps& depsRef, FieldEditReplayTally& tally) {
@@ -1375,6 +1579,10 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
         } else {
             ++tally.Failures;
         }
+        return;
+    }
+
+    if (HoldFieldEditForOtherSite(row, *cache, tally)) {
         return;
     }
 
@@ -1399,6 +1607,9 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
     tally.RanUpdate = true;
 
     const FieldEditConflictOutcome conflict = EvaluateFieldEditConflict(row, fieldsPayload, cache, reader, tally);
+    if (conflict == FieldEditConflictOutcome::Held) {
+        return; // no attempt spent
+    }
     if (conflict == FieldEditConflictOutcome::Suspend) {
         // A rich, scalar, or unverified conflict was recorded — the row stays suspended for the
         // user to resolve before it replays.
@@ -1416,6 +1627,17 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
         return;
     }
 
+    if (!BeginFieldEditSend(row, *cache, tally)) {
+        return;
+    }
+    ScopeExit endSend([this]() {
+        std::lock_guard<std::mutex> gate(fieldEditSendMutex_);
+        sendingFieldEditId_ = 0;
+    });
+    // Asked again: the reread can wait on a locked database, and the settings can change meanwhile.
+    if (HoldFieldEditForOtherSite(row, *cache, tally)) {
+        return;
+    }
     // A sprint edit is queued as {"sprint_add": id} and replays through the agile API, like the live edit.
     std::string sprintId;
     const TrackerError updateErr = TrackerFieldPayloadPure::TryParseSprintAddPayload(fieldsPayload, sprintId)
@@ -1438,17 +1660,53 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
     }
 }
 
+bool OfflineQueueService::BeginFieldEditSend(const PendingFieldEditRecord& row, ISyncCache& cache,
+                                             FieldEditReplayTally& tally) {
+    std::lock_guard<std::mutex> gate(fieldEditSendMutex_);
+    // Held from the click on: the worker that takes the row out of the table may not have run yet.
+    const smatchet::sync::QueuedRowDiscards* const discards = deps_.QueuedDiscards();
+    if (discards != nullptr && discards->IsHeld(SyncQueue::FieldEdits, row.Id)) {
+        LOG_INFO("OfflineQueueService: field edit id=%lld was discarded since this pass started; not sent",
+                 static_cast<long long>(row.Id));
+        return false;
+    }
+    bool unchanged = false;
+    const bool read = RunFieldEditCacheMutation(
+        "reread_pending_field_edit", row.Id,
+        [&]() {
+            const std::vector<PendingFieldEditRecord> rows = cache.LoadPendingFieldEdits();
+            unchanged = std::any_of(rows.begin(), rows.end(), [&row](const PendingFieldEditRecord& now) {
+                return now.Id == row.Id && !now.HasMergeConflict && now.FieldsPayloadJson == row.FieldsPayloadJson;
+            });
+        },
+        tally);
+    if (!read) {
+        ++tally.Failures;
+        return false;
+    }
+    if (!unchanged) {
+        LOG_INFO("OfflineQueueService: field edit id=%lld was deleted or changed since this pass started; not sent",
+                 static_cast<long long>(row.Id));
+        return false;
+    }
+    sendingFieldEditId_ = row.Id;
+    return true;
+}
+
 void OfflineQueueService::HandleFieldEditUpdateFailure(const PendingFieldEditRecord& row, ISyncCache* cache,
                                                        const TrackerError& updateErr, FieldEditReplayTally& tally) {
     // N12 item 13: the mutation path returns a structured TrackerError — its kind decides
     // retryability directly; the Detail text is only for messages/audit.
     const std::string& err = updateErr.Detail;
-    if (updateErr.IsRetryable()) {
+    if (updateErr.WaitsForSetup) {
+        LeaveFieldEditQueued(row, *cache, err, tally);
+        return;
+    }
+    if (updateErr.CanRepeatQueuedWrite()) {
         const int nextAttempts = row.Attempts + 1;
         if (OfflineQueueReplayPolicy::ShouldArchive(nextAttempts)) {
-            const std::string terminal =
-                FormatOfflineQueueTerminalLine("offline_field_replay", "transport_cap", "max_attempts",
-                                               "Transport failures exhausted replay attempts: " + err);
+            const std::string terminal = FormatOfflineQueueTerminalLine(
+                "offline_field_replay", "transport_cap", "max_attempts", "Replay attempts exhausted: " + err);
             if (RunFieldEditCacheMutation(
                     "archive_pending_field_edit_transport_cap", row.Id,
                     [&]() {
@@ -1556,6 +1814,14 @@ void RemoveStagedCopies(IOfflineQueueDeps& deps, const std::vector<std::string>&
     }
 }
 
+// The fields a replayed create still has to store: the local database refused their row. One without a payload has
+// nothing to send again.
+std::size_t FieldsWithoutRow(const IssueCreateResult& result) {
+    return static_cast<std::size_t>(
+        std::count_if(result.FieldFailures.begin(), result.FieldFailures.end(),
+                      [](const FieldStepFailure& f) { return !f.Kept && !f.FieldsPayloadJson.empty(); }));
+}
+
 // What failed, and what happens to it: without this the user would attach a waiting file a second time.
 std::string ReplayedAttachmentsMessage(const IssueCreateResult& result, const CreateLeftoverOutcome& leftovers) {
     std::string text = PartialFailureSummary(result);
@@ -1567,6 +1833,10 @@ std::string ReplayedAttachmentsMessage(const IssueCreateResult& result, const Cr
     }
     if (leftovers.NeedsReview > 0) {
         text += " In the offline queue, needs your review: " + std::to_string(leftovers.NeedsReview) + ".";
+    }
+    const std::size_t waiting = leftovers.Unsaved.size() + FieldsWithoutRow(result);
+    if (waiting > 0) {
+        text += " Waiting for the local database: " + std::to_string(waiting) + ".";
     }
     if (!leftovers.Lost.empty()) {
         text += " Could not be kept for a retry: " + std::to_string(leftovers.Lost.size()) + " (" +
@@ -1652,7 +1922,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
         LOG_INFO("OfflineQueueService: %s created with %zu file(s) not uploaded: queued=%zu failed=%zu review=%zu "
                  "lost=%zu",
                  result.IssueKey.c_str(), result.AttachmentLeftovers.size(), leftovers.Queued, leftovers.Rejected,
-                 leftovers.NeedsReview, leftovers.Lost.size());
+                 leftovers.NeedsReview, leftovers.Lost.size() + leftovers.Unsaved.size());
     }
     lease.reset(); // the files the issue did not get have rows of their own now
     smatchet::sync::RemoveStagedCopiesNoLongerNamed(cache, deps_, result.UploadedStagedIds);
@@ -1661,9 +1931,9 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
 
 void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISyncCache* failedList,
                                             IssueCreateResult& result) {
-    for (const FieldStepFailure& failure : result.FieldFailures) {
+    for (FieldStepFailure& failure : result.FieldFailures) {
         const bool retryable = failure.Error.IsRetryable();
-        if (failure.FieldsPayloadJson.empty() || (!retryable && failedList == nullptr)) {
+        if (failure.Kept || failure.FieldsPayloadJson.empty() || (!retryable && failedList == nullptr)) {
             continue; // nothing to send again, or the caller is here to be told
         }
         try {
@@ -1672,6 +1942,7 @@ void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISync
                 if (QueueFieldEditOffline(result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, error,
                                           std::string(), failure.OriginalValue, failure.HasOriginalValue,
                                           backendKey) > 0) {
+                    failure.Kept = true;
                     ++result.FieldsQueued;
                 } else {
                     LOG_WARN("OfflineQueueService: %s of %s was not queued: %s", failure.FieldId.c_str(),
@@ -1683,6 +1954,7 @@ void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISync
             const std::int64_t id = failedList->EnqueuePendingFieldEdit(
                 backendKey, result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, std::string(),
                 failure.OriginalValue, failure.HasOriginalValue);
+            failure.Kept = true; // also when it cannot be archived: the queue sends it, and archives it when refused
             failedList->ArchivePendingFieldEdit(
                 id, "replay_rejected",
                 FormatOfflineQueueTerminalLine("offline_replay", "field_step", "tracker_error", failure.Error.Detail));
@@ -1701,21 +1973,20 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     // In this order: a leftover gets its own row before the create's row, which names its copy, goes; and the uploaded
     // copies go last, because a row that could not be deleted is replayed and needs them.
     const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(depsRef, backendKey, result);
-    const bool deleted =
-        RunCreateCacheMutation("delete_pending_create", pc.Id, [&]() { cache.DeletePendingCreate(pc.Id); }, tally);
-    if (deleted) {
-        smatchet::sync::RemoveStagedCopiesNoLongerNamed(&cache, depsRef, result.UploadedStagedIds);
-    }
+    const bool deleted = SettleSentCreate(pc, cache, result, leftovers.Unsaved, depsRef, tally);
     if (HasPartialFailure(result)) {
         depsRef.NotifyReplayedCreateAttachmentFailures(result.IssueKey, ReplayedAttachmentsMessage(result, leftovers));
     }
-    if (!deleted) {
-        ++tally.Failures;
-        return;
-    }
-    ++tally.Successes;
     depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
-    nlohmann::json detail = nlohmann::json{{"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}};
+    // The issue exists whether or not its row could be deleted, so it is recorded here, once. One that was only updated
+    // is not new to its pane, and may be outside the pane's view.
+    IssueDraft sent;
+    std::string parseErr;
+    if (!IssueDraftHelpers::FromJson(pc.Payload, sent, parseErr) || IssueDraftHelpers::UpdatedIssueKey(sent).empty()) {
+        tally.CreatedKeys.push_back(result.IssueKey);
+    }
+    nlohmann::json detail =
+        nlohmann::json{{"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}, {"queue_row_removed", deleted}};
     if (!result.AttachmentFailures.empty()) {
         detail["attachment_failures"] = result.AttachmentFailures.size();
         detail["attachment_failure_summary"] = AttachmentFailureSummary(result);
@@ -1736,6 +2007,87 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     }
     BackendAuditTrail::AppendResult("offline_replay_create", "offline_replay", result.IssueKey, std::to_string(pc.Id),
                                     true, std::string(), detail);
+}
+
+bool OfflineQueueService::SettleSentCreate(const PendingCreate& pc, ISyncCache& cache, const IssueCreateResult& result,
+                                           const std::vector<std::size_t>& unsaved, IOfflineQueueDeps& depsRef,
+                                           CreateReplayTally& tally) {
+    // Held for a later pass, with only the files that still have no row: each file is queued once. A field says itself
+    // whether it has one.
+    const std::shared_ptr<IssueCreateResult> held = std::make_shared<IssueCreateResult>(result);
+    held->AttachmentLeftovers.clear();
+    for (const std::size_t i : unsaved) {
+        held->AttachmentLeftovers.push_back(result.AttachmentLeftovers.at(i));
+    }
+    unsavedCreateResults_[pc.Id] = held;
+    if (!unsaved.empty() || FieldsWithoutRow(result) > 0) {
+        ++tally.Failures;
+        return false;
+    }
+    return DeleteSentCreate(pc, cache, *held, depsRef, tally);
+}
+
+bool OfflineQueueService::DeleteSentCreate(const PendingCreate& pc, ISyncCache& cache, const IssueCreateResult& result,
+                                           IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
+    if (!RunCreateCacheMutation("delete_pending_create", pc.Id, [&]() { cache.DeletePendingCreate(pc.Id); }, tally)) {
+        ++tally.Failures;
+        return false;
+    }
+    unsavedCreateResults_.erase(pc.Id);
+    smatchet::sync::RemoveStagedCopiesNoLongerNamed(&cache, depsRef, result.UploadedStagedIds);
+    ++tally.Successes;
+    return true;
+}
+
+bool OfflineQueueService::SettleClaimedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
+                                              IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
+    if (pc.ClaimedAtEpochSec == 0) {
+        // Not a row this service sent: after a cache recreate, a new row can reuse an old row's id.
+        unsavedCreateResults_.erase(pc.Id);
+        return false;
+    }
+    const auto known = pc.ClaimIsOwn ? unsavedCreateResults_.find(pc.Id) : unsavedCreateResults_.end();
+    if (known != unsavedCreateResults_.end()) {
+        const std::shared_ptr<const IssueCreateResult> held = known->second; // both calls below erase the entry
+        IssueCreateResult result = *held;
+        tally.RanCreate = true; // retry soon: the row waits for the database, not for the user
+        LOG_INFO("OfflineQueueService: create id=%lld was already sent (%s); storing its outcome again",
+                 static_cast<long long>(pc.Id), result.Ok ? result.IssueKey.c_str() : "not created");
+        if (result.Ok) {
+            KeepFieldFailures(backendKey, &cache, result);
+            const CreateLeftoverOutcome leftovers = result.AttachmentLeftovers.empty()
+                                                        ? CreateLeftoverOutcome()
+                                                        : QueueLeftoversNoThrow(depsRef, backendKey, result);
+            (void)SettleSentCreate(pc, cache, result, leftovers.Unsaved, depsRef, tally);
+        } else {
+            RecordFailedCreate(pc, cache, result, tally);
+        }
+        return true;
+    }
+    IssueDraft draft;
+    std::string parseErr;
+    const bool readable = IssueDraftHelpers::FromJson(pc.Payload, draft, parseErr);
+    if (!pc.ClaimIsOwn) {
+        const std::size_t files = readable ? draft.StagedAttachments.size() : 0u;
+        const auto nowSec =
+            std::chrono::duration_cast<std::chrono::seconds>(std::chrono::system_clock::now().time_since_epoch())
+                .count();
+        if (OfflineQueueReplayPolicy::CreateClaimMayStillRun(nowSec, pc.ClaimedAtEpochSec, files)) {
+            LOG_INFO("OfflineQueueService: create id=%lld is being sent by another Smatchet, or was cut off a moment "
+                     "ago; left alone",
+                     static_cast<long long>(pc.Id));
+            tally.LeftToOtherRun = true;
+            return true;
+        }
+    }
+    IssueCreateResult interrupted;
+    // An update sets the same field values again (at worst a file it had uploaded is attached twice). Taken for a
+    // create it could only be resent as a new issue.
+    interrupted.ReplayMayDuplicate = !readable || IssueDraftHelpers::UpdatedIssueKey(draft).empty();
+    interrupted.Error = "Smatchet stopped before the result of this create was saved.";
+    tally.RanCreate = true;
+    RecordFailedCreate(pc, cache, interrupted, tally);
+    return true;
 }
 
 void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache& cache,
@@ -1764,6 +2116,7 @@ void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache
             },
             tally);
         if (archivedOk) {
+            unsavedCreateResults_.erase(pc.Id);
             ++tally.Archived;
             BackendAuditTrail::AppendResult(
                 "offline_dead_letter", "offline_replay", std::string(), std::to_string(pc.Id), true, std::string(),
@@ -1773,14 +2126,58 @@ void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache
         }
         return;
     }
-    const bool updateOk = RunCreateCacheMutation(
-        "update_pending_create", pc.Id, [&]() { cache.UpdatePendingCreate(pc.Id, nextAttempts, result.Error); }, tally);
-    (void)updateOk;
+    if (RunCreateCacheMutation(
+            "release_pending_create", pc.Id, [&]() { cache.ReleasePendingCreate(pc.Id, nextAttempts, result.Error); },
+            tally)) {
+        unsavedCreateResults_.erase(pc.Id);
+    }
     BackendAuditTrail::AppendResult(
         "offline_replay_create", "offline_replay", std::string(), std::to_string(pc.Id), false, result.Error,
         nlohmann::json{
             {"pending_create_id", pc.Id}, {"attempts_before", pc.Attempts}, {"attempts_after", nextAttempts}});
     ++tally.Failures;
+}
+
+bool OfflineQueueService::HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache,
+                                     const std::string& backendKey, bool claimed, CreateReplayTally& tally) {
+    const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(ConfigManager::Load(), backendKey,
+                                                                          draft.QueuedAccount, draft.ProjectKey);
+    if (hold.empty()) {
+        return false;
+    }
+    tally.Held = true;
+    LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), hold.c_str());
+    if (claimed) {
+        ReleaseUnsentClaim(pc, cache, hold, tally);
+    } else if (pc.LastError != hold) {
+        (void)RunCreateCacheMutation(
+            "hold_pending_create", pc.Id, [&]() { cache.UpdatePendingCreate(pc.Id, pc.Attempts, hold); }, tally);
+    }
+    return true;
+}
+
+void OfflineQueueService::ReleaseUnsentClaim(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
+                                             CreateReplayTally& tally) {
+    IssueCreateResult notSent;
+    notSent.Error = why;
+    // Until the claim is released: a claim without an outcome would count as a send that was cut off.
+    unsavedCreateResults_[pc.Id] = std::make_shared<const IssueCreateResult>(std::move(notSent));
+    if (RunCreateCacheMutation(
+            "release_pending_create", pc.Id, [&]() { cache.ReleasePendingCreate(pc.Id, pc.Attempts, why); }, tally)) {
+        unsavedCreateResults_.erase(pc.Id);
+    }
+}
+
+bool OfflineQueueService::DropDiscardedCreate(const PendingCreate& pc, ISyncCache& cache, IOfflineQueueDeps& depsRef,
+                                              CreateReplayTally& tally) {
+    const smatchet::sync::QueuedRowDiscards* const discards = depsRef.QueuedDiscards();
+    if (discards == nullptr || !discards->IsHeld(SyncQueue::Creates, pc.Id)) {
+        return false;
+    }
+    LOG_INFO("OfflineQueueService: create id=%lld was discarded since this pass started; not sent",
+             static_cast<long long>(pc.Id));
+    ReleaseUnsentClaim(pc, cache, pc.LastError, tally);
+    return true;
 }
 
 void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
@@ -1795,6 +2192,9 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
             tally);
     };
 
+    if (SettleClaimedCreate(pc, *cache, backendKey, depsRef, tally)) {
+        return;
+    }
     if (OfflineQueueReplayPolicy::ShouldArchive(pc.Attempts)) {
         char detailBuf[384];
         std::snprintf(detailBuf, sizeof(detailBuf),
@@ -1831,9 +2231,13 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         }
         return;
     }
+    if (HoldCreate(pc, draft, *cache, backendKey, /*claimed=*/false, tally)) {
+        return;
+    }
     if (!draft.StagedAttachments.empty() && IsOffSite(backendKey)) {
         LOG_INFO("OfflineQueueService: create id=%lld has files for another Jira site; left queued",
                  static_cast<long long>(pc.Id));
+        tally.Held = true;
         return;
     }
     const RequiredFieldSet required =
@@ -1846,16 +2250,35 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     const bool hadFiles = !draft.StagedAttachments.empty(); // before any is refused and dropped from the draft
     ReplayAttachments files =
         mutations->SupportsAttachments() ? PrepareReplayAttachments(draft, depsRef) : ReplayAttachments();
-    // Copying can outlast a site switch or a quit. A quit cancels the copy, which is no refusal: the row keeps the
-    // file.
-    if (hadFiles && (depsRef.IsShuttingDown() || IsOffSite(backendKey))) {
+    // Copying can outlast a site switch, a discard or a quit. A quit cancels the copy, which is no refusal: the row
+    // keeps the file.
+    if (hadFiles && (depsRef.IsShuttingDown() || IsOffSite(backendKey) ||
+                     !smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::Creates, pc.Id))) {
         files.Holds.clear();
         RemoveStagedCopies(depsRef, files.NewStagedIds);
         return;
     }
+    // Claimed on disk before the request goes out, so no later pass, restart or second Smatchet sends it again. When
+    // the claim cannot be stored the outcome could not be either: nothing is sent, and the row waits.
+    bool claimed = false;
+    const bool claimStored = RunCreateCacheMutation(
+        "claim_pending_create", pc.Id, [&]() { claimed = cache->ClaimPendingCreate(pc.Id); }, tally);
+    // Asked again: the claim can wait on a locked database. The user can discard the row meanwhile, or change the
+    // settings.
+    if (!claimed || DropDiscardedCreate(pc, *cache, depsRef, tally) ||
+        HoldCreate(pc, draft, *cache, backendKey, /*claimed=*/true, tally)) {
+        files.Holds.clear();
+        RemoveStagedCopies(depsRef, files.NewStagedIds);
+        tally.Failures += claimStored ? 0 : 1;
+        return;
+    }
+    sendingCreateId_.store(pc.Id);
+    ScopeExit endSend([this]() { sendingCreateId_.store(0); });
     IssueCreateResult result = IssueCreatePipeline::Run(*mutations, cache, backendKey, draft, required, catalog,
                                                         [&backendKey]() { return !IsOffSite(backendKey); });
     files.Holds.clear(); // the uploads are over; the store may delete the copies
+    unsavedCreateResults_[pc.Id] =
+        std::make_shared<const IssueCreateResult>(result); // until the write below has stored it
     if (result.Ok) {
         result.AttachmentFailures.insert(result.AttachmentFailures.end(), files.Refused.begin(), files.Refused.end());
         KeepFieldFailures(backendKey, cache, result);
@@ -1864,6 +2287,19 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
     }
     RemoveStagedCopies(depsRef, files.NewStagedIds); // the next attempt copies them again
     RecordFailedCreate(pc, *cache, result, tally);
+}
+
+void OfflineQueueService::FinishCreatePass(ISyncCache& cache, std::chrono::seconds delay, bool onlyHeld,
+                                           std::uint64_t settingsAtStart) {
+    PublishSnapshot(cache);
+    const auto nextAt = std::chrono::steady_clock::now() + delay;
+    std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
+    nextOfflineReplayAt_ = nextAt;
+    createsHeldAtSettings_ = kNothingHeld;
+    if (onlyHeld) {
+        createsHeldAtSettings_ = settingsAtStart;
+    }
+    offlineReplayInFlight_ = false;
 }
 
 void OfflineQueueService::TickOfflineCreates() {
@@ -1883,7 +2319,6 @@ void OfflineQueueService::TickOfflineCreates() {
     if (IsReplayPaused(capturedBackendKey)) {
         return;
     }
-    const std::uint64_t capturedGeneration = latched.Generation;
     // Pillar 2: decided from the published view — no worker and no SQLite while nothing is queued here.
     if (!HasReplayableRow(Snapshot()->PendingCreates, capturedBackendKey, [](const PendingCreate&) { return true; })) {
         return;
@@ -1901,8 +2336,7 @@ void OfflineQueueService::TickOfflineCreates() {
         if (offlineReplayInFlight_) {
             return;
         }
-        const auto now = std::chrono::steady_clock::now();
-        if (now < nextOfflineReplayAt_) {
+        if (!IsPassDue(nextOfflineReplayAt_, createsHeldAtSettings_)) {
             return;
         }
         offlineReplayInFlight_ = true;
@@ -1911,8 +2345,7 @@ void OfflineQueueService::TickOfflineCreates() {
 
     IOfflineQueueDeps& depsRef = deps_;
     try {
-        deps_.LaunchBackgroundTask([this, &depsRef, mutations2, cache, catalogCopy, capturedBackendKey,
-                                    capturedGeneration]() {
+        deps_.LaunchBackgroundTask([this, &depsRef, mutations2, cache, catalogCopy, latched, capturedBackendKey]() {
             // Guarantees offlineReplayInFlight_ resets on every exit path from this lambda —
             // normal return, an early return, OR an exception unwinding out of
             // ReplayOneCreate (LaunchBackgroundTask's own top-level catch prevents a crash but
@@ -1921,12 +2354,11 @@ void OfflineQueueService::TickOfflineCreates() {
             // it with the tally-computed delay before the guard fires. The view is republished
             // first, so the next tick decides from what this pass left.
             std::chrono::seconds nextDelay{30};
-            ScopeExit resetInFlight([this, &nextDelay, cache]() {
-                PublishSnapshot(*cache);
-                const auto nextAt = std::chrono::steady_clock::now() + nextDelay;
-                std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
-                nextOfflineReplayAt_ = nextAt;
-                offlineReplayInFlight_ = false;
+            const std::uint64_t settingsAtStart = ConfigManager::ChangeCount(); // read before any row looks at them
+            CreateReplayTally tally;
+            ScopeExit resetInFlight([this, &nextDelay, &tally, settingsAtStart, cache]() {
+                // A failed send keeps its backoff.
+                FinishCreatePass(*cache, nextDelay, tally.Held && tally.Failures == 0, settingsAtStart);
             });
 
             std::vector<PendingCreate> pending;
@@ -1940,43 +2372,34 @@ void OfflineQueueService::TickOfflineCreates() {
             // backend are replayed; other backends' rows stay queued for their own context.
             FilterRowsToReplayBackendKey(pending, capturedBackendKey, "TickOfflineCreates");
 
-            CreateReplayTally tally;
             for (const auto& pc : pending) {
                 if (depsRef.IsShuttingDown()) {
                     break; // the rows stay queued, with no attempt spent
                 }
+                if (!smatchet::sync::IsStillQueued(*cache, depsRef.QueuedDiscards(), SyncQueue::Creates, pc.Id)) {
+                    continue; // discarded since this pass read the queue
+                }
                 ReplayOneCreate(pc, cache.get(), mutations2.get(), *catalogCopy, capturedBackendKey, depsRef, tally);
             }
-            if (tally.Successes > 0) {
-                if (depsRef.BackendGeneration() == capturedGeneration) {
-                    // Pre-check above is only a cheap skip of the full-table cache read; the
-                    // checked overload re-checks the generation under activeTicketsMutex_
-                    // immediately before the swap-in (TOCTOU close).
-                    depsRef.RefreshLocalData(capturedGeneration);
-                } else {
-                    LOG_INFO("OfflineQueueService::TickOfflineCreates skipped RefreshLocalData — backend "
-                             "generation moved mid-replay (issue #1081); created rows stay cached under "
-                             "backend key '%s'.",
-                             capturedBackendKey.c_str());
-                }
+            if (tally.Successes > 0 || !tally.CreatedKeys.empty()) {
+                // To the pane this pass ran for, wherever the focus is now. It checks that pane's generation, so rows
+                // of the site it left never reach the site it switched to (issue #1081); they stay cached.
+                depsRef.ShowCreatedIssues(latched, tally.CreatedKeys);
             }
             if (tally.Successes > 0 || tally.Failures > 0 || tally.Archived > 0 || tally.CacheOpFailures > 0) {
                 LOG_INFO("OfflineQueueService: offline replay finished successes=%d failures=%d archived=%d "
                          "cache_op_failures=%d",
                          tally.Successes, tally.Failures, tally.Archived, tally.CacheOpFailures);
             }
-            std::chrono::seconds delay{5};
-            if (!tally.RanCreate && !pending.empty()) {
-                delay = std::chrono::seconds(300);
-            } else if (tally.Failures > 0 && tally.Successes == 0) {
-                delay = std::chrono::seconds(30);
-            }
-            nextDelay = delay;
+            nextDelay = std::chrono::seconds(OfflineQueueReplayPolicy::CreateReplayDelaySec(
+                !pending.empty(), tally.RanCreate, tally.LeftToOtherRun,
+                (tally.Failures > 0 || tally.Held) && tally.Successes == 0));
         });
     } catch (const std::exception& ex) {
         LOG_WARN("OfflineQueueService: could not start a create replay pass: %s", ex.what());
         std::lock_guard<std::mutex> lock(offlineReplayScheduleMutex_);
         offlineReplayInFlight_ = false;
+        createsHeldAtSettings_ = kNothingHeld;
         nextOfflineReplayAt_ = std::chrono::steady_clock::now() + std::chrono::seconds(30);
     }
 }

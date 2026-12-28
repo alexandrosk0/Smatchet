@@ -169,6 +169,13 @@ TEST_CASE("PlanSeedCopy: seed at capacity is cut to capacity - 1 and flagged") {
     CHECK(plan.Truncated == true);
 }
 
+TEST_CASE("PlanSeedCopy: the cut never splits a character") {
+    // Half a character is invalid UTF-8, which the JSON writer refuses at save time.
+    const auto plan = TicketFieldEditorLongTextPure::PlanSeedCopy("ab\xC3\xA9z", 4);
+    CHECK(plan.Shown == "ab");
+    CHECK(plan.Truncated == true);
+}
+
 TEST_CASE("PlanSeedCopy: 128 KiB seed against the modal's real 64 KiB buffer") {
     const std::size_t kBufferSize = 64 * 1024; // ActiveLongTextEditorState::kBufferSize
     const std::string seed(128 * 1024, 'y');
@@ -177,11 +184,48 @@ TEST_CASE("PlanSeedCopy: 128 KiB seed against the modal's real 64 KiB buffer") {
     CHECK(plan.Truncated == true);
 }
 
+TEST_CASE("PlanSeedCopy: a cut never splits a UTF-8 character") {
+    const std::string euro = "\xE2\x82\xAC"; // three bytes
+    const std::string seed = "ab" + euro + "c";
+    for (const std::size_t capacity : {std::size_t(4), std::size_t(5)}) {
+        const auto plan = TicketFieldEditorLongTextPure::PlanSeedCopy(seed, capacity);
+        CHECK(plan.Shown == "ab");
+        CHECK(plan.Truncated);
+    }
+    CHECK(TicketFieldEditorLongTextPure::PlanSeedCopy(seed, 6).Shown == "ab" + euro);
+    const auto whole = TicketFieldEditorLongTextPure::PlanSeedCopy(seed, seed.size() + 1);
+    CHECK(whole.Shown == seed);
+    CHECK_FALSE(whole.Truncated);
+}
+
+TEST_CASE("NormalizeLineEndings: every line ending becomes a lone newline") {
+    using TicketFieldEditorLongTextPure::NormalizeLineEndings;
+    CHECK(NormalizeLineEndings("a\r\nb\r\n") == "a\nb\n");
+    CHECK(NormalizeLineEndings("a\rb\r") == "a\nb\n");
+    CHECK(NormalizeLineEndings("a\r\r\nb") == "a\n\nb");
+    CHECK(NormalizeLineEndings("a\nb") == "a\nb");
+    CHECK(NormalizeLineEndings("").empty());
+}
+
 TEST_CASE("PlanSeedCopy: zero and one-byte capacities degrade to an empty plan") {
     CHECK(TicketFieldEditorLongTextPure::PlanSeedCopy("abc", 0).Shown.empty());
     const auto one = TicketFieldEditorLongTextPure::PlanSeedCopy("abc", 1);
     CHECK(one.Shown.empty());
     CHECK(one.Truncated == true);
+}
+
+TEST_CASE("FitInsertion: text is cut to the room left, at a whole character") {
+    using TicketFieldEditorLongTextPure::FitInsertion;
+    CHECK(FitInsertion("hello", 58, 64) == "hello"); // fills the buffer to its last byte
+    CHECK(FitInsertion("hello", 59, 64) == "hell");
+    CHECK(FitInsertion("ab\xC3\xA9z", 60, 64) == "ab"); // the cut would fall inside the two-byte character
+    CHECK(FitInsertion("ab\xC3\xA9z", 59, 64) == "ab\xC3\xA9");
+    CHECK(FitInsertion("\xF0\x9F\x98\x80", 60, 64).empty()); // four bytes, room for three
+    CHECK(FitInsertion("x", 63, 64).empty());                // full
+    CHECK(FitInsertion("x", 64, 64).empty());                // over the limit: no wrap-around
+    CHECK(FitInsertion("x", 1000, 64).empty());
+    CHECK(FitInsertion("x", 0, 0).empty());
+    CHECK(FitInsertion("", 10, 64).empty());
 }
 
 TEST_CASE("ShouldQueueLongTextEdit: unmodified truncated buffer never queues a write-back") {

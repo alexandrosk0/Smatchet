@@ -49,6 +49,8 @@ class JiraClient : public ITrackerBackend,
     ITrackerCollaboration* Collaboration() override;
     ITrackerActivity* Activity() override;
     bool SupportsMentions() const override { return true; }
+    bool SupportsWorklog() const override { return true; }
+    bool SupportsWatch() const override { return true; }
     std::string GetTrackerType() const override { return "Jira"; }
     TrackerReachabilityProbeResult ProbeReachability(const TrackerConfig& cfg) override;
     bool FetchUsers(const TrackerConfig& cfg, std::vector<TrackerUser>& outUsers, std::string& outError);
@@ -77,6 +79,7 @@ class JiraClient : public ITrackerBackend,
     AttachFilesToIssue(const std::string& issueKey, const std::vector<std::string>& absolutePaths) override;
 
     bool SupportsAttachments() const override { return true; }
+    bool RequiresIssueType() const override { return true; }
     /// One multipart POST to /rest/api/3/issue/{key}/attachments, capped at the lower of
     /// attachment_upload_max_mib and the site's own limit (read once per client from /attachment/meta).
     Result<TrackerIssueAttachment, TrackerError> UploadIssueAttachment(const std::string& issueKey,
@@ -102,6 +105,11 @@ class JiraClient : public ITrackerBackend,
     Result<TrackerProjectComponents, TrackerError> FetchProjectComponents(const TrackerConfig& cfg,
                                                                           const std::string& projectKey) override;
 
+    /** GET /rest/api/3/label (paged) — every label in use on the site, cut at labels::kMaxListedLabels. */
+    Result<std::vector<std::string>, TrackerError> FetchLabels(const TrackerConfig& cfg,
+                                                               const std::string& projectKey) override;
+    bool SupportsLabelList() const override { return true; }
+
     std::string BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const override;
 
     /**
@@ -110,6 +118,8 @@ class JiraClient : public ITrackerBackend,
      */
     Result<std::unordered_map<std::string, bool>, TrackerError>
     FetchIssueEditMeta(const TrackerConfig& cfg, const std::string& issueKeyOrId) override;
+    std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const override;
+    std::string BuildIssueKeyQuery(const std::string& issueKey) const override;
 
     /** GET /rest/api/3/issue/{issueKeyOrId}/transitions — Ok = available transition target statuses. */
     Result<std::vector<TrackerFieldOption>, TrackerError>
@@ -270,9 +280,12 @@ class JiraClient : public ITrackerBackend,
     /// Normalized host of the site this client is bound to; empty when bound to none. Never changes, so any thread
     /// may read it.
     const std::string siteHost_;
+    /// The site and account the client was built for, as a cache key.
+    const std::string accountKey_;
     /// The configuration to send a site-bound request with: `cfg` itself while it names this client's site, else
-    /// `storage` filled with this site selected. When the site is no longer configured, `outError` is set (Transport,
-    /// RequestNotSent: the write can wait in the offline queue under its own site) and nothing may be sent.
+    /// `storage` filled with this site selected. When the site is no longer configured, or now has another account,
+    /// `outError` is set (Transport, RequestNotSent: the write can wait in the offline queue under its own site) and
+    /// nothing may be sent.
     const TrackerConfig& SiteConfig(const TrackerConfig& cfg, TrackerConfig& storage, TrackerError& outError) const;
     /// SiteConfig, and an Auth error when the chosen configuration has no domain or API token.
     const TrackerConfig& AuthedSiteConfig(const TrackerConfig& cfg, TrackerConfig& storage,

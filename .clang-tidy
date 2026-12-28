@@ -3,5 +3,7 @@
 
 Checks: '-*,clang-analyzer-deadcode.DeadStores,misc-unused-using-decls,misc-unused-alias-decls'
 FormatStyle: none
-# FetchContent / third-party trees (ImGui, etc.): avoid deadcode noise from vendored headers.
-ExcludeHeaderFilterRegex: '.*/(_deps|\.fetchcontent-src|\.fetchcontent-build)/.*'
+# Report the linted .cpp only, no headers: third-party ones (ImGui, etc.) are noise. This is the default up to
+# clang-tidy 21; 22 reports every header. Not ExcludeHeaderFilterRegex: clang-tidy 18 does not know it, and one unknown
+# key makes it reject the whole file and fall back to its default checks.
+HeaderFilterRegex: ''

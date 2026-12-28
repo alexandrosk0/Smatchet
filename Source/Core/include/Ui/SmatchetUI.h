@@ -7,9 +7,11 @@
 #include "SmatchetPreferencesUi_detail.h"
 #include "SmatchetThemeIds.h"
 #include "TicketGridModel.h"
+#include "Ui/DialogKeysPure.h"
 #include "Ui/ImGuiHotkey.h"
 #include "Ui/SmatchetHotkeyCapture.h"
 #include "Ui/SmatchetUserInfoUi.h"
+#include "Ui/SpentTypedKeyPure.h"
 #include "Ui/StatusBarAutoHidePure.h"
 #include "Views.h"
 
@@ -114,8 +116,8 @@ class SmatchetUI {
 
     void Draw(AppController& app);
     /// End-of-frame work that must follow EVERY window of the frame, plugin windows included:
-    /// the Mobile->Desktop imgui.ini restore. Hosts call it after the plugin host's draw and
-    /// immediately before ImGui::Render(). Must be called on the UI thread.
+    /// the Mobile->Desktop imgui.ini restore, and Shift put back after a paste as plain text. Hosts call it after the
+    /// plugin host's draw and immediately before ImGui::Render(). Must be called on the UI thread.
     void EndFrame();
 
     // Forwarding shims for split-TU helpers in SmatchetPreferencesUi_*.cpp.
@@ -245,6 +247,9 @@ class SmatchetUI {
     // once per whole notch (|delta| >= 1), so a touchpad or high-resolution wheel that sends a small
     // delta every frame does not fire on every frame. Reset when no wheel binding matches.
     float wheelBindingAccum_ = 0.0f;
+    smatchet::ui::SpentTypedKey spentTypedKey_; ///< a bare shortcut key whose character no cell may read as text
+    // Ctrl+Shift+V is held over a text field: this frame's windows see Ctrl+V, until EndFrame puts Shift back.
+    bool shiftHiddenForPaste_ = false;
     // Per-action frame stamp of the last dispatch, sized at cache-rebuild time (never
     // per frame) and written only on a match. Two alias combos of the SAME action can
     // land in one frame (Ctrl held while both '=' and keypad '+' arrive), and the
@@ -292,13 +297,8 @@ class SmatchetUI {
     // nested BeginMenu/EndMenu pairs, matching the pre-decomposition order verbatim.
     void drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx);
     void drawViewMenuPanelPosition(MainMenuDrawCtx& ctx);
-    // Guard rail for layout-destroying appearance changes (Panel Position / side-bar swap,
-    // which currently apply via a full layout reset): the menu item latches the request,
-    // the confirm modal (drawn after EndMainMenuBar) applies or discards it. A persisted
-    // "Don't ask again" (cfg.SkipLayoutResetConfirm) short-circuits straight to apply.
+    // Layout-replacing appearance changes (Panel Position / side-bar swap, which apply via a full layout reset).
     void requestLayoutResetAction(UiDrawSession& d, PendingLayoutResetAction action);
-    void applyPendingLayoutResetAction(UiDrawSession& d);
-    void drawLayoutResetConfirmModal(UiDrawSession& d);
 
     // Section helpers for SmatchetUI::Draw (function-size-compliance, monoliths campaign).
     // No positional-ImGui scope pair is split across a helper boundary; each helper either
@@ -377,9 +377,8 @@ class SmatchetUI {
     // handleViewKeyboardShortcuts / handlePanelVisibilityShortcuts /
     // handleViewRevealShortcuts: each frame dispatchKeybindings matches the parsed
     // cfg.Keybindings table against the current ImGui input and routes a match through
-    // the command registry (the ui.command_palette pseudo-binding is handled inline so
-    // it can self-gate on BackendHasBeenReachable, matching the pre-migration palette
-    // toggle). The parse cache is rebuilt lazily when keybindingCacheDirty_ is set —
+    // the command registry (the ui.command_palette pseudo-binding is handled inline:
+    // the palette is a widget, not a command). The parse cache is rebuilt lazily when keybindingCacheDirty_ is set —
     // once after config load (drawInitConfigOnce) and on any future editor save.
     void dispatchKeybindings(AppController& app, UiDrawSession& d);
     void rebuildKeybindingCache(UiDrawSession& d);
@@ -404,8 +403,8 @@ class SmatchetUI {
         bool zenChordPrefixArmed = false;
         float zenChordTimeoutSec = 0.0f;
         // Esc Esc to exit Zen Mode.
-        int zenEscCount = 0;
-        float zenEscTimer = 0.0f;
+        smatchet::dialogkeys::ZenEscapes zenEscapes;
+        bool zenEscapeTakenLastFrame = false;
         // Dock-debug overlay LOG_DEBUG throttle (every 120 frames).
         int dockDebugLogFrame = 0;
     };
@@ -475,8 +474,10 @@ class SmatchetUI {
     // Action + chrome helpers split out of drawViewsDashboardWindow under the function-size cap. The
     // five "views*" methods hold the former action-closure bodies (the lambdas bound into
     // ViewsDashboardDrawCtx now just forward to these); the banner + shortcut helpers are chrome.
-    void viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView);
-    void viewsDiscardChanges(UiDrawSession& d);
+    /// Saves the editor's edits onto the active view. False when nothing was saved: no active view, or a changed query
+    /// that cannot be sent (a toast says why, and the edits stay in the editor).
+    bool viewsApplyAndSync(AppController& app, UiDrawSession& d, const ViewDefinition* activeView);
+    void viewsDiscardChanges(AppController& app, UiDrawSession& d);
     /// kickSync=false: adopt the view identity (Activate + buffers + cfg JQL/fields + Save +
     /// nav history) WITHOUT the SyncWithCurrentView network re-fetch — used by the pane
     /// focus-switch path when the pane's own GridLiveContext already synced (Slice 3).
@@ -496,6 +497,12 @@ class SmatchetUI {
     /// or another apply has since replaced is dropped).
     ApplyQueryResult applyQueryToPaneView(AppController& app, UiDrawSession& d, GridPane& target,
                                           const std::string& query, const std::string* expectedQuery = nullptr);
+    /// The second half of applyQueryToPaneView: `query` becomes `active`'s unsaved query and runs.
+    void applyQueryToActiveView(AppController& app, UiDrawSession& d, ViewDefinition& active, const std::string& query);
+    /// Enter in the Views editor's query field: runs the draft's query as an unsaved edit. Never saves.
+    void viewsRunEditorQuery(AppController& app, UiDrawSession& d);
+    /// Puts the active view's saved query back over an applied, unsaved one, and re-runs it.
+    void revertUnsavedQuery(AppController& app, UiDrawSession& d);
     /// Replays a latched facet chip edit (PaneDeferredActionKind::GridFacetApply) on `target`: applies `query` as an
     /// unsaved edit only while the pane still shows view `viewId` and that view still holds `source`, else raises one
     /// Warning toast. A successful apply waits for the tracker's answer like a typed query.
@@ -516,7 +523,7 @@ class SmatchetUI {
     /// Pillar 3 crash fix: a mid-frame Views::Create reallocates store.Views and dangles every
     /// ViewDefinition* resolved earlier in the frame). Called at the top of Draw, BEFORE any
     /// view pointer is resolved for the frame. Defined in SmatchetViewsDashboardUi_actions.cpp.
-    void applyPendingViewCreate(UiDrawSession& d);
+    void applyPendingViewCreate(AppController& app, UiDrawSession& d);
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
     /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi_actions.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);
@@ -669,7 +676,7 @@ class SmatchetUI {
     /// drawActiveProjectWindow. Behaviour-identical for this single-instance window;
     /// promoting to members removes the statics so the section helpers stay reentrant-safe.
     struct ActiveProjectWindowState {
-        char newViewNameBuf[128] = {}; // was `static char s_newViewName[128]`
+        std::string newViewName;
         // lastSearchBuf moved into GridPane (Slice 2) — the search box is per-pane state.
         /// DR22 — the "Save as new..." button lives inside the ##UnsavedLayoutStrip child
         /// window, so OpenPopup issued there resolves to a different id than the parent-scope

@@ -4,6 +4,9 @@
 # read an answer the agent-layer gives, so a stub layer stands in here for each answer, and for a
 # pin too old to know the question.
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+D=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     D="$(mktemp -d)"

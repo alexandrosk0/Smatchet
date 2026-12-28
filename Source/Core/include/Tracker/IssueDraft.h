@@ -35,6 +35,7 @@ struct IssueDraft {
     std::string ExistingIssueKey;
     std::unordered_map<std::string, std::string> FieldValues;
     std::vector<StagedAttachment> StagedAttachments;
+    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedCreateAccountMark at submit
 };
 
 struct RequiredFieldSet {
@@ -88,17 +89,22 @@ std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const Re
 
 /** JSON (de)serialization for the offline queue + JSON bulk import. */
 std::string ToJson(const IssueDraft& draft);
+/// A stored draft for showing or listing: without the account mark, which only the queue needs.
+std::string WithoutQueuedAccount(const std::string& json);
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError);
 
-/** The issue `draft` updates: `ExistingIssueKey`, else the legacy `FieldValues["key"]`, as IssueCreatePipeline::Run
- * reads them, but trimmed. Empty for a new issue. */
+/// The issue `draft` updates (`ExistingIssueKey`, else the "key" field value); empty when it creates one.
 std::string UpdatedIssueKey(const IssueDraft& draft);
+
+/** Makes a queued draft a new one: no issue key (it would replay as an update) and no account mark, because the user
+ * sends it again with the account in use then. */
+void MakeFreshCreate(IssueDraft& draft);
 
 /** What a failed queue row is restored with. An update (UpdatedIssueKey) is returned VERBATIM: updates share the
  * table with new issues, and one that lost its key would be sent as a new issue (#2938). For a new issue the stray
- * issuekey/key field values are erased (dead-letter restore contract, CR-951-1). Pure. An unparseable payload is
- * returned VERBATIM with `outParseError` set — the replay tick's own parse-failure path terminally dead-letters real
- * garbage, so a verbatim restore cannot loop. */
+ * issuekey/key field values are erased (dead-letter restore contract, CR-951-1), but the account mark stays: the row
+ * still belongs to that account. Pure. An unparseable payload is returned VERBATIM with `outParseError` set — the
+ * replay tick's own parse-failure path terminally dead-letters real garbage, so a verbatim restore cannot loop. */
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError);
 
 /** Per-field diff between a draft and an existing cached ticket (for update preview). */

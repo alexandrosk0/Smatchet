@@ -8,6 +8,7 @@
 #ifndef SMATCHET_AI_REQUEST_BUILDER_H
 #define SMATCHET_AI_REQUEST_BUILDER_H
 
+#include "AiEndpointSanitize.h"
 #include "AiTypes.h"
 
 #include <string>
@@ -22,12 +23,21 @@ namespace ai {
 /// header-smuggling control characters into an outbound request.
 std::string SanitizeHeaderValue(const std::string& value);
 
+/// Checks `raw` against `policy` and stores it in `out.BaseUrl`. A refused address leaves BaseUrl empty and says why
+/// in `out.EndpointError`, which keeps every client from sending (GitHub Issue #3082). `caller` names the log line.
+void SetEndpoint(AiClientConfig& out, const std::string& raw, const pure::EndpointPolicy& policy, const char* caller);
+
+/// The model a chat turn, the connection test and the ai.* commands send: `modelOverride` when set, else the one
+/// configured for `provider`. Both local providers use AiModelOllama, the setting their Model field edits: the OpenAI
+/// setting defaults to a cloud model no local server has.
+std::string ResolveChatModel(const TrackerConfig& cfg, AiProvider provider,
+                             const std::string& modelOverride = std::string());
+
 /// Resolve the production `AiClientConfig` for `provider` from `cfg`: per-provider
 /// key selection through `SanitizeHeaderValue`, the base-URL fallback chains, and
-/// the `EndpointPolicyForProvider` sanitize-with-consent gate (a rejected URL
-/// yields an empty BaseUrl and a structured log line, so clients fall back to
-/// their built-in default). Applies the 10-minute streaming TotalTimeoutMs;
-/// probe-style callers override the timeouts afterwards.
+/// the `EndpointPolicyForProvider` sanitize-with-consent gate through SetEndpoint.
+/// Applies the 10-minute streaming TotalTimeoutMs; probe-style callers override the
+/// timeouts afterwards.
 AiClientConfig BuildClientConfig(const TrackerConfig& cfg, AiProvider provider);
 
 } // namespace ai

@@ -70,7 +70,7 @@ TEST_CASE("MapPriorityValueToInt accepts ids and labels, rejects unknown") {
 // ---------------------------------------------------------------------------
 TEST_CASE("ResolveOptionUuid resolves display→UUID and passes UUIDs/unknowns through") {
     const TrackerField status = MakeField("status", {{"uuid-todo", "Todo"}, {"uuid-prog", "In Progress"}});
-    CHECK(ResolveOptionUuid(status, "uuid-prog") == "uuid-prog"); // already a UUID
+    CHECK(ResolveOptionUuid(status, "uuid-prog") == "uuid-prog");   // already a UUID
     CHECK(ResolveOptionUuid(status, "In Progress") == "uuid-prog"); // display → UUID
     CHECK(ResolveOptionUuid(status, "Backlog") == "Backlog");       // unmatched — pass through
     const TrackerField noOpts = MakeField("status", {});
@@ -81,10 +81,14 @@ TEST_CASE("ResolveOptionUuid resolves display→UUID and passes UUIDs/unknowns t
 // BuildIssueUpdateInput — per-field mapping, clears, unknown-field + bad-priority.
 // ---------------------------------------------------------------------------
 TEST_CASE("BuildIssueUpdateInput maps each editable field to its IssueUpdateInput key") {
-    SUBCASE("summary → title") {
+    SUBCASE("the title keeps the field's own id until it is sent") {
         auto r = BuildIssueUpdateInput(MakeField("summary", {}), {"New title"});
         REQUIRE(r);
-        CHECK(r.value()["title"] == "New title");
+        CHECK(r.value() == nlohmann::json{{"summary", "New title"}});
+        CHECK(ToIssueUpdateInput(r.value()) == nlohmann::json{{"title", "New title"}});
+        CHECK(ToIssueUpdateInput(nlohmann::json{{"title", "t"}, {"priority", 2}}) ==
+              nlohmann::json{{"title", "t"}, {"priority", 2}});
+        CHECK(ToIssueUpdateInput(nlohmann::json(7)) == nlohmann::json(7));
     }
     SUBCASE("description → description") {
         auto r = BuildIssueUpdateInput(MakeField("description", {}), {"## body"});
@@ -223,13 +227,12 @@ TEST_CASE("BuildCommentCreateInput carries issueId + body verbatim") {
 // ---------------------------------------------------------------------------
 TEST_CASE("ParseMutationSucceeded reads success and extracts the issue node") {
     nlohmann::json issue;
-    const nlohmann::json ok = nlohmann::json::parse(
-        R"({"data":{"issueUpdate":{"success":true,"issue":{"id":"u1","identifier":"ENG-9"}}}})");
+    const nlohmann::json ok =
+        nlohmann::json::parse(R"({"data":{"issueUpdate":{"success":true,"issue":{"id":"u1","identifier":"ENG-9"}}}})");
     CHECK(ParseMutationSucceeded(ok, "issueUpdate", issue));
     CHECK(issue["identifier"] == "ENG-9");
 
-    const nlohmann::json notOk =
-        nlohmann::json::parse(R"({"data":{"issueUpdate":{"success":false}}})");
+    const nlohmann::json notOk = nlohmann::json::parse(R"({"data":{"issueUpdate":{"success":false}}})");
     CHECK_FALSE(ParseMutationSucceeded(notOk, "issueUpdate", issue));
     CHECK(issue.is_null()); // reset when no issue node present
 
@@ -242,6 +245,22 @@ TEST_CASE("ParseMutationSucceeded reads success and extracts the issue node") {
     // Defensive: wrong shapes never throw, return false.
     CHECK_FALSE(ParseMutationSucceeded(nlohmann::json::parse("[]"), "issueUpdate", issue));
     CHECK_FALSE(ParseMutationSucceeded(nlohmann::json::parse(R"({"data":{}})"), "issueUpdate", issue));
+    CHECK_FALSE(ParseMutationSucceeded(nlohmann::json::parse(R"({"data":{"issueUpdate":{"success":"yes"}}})"),
+                                       "issueUpdate", issue));
+    CHECK(HasMutationPayload(notOk, "issueUpdate"));
+    CHECK_FALSE(HasMutationPayload(notOk, "issueCreate"));
+    CHECK_FALSE(HasMutationPayload(nlohmann::json::parse(R"({"data":{"issueUpdate":null}})"), "issueUpdate"));
+}
+
+TEST_CASE("LinearResponseErrorKind tells a refusal from a limit and from an internal error") {
+    const auto kind = [](const char* text) { return LinearResponseErrorKind(nlohmann::json::parse(text)); };
+    CHECK(kind(R"({"data":{}})") == TrackerErrorKind::None);
+    CHECK(kind(R"({"errors":[]})") == TrackerErrorKind::None);
+    CHECK(kind("[]") == TrackerErrorKind::None);
+    CHECK(kind(R"({"errors":[7,{"message":"no"},{"extensions":3}]})") == TrackerErrorKind::InvalidRequest);
+    CHECK(kind(R"({"errors":[{"extensions":{"code":"RATELIMITED"}}]})") == TrackerErrorKind::RateLimited);
+    CHECK(kind(R"({"errors":[{"extensions":{"code":"INTERNAL_SERVER_ERROR"}}]})") == TrackerErrorKind::ServerError);
+    CHECK(kind(R"({"errors":[{"extensions":{"type":"internal error"}}]})") == TrackerErrorKind::ServerError);
 }
 
 // ---------------------------------------------------------------------------
@@ -272,4 +291,30 @@ TEST_CASE("ParseCreatedIssueIdentifier returns the identifier or empty") {
     CHECK(ParseCreatedIssueIdentifier(nlohmann::json::parse(R"({"identifier":"ENG-42","id":"u"})")) == "ENG-42");
     CHECK(ParseCreatedIssueIdentifier(nlohmann::json::parse(R"({"id":"u"})")).empty());
     CHECK(ParseCreatedIssueIdentifier(nlohmann::json()).empty());
+}
+
+// #2951: labelIds replaces the whole set, so a label with a comma must be sent by its own id, not as its parts.
+TEST_CASE("BuildIssueUpdateInput keeps a label with a comma in its name") {
+    const TrackerField labels = MakeField("labels", {{"id-new", "new"}, {"id-comma", "bug, urgent"}});
+    const auto sent = BuildIssueUpdateInput(labels, {"bug", "new", "urgent"});
+    REQUIRE(sent.has_value());
+    CHECK(sent.value()["labelIds"] == nlohmann::json::array({"id-new", "id-comma"}));
+    const auto joined = BuildIssueUpdateInput(labels, {"bug, urgent, new"}); // as a command hands them over
+    REQUIRE(joined.has_value());
+    CHECK(joined.value() == sent.value());
+
+    const TrackerField unclear =
+        MakeField("labels", {{"id-bug", "bug"}, {"id-urgent", "urgent"}, {"id-comma", "bug, urgent"}});
+    const auto refused = BuildIssueUpdateInput(unclear, {"bug", "urgent"});
+    REQUIRE_FALSE(refused.has_value());
+    CHECK(refused.error().Detail.find("bug, urgent") != std::string::npos);
+}
+
+TEST_CASE("MutationSaysFailed — only an explicit success:false is a refusal") {
+    const auto says = [](const char* text) { return MutationSaysFailed(nlohmann::json::parse(text), "issueUpdate"); };
+    CHECK(says(R"({"data":{"issueUpdate":{"success":false}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":{"success":true}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":{"success":null}}})"));
+    CHECK_FALSE(says(R"({"data":{"issueUpdate":null}})"));
+    CHECK_FALSE(says("[]"));
 }

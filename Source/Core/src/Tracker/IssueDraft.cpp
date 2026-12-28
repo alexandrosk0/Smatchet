@@ -5,6 +5,7 @@
 #include "NewIssueInheritDefaults.h"
 #include "Tracker/ParentHierarchyPure.h"
 #include "StringUtil.h"
+#include "TrackerFieldPayload.h"
 
 #include <nlohmann/json.hpp>
 
@@ -220,6 +221,11 @@ std::vector<std::string> MissingRequiredFields(const IssueDraft& draft, const Re
     return out;
 }
 
+namespace {
+constexpr const char* kQueuedAccountKey = "queuedAccount";
+constexpr std::size_t kMaxDraftJsonBytes = 64u * 1024u * 1024u; // a long description; the config reader's cap
+} // namespace
+
 std::string ToJson(const IssueDraft& draft) {
     nlohmann::json j = nlohmann::json::object();
     j["projectKey"] = draft.ProjectKey;
@@ -228,6 +234,9 @@ std::string ToJson(const IssueDraft& draft) {
     j["parentKey"] = draft.ParentKey;
     if (!draft.ExistingIssueKey.empty()) {
         j["existingIssueKey"] = draft.ExistingIssueKey;
+    }
+    if (!draft.QueuedAccount.empty()) {
+        j[kQueuedAccountKey] = draft.QueuedAccount;
     }
     nlohmann::json fields = nlohmann::json::object();
     for (const auto& kv : draft.FieldValues) {
@@ -252,13 +261,29 @@ std::string ToJson(const IssueDraft& draft) {
     return j.dump();
 }
 
+std::string WithoutQueuedAccount(const std::string& json) {
+    // Cut out as text: the queue panel calls this for every row it draws, where a parse of a long draft is too slow.
+    // ToJson sorts its keys, so the mark follows "projectKey" and anything a user typed; quotes inside a string are
+    // escaped and never match.
+    const std::string prefix = std::string(",\"") + kQueuedAccountKey + "\":\"";
+    const std::size_t start = json.rfind(prefix);
+    const std::size_t end = start == std::string::npos ? start : json.find('"', start + prefix.size());
+    if (end == std::string::npos) {
+        return json;
+    }
+    std::string out;
+    out.reserve(json.size());
+    out.append(json, 0, start).append(json, end + 1, std::string::npos);
+    return out;
+}
+
 bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outError) {
     outDraft = IssueDraft{};
     outError.clear();
     // The blob is a stored offline-queue payload, so parse bounded (this never throws). A queued create
     // can carry a long description: allow the config reader's 64 MiB, not the 4 MiB default, so it loads.
     std::string parseErr;
-    nlohmann::json j = smatchet::json_safe::ParseBounded(json, parseErr, 64u * 1024u * 1024u);
+    nlohmann::json j = smatchet::json_safe::ParseBounded(json, parseErr, kMaxDraftJsonBytes);
     if (!parseErr.empty()) {
         outError = parseErr;
         return false;
@@ -270,6 +295,7 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
         outDraft.IssueTypeName = j.value("issueTypeName", std::string());
         outDraft.ParentKey = j.value("parentKey", std::string());
         outDraft.ExistingIssueKey = j.value("existingIssueKey", std::string());
+        outDraft.QueuedAccount = j.value("queuedAccount", std::string());
         if (j.contains("fields") && j["fields"].is_object()) {
             for (auto it = j["fields"].begin(); it != j["fields"].end(); ++it) {
                 if (it.value().is_string()) {
@@ -312,12 +338,20 @@ bool FromJson(const std::string& json, IssueDraft& outDraft, std::string& outErr
 }
 
 std::string UpdatedIssueKey(const IssueDraft& draft) {
-    const std::string existing = TrimCopy(draft.ExistingIssueKey);
-    if (!existing.empty()) {
-        return existing;
+    if (!draft.ExistingIssueKey.empty()) {
+        return draft.ExistingIssueKey;
     }
-    const auto key = draft.FieldValues.find("key");
-    return key != draft.FieldValues.end() ? TrimCopy(key->second) : std::string();
+    const auto it = draft.FieldValues.find("key");
+    const std::string value = it != draft.FieldValues.end() ? TrimCopy(it->second) : std::string();
+    const std::string key = value.empty() ? std::string() : TrackerFieldPayload::ExtractIssueKey(value);
+    return key.empty() ? value : key;
+}
+
+void MakeFreshCreate(IssueDraft& draft) {
+    draft.ExistingIssueKey.clear();
+    draft.QueuedAccount.clear();
+    draft.FieldValues.erase("issuekey");
+    draft.FieldValues.erase("key");
 }
 
 std::string ScrubFreshCreatePayload(const std::string& payload, std::string& outParseError) {
@@ -329,15 +363,20 @@ std::string ScrubFreshCreatePayload(const std::string& payload, std::string& out
     if (!UpdatedIssueKey(draft).empty()) {
         return payload; // an update stays one: without its key the replay would file a second issue (#2938)
     }
-    draft.ExistingIssueKey.clear();
-    draft.FieldValues.erase("issuekey");
-    draft.FieldValues.erase("key");
+    std::string account = std::move(draft.QueuedAccount);
+    MakeFreshCreate(draft);
+    draft.QueuedAccount = std::move(account); // without it the replay would hold the row for good
     return ToJson(draft);
 }
 
 namespace {
 
 std::string TrimForDiff(const std::string& s) { return TrimCopyAsciiWhitespace(s); }
+
+// The stored parent carries its summary, a draft's parent usually only the key.
+bool SameParent(const std::string& draftParent, const CachedTicket& existing) {
+    return ParentHierarchyPure::ParentKeyFromFieldValue(draftParent) == ParentHierarchyPure::ParentKeyOf(existing);
+}
 
 /** Draft field ids we never want to show in the diff (caller-owned / server-managed). */
 bool IsDiffSkippedFieldId(const std::string& fieldId) {
@@ -374,13 +413,8 @@ std::vector<FieldChange> ComputeFieldChanges(const IssueDraft& draft, const Cach
         out.push_back(FieldChange{kv.first, oldVal, newVal});
     }
 
-    if (!draft.ParentKey.empty()) {
-        // The cached value is "KEY - Summary"; the draft holds the key.
-        const std::string oldParent = ParentHierarchyPure::ParentKeyOf(existing);
-        const std::string newParent = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
-        if (newParent != oldParent) {
-            out.push_back(FieldChange{"parent", oldParent, newParent});
-        }
+    if (!draft.ParentKey.empty() && !SameParent(draft.ParentKey, existing)) {
+        out.push_back(FieldChange{"parent", TrimForDiff(existing.GetFieldValue("parent")), draft.ParentKey});
     }
 
     std::sort(out.begin(), out.end(), [](const FieldChange& a, const FieldChange& b) { return a.FieldId < b.FieldId; });
@@ -407,11 +441,8 @@ void PruneUnchangedFields(IssueDraft& draft, const CachedTicket& existing) {
             ++it;
         }
     }
-    if (!draft.ParentKey.empty()) {
-        if (ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey) ==
-            ParentHierarchyPure::ParentKeyOf(existing)) {
-            draft.ParentKey.clear();
-        }
+    if (SameParent(draft.ParentKey, existing)) {
+        draft.ParentKey.clear();
     }
 }
 

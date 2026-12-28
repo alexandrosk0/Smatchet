@@ -14,6 +14,7 @@
 #include "LearnedWorkflowPure.h"
 #include "Tracker/ProjectResolver.h"
 #include "Tracker/TrackerFieldValueUtils.h"
+#include "Tracker/TrackerLabelsEditor.h"
 #include "Tracker/TrackerLabelsPure.h"
 #include "TicketFieldEditor.h"
 #include "Tracker/TrackerDateTimeFieldEditor.h"
@@ -66,6 +67,7 @@ struct OptionList {
     // Never points at StatusOptions: the struct is returned by value, so a pointer to its own member would dangle.
     const std::vector<TrackerFieldOption>* Options = nullptr;
     smatchet::offline::DataFreshness Freshness = smatchet::offline::DataFreshness::Fresh;
+    std::string FreshnessDetail;   // labels: why the tracker's list is missing, shown on hover
     bool IsTransitionList = false; // the list is StatusOptions, built from the rows' transitions
     smatchet::statuscombo::StatusOptionsSource StatusFrom = smatchet::statuscombo::StatusOptionsSource::Live;
 
@@ -349,19 +351,37 @@ void DrawSkippedRows(const BulkFieldEditJob& job) {
     ImGui::TreePop();
 }
 
-// Every label seen in the pane's tickets, once, when the popup opens (the labels editor does the same per cell).
-void CollectLabelSuggestions(AppController& app, BulkEditPopupRequest& req) {
-    req.LabelSuggestions.clear();
-    const PendingActionTarget target = app.LatchPendingActionTargetForPane(req.PaneId);
-    const std::shared_ptr<const std::vector<CachedTicket>> tickets = app.TicketsSnapshotForTarget(target);
-    if (!tickets) {
-        return;
+// The labels to offer: the ones on the pane's tickets and the tracker's own lists for the projects the rows are in. Run
+// each frame the picker is open, because a tracker list arrives on a worker; it is remembered, so an unchanged list
+// costs a comparison. The ticked labels are included, so one typed here stays listed when a new list arrives.
+void RefreshLabelSuggestions(PopupEnv& e, OptionList& list) {
+    BulkEditPopupRequest& req = e.Req;
+    const PendingActionTarget target = e.App.LatchPendingActionTargetForPane(req.PaneId);
+    std::string ticked;
+    for (const std::string& label : req.Picked) {
+        ticked += (ticked.empty() ? "" : ",") + label;
     }
-    std::vector<std::string> labels;
-    for (const CachedTicket& ticket : *tickets) {
-        TrackerLabelsPure::AppendCsvLabels(labels, ticket.GetFieldValue(req.Field.Id));
+    const TrackerLabelsEditor::LabelOffer offer = TrackerLabelsEditor::LabelSuggestions(
+        e.App, {req.Field, e.App.TicketsSnapshotForTarget(target), req.LabelProjectKeys, ticked,
+                e.App.PaneCacheBackendKey(req.PaneId)});
+    if (offer.Labels != req.LabelSuggestions) {
+        req.LabelSuggestions = offer.Labels;
     }
-    req.LabelSuggestions = TrackerLabelsPure::SortAndUniqueLabels(std::move(labels));
+    list.Freshness = offer.Freshness;
+    list.FreshnessDetail = offer.Error;
+}
+
+// The projects the selected rows are in, each once: whose label lists the picker offers. Taken when the popup opens.
+std::vector<std::string> LabelProjectsOf(const std::vector<std::string>& issueIds) {
+    std::vector<std::string> projects;
+    std::unordered_set<std::string> seen;
+    for (const std::string& issueId : issueIds) {
+        const std::string project = TrackerLabelsPure::LabelProjectOfIssueKey(issueId);
+        if (!project.empty() && seen.insert(project).second) {
+            projects.push_back(project);
+        }
+    }
+    return projects;
 }
 
 // The status field's transitions query for each row the job will touch (a skipped row never moves, so it does not
@@ -396,6 +416,28 @@ void CollectStatusQueries(AppController& app, BulkEditPopupRequest& req) {
     }
 }
 
+// Whether the issue type of a row the job will touch requires the field. One value goes to every row, so one such row
+// rules out a clear.
+bool RequiredOnAnyRow(AppController& app, const BulkEditPopupRequest& req) {
+    const std::shared_ptr<const std::vector<CachedTicket>> tickets =
+        app.TicketsSnapshotForTarget(app.LatchPendingActionTargetForPane(req.PaneId));
+    if (!tickets) {
+        return false;
+    }
+    std::unordered_set<std::string> touched;
+    for (const BulkRow& row : req.Preview.Rows) {
+        if (row.State != BulkRowState::Skipped) {
+            touched.insert(row.IssueId);
+        }
+    }
+    const std::vector<TrackerIssueTypeCreateMeta> createMeta = app.CopyIssueTypeCreateMeta();
+    return std::any_of(tickets->begin(), tickets->end(), [&](const CachedTicket& ticket) {
+        return touched.count(ticket.id) != 0 &&
+               smatchet::grid::paste::IsRequiredOnType(smatchet::grid::paste::IssueTypeMetaOf(createMeta, ticket),
+                                                       req.Field.Id);
+    });
+}
+
 // The popup was just requested: take the snapshot the header and the skip list read.
 void PrepareOpen(PopupEnv& e) {
     BulkEditPopupRequest& req = e.Req;
@@ -409,8 +451,9 @@ void PrepareOpen(PopupEnv& e) {
     // The preview's before-values resolve against the row's own list too (EffectiveField), as the apply does.
     req.Preview = PrepareBulkFieldEditJob(e.App, req.PaneId, EffectiveField(e.App, req), req.IssueIds,
                                           std::vector<std::string>(), BulkMode::Replace, nullptr);
+    req.RequiredOnRows = RequiredOnAnyRow(e.App, req);
     if (smatchet::grid::bulk::ClassifyBulkField(req.Field) == BulkFieldKind::Labels) {
-        CollectLabelSuggestions(e.App, req);
+        req.LabelProjectKeys = LabelProjectsOf(req.IssueIds);
     }
     req.StatusQueries.clear();
     req.StatusCache = BulkEditPopupRequest::StatusPickCache();
@@ -509,34 +552,35 @@ FreeWidget FreeWidgetFor(const TrackerField& field) {
     return FreeWidget::Plain;
 }
 
-// Whether an empty value may be written to `field`: the rule Delete / Ctrl+X use (summary, project, status, issue type
-// and required fields keep their value; the tracker would reject every row).
-bool ClearAllowed(const TrackerField& field) {
+// Whether an empty value may be written: the rule Delete / Ctrl+X use (summary, project, status, issue type and
+// required fields keep their value; the tracker would reject the rows).
+bool ClearAllowed(const BulkEditPopupRequest& req) {
     std::vector<std::string> unused;
-    return smatchet::grid::paste::ResolveCellClear(field, unused) == smatchet::grid::paste::ClearVerdict::Clearable;
+    return smatchet::grid::paste::ResolveCellClear(req.Field, unused, req.RequiredOnRows) ==
+           smatchet::grid::paste::ClearVerdict::Clearable;
 }
 
 // Hint of the plain text box (text and number fields).
-const char* FreeValueHint(const TrackerField& field) {
-    const bool clears = ClearAllowed(field);
-    if (field.Family == TrackerFieldFamily::Number) {
+const char* FreeValueHint(const BulkEditPopupRequest& req) {
+    const bool clears = ClearAllowed(req);
+    if (req.Field.Family == TrackerFieldFamily::Number) {
         // source texts: SmatchetInput translates the hint
         return clears ? "Number (empty clears)" : "Number (required)";
     }
     return clears ? "Text (empty clears)" : "Text (required)";
 }
 
-// What the typed text means for `field` on a row that holds `current`, in the form the editors queue; false when it
+// What the typed text means for the field on a row that holds `current`, in the form the editors queue; false when it
 // does not read as the field's kind. The paste reader, so a typed value and a pasted one parse alike.
-bool ReadFreeValue(const TrackerField& field, const std::string& text, const std::string& current,
+bool ReadFreeValue(const BulkEditPopupRequest& req, const std::string& text, const std::string& current,
                    std::vector<std::string>& out) {
-    if (TrimCopy(text).empty() && !ClearAllowed(field)) {
+    if (TrimCopy(text).empty() && !ClearAllowed(req)) {
         return false; // an empty value would clear a field that must keep one
     }
     smatchet::grid::paste::PasteValueInput in;
     in.Text = text;
     in.Current = current;
-    return smatchet::grid::paste::ResolveCellText(field, in, GridToday(), out);
+    return smatchet::grid::paste::ResolveCellText(req.Field, in, GridToday(), out);
 }
 
 // Sends the typed value: one write per row (a typed date on a date-time field keeps each row's own time of day; a
@@ -561,7 +605,7 @@ void ApplyFreeValue(PopupEnv& e) {
         smatchet::grid::bulk::BulkRowInput input;
         input.IssueId = issueId;
         if (it == byId.end() ||
-            !ReadFreeValue(req.Field, req.FreeText, it->second->GetFieldValue(req.Field.Id), input.Values)) {
+            !ReadFreeValue(req, req.FreeText, it->second->GetFieldValue(req.Field.Id), input.Values)) {
             ++skipped;
             continue;
         }
@@ -634,14 +678,14 @@ void DrawDateValue(PopupEnv& e, bool isDateTime) {
     const bool haveSample = FirstSampleValue(req, sample);
     std::string picked;
     const TrackerDateTimeFieldEditor::FullPickerOutcome outcome = TrackerDateTimeFieldEditor::DrawFullDateTimePicker(
-        sample, isDateTime, ImGui::IsWindowAppearing(), picked, ClearAllowed(req.Field));
+        sample, isDateTime, ImGui::IsWindowAppearing(), picked, ClearAllowed(req));
     if (!haveSample && outcome != TrackerDateTimeFieldEditor::FullPickerOutcome::Cancel) {
         return; // every row was skipped: there is nothing to write, only Cancel does anything
     }
     switch (outcome) {
     case TrackerDateTimeFieldEditor::FullPickerOutcome::Apply: {
         std::vector<std::string> unused;
-        if (ReadFreeValue(req.Field, picked, sample, unused)) {
+        if (ReadFreeValue(req, picked, sample, unused)) {
             req.FreeText = picked;
             FinishFreeValue(e, FreeAction::Apply);
         }
@@ -684,7 +728,7 @@ void DrawDurationValue(PopupEnv& e) {
     if (explicitSubmit && !parsed.Ok && !parsed.Empty) {
         RequestDurationFieldRefocus(kLabel); // Enter on text that does not read: keep the caret in the box
     }
-    FreeAction action = DrawFreeButtons(valid, /*withClear=*/ClearAllowed(req.Field));
+    FreeAction action = DrawFreeButtons(valid, /*withClear=*/ClearAllowed(req));
     if (explicitSubmit && valid) {
         action = FreeAction::Apply;
     }
@@ -698,16 +742,16 @@ void DrawPlainValue(PopupEnv& e) {
     std::string sample;
     const bool haveSample = FirstSampleValue(req, sample);
     std::vector<std::string> unused;
-    const auto reads = [&]() { return haveSample && ReadFreeValue(req.Field, req.FreeText, sample, unused); };
+    const auto reads = [&]() { return haveSample && ReadFreeValue(req, req.FreeText, sample, unused); };
     SmatchetInput::TextOptions options;
-    options.hint = FreeValueHint(req.Field);
+    options.hint = FreeValueHint(req);
     options.focusOnAppear = true;
     options.refocusAfterEnter = !reads(); // Enter on a bad value hands the box back so it can be fixed
     ImGui::SetNextItemWidth(ImGui::GetFontSize() * 22.0f);
     const SmatchetInput::TextResult typed = SmatchetInput::Text("##bulk_free_value", req.FreeText, options);
     const bool valid = reads();
     if (haveSample && !valid) {
-        const bool emptyRequired = TrimCopy(req.FreeText).empty() && !ClearAllowed(req.Field);
+        const bool emptyRequired = TrimCopy(req.FreeText).empty() && !ClearAllowed(req);
         smatchet::ui::DrawInlineTextErrorBelowRect(
             emptyRequired ? SmatchetLocalization::T("grid.bulk.free_required", "This field can't be empty.")
                           : SmatchetLocalization::T("grid.bulk.free_invalid", "Not a valid value for this field."),
@@ -768,11 +812,14 @@ void DrawPickBody(PopupEnv& e) {
     }
     ImGui::Separator();
 
-    const OptionList list = ResolveOptionList(e.App, req);
+    OptionList list = ResolveOptionList(e.App, req);
+    if (kind == BulkFieldKind::Labels) {
+        RefreshLabelSuggestions(e, list);
+    }
     if (list.IsTransitionList) {
         smatchet::statuscombo::DrawStatusOptionsCue(list.StatusFrom, list.Freshness); // the status combo's own cue
     } else if (list.Freshness != smatchet::offline::DataFreshness::Fresh) {
-        DataFreshnessCue::Draw(list.Freshness);
+        DataFreshnessCue::Draw(list.Freshness, list.FreshnessDetail.c_str());
         ImGui::Separator();
     }
     std::string commonBefore;
@@ -790,8 +837,14 @@ void DrawPickBody(PopupEnv& e) {
     // two trackers shows rows of the pane that was clicked.
     const std::string cacheKey = !req.PaneCacheKey.empty() ? req.PaneCacheKey : e.App.PaneCacheBackendKey(req.PaneId);
     const std::string recentsScope = smatchet::recents::MakeScopeKey(cacheKey, req.Field.Id);
-    const smatchet::dropdown::Options options = smatchet::grid::bulk::BulkPickOptions(
-        kind, multi, req.Field.Id == "status", list.IsTransitionList, recentsScope);
+    smatchet::dropdown::Options options = smatchet::grid::bulk::BulkPickOptions(kind, multi, req.Field.Id == "status",
+                                                                                list.IsTransitionList, recentsScope);
+    if (req.RequiredOnRows || req.Field.IsRequired) {
+        options.ClearLabel = nullptr;
+    }
+    if (kind == BulkFieldKind::Labels && !smatchet::offline::ShouldRenderContent(list.Freshness)) {
+        options.EmptyText = ""; // the line above already says why the list is empty
+    }
     const smatchet::dropdown::Event ev = smatchet::dropdown::DrawBody(items, options);
 
     if (multi) {
@@ -826,17 +879,20 @@ void DrawConfirmBody(PopupEnv& e) {
                                                           ValuesLabel(*shown, req.PendingValues).c_str()));
     DrawSkippedRows(req.Preview);
     ImGui::Separator();
-    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply"))) {
+    // Enter applies and Esc cancels, once the Enter that picked the value is up.
+    const std::string applyLabel = SmatchetLocalization::Label("grid.bulk.apply", "Apply", "bulk_confirm_apply");
+    const std::string cancelLabel = SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_confirm_cancel");
+    smatchet::ui::ConfirmFooterSpec footer;
+    footer.PrimaryLabel = applyLabel.c_str();
+    footer.CancelLabel = cancelLabel.c_str();
+    const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(req.ConfirmScope, footer);
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         StartBulkFieldEdit(e.App, e.D, req.PaneId, EffectiveField(e.App, req), req.IssueIds, req.PendingValues,
                            req.Mode, e.ReadOnly);
-        req.Active = false;
         ImGui::CloseCurrentPopup();
     }
-    ImGui::SetItemDefaultFocus(); // Enter applies: the default-focused button of the confirm step
-    ImGui::SameLine();
-    if (ImGui::Button(SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "bulk_confirm_cancel"))) {
+    if (pick != smatchet::dialogkeys::ConfirmPick::None) {
         req.Active = false;
-        ImGui::CloseCurrentPopup();
     }
 }
 
@@ -874,9 +930,9 @@ void DrawConfirmStage(PopupEnv& e) {
     const ImGuiViewport* viewport = ImGui::GetMainViewport();
     ImGui::SetNextWindowPos(viewport->GetCenter(), ImGuiCond_Appearing, ImVec2(0.5f, 0.5f));
     bool open = true;
-    if (ImGui::BeginPopupModal(title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
+    if (smatchet::ui::BeginDialog(req.ConfirmScope, title.c_str(), &open, ImGuiWindowFlags_AlwaysAutoResize)) {
         DrawConfirmBody(e);
-        ImGui::EndPopup();
+        smatchet::ui::EndDialog(req.ConfirmScope);
     } else {
         req.Active = false; // closed with Esc or the X
     }

@@ -27,6 +27,9 @@
 # Requires: bash, coreutils `timeout`, bats; python for the driver-level cases.
 # ----------------------------------------------------------------------------
 
+# Empty until set: teardown deletes it, also when setup skips or fails.
+FIX=""
+
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
     export REPO_ROOT
@@ -540,6 +543,81 @@ EOF
     grep -qx TIMED_OUT "$FIX/out"
 }
 
+# A native Windows exe started from MSYS bash drops the append mode of an inherited handle, so two
+# separate opens of one file give stdout and stderr their own offsets and each overwrites the other.
+# The stub clears O_APPEND to do the same here.
+@test "merged stdout and stderr share one handle, so neither overwrites the other without append mode" {
+    PYTHON="$(_py)" || skip "no working python"
+    "$PYTHON" -c 'import fcntl' 2>/dev/null || skip "no fcntl"
+    cat > "$FIX/noappend.py" <<'EOF'
+import fcntl, os
+for fd in (1, 2):
+    fcntl.fcntl(fd, fcntl.F_SETFL, fcntl.fcntl(fd, fcntl.F_GETFL) & ~os.O_APPEND)
+os.write(2, b"[spawn] launching\n")
+os.write(1, b'{"captureRequested":true,"ok":true}\n')
+os.write(2, b"[spawn] sending app.quit ...\n")
+EOF
+    export PYTHON
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+ui_test_capture 30 "$PYTHON" "$FIX/noappend.py"
+printf '%s\n' "$UI_TEST_OUTPUT"
+EOF
+    _run_bounded 30 "$FIX/out" bash "$FIX/drv.sh"
+    cat "$FIX/out"
+    [ "$(cat "$FIX/out")" = $'[spawn] launching\n{"captureRequested":true,"ok":true}\n[spawn] sending app.quit ...' ]
+}
+
+@test "capture_or_fail prints the separate stderr of a killed run" {
+    cat > "$FIX/drv.sh" <<'EOF'
+. "$LIB"
+UI_TEST_STDERR_FILE="$FIX/err" ui_test_capture_or_fail 1 \
+    bash -c 'echo to-out; echo "[spawn] child log at X" >&2; exec sleep 300' || exit 7
+echo UNREACHED
+EOF
+    _run_bounded 30 "$FIX/out" bash "$FIX/drv.sh"
+    cat "$FIX/out"
+    [ "$RC" -eq 7 ]
+    grep -qx 'to-out' "$FIX/out"
+    grep -qxF '[spawn] child log at X' "$FIX/out"
+    grep -qx 'Passed: 0  Failed: 1' "$FIX/out"
+}
+
+@test "every script using capture_or_fail reports a hung run as FAILED at its bound, on the first attempt" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    _mk_hang_stub "$FIX/hang"
+    cd "$REPO_ROOT"
+    local d name n=0 bad=0 pids=()
+    for d in scripts/dev/test-*.sh; do
+        grep -q '^[^#]*ui_test_capture_or_fail ' "$d" || continue
+        n=$((n + 1))
+        name="$(basename "$d")"
+        (
+            rc=0
+            CI="" SMATCHET_DEBUG_LOG="" UI_TEST_TIMEOUT=1 SMATCHET_EXE="$FIX/hang" SMATCHET_TEST_PORT=0 \
+                timeout 40 bash "$d" > "$FIX/hung.$name" 2>&1 < /dev/null 3>&- || rc=$?
+            echo "$rc" > "$FIX/rc.$name"
+        ) 3>&- &
+        pids+=("$!")
+        # Eight at a time.
+        if [ "${#pids[@]}" -eq 8 ]; then wait "${pids[@]}"; pids=(); fi
+    done
+    [ "${#pids[@]}" -eq 0 ] || wait "${pids[@]}"
+    for d in "$FIX"/rc.*; do
+        name="${d##*/rc.}"
+        case "$(cat "$d")" in
+            1 | 2) ;;
+            *) echo "FAIL: $name exited $(cat "$d") on a hung run"; bad=1 ;;
+        esac
+        [ "$(grep -c 'WARN: hard timeout' "$FIX/hung.$name")" -eq 1 ] || { echo "FAIL: $name: expected one timed-out run"; bad=1; }
+        grep -qx 'Passed: 0  Failed: 1' "$FIX/hung.$name" || { echo "FAIL: $name printed no failed row"; bad=1; }
+    done
+    echo "ran $n script(s)"
+    [ "$n" -ge 30 ]
+    [ "$bad" -eq 0 ]
+}
+
 # _mk_win_stubs <polls-alive> — stub tasklist (lists Smatchet.exe for the first <polls-alive>
 # calls, or on every call when negative) and taskkill (logs its argv) in $FIX/bin.
 _mk_win_stubs() {
@@ -630,7 +708,7 @@ STUB
     PYTHON="$(_py)" || skip "no working python"
     export PYTHON
     _mk_wedge_stub "$FIX/wedge" 300 \
-        '{"ok":true,"data":{"ok_snippet":true,"log_lines":["hello-from-test"],"window_requested":false,"err_lines":[]}}'
+        '{"command":"debug.lua_log_test","ok":true,"data":{"ok_snippet":true,"log_lines":["hello-from-test"],"window_requested":false,"err_lines":[]}}'
     cd "$REPO_ROOT"
     SMATCHET_EXE="$FIX/wedge" SMATCHET_TEST_PORT=0 \
         _run_bounded 40 "$FIX/out" bash scripts/dev/test-lua-error-log.sh
@@ -1034,8 +1112,30 @@ STUB
     done
 }
 
+@test "the scripts that judge a run by its ok:true envelope FAIL one that was killed after printing it" {
+    PYTHON="$(_py)" || skip "no working python"
+    export PYTHON
+    cd "$REPO_ROOT"
+    local d rc
+    # 124 is what `timeout` reports for a kill.
+    printf '#!/usr/bin/env bash\necho '"'"'{"ok": true, "data": {}}'"'"'\nexit 124\n' > "$FIX/late"
+    printf '#!/usr/bin/env bash\necho '"'"'{"ok": true, "data": {}}'"'"'\n' > "$FIX/fine"
+    chmod +x "$FIX/late" "$FIX/fine"
+    for d in test-spawn-mcp-default-auth.sh local/manual-ai-anthropic-probe.sh local/manual-ai-anthropic-send.sh \
+        local/manual-ai-lmstudio-send.sh; do
+        echo "== $d"
+        rc=0; SMATCHET_EXE="$FIX/late" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 1 ]
+        grep -q 'FAIL' "$FIX/out"
+        rc=0; SMATCHET_EXE="$FIX/fine" bash "scripts/dev/$d" > "$FIX/out" 2>&1 < /dev/null || rc=$?
+        cat "$FIX/out"
+        [ "$rc" -eq 0 ]
+    done
+}
+
 @test "capture: the combined mode shares one handle (2>&1), never opens its file twice" {
-    # Two opens of one file overwrite each other in a native Windows child; Linux hides it, so pin the text.
+    # Two opens of one file overwrite each other in a native Windows child. The behaviour is tested above; this pins the text.
     local body
     body="$(sed -n '/^ui_test_capture()/,/^}/p' "$LIB")"
     [[ "$body" == *'>"$out_file" 2>&1 </dev/null'* ]]

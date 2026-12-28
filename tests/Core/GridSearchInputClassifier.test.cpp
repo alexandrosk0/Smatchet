@@ -53,8 +53,8 @@ TEST_CASE("LooksLikeTicketKey: GitHub owner/repo#N key shape") {
     CHECK_FALSE(LooksLikeTicketKey("repo#42", GridSearchBackend::GitHub));    // no owner/
 }
 
-TEST_CASE("LooksLikeTicketKey: Plane never yields a ticket key") {
-    CHECK_FALSE(LooksLikeTicketKey("PROJ-123", GridSearchBackend::Plane));
+TEST_CASE("LooksLikeTicketKey: a Plane key, but not a Plane id") {
+    CHECK(LooksLikeTicketKey("PROJ-123", GridSearchBackend::Plane));
     CHECK_FALSE(LooksLikeTicketKey("owner/repo#42", GridSearchBackend::Plane));
     CHECK_FALSE(LooksLikeTicketKey("550e8400-e29b-41d4-a716-446655440000", GridSearchBackend::Plane));
 }
@@ -132,9 +132,11 @@ TEST_CASE("ClassifyGridSearchInput: GitHub key routes to TicketKey") {
     CHECK(ClassifyGridSearchInput("dark mode", GridSearchBackend::GitHub) == GridSearchInputKind::TitleSearch);
 }
 
-TEST_CASE("ClassifyGridSearchInput: Plane never produces TicketKey") {
-    // A Jira-shaped string on a Plane pane is a title search, not a jump.
-    CHECK(ClassifyGridSearchInput("PROJ-123", GridSearchBackend::Plane) == GridSearchInputKind::TitleSearch);
+TEST_CASE("ClassifyGridSearchInput: Plane key, query and title") {
+    CHECK(ClassifyGridSearchInput("PROJ-123", GridSearchBackend::Plane) == GridSearchInputKind::TicketKey);
+    // The page address is built from the key, and Plane identifiers are uppercase. Titles stay as typed.
+    CHECK(TicketKeyFromSearchInput(" proj-123 ", GridSearchBackend::Plane) == "PROJ-123");
+    CHECK(TicketKeyFromSearchInput("payment page", GridSearchBackend::Plane) == "payment page");
     CHECK(ClassifyGridSearchInput("state:done", GridSearchBackend::Plane) == GridSearchInputKind::Jql);
     CHECK(ClassifyGridSearchInput("payment page", GridSearchBackend::Plane) == GridSearchInputKind::TitleSearch);
 }
@@ -240,7 +242,7 @@ TEST_CASE("A pasted link the backend cannot open is not a ticket key") {
     // A GitHub link in a Jira pane has no Jira key; a Jira link in a GitHub pane has no owner/repo#N.
     CHECK_FALSE(LooksLikePastedIssueUrl("https://github.com/octo/repo/issues/42", GridSearchBackend::Jira));
     CHECK_FALSE(LooksLikePastedIssueUrl("https://acme.atlassian.net/browse/PROJ-12", GridSearchBackend::GitHub));
-    // Plane has no typeable key.
+    // Plane links are not read.
     CHECK_FALSE(LooksLikePastedIssueUrl("https://acme.atlassian.net/browse/PROJ-12", GridSearchBackend::Plane));
     CHECK(ClassifyGridSearchInput("https://acme.atlassian.net/browse/PROJ-12", GridSearchBackend::Plane) !=
           GridSearchInputKind::TicketKey);
@@ -252,4 +254,47 @@ TEST_CASE("A pasted link the backend cannot open is not a ticket key") {
     CHECK_FALSE(LooksLikePastedIssueUrl("https://wiki.acme.com/display/ENG/Release-2", GridSearchBackend::Jira));
     CHECK(ClassifyGridSearchInput("https://wiki.acme.com/display/ENG/Release-2", GridSearchBackend::Jira) !=
           GridSearchInputKind::TicketKey);
+}
+
+TEST_CASE("IsIssueLinkToAnotherSite: a link counts as this pane's key only on this pane's site (#3207)") {
+    using smatchet::gridsearch::IsIssueLinkToAnotherSite;
+    using smatchet::gridsearch::IssueLinkHost;
+    const std::string acme = IssueLinkHost(GridSearchBackend::Jira, "https://ACME.atlassian.net/", "");
+    CHECK(acme == "acme.atlassian.net");
+    CHECK(IssueLinkHost(GridSearchBackend::Jira, "acme.atlassian.net", "") == acme);
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://acme.atlassian.net/browse/PROJ-12", GridSearchBackend::Jira, acme));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("acme.atlassian.net/browse/PROJ-12", GridSearchBackend::Jira, acme));
+    CHECK(IsIssueLinkToAnotherSite("https://other.atlassian.net/browse/PROJ-12", GridSearchBackend::Jira, acme));
+    CHECK(IsIssueLinkToAnotherSite("https://linear.app/team/issue/PROJ-12/title", GridSearchBackend::Jira, acme));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("PROJ-12", GridSearchBackend::Jira, acme)); // a key, not a link
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://o.net/browse/PROJ-12", GridSearchBackend::Jira, "")); // no site set
+
+    const std::string linear = IssueLinkHost(GridSearchBackend::Linear, "acme.atlassian.net", "");
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://linear.app/team/issue/ENG-1/x", GridSearchBackend::Linear, linear));
+    CHECK(IsIssueLinkToAnotherSite("https://acme.atlassian.net/browse/ENG-1", GridSearchBackend::Linear, linear));
+
+    CHECK(IssueLinkHost(GridSearchBackend::GitHub, "", "") == "github.com");
+    CHECK(IssueLinkHost(GridSearchBackend::GitHub, "", "https://api.github.com") == "github.com");
+    const std::string ghe = IssueLinkHost(GridSearchBackend::GitHub, "", "https://ghe.corp/api/v3");
+    CHECK(ghe == "ghe.corp");
+    CHECK(IsIssueLinkToAnotherSite("https://github.com/octo/repo/issues/42", GridSearchBackend::GitHub, ghe));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://www.github.com/octo/repo/issues/42", GridSearchBackend::GitHub,
+                                         "github.com"));
+
+    // The scheme's own port, written out or not, is the same site; another port is another one.
+    const std::string corp = IssueLinkHost(GridSearchBackend::Jira, " https://jira.corp:443 ", "");
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://jira.corp/browse/X-1", GridSearchBackend::Jira, corp));
+    CHECK_FALSE(IsIssueLinkToAnotherSite("https://jira.corp:443/browse/X-1", GridSearchBackend::Jira, "jira.corp"));
+    CHECK(IsIssueLinkToAnotherSite("https://jira.corp:8443/browse/X-1", GridSearchBackend::Jira, corp));
+}
+
+TEST_CASE("The query editor says JQL for Jira only") {
+    const auto label = [](const char* tracker) {
+        return std::string(smatchet::gridsearch::QueryEditorLabel(GridSearchBackendFromKey(tracker)));
+    };
+    CHECK(label("Jira") == "JQL");
+    CHECK(label("") == "JQL"); // no tracker chosen yet: Jira is the default
+    CHECK(label("Plane") == "Plane filter");
+    CHECK(label("GitHub") == "Query");
+    CHECK(label("Linear") == "Query");
 }

@@ -86,6 +86,12 @@ class SmatchetToolbarUi {
     // list keys (ui.list.move_up / move_down / remove). Each is a no-op without a selection or room to move.
     bool MoveSelectedButton(std::vector<ToolbarButton>& buttons, int delta);
     bool RemoveSelectedButton(std::vector<ToolbarButton>& buttons);
+    // Puts the last removed button back where it was and selects it.
+    void RestoreRemovedButton(std::vector<ToolbarButton>& buttons);
+    // Inserts a new button after the selected one (at the end with no selection) and selects it.
+    void InsertNewButton(std::vector<ToolbarButton>& buttons, const ToolbarButton& b);
+    // Index of a registry command id in cmdNames_, or -1.
+    int CommandIndex(const std::string& id) const;
     void DrawEditorButtonList(EditorCtx& ctx);
     void DrawEditorFieldEditor(EditorCtx& ctx);
     void DrawEditorCommandPicker(ToolbarButton& b);
@@ -137,7 +143,16 @@ class SmatchetToolbarUi {
     std::string editTrackerKey_;                // normalized views-bucket key for that backend
     bool editHasTracker_ = false;               // on open: a backend was connected and its saved buttons were read
     std::vector<std::string> cmdNames_;         // registry command names for the command picker
-    std::vector<std::string> cmdTitles_;        // their titles: the list's dimmed text, also matched by its filter
+    std::vector<std::string> cmdArgs_;          // their parameters, as the line under the args field shows them
+    // The last button Delete took out while this editor is open; Index -1 = none. One step: a second Delete
+    // replaces it. It belongs to the list (scope) it came from.
+    struct RemovedButton {
+        ToolbarButton Button;
+        int Index = -1;
+        EditScope Scope = EditScope::Global;
+    };
+    RemovedButton removed_;
+    std::vector<std::string> cmdTitles_; // their titles: the list's dimmed text, also matched by its filter
     struct ArgsCheckEntry {
         std::string Text;      // args text the status was computed for
         int Status = 0;        // toolbar_editor::ArgsJsonStatus

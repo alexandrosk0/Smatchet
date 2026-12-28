@@ -85,13 +85,14 @@ bool CellEditing() { return g_cell.State.IsEditingField(kCellIssue, kCellField);
 void DrawCellHarness(ImGuiTestContext*) {
     ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
     if (ImGui::Begin(kCellWindow, nullptr, ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        // Above the editor: the suggestions list opens below it and must not cover the "other cell".
+        if (ImGui::Button("Elsewhere##tolerant_cell")) {
+            ++g_cell.ElsewhereClicks;
+        }
         if (CellEditing()) {
             SmatchetTest_RenderTextInlineEdit(g_cell.Ticket, g_cell.Field, g_cell.State, g_cell.Edits);
         } else {
             ImGui::TextUnformatted("(not editing)");
-        }
-        if (ImGui::Button("Elsewhere##tolerant_cell")) {
-            ++g_cell.ElsewhereClicks;
         }
     }
     ImGui::End();
@@ -194,6 +195,76 @@ void RegisterFocusLossOnUnreadableToasts(ImGuiTestEngine* engine) {
     };
 }
 
+// The reason is painted over every window, so it waits while the suggestions are under the field.
+void RegisterReasonWaitsForTheList(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_ReasonDoesNotCoverTheSuggestions");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        OpenCellAndType(ctx, "1.5x");
+        const std::string expected = ExplainedDuration("1.5x");
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), expected.c_str());
+        ctx->KeyPress(ImGuiKey_DownArrow); // the whole list
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), "");
+        ctx->KeyPress(ImGuiKey_Escape); // closes the list only
+        ctx->Yield(3);
+        IM_CHECK(CellEditing());
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), expected.c_str());
+
+        // The tracker's reason for a value it turned down does the same.
+        const std::string rejected = "3h";
+        const std::string message = "Estimate is not allowed here.";
+        ctx->KeyPress(ImGuiKey_Escape); // ends the edit above
+        ctx->Yield(3);
+        IM_CHECK(!CellEditing());
+        ResetCell();
+        g_cell.State.CellRejectedValue = &rejected;
+        g_cell.State.CellRejectedMessage = &message;
+        g_cell.State.StartEditingField(kCellIssue, kCellField, "1h");
+        ctx->Yield(4);
+        g_cell.State.CellRejectedValue = nullptr;
+        g_cell.State.CellRejectedMessage = nullptr;
+        IM_CHECK_STR_EQ(g_cell.State.EditText.c_str(), "3h");
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), message.c_str());
+        ctx->KeyPress(ImGuiKey_DownArrow);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), "");
+        ctx->KeyPress(ImGuiKey_Escape);
+        ctx->Yield(3);
+        IM_CHECK(CellEditing());
+        IM_CHECK_STR_EQ(smatchet::ui::InlineErrorTextForTests().c_str(), message.c_str());
+        ResetCell();
+    };
+}
+
+// A stored value longer than the duration box is shown cut. Untouched, it is no typing mistake; changed into text that
+// does not read, it is explained like any other. Neither is saved.
+void RegisterCutDurationIsNotATypingMistake(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "DurationCell_CutValueExplainedOnlyOnceTyped");
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawCellHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const std::string stored(600, 'q');
+        for (const bool typed : {false, true}) {
+            ResetCell();
+            g_cell.Ticket.fieldValues[kCellField] = stored;
+            g_cell.State.StartEditingField(kCellIssue, kCellField, stored);
+            ctx->Yield(4);
+            if (typed) {
+                ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+                ctx->KeyChars("3x");
+                ctx->Yield(2);
+            }
+            const std::string expected = typed ? ExplainedDuration("3x") : std::string();
+            IM_CHECK_STR_EQ_NO_RET(smatchet::ui::InlineErrorTextForTests().c_str(), expected.c_str());
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            IM_CHECK_EQ_NO_RET(CellEditing(), typed);
+            IM_CHECK_EQ_NO_RET(static_cast<int>(g_cell.Edits.size()), 0);
+        }
+        ResetCell();
+    };
+}
+
 // -----------------------------------------------------------------------------------------------------------
 // The generic date field
 // -----------------------------------------------------------------------------------------------------------
@@ -221,7 +292,7 @@ TrackerParseExplain::CivilDate LocalToday() {
     return today;
 }
 
-// The caret goes into the date field from the keyboard: a click on it also opens the calendar popup.
+// The caret goes into the date field from the keyboard.
 bool FocusDateField(ImGuiTestContext* ctx) {
     ctx->SetRef(kDateWindow);
     const ImGuiID id = ctx->GetID(kDateFieldRef);
@@ -443,7 +514,7 @@ void RegisterPerforcePathFieldCommits(ImGuiTestEngine* engine) {
         const std::string original = ConfigManager::LoadAnnotateAnalysis().P4Executable;
         const PreferencesCategory categoryBefore = g_ui.preferencesCategory;
         const bool shownBefore = g_ui.showPreferences;
-        g_ui.prefsSearchBuf[0] = '\0';
+        g_ui.prefsSearch.clear();
         g_armPerforcePrefs = true;
         const bool open = prefs_test::OpenPreferences(ctx);
         IM_CHECK_NO_RET(open);
@@ -485,16 +556,86 @@ void RegisterPerforcePathFieldCommits(ImGuiTestEngine* engine) {
     };
 }
 
+// -----------------------------------------------------------------------------------------------------------
+// Where the overlay is painted (#3250)
+// -----------------------------------------------------------------------------------------------------------
+
+const char* const kOverlayWindow = "SmatchetTest::InlineErrorPlacement";
+const char* const kOverlayText =
+    "A reason that is long enough to need several lines when it is wrapped to the width of a "
+    "narrow cell, so its box is much larger than the cell it explains.";
+struct OverlayProbe {
+    bool Shown = false;
+    ImVec2 At;            // the cell's top left corner on screen
+    bool Outside = false; // draw the cell outside the window's clip rect
+} g_overlay;
+
+void DrawOverlayProbe(ImGuiTestContext*) {
+    if (!g_overlay.Shown) {
+        return;
+    }
+    const ImVec2 cell(60.0f, 18.0f);
+    ImGui::SetNextWindowPos(g_overlay.At);
+    ImGui::SetNextWindowSize(cell);
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowMinSize, ImVec2(1.0f, 1.0f));
+    ImGui::Begin(kOverlayWindow, nullptr,
+                 ImGuiWindowFlags_NoDecoration | ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings |
+                     ImGuiWindowFlags_NoFocusOnAppearing);
+    const float shift = g_overlay.Outside ? 100.0f : 0.0f;
+    smatchet::ui::DrawInlineTextErrorBelowRect(kOverlayText, ImVec2(g_overlay.At.x, g_overlay.At.y + shift),
+                                               ImVec2(g_overlay.At.x + cell.x, g_overlay.At.y + cell.y + shift));
+    ImGui::End();
+    ImGui::PopStyleVar();
+}
+
+// The box stays inside the work area at the right and the bottom edge, above the cell when there is no room below, and
+// is not painted for a cell that is scrolled out of sight.
+void RegisterOverlayStaysInTheWindow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "TolerantParse", "Overlay_StaysInsideTheWindow");
+    t->GuiFunc = DrawOverlayProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const ImGuiViewport* viewport = ImGui::GetMainViewport();
+        const ImVec2 lo = viewport->WorkPos;
+        const ImVec2 hi(lo.x + viewport->WorkSize.x, lo.y + viewport->WorkSize.y);
+        ImVec2 boxMin;
+        ImVec2 boxMax;
+        const auto draw = [&](const ImVec2& at, bool outside) {
+            g_overlay.At = at;
+            g_overlay.Outside = outside;
+            g_overlay.Shown = true;
+            smatchet::ui::ResetInlineErrorForTests();
+            ctx->Yield(2);
+            return smatchet::ui::InlineErrorBoxForTests(boxMin, boxMax);
+        };
+        IM_CHECK_NO_RET(draw(ImVec2(lo.x + 100.0f, lo.y + 100.0f), false));
+        IM_CHECK_NO_RET(boxMin.y >= lo.y + 118.0f); // under the cell where there is room
+
+        IM_CHECK_NO_RET(draw(ImVec2(hi.x - 62.0f, lo.y + 100.0f), false));
+        IM_CHECK_NO_RET(boxMax.x <= hi.x && boxMin.x >= lo.x);
+
+        IM_CHECK_NO_RET(draw(ImVec2(lo.x + 100.0f, hi.y - 20.0f), false));
+        IM_CHECK_NO_RET(boxMax.y <= hi.y - 20.0f); // above the cell
+
+        IM_CHECK_NO_RET(!draw(ImVec2(lo.x + 100.0f, lo.y + 100.0f), true));
+        g_overlay.Shown = false;
+        ctx->Yield();
+        smatchet::ui::ResetInlineErrorForTests();
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterTolerantParseInlineErrorTests(ImGuiTestEngine* engine) {
     RegisterUnreadableDurationExplainedEnterKeepsEditing(engine); // 1: grid duration cell, unreadable then fixed
     RegisterNaturalDurationCommitsCanonical(engine);              // 2: "90 m" commits "1h 30m"
     RegisterFocusLossOnUnreadableToasts(engine);                  // 3: click away on "3x": nothing saved, toast
+    RegisterReasonWaitsForTheList(engine);                        // 3b: no reason over the suggestions
+    RegisterCutDurationIsNotATypingMistake(engine);               // 3c: a cut stored value
     RegisterDateTomorrowPreviewsAndCommits(engine);               // 4: generic date field, "tomorrow"
     RegisterDateUnreadableExplainedValueKept(engine);             // 5: generic date field, "32/13"
     RegisterGridDatePickerTypedRow(engine);                       // 6: grid date picker "Type a date" row
     RegisterPerforcePathFieldCommits(engine);                     // 7: Preferences > Perforce, a pasted path
+    RegisterOverlayStaysInTheWindow(engine);                      // 8: the overlay near a window edge
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

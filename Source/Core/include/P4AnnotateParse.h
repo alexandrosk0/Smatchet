@@ -26,6 +26,12 @@ namespace P4AnnotateParse {
 std::vector<std::string> SplitLines(const std::string& s);
 
 /**
+ * Split `p4 annotate` stdout into lines, dropping only the line ending (LF or CRLF): the rest is the user's source
+ * text, whose indentation matters. Use SplitLines for output whose edge whitespace means nothing.
+ */
+std::vector<std::string> SplitAnnotateLines(const std::string& s);
+
+/**
  * Strip a trailing `@domain` suffix from a Perforce user identifier in-place. `alice@corp.io`
  * becomes `alice`. No `@` is a no-op. Empty input is a no-op.
  */
@@ -38,6 +44,7 @@ void StripP4UserDomain(std::string& user);
  * - rev user YYYY/MM/DD code
  * - rev: code
  *
+ * `outCode` is the source line as it is in the file: one separator character is taken off, its indentation stays.
  * Output strings are cleared up-front so a partial / failed match never leaks earlier state.
  * `outCode` defaults to the raw line when no format matches and the function returns false.
  * Returns true when one of the four formats matched.

@@ -4,7 +4,8 @@
 - **Priority**: P2
 - **Date**: 2026-10-05
 - **Observed on**: develop runs 36791648339 (`cb98ca0e7`, 2026-09-30) through 37269643464 (`7abcd7195`, 2026-10-05) — `Windows-on-ARM native build + ctest (atomics gate, runner-gated)` red on all 12 runs that executed it. Product bug: Issue #2303 (sibling: #2304).
-- **Status**: open
+- **Status**: open — items 1 and 2 are in the-unwilling-agentic-bunch#55, item 3 in #2802, item 4 in the-unwilling-agentic-bunch#56. The scheduled workflow that runs its `--sweep` is #2926. Left: item 5
+- **Last-reviewed**: 2026-12-23 (item 5, a pull-request lane on the newest Visual Studio image, is a cost decision for the owner)
 
 ## What happened
 

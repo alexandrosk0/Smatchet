@@ -77,4 +77,12 @@ PanelNudgeResult NudgePanelExtent(UiDrawSession& d, PanelTarget target, float de
 // One keyboard step: two lines of the current font, so it scales with the UI zoom.
 float KeyboardNudgeStepPx();
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// True while the resting line of a hidden panel is on screen. `panel`: "BottomPanel", "ViewsColumn",
+// "PrimarySideBar" or "SecondarySideBar".
+bool RevealCueShownForTest(const char* panel);
+// The same, for the point of the line at height `y`: false where a window lies over it.
+bool RevealCueShownAtForTest(const char* panel, float y);
+#endif
+
 } // namespace SmatchetBottomPanelDrag

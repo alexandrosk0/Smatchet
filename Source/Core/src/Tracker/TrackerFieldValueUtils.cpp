@@ -77,8 +77,6 @@ bool TryResolveCascadingSelection(const TrackerField& field, const std::string& 
     return true;
 }
 
-std::vector<std::string> LoadDurationSuggestions() { return ConfigManager::Load().DurationSuggestions; }
-
 std::vector<std::string> LoadCommentTemplates() { return ConfigManager::Load().WorkLogCommentTemplates; }
 
 bool IsTimeDurationField(const std::string& fieldId) {

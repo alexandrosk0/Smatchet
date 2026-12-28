@@ -7,12 +7,19 @@
 #include "AnnotateAnalysisUi.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
+#include "ITrackerBackend.h"
+#include "ITrackerCollaboration.h"
+#include "Logger.h"
+#include "PendingActionTypes.h"
 #include "SmatchetInputModifierBridge.h"
 #include "StringUtil.h"
+#include "Tracker/GitHubIssueSearchMapping.h" // IsCommitRow
 #include "Ui/GridCopyPure.h"
 #include "Ui/GridPastePure.h"
 #include "Ui/GridSelectionRowsPure.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetUserInfoUi.h"
+#include "Ui/UserInfoTargetPure.h"
 
 #include "imgui.h"
 #include "SmatchetLocalizedImGui.h"
@@ -30,8 +37,10 @@
 #endif
 
 #include <algorithm>
+#include <exception>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
 #include <string>
@@ -125,16 +134,7 @@ static void DrawAnnotateFromCallstackMenuIfAny(AppController* app, UiDrawSession
     }
 }
 
-const TrackerUser* FindUserMatchingValue(AppController& app, const std::string& value) {
-    for (const auto& u : app.GetAvailableUsers()) {
-        if (u.DisplayName == value || u.AccountId == value || u.EmailAddress == value) {
-            return &u;
-        }
-    }
-    return nullptr;
-}
-
-// "User Info..." on user-type cells (assignee/reporter/...): opens the dockable
+// "User Info..." on cells that name people (assignee/reporter/...): opens the dockable
 // User Info window targeted at the cell's user (user-info-window.md, Slice 5).
 static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* ui, const std::string& fieldId,
                                             const std::string& rawValue) {
@@ -142,29 +142,15 @@ static void DrawUserInfoMenuItemIfUserField(AppController* app, UiDrawSession* u
         return;
     }
     const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(fieldId);
-    if (!field || !field->IsUserType) {
+    if (!field || !smatchet::ui::OffersUserInfo(*field)) {
         return;
     }
     ImGui::Separator();
     if (!ImGui::MenuItem("User Info...")) {
         return;
     }
-    std::string value = TrimCopy(rawValue);
-    const TrackerUser* match = FindUserMatchingValue(*app, value);
-    if (!match) {
-        // Multi-user cells render comma-joined — retry with the first entry.
-        const size_t comma = value.find(',');
-        if (comma != std::string::npos) {
-            value = TrimCopy(value.substr(0, comma));
-            match = FindUserMatchingValue(*app, value);
-        }
-    }
-    // No catalog match (offline / stale catalog): open with the raw cell text as
-    // best-effort identity — VCS feeds still work off the email/name strings.
-    const std::string displayName = match ? match->DisplayName : value;
-    const std::string email = match ? match->EmailAddress : std::string();
-    const std::string accountId = match ? match->AccountId : value;
-    SmatchetUserInfoUi::Open(*ui, ui->pane().id, displayName, email, accountId);
+    const TrackerUser person = smatchet::ui::UserInfoTarget(rawValue, *field, app->GetAvailableUsers());
+    SmatchetUserInfoUi::Open(*ui, ui->pane().id, person.DisplayName, person.EmailAddress, person.AccountId);
 }
 
 // One key a right-click on a key cell acts on.
@@ -194,10 +180,9 @@ std::vector<KeyTarget> KeyMenuTargets(const std::string& issueKey, const CachedT
 }
 
 // The browse URL of one key. The row's own cached url (only Linear writes fieldValues["url"]; its BuildBrowseUrl
-// returns
-// "" by design) wins first: it is bound to that row. BuildIssueBrowseUrl uses the focused pane's backend and the
-// session config, which describe a different tracker when this row is in another pane of a split view, so it is used
-// only for the focused pane's rows: a link to the wrong tracker is worse than none.
+// needs the workspace address from the settings) wins first: it is bound to that row. BuildIssueBrowseUrl uses the
+// focused pane's backend and the session config, which describe a different tracker when this row is in another pane of
+// a split view, so it is used only for the focused pane's rows: a link to the wrong tracker is worse than none.
 std::string KeyTargetUrl(AppController* app, UiDrawSession* ui, const KeyTarget& target) {
     std::string url = target.Row ? target.Row->GetFieldValue("url") : std::string();
     if (url.empty() && app && ui && ui->pane().focused && !target.Id.empty()) {
@@ -255,6 +240,68 @@ void DrawKeyCellCopyMenuItems(AppController* app, UiDrawSession* ui, const std::
         ImGui::SetClipboardText(BuildGridRowsCsv(*keyMenu->tickets, *keyMenu->sortedIdx, *keyMenu->columns,
                                                  *keyMenu->catalog, keyMenu->sel->Rows)
                                     .c_str());
+    }
+}
+
+bool WatchIsQueued(const AppController& app, const std::string& backendKey, const std::string& issueKey) {
+    const std::shared_ptr<const PendingActionsSnapshot> snapshot = app.GetPendingActionsSnapshot();
+    const std::string wire = PendingActionKindWire(PendingActionKind::WatchAdd);
+    return std::any_of(snapshot->Pending.begin(), snapshot->Pending.end(), [&](const PendingActionRecord& row) {
+        return row.IssueKey == issueKey && row.Kind == wire && row.BackendKey == backendKey;
+    });
+}
+
+void ToastWatchResult(const std::string& issueKey, const PendingActionSubmitResult& result) {
+    SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    switch (result.K) {
+    case PendingActionSubmitResult::Kind::Sent:
+        toasts.Push(SmatchetLocalization::T("grid.watch.sent", "Watching"), issueKey.c_str(), ToastType::Success);
+        return;
+    case PendingActionSubmitResult::Kind::Queued: {
+        const std::string text =
+            issueKey + ": " +
+            smatchet::ui::QueuedWriteText(
+                result, SmatchetLocalization::T("grid.watch.queued_body",
+                                                "Saved offline; you will watch it when the tracker is reachable."));
+        toasts.Push(SmatchetLocalization::T("grid.watch.queued", "Watch queued"), text.c_str(),
+                    result.HeldForAccount || result.HeldForSite ? ToastType::Warning : ToastType::Info);
+        return;
+    }
+    case PendingActionSubmitResult::Kind::Failed:
+        break;
+    }
+    const std::string text = result.Error.empty() ? issueKey : issueKey + ": " + result.Error;
+    toasts.Push(SmatchetLocalization::T("grid.watch.failed", "Watch failed"), text.c_str(), ToastType::Error);
+}
+
+// Key-cell item "Watch <KEY>": subscribes the user to the clicked issue on this pane's tracker, now or, offline, once
+// it is reachable. Not drawn for a tracker that cannot do it, nor for a commit (`row` may be null). Acts on the clicked
+// key alone, so the label names it.
+void DrawWatchMenuItem(AppController* app, UiDrawSession* ui, const std::string& issueKey, const CachedTicket* row) {
+    if (!app || !ui || issueKey.empty() || (row != nullptr && smatchet::github::IsCommitRow(*row))) {
+        return;
+    }
+    const LatchedBackend pane = app->LatchPaneBackend(ui->pane().id);
+    const ITrackerCollaboration* const collaboration = pane.Backend ? pane.Backend->Collaboration() : nullptr;
+    if (collaboration == nullptr || !collaboration->SupportsWatch()) {
+        return;
+    }
+    const bool queued = WatchIsQueued(*app, pane.CacheKey, issueKey);
+    const std::string label =
+        queued ? SmatchetLocalization::Format("grid.watch.menu_queued", "Watch %s (queued)", issueKey.c_str())
+               : SmatchetLocalization::Format("grid.watch.menu", "Watch %s", issueKey.c_str());
+    // The Read-only preference alone, not a tracker that is down: a watch made offline is queued.
+    if (!ImGui::MenuItem(label.c_str(), nullptr, false, !queued && !ui->cfg.ReadOnlyMode)) {
+        return;
+    }
+    try {
+        const PendingActionTarget target = app->LatchPendingActionTargetForPane(ui->pane().id);
+        smatchet::ui::SubmitPendingActionAsync(
+            *app, [app, target, issueKey]() { return app->SubmitOrQueueWatch(target, issueKey); },
+            [issueKey](const PendingActionSubmitResult& result) { ToastWatchResult(issueKey, result); });
+    } catch (const std::exception& ex) {
+        LOG_ERROR("Grid: could not start watching %s: %s", issueKey.c_str(), ex.what());
+        ToastWatchResult(issueKey, PendingActionSubmitResult());
     }
 }
 
@@ -327,6 +374,10 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
     if (!app || !ui || readOnlyMode) {
         return;
     }
+    // The click drops the entries of a tracker the pane has left, so the item must not name one of those.
+    if (ImGui::IsWindowAppearing()) {
+        ReconcileUndoTargets(*app, *ui, ui->pane().id);
+    }
     const smatchet::grid::undo::Entry* newest = ui->gridUndo.PeekNewest(ui->pane().id);
     if (newest == nullptr || newest->Changes.empty()) {
         return;
@@ -336,14 +387,42 @@ void DrawUndoMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) 
         return;
     }
     const std::string fieldName = ctx->second.Field.Name.empty() ? ctx->second.Field.Id : ctx->second.Field.Name;
-    const std::string label =
-        newest->Changes.size() == 1
-            ? SmatchetLocalization::Format("grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", fieldName.c_str(),
-                                           newest->Changes.front().IssueId.c_str())
-            : SmatchetLocalization::Format("grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", fieldName.c_str(),
-                                           static_cast<int>(newest->Changes.size()));
+    const std::size_t cells = ui->gridUndo.CellsUndoneWith(*newest);
+    std::string label;
+    if (cells > newest->Changes.size()) {
+        // One key press wrote several columns, and one undo takes them all back.
+        label = SmatchetLocalization::Format("grid.undo.menu_group", "Undo %d changed cells (Ctrl+Z)",
+                                             static_cast<int>(cells));
+    } else if (cells == 1) {
+        label = SmatchetLocalization::Format("grid.undo.menu_one", "Undo %s on %s (Ctrl+Z)", fieldName.c_str(),
+                                             newest->Changes.front().IssueId.c_str());
+    } else {
+        label = SmatchetLocalization::Format("grid.undo.menu_many", "Undo %s on %d rows (Ctrl+Z)", fieldName.c_str(),
+                                             static_cast<int>(cells));
+    }
     if (ImGui::MenuItem(label.c_str())) {
         UndoNewestGridEntry(*app, *ui, ui->pane().id);
+    }
+}
+
+// Data-cell item "Revert last bulk edit (N rows)": takes back this pane's newest bulk job even under newer single
+// edits, through the same history entry Ctrl+Z and the toast's Undo use. Disabled while the job is still saving.
+void DrawRevertBulkMenuItem(AppController* app, UiDrawSession* ui, bool readOnlyMode) {
+    if (!app || !ui || readOnlyMode) {
+        return;
+    }
+    const smatchet::grid::undo::Entry* bulk = ui->gridUndo.PeekNewestBulk(ui->pane().id);
+    if (bulk == nullptr) {
+        return;
+    }
+    const std::uint64_t entryId = bulk->Id;
+    const int rows = static_cast<int>(ui->gridUndo.StepIssueCount(entryId));
+    const std::string label =
+        rows == 1
+            ? std::string(SmatchetLocalization::T("grid.undo.menu_last_bulk_one", "Revert last bulk edit (1 row)"))
+            : SmatchetLocalization::Format("grid.undo.menu_last_bulk", "Revert last bulk edit (%d rows)", rows);
+    if (ImGui::MenuItem(label.c_str(), nullptr, false, !ui->gridUndo.StepPending(entryId))) {
+        UndoGridEntryById(*app, *ui, entryId);
     }
 }
 
@@ -431,6 +510,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
         if (fieldId.empty()) {
             // Key cell: Copy / Copy link act on every selected key; there is no "Copy raw" (the key is the raw value).
             DrawKeyCellCopyMenuItems(app, ui, issueKey, rowForAnnotateMenu, keyMenu);
+            DrawWatchMenuItem(app, ui, issueKey, rowForAnnotateMenu);
         } else {
             if (ImGui::MenuItem("Copy")) {
                 // A click inside a selection of more than one cell copies the selection (as Ctrl+C does); a click
@@ -455,6 +535,7 @@ void DrawGridCellRightClickPopups(const std::string& imguiStackId, const std::st
             DrawPasteMenuItems(ui, issueKey, fieldId, readOnlyMode, keyMenu);
             DrawBulkEditMenuItem(ui, issueKey, readOnlyMode, keyMenu);
             DrawUndoMenuItem(app, ui, readOnlyMode);
+            DrawRevertBulkMenuItem(app, ui, readOnlyMode);
         }
         DrawAnnotateFromCallstackMenuIfAny(app, ui, rowForAnnotateMenu, issueKey);
         DrawUserInfoMenuItemIfUserField(app, ui, fieldId, rawValue);
@@ -595,6 +676,10 @@ std::string GetCellRawForCopy(const CachedTicket& ticket, const TicketGridColumn
         return DisplayValueForTrackerDateField(column.FieldId, fieldMeta, raw);
     }
     return raw;
+}
+
+std::vector<TrackerIssueTypeCreateMeta> CopyIssueTypeCreateMeta(const AppController& app) {
+    return app.CopyIssueTypeCreateMeta();
 }
 
 void CopyGridRectAsTsv(const std::vector<CachedTicket>& tickets, const std::vector<size_t>& sortedIdx,
@@ -887,6 +972,10 @@ bool ImGuiEffectiveKeyShift() { return ImGui::GetIO().KeyShift; }
 
 std::string BuildCellKey(const std::string& issueId, const std::string& fieldId) { return issueId + "|" + fieldId; }
 
+std::string CellWriteKey(const std::string& backendKey, const std::string& issueId, const std::string& fieldId) {
+    return backendKey + '\x1f' + issueId + '\x1f' + fieldId;
+}
+
 // Persist the current view's JQL query to history and trigger a backend sync with deferred config write.
 // The configuration is persisted through the coalescing config-save worker to avoid blocking the UI thread.
 void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore& store, bool pushHistory,
@@ -901,5 +990,11 @@ void SyncWithCurrentView(AppController& app, UiDrawSession& d, const ViewsStore&
     smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     if (pushHistory)
         d.navHistory.Push(NavigationEntry{d.cfg.JqlQuery});
+    if (app.IsPaneSyncLive(d.focusedPaneId) || app.GetPaneLastSyncSessionStats(d.focusedPaneId).RequestId != 0) {
+        // The pane's rows answer this query from now on: a focus switch back compares it with the view's. After a
+        // failed sync this also stops the timed retry, which would run the saved query over it. A pane that never ran
+        // a sync is left to its first one, which also loads its saved rows.
+        app.RecordPaneSyncKick(d.focusedPaneId, d.cfg.JqlQuery);
+    }
     app.SyncWithBackendMode(&d.cfg, &store, mode);
 }

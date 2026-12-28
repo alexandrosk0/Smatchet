@@ -1,8 +1,9 @@
-// startup_config_toast.test.cpp - bucket-E for the startup toast about a settings file that could not be opened
-// (#2646): the app raises it, and its text, the longest of the startup toasts, is drawn whole and inside the toast in
-// English and in French. scripts/dev/test-ui-startup-config-toast.sh starts the app on a settings file over the 64 MiB
-// read cap, which no platform opens; without that launch the case skips. When the warning is raised and which text is
-// chosen are covered in tests/Core/ConfigUnreadableFile.test.cpp and AppControllerUnreadableConfig.posix.test.cpp.
+// startup_config_toast.test.cpp - bucket-E for the startup toasts about a settings file (#2646) and about the saved
+// views and panes files (#2898) that could not be opened: the app raises each, and its text is drawn whole and inside
+// the toast in English and in French. scripts/dev/test-ui-startup-config-toast.sh starts the app on all three files
+// over the 64 MiB read cap, which no platform opens; without that launch the cases skip. When a warning is raised and
+// which text is chosen are covered in tests/Core/ConfigUnreadableFile.test.cpp, LayoutFileUnreadable.test.cpp and
+// AppControllerUnreadableConfig.posix.test.cpp.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
@@ -23,12 +24,12 @@
 
 namespace {
 
-bool StartedOnUnreadableSettings() {
+bool StartedOnUnreadableFiles() {
 #ifdef _MSC_VER
 #pragma warning(push)
 #pragma warning(disable : 4996) // getenv: cross-platform — _dupenv_s is MSVC-only
 #endif
-    const char* v = std::getenv("SMATCHET_UITEST_UNREADABLE_SETTINGS");
+    const char* v = std::getenv("SMATCHET_UITEST_UNREADABLE_FILES");
 #ifdef _MSC_VER
 #pragma warning(pop)
 #endif
@@ -45,11 +46,18 @@ template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int m
     return pred();
 }
 
-std::string WarningText() {
+std::string SettingsWarningText() {
     ConfigManager::StartupConfigWarning warning;
     warning.FileName = "smatchet_config.json";
     warning.Unreadable = true;
     return smatchet::ui::StartupConfigWarningText(warning);
+}
+
+std::string LayoutWarningText(const char* fileName, bool unreadable) {
+    ConfigManager::StartupConfigWarning warning;
+    warning.FileName = fileName;
+    warning.Unreadable = unreadable;
+    return smatchet::ui::LayoutFileWarningText(warning);
 }
 
 bool HistoryHas(const std::string& message, ToastType type) {
@@ -119,25 +127,54 @@ void CheckToastShowsAllOf(ImGuiTestContext* ctx, const std::string& message) {
     IM_CHECK(workArea.Contains(toastRect));
 }
 
+/// Checks the toast of `text()` in English, then in French. Leaves the app in English with no toast up.
+template <typename Text> void CheckToastInBothLanguages(ImGuiTestContext* ctx, Text text) {
+    const std::string english = text();
+    CheckToastShowsAllOf(ctx, english);
+    SmatchetLocalization::SetLanguage("fr");
+    const std::string french = text();
+    IM_CHECK_NO_RET(french != english);
+    CheckToastShowsAllOf(ctx, french);
+    SmatchetLocalization::SetLanguage("en");
+    SmatchetToastManager::Instance().DismissAllLive();
+}
+
+/// False, with a skip in the log, when the app was not started by the driver script.
+bool ReadyOnUnreadableFiles(ImGuiTestContext* ctx) {
+    if (StartedOnUnreadableFiles()) {
+        return true;
+    }
+    ctx->LogInfo("SKIP: not started on unreadable files — run scripts/dev/test-ui-startup-config-toast.sh");
+    return false;
+}
+
 void RegisterUnreadableSettingsToast(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "StartupConfigToast", "UnreadableSettingsToastShowsItsWholeText");
     t->TestFunc = [](ImGuiTestContext* ctx) {
-        if (!StartedOnUnreadableSettings()) {
-            ctx->LogInfo("SKIP: not started on an unreadable settings file — run "
-                         "scripts/dev/test-ui-startup-config-toast.sh");
+        if (!ReadyOnUnreadableFiles(ctx)) {
             return;
         }
         // Asked of the history: a slow launch may have used up the toast's 12 s already.
-        const std::string english = WarningText();
-        IM_CHECK(YieldUntil(ctx, [&] { return HistoryHas(english, ToastType::Warning); }));
-        CheckToastShowsAllOf(ctx, english);
+        const std::string raised = SettingsWarningText();
+        IM_CHECK(YieldUntil(ctx, [&] { return HistoryHas(raised, ToastType::Warning); }));
+        CheckToastInBothLanguages(ctx, SettingsWarningText);
+    };
+}
 
-        SmatchetLocalization::SetLanguage("fr");
-        const std::string french = WarningText();
-        IM_CHECK_NO_RET(french != english);
-        CheckToastShowsAllOf(ctx, french);
-        SmatchetLocalization::SetLanguage("en");
-        SmatchetToastManager::Instance().DismissAllLive();
+void RegisterUnreadableLayoutToasts(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "StartupConfigToast", "UnreadableViewsAndPanesToastsShowTheirWholeText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!ReadyOnUnreadableFiles(ctx)) {
+            return;
+        }
+        for (const char* const fileName : {"smatchet_views.json", "smatchet_panes.json"}) {
+            ctx->LogInfo("%s", fileName);
+            const std::string raised = LayoutWarningText(fileName, true);
+            IM_CHECK(YieldUntil(ctx, [&] { return HistoryHas(raised, ToastType::Warning); }));
+            CheckToastInBothLanguages(ctx, [&] { return LayoutWarningText(fileName, true); });
+            // The damaged-file text is only drawn here: this launch does not raise it.
+            CheckToastInBothLanguages(ctx, [&] { return LayoutWarningText(fileName, false); });
+        }
     };
 }
 
@@ -145,6 +182,7 @@ void RegisterUnreadableSettingsToast(ImGuiTestEngine* engine) {
 
 extern "C" void SmatchetRegisterStartupConfigToastTests(ImGuiTestEngine* engine) {
     RegisterUnreadableSettingsToast(engine);
+    RegisterUnreadableLayoutToasts(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS

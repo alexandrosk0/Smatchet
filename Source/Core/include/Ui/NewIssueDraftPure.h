@@ -21,8 +21,9 @@ namespace newissue {
 /// Puts the typed field texts of a restored row that no input has drawn yet (`kept`: a column the view does not show)
 /// into `draft`, over any value inherited for the same field. A field that has an edit buffer in `drawn` is left to
 /// that buffer. `kept` itself stays: a create that fails still needs it.
-inline void ApplyUndrawnKeptTexts(IssueDraft& draft, const std::unordered_map<std::string, std::string>& kept,
-                                  const std::unordered_map<std::string, std::vector<char>>& drawn) {
+template <typename Buffer>
+void ApplyUndrawnKeptTexts(IssueDraft& draft, const std::unordered_map<std::string, std::string>& kept,
+                           const std::unordered_map<std::string, Buffer>& drawn) {
     for (const auto& field : kept) {
         const auto buffer = drawn.find(field.first);
         if (buffer == drawn.end() || buffer->second.empty()) {
@@ -45,7 +46,7 @@ inline void MapParentCell(IssueDraft& draft) {
 
 /// Whether the zero-terminated text in `buf` leaves no room for one more whole UTF-8 character. The tail stays zero
 /// until the text gets there, so an ordinary text costs one read.
-inline bool FieldIsFull(const std::vector<char>& buf) {
+template <typename Buffer> bool FieldIsFull(const Buffer& buf) {
     constexpr std::size_t kTail = 5; // the terminator, and the 4 bytes a character may need
     return buf.size() > kTail && buf[buf.size() - kTail] != '\0' && std::strlen(buf.data()) + kTail >= buf.size();
 }

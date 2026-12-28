@@ -46,6 +46,7 @@ struct FieldStepFailure {
     /// made meanwhile. A new issue has none.
     bool HasOriginalValue = false;
     std::string OriginalValue;
+    bool Kept = false; ///< it has a row in the offline queue, so nothing has to be kept for it again
 };
 
 /**
@@ -86,6 +87,8 @@ struct IssueCreateResult {
     /// > 0 when the tracker could not be reached and the draft was saved to the offline queue instead
     /// (AppController::CreateOrQueueIssueAsync, Quality Pillar 6): the queue row that creates it on reconnect.
     std::int64_t QueuedOfflineId = 0;
+    /// The account the draft was submitted with (IssueDraft::QueuedAccount), for a caller that queues it afterwards.
+    std::string QueuedAccount;
     /// On a failed live create: keeps the draft's staged copies from being deleted by the replay of another row that
     /// shares them, until the caller has queued the draft or dropped the result (OfflineQueueService::RunLiveCreate).
     smatchet::staging::StagedCopyLeases::Lease StagedLease;

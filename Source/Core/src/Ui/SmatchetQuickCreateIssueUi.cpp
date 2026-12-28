@@ -4,7 +4,7 @@
 
 #include "SmatchetQuickCreateIssueUi.h"
 
-// SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=popup needs the create pipeline (CreateIssueAsync/QueueCreateOffline/GetRequiredFieldSet/BuildDraftFromLastTicket) plus SmatchetProjectPicker::Draw which takes AppController&, same facet set as the grandfathered SmatchetNewIssueDraftUi.cpp; owner=quick-create-issue-unreal-context; revisit=2027-11-30)
+// SMATCHET_DEVIATION(rule=app-controller-fan-in; reason=popup needs the create pipeline (CreateOrQueueIssueAsync/GetRequiredFieldSet/BuildDraftFromLastTicket) plus SmatchetProjectPicker::Draw which takes AppController&, same facet set as the grandfathered SmatchetNewIssueDraftUi.cpp; owner=quick-create-issue-unreal-context; revisit=2027-11-30)
 #include "AppController.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
@@ -12,6 +12,7 @@
 #include "Diagnostics/EngineContextFormat.h"
 #include "Diagnostics/EngineHostContext.h"
 #include "FilterDropdown.h"
+#include "SmatchetDestructiveButton.h"
 #include "TrackerOptionDropdown.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
@@ -28,6 +29,8 @@
 #include "Ui/NewIssueDraftPure.h"
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetInput.h"
+#include "Ui/SmatchetNewIssueDraftFields.h"
 #include "Ui/SmatchetSubmitKeys.h"
 
 #include "imgui.h"
@@ -123,6 +126,16 @@ bool s_quickCreateContextQuiet = false;
 // The prefill put new text into the description since it was last drawn.
 bool s_quickCreateDescriptionReplaced = false;
 ImGuiID s_quickCreateDescriptionId = 0;
+
+// What the running create sent. "Create another" empties a field only while it still holds that text: anything else is
+// the next issue, already being typed.
+std::string s_sentSummary;
+std::string s_sentDescription;
+// The issue as it was sent: the window may already hold the next issue.
+IssueDraft s_sentDraft;
+ImGuiID s_summaryInputId = 0;
+// The window stayed open for the next issue: the caret goes to the summary on the next draw.
+bool s_focusSummaryForNextIssue = false;
 
 // The text last handed to the draft store, to notice a change without allocating each frame.
 std::string s_quickCreateSyncedSummary;
@@ -326,15 +339,7 @@ void FetchProjectCatalog(AppController& app, UiDrawSession& d, const std::string
         return;
     }
     d.quickCreateLastFetchedProjectKey = projectKey;
-    const TrackerConfig refetchCfg = d.cfg;
-    app.LaunchBackgroundTask([&app, refetchCfg, projectKey]() {
-        try {
-            app.RefreshFieldCatalog(refetchCfg, projectKey);
-        } catch (...) {
-            // RefreshFieldCatalog logs internally; never let an escape cross the worker boundary.
-            LOG_DEBUG("QuickCreateIssueUi: catalog refresh worker caught exception");
-        }
-    });
+    app.StartFieldCatalogRefresh(app, d.cfg, projectKey);
 }
 
 // The issue is for another project now. Its type keeps the name only, until that project's catalog gives the id.
@@ -410,6 +415,9 @@ void DrawOtherTrackerNotice(const AppController& app, UiDrawSession& d) {
 // from the last-ticket draft heuristics, then apply (and clear) any prefills the
 // `issue.quick_create.open` command args carried.
 void SeedOnOpen(AppController& app, UiDrawSession& d) {
+    // The window may be open with the caret in a field: ImGui's own copy would write its old text over the new one.
+    SmatchetInput::DropFieldEdit(s_summaryInputId);
+    SmatchetInput::DropFieldEdit(s_quickCreateComposer.inputId);
     // Closed with the window's X (not ResetAndClose): the next open starts on the box, not the preview.
     smatchet::ui::composer::Reset(s_quickCreateComposer);
     s_quickCreateSiteKey = app.FocusedCacheBackendKey();
@@ -546,9 +554,88 @@ void ReportCreateFailure(UiDrawSession& d, const std::string& error) {
                                           ToastType::Error);
 }
 
+// Empties a text for the next issue. False when another one than was sent is there: that stays.
+bool ClearSentText(std::vector<char>& buf, std::size_t cap, ImGuiID inputId, const std::string& sent) {
+    const std::string text = BufText(buf);
+    if (!text.empty() && text != sent) {
+        return false;
+    }
+    SmatchetInput::DropFieldEdit(inputId); // ImGui's own copy would write the sent text back
+    AssignBuf(buf, cap, std::string());
+    return true;
+}
+
+// The issue was created or queued. "Create another" keeps the window open with its project and type and empties the
+// summary and the description, which starts again from the engine context, as at a fresh open. When the user has closed
+// the window meanwhile, text already typed for the next issue is kept for the next open. Otherwise it ends here.
+void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
+    EraseQuickCreateDraft();
+    if (!d.cfg.CreateAnotherIssue) {
+        ResetAndClose(d);
+        d.showQuickCreateIssue = d.quickCreateOpenLatch; // an open asked for meanwhile still opens
+        return;
+    }
+    d.quickCreateError.clear();
+    d.quickCreateQueueOffered = false;
+    d.quickCreateDraft.FieldValues.clear();
+    const bool summaryCleared = ClearSentText(d.quickCreateSummaryBuf, kSummaryBufCap, s_summaryInputId, s_sentSummary);
+    // Engine context that arrived while the create ran is not the user's text: it goes like the text that was sent.
+    const std::string ownDescription = d.quickCreateDescUserEdited ? s_sentDescription : BufText(d.quickCreateDescBuf);
+    const bool descriptionCleared =
+        ClearSentText(d.quickCreateDescBuf, kQcDescBufCap, s_quickCreateComposer.inputId, ownDescription);
+    // The next issue goes to the pane focused now. Another tracker has its own projects and people.
+    // Text already typed for it stays with the tracker it was typed for, and the notice offers the move.
+    const bool newTracker = OtherTrackerFocused(app) && summaryCleared && descriptionCleared;
+    if (newTracker) {
+        s_quickCreateSiteKey = app.FocusedCacheBackendKey();
+        SeedProjectAndType(app, d);
+        d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
+    }
+    if (descriptionCleared) {
+        smatchet::ui::composer::ResetForNextText(s_quickCreateComposer);
+        if (newTracker) {
+            smatchet::ui::composer::RelatchPane(s_quickCreateComposer, s_quickCreateSiteKey,
+                                                app.FocusedBackendSupportsMentions());
+        }
+        d.quickCreateDescUserEdited = false;
+        if (d.showQuickCreateIssue && !d.quickCreateOpenLatch) {
+            LaunchContextPrefill(app, d);
+        }
+    }
+    if (!summaryCleared || !descriptionCleared) {
+        TakeOverQuickCreateDraft(); // typed while the create ran: the user's text, kept from now on
+    }
+    SyncQuickCreateDraft(d); // here: a closed or collapsed window does not, and a waiting open seeds the fields first
+    if (!d.showQuickCreateIssue) {
+        ResetAndClose(d);
+        return;
+    }
+    s_focusSummaryForNextIssue = summaryCleared && descriptionCleared;
+}
+
+// The create failed: what is in the fields now is kept, also what was typed while it ran. A caller's text edited
+// meanwhile is the user's from here on.
+void KeepTextAfterFailedCreate(const UiDrawSession& d, bool maybeCreated) {
+    if (BufText(d.quickCreateSummaryBuf) != s_sentSummary ||
+        (d.quickCreateDescUserEdited && BufText(d.quickCreateDescBuf) != s_sentDescription)) {
+        TakeOverQuickCreateDraft();
+    }
+    // MarkQuickCreateDraftSending marked the kept text. A create that may have landed keeps the mark, so a later open
+    // says to check before creating it again; any other failure takes back the mark this send added. Not the caller's
+    // text (sync suspended): the kept draft is another one, never sent. Emptied fields keep no mark for a later draft.
+    if (!s_quickCreateSyncSuspended) {
+        if (maybeCreated && QuickCreateHasUserContent(d)) {
+            smatchet::drafts::Put(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope, "1");
+        } else if (maybeCreated || !s_quickCreateMarkedBeforeSend) {
+            smatchet::drafts::Erase(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope);
+        }
+    }
+    SyncQuickCreateDraft(d);
+}
+
 // Fold the finished create future into toast / banner state. Runs even while the
 // window is hidden so a submit-then-close still reports its outcome.
-void PollCreateFuture(UiDrawSession& d) {
+void PollCreateFuture(AppController& app, UiDrawSession& d) {
     if (!d.quickCreateInFlight || !d.quickCreateFuture.valid() ||
         d.quickCreateFuture.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
         return;
@@ -562,8 +649,7 @@ void PollCreateFuture(UiDrawSession& d) {
         }
         SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.quick_create", "Quick create"), text,
                                               HasPartialFailure(r) ? ToastType::Warning : ToastType::Success);
-        EraseQuickCreateDraft();
-        ResetAndClose(d);
+        FinishSentQuickCreate(app, d);
         return;
     }
     if (r.QueuedOfflineId > 0) {
@@ -572,25 +658,16 @@ void PollCreateFuture(UiDrawSession& d) {
             SmatchetLocalization::T("toast.quick_create", "Quick create"),
             SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay."),
             ToastType::Info);
-        EraseQuickCreateDraft();
-        ResetAndClose(d);
+        FinishSentQuickCreate(app, d);
         return;
     }
-    // A create that may have landed is never queued: resending it could create the issue twice. The kept text stays
-    // marked (MarkQuickCreateDraftSending), so a later open says to check before creating it again. Any other failure
-    // did not create it, so the mark this send added goes.
     const bool ambiguous = IsAmbiguousCreateFailure(r);
-    if (!s_quickCreateSyncSuspended) {
-        if (ambiguous) {
-            smatchet::drafts::Put(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope, "1");
-        } else if (!s_quickCreateMarkedBeforeSend) {
-            smatchet::drafts::Erase(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope);
-        }
-    }
+    KeepTextAfterFailedCreate(d, ambiguous);
     if (IsOfflineQueueableFailure(r)) {
         ReportCreateFailure(d, "Create failed (" + r.Error + ") and queue offline failed.");
         return;
     }
+    // A create that may have landed is never queued: resending it could create the issue twice.
     ReportCreateFailure(d, ambiguous ? r.Error + " " + kAmbiguousCreateHint : r.Error);
     // Server-side required fields this popup doesn't render → point at the full flow.
     d.quickCreateQueueOffered = !r.MissingFieldIds.empty();
@@ -601,10 +678,11 @@ void OnSubmit(AppController& app, UiDrawSession& d) {
         d.quickCreateError = QuickCreateMissingReason(app, d); // the create goes to the focused tracker
         return;
     }
-    const std::string sendKey = app.FocusedCacheBackendKey();
-    d.quickCreateDraft.FieldValues["summary"] = BufText(d.quickCreateSummaryBuf);
-    const std::string description =
-        smatchet::ui::composer::TextForSend(s_quickCreateComposer, BufText(d.quickCreateDescBuf), sendKey, d.cfg);
+    s_sentSummary = BufText(d.quickCreateSummaryBuf);
+    s_sentDescription = BufText(d.quickCreateDescBuf);
+    d.quickCreateDraft.FieldValues["summary"] = s_sentSummary;
+    const std::string description = smatchet::ui::composer::TextForSend(s_quickCreateComposer, s_sentDescription,
+                                                                        app.FocusedCacheBackendKey(), d.cfg);
     if (description.empty()) {
         d.quickCreateDraft.FieldValues.erase("description");
     } else {
@@ -624,9 +702,10 @@ void OnSubmit(AppController& app, UiDrawSession& d) {
     d.quickCreateQueueOffered = false;
     s_quickCreateClosedError.clear();
     MarkQuickCreateDraftSending(d);
+    s_sentDraft = d.quickCreateDraft;
     // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
     d.quickCreateFuture =
-        smatchet::newissue::LaunchCreateOrFail([&app, &d] { return app.CreateOrQueueIssueAsync(d.quickCreateDraft); });
+        smatchet::newissue::LaunchCreateOrFail([&app] { return app.CreateOrQueueIssueAsync(s_sentDraft); });
     d.quickCreateInFlight = true;
 }
 
@@ -742,6 +821,12 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
         }
     }
 
+    ImGui::SameLine();
+    // Unticked while a create runs, its end would close the window with the next issue's text.
+    ImGui::BeginDisabled(d.quickCreateInFlight);
+    SmatchetNewIssueDraft::DrawCreateAnotherCheckbox(d);
+    ImGui::EndDisabled();
+
     // Create button, Ctrl+Enter anywhere in the popup, or Enter in Summary: one submit path. A
     // key press that cannot create yet says why, the way the disabled Create button would.
     if (submitClicked || (canSubmit && (keys.Submit || summaryEnter))) {
@@ -815,7 +900,7 @@ void DrawQuickCreateDescription(AppController& app, UiDrawSession& d) {
 } // namespace
 
 void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
-    PollCreateFuture(d);
+    PollCreateFuture(app, d);
 
     if (!d.showQuickCreateIssue) {
         return;
@@ -857,9 +942,10 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (!d.quickCreateInFlight && OtherTrackerFocused(app)) {
         DrawOtherTrackerNotice(app, d);
     }
-    // While a create runs every field shows what was sent (#3268). The pickers list the focused tracker's projects and
-    // types: closed while the issue is for another one, too.
-    ImGui::BeginDisabled(d.quickCreateInFlight);
+    // While a create runs every field shows what was sent (#3268), unless the next issue can be typed meanwhile
+    // ("Create another": FinishSentQuickCreate keeps it). The pickers list the focused tracker's projects and types:
+    // closed while the issue is for another one, too.
+    ImGui::BeginDisabled(d.quickCreateInFlight && !d.cfg.CreateAnotherIssue);
     ImGui::BeginDisabled(OtherTrackerFocused(app));
     DrawProjectRow(app, d);
     DrawIssueTypeRow(app, d);
@@ -871,11 +957,16 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     if (d.quickCreateSummaryBuf.size() < kSummaryBufCap) {
         d.quickCreateSummaryBuf.assign(kSummaryBufCap, '\0');
     }
-    if (d.quickCreateOpenLatch) {
+    using SmatchetNewIssueDraft::NextIssueCaret;
+    const NextIssueCaret caret =
+        s_focusSummaryForNextIssue ? SmatchetNewIssueDraft::CaretForNextIssue() : NextIssueCaret::Leave;
+    if (d.quickCreateOpenLatch || caret == NextIssueCaret::Take) {
         ImGui::SetKeyboardFocusHere();
     }
+    s_focusSummaryForNextIssue = !d.quickCreateOpenLatch && caret == NextIssueCaret::Wait;
     const bool summaryEnter = ImGui::InputText("##quickcreate_summary", d.quickCreateSummaryBuf.data(),
                                                d.quickCreateSummaryBuf.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+    s_summaryInputId = ImGui::GetItemID();
     if (ImGui::IsItemEdited() && !d.quickCreateInFlight) {
         // The user's text now. Not while a create runs: its result settles the entry as it was when sent.
         TakeOverQuickCreateDraft();

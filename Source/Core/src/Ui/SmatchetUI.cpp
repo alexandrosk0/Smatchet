@@ -31,6 +31,7 @@
 #include "UiPerfMonitor.h"
 #include "SmatchetPerfUi.h"
 #include "SmatchetPlanDocViewerUi.h"
+#include "SmatchetGridPaneWindows.h"
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "SmatchetBugReportUi.h"
 #include "SmatchetQuickCreateIssueUi.h"
@@ -47,6 +48,7 @@
 #include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
+#include "Ui/SmatchetCjkFonts.h"
 #include "SmatchetLocalization.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "SmatchetWhisperOverlayUi.h"
@@ -136,7 +138,7 @@ void SmatchetUI::Draw(AppController& app) {
     // they can never invalidate a live pointer held by the dashboard / pane draw
     // contexts. Every Views store mutation that resizes the vector MUST go through
     // one of these latches — never mid-frame from a click handler.
-    applyPendingViewCreate(d);
+    applyPendingViewCreate(app, d);
     applyPendingViewDelete(app, d);
     // A pasted or dropped Jira link text, and the gesture's next step; it can add a view, so it runs here too.
     applyPendingLinkGesture(app, d);
@@ -189,6 +191,13 @@ void SmatchetUI::Draw(AppController& app) {
 }
 
 void SmatchetUI::EndFrame() {
+    if (shiftHiddenForPaste_) {
+        // ImGui asserts at the end of the frame that io.KeyMods still matches the keys that are down.
+        ::ImGuiIO& io = ::ImGui::GetIO();
+        io.KeyMods |= ImGuiMod_Shift;
+        io.KeyShift = true;
+        shiftHiddenForPaste_ = false;
+    }
     UiDrawSession& d = g_ui;
     if (d.effectiveUiMode == EffectiveUiMode::Desktop && d.mobileDockSeeded) {
         drawMobileRestoreDesktopIni(d);
@@ -227,6 +236,7 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
         LOG_INFO("SmatchetUI: LayoutSchemaVersion %d < %d — resetting layout to VS shell default.",
                  g_ui.cfg.LayoutSchemaVersion, ConfigManager::kCurrentLayoutSchemaVersion);
         resetWindowLayoutToDefault(g_ui);
+        g_ui.pendingLayoutResetOffersUndo = false; // the old layout does not fit this version
         g_ui.cfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
         ConfigManager::Save(g_ui.cfg);
     }
@@ -243,6 +253,7 @@ void SmatchetUI::drawInitConfigOnce(AppController& app, UiDrawSession& d) {
     if (!g_ui.cfg.SelectedFontName.empty() && g_ui.cfg.SelectedFontName != "Segoe UI") {
         SmatchetRequestFontReload(g_ui.cfg.SelectedFontName, 16.0f);
     }
+    SmatchetSetCjkGlyphs(g_ui.cfg.CjkGlyphs);
 }
 
 // Per-frame zoom / density / theme re-application. All three are idempotent and only
@@ -488,8 +499,8 @@ void SmatchetUI::drawPreWindowOverlays(AppController& app, UiDrawSession& d) {
     // Rebindable keyboard shortcuts (replaces the former hardcoded handle*Shortcuts plus
     // the inline dock-debug Ctrl+Alt+D, F11, palette-toggle, and bug-report polls). Runs
     // first so a bound hotkey is dispatched before any sub-window can swallow the key
-    // event. ui.command_palette is special-cased inside dispatchKeybindings so it can
-    // self-gate on BackendHasBeenReachable.
+    // event. ui.command_palette is special-cased inside dispatchKeybindings (the palette is a
+    // widget, not a registry command).
     dispatchKeybindings(app, d);
 
     // Unified Command System: palette window render. The Ctrl+Shift+P open/close is
@@ -592,8 +603,8 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
 void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession& d) {
     {
         SMATCHET_UI_PERF_SCOPE("ViewState::EnsureLoaded");
-        ViewState.EnsureLoaded(g_ui.cfg);
         const std::string bk = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+        ViewState.EnsureLoaded(g_ui.cfg);
         // SESSION-level backend-change detector (review HIGH-4): the state this reset
         // guards (catalog, initial sync, live context, view-editor buffers) is
         // session-scoped, so the delta must be too. Per-pane tracking went blind on
@@ -794,22 +805,17 @@ void SmatchetUI::drawChromeAndModeToggles(AppController& app, UiDrawSession& d) 
             d.cfg.ZenMode = !d.cfg.ZenMode;
         }
     }
-    // Esc Esc to exit Zen Mode. Counter / timer hoisted to drawBodyState_.
-    if (d.cfg.ZenMode) {
-        drawBodyState_.zenEscTimer += ::ImGui::GetIO().DeltaTime;
-        if (drawBodyState_.zenEscTimer > 0.5f) {
-            drawBodyState_.zenEscCount = 0;
-            drawBodyState_.zenEscTimer = 0.0f;
-        }
-        if (::ImGui::IsKeyPressed(ImGuiKey_Escape, false)) {
-            ++drawBodyState_.zenEscCount;
-            drawBodyState_.zenEscTimer = 0.0f;
-            if (drawBodyState_.zenEscCount >= 2) {
-                d.cfg.ZenMode = false;
-                drawBodyState_.zenEscCount = 0;
-            }
-        }
+    // Esc Esc to exit Zen Mode; an Esc that closes a popup or the command palette (which is no ImGui popup), or leaves
+    // a text field, does not count (audit #93).
+    const bool escapeTakenNow =
+        ::ImGui::IsPopupOpen(nullptr, ImGuiPopupFlags_AnyPopupId | ImGuiPopupFlags_AnyPopupLevel) ||
+        commandPalette_.IsOpen() || ::ImGui::GetIO().WantTextInput;
+    if (d.cfg.ZenMode && drawBodyState_.zenEscapes.Step(::ImGui::IsKeyPressed(ImGuiKey_Escape, false),
+                                                        escapeTakenNow || drawBodyState_.zenEscapeTakenLastFrame,
+                                                        ::ImGui::GetIO().DeltaTime)) {
+        d.cfg.ZenMode = false;
     }
+    drawBodyState_.zenEscapeTakenLastFrame = escapeTakenNow;
 }
 
 // All secondary windows + the legacy startup banner, drawn after the menu bar / toolbar.
@@ -950,8 +956,16 @@ void SmatchetUI::userInfoAddToQuery(AppController& app, UiDrawSession& d, const 
             ToastType::Warning);
         return;
     }
-    // Per-backend key clause: Plane filter syntax vs Jira JQL.
-    const std::string query = (target->backendKey == "plane") ? ("key:" + issueKey) : ("key = \"" + issueKey + "\"");
+    const std::string query = app.BuildIssueKeyQuery(target->backendKey, issueKey);
+    if (query.empty()) {
+        // Never apply an empty query: the view would list every issue.
+        SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.user_info", "User Info"),
+                                              SmatchetLocalization::Format("userinfo.query_unsupported",
+                                                                           "This view cannot be narrowed to %s.",
+                                                                           issueKey.c_str()),
+                                              ToastType::Warning);
+        return;
+    }
     // Shared apply path (slice 2b) — same core the grid search box drives. Each variant maps
     // to this command's own User-Info toast copy; UpdateFailed stays a silent no-op to match
     // the original behaviour (ViewState.UpdateActive false → no toast).
@@ -983,11 +997,6 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
         SmatchetToastManager::Instance().Render();
     }
     smatchet::ui_detail::DrawAppUpdateModal(app, d);
-    // Mode-independent home for the layout-reset confirm (latched by the View menu
-    // items): if it were submitted only from the menu-bar path, flipping Zen mode (or the
-    // mobile fork) mid-confirm would leave an unsubmitted modal in ImGui's popup stack —
-    // invisible, yet blocking all mouse input via GetTopMostPopupModal.
-    drawLayoutResetConfirmModal(d);
     // Global-overlay placement is deliberate: About must be reachable regardless of
     // docking layout or which panel has focus.
     DrawAboutModal(app, d);
@@ -1053,6 +1062,7 @@ void SmatchetUI::drawSecondaryWindowsTail(AppController& app, UiDrawSession& d) 
 }
 
 SmatchetUI::~SmatchetUI() {
+    SmatchetGridPaneWindows::FlushPanesSave(g_ui, ViewState.IsFromUnreadableFile());
     if (g_ui.viewLayoutSaveAt == std::chrono::steady_clock::time_point::max()) {
         return;
     }

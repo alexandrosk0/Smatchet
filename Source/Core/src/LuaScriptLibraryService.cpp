@@ -306,8 +306,23 @@ bool LuaScriptLibraryService::IsLuaScriptBytesConsented(const std::string& resol
     return false;
 }
 
+bool LuaScriptLibraryService::ReadConsentedLuaScript(const std::string& resolvedPath, std::string& outBytes,
+                                                     std::string& outReason) {
+    outReason.clear();
+    if (!ReadLuaScriptBytesCapped(resolvedPath, outBytes)) {
+        outBytes.clear();
+        outReason = kConsentUnreadableReason;
+        return false;
+    }
+    if (!IsLuaScriptBytesConsented(resolvedPath, outBytes, /*interactive=*/false, outReason)) {
+        outBytes.clear();
+        return false;
+    }
+    return true;
+}
+
 const char* const LuaScriptLibraryService::kConsentUnreadableReason =
-    "script could not be read for consent verification";
+    "script could not be read for consent verification (missing, unreadable or larger than 8 MiB)";
 
 bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedPath, std::string& outBytes) {
     return ReadLuaScriptBytesCapped(resolvedPath, outBytes);
@@ -316,22 +331,61 @@ bool LuaScriptLibraryService::ReadScriptBytesCapped(const std::string& resolvedP
 VoidResult LuaScriptLibraryService::ApproveLuaScript(const std::string& scriptName) {
     std::string resolved;
     std::string bytes;
-    return ApproveLuaScriptImpl(scriptName, /*onlyVersion=*/nullptr, RevokeSnapshot(), resolved, bytes);
+    return ApproveLuaScriptImpl(scriptName, /*onlyVersion=*/nullptr, /*fromEditor=*/false, RevokeSnapshot(), resolved,
+                                bytes);
 }
 
-VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(const std::string& scriptName,
-                                                                   const std::string& heldBackVersion,
-                                                                   std::uint64_t revokeSnapshot,
-                                                                   std::string& outResolvedPath,
-                                                                   std::string& outBytes) {
-    return ApproveLuaScriptImpl(scriptName, &heldBackVersion, revokeSnapshot, outResolvedPath, outBytes);
+VoidResult LuaScriptLibraryService::ApproveLuaScriptReturningBytes(
+    const std::string& scriptName, const smatchet::lua_consent::EditorScriptVersion& editor,
+    const std::string& heldBackVersion, std::uint64_t revokeSnapshot, std::string& outResolvedPath,
+    std::string& outBytes) {
+    const std::string onlyVersion = smatchet::lua_consent::VersionToApprove(editor, heldBackVersion);
+    const bool fromEditor = editor.Source != smatchet::lua_consent::EditorScriptVersion::Kind::NotOpen;
+    if (fromEditor && editor.ScriptName != scriptName) {
+        // Two spellings: one file or two, depending on the volume. Only a yes counts. equivalent() also compares size
+        // and time, so a file written meanwhile can look like two: a no never means "not open in the editor".
+        namespace fs = ghc::filesystem;
+        const std::string shown = ResolveLuaScriptPath(editor.ScriptName);
+        const std::string clicked = ResolveLuaScriptPath(scriptName);
+        std::error_code ec;
+        if (shown.empty() || clicked.empty() || !fs::equivalent(fs::u8path(shown), fs::u8path(clicked), ec)) {
+            {
+                std::lock_guard<std::mutex> lock(heldBackMutex_);
+                heldBack_.erase(clicked); // like every refusal of the editor's version (see ApproveLuaScriptImpl)
+            }
+            LOG_INFO("Lua consent: the editor shows %s, not %s; not approved", shown.c_str(), clicked.c_str());
+            return VoidResult::Err("the Scripting editor shows " + editor.ScriptName +
+                                   ", which may be another file. Pick " + scriptName +
+                                   " there to review it, then approve again");
+        }
+    }
+    return ApproveLuaScriptImpl(scriptName, &onlyVersion, fromEditor, revokeSnapshot, outResolvedPath, outBytes);
 }
 
 std::string LuaScriptLibraryService::HeldBackVersion(const std::string& scriptName) const {
     const std::string resolved = ResolveLuaScriptPath(scriptName);
     std::lock_guard<std::mutex> lock(heldBackMutex_);
     const auto it = heldBack_.find(resolved);
-    return it == heldBack_.end() ? std::string() : it->second;
+    if (it == heldBack_.end()) {
+        return std::string();
+    }
+    const auto loaded = editorLoaded_.find(smatchet::lua_consent::LuaScriptBasenameKey(scriptName));
+    return loaded == editorLoaded_.end() || loaded->second == it->second ? it->second : std::string();
+}
+
+bool LuaScriptLibraryService::IsHeldBack(const std::string& scriptName, const std::string& sha256) const {
+    const std::string resolved = ResolveLuaScriptPath(scriptName);
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    const auto it = heldBack_.find(resolved);
+    return it != heldBack_.end() && it->second == sha256;
+}
+
+void LuaScriptLibraryService::NoteVersionInEditor(const std::string& scriptName, const std::string& sha256) {
+    std::lock_guard<std::mutex> lock(heldBackMutex_);
+    std::string& shown = editorLoaded_[smatchet::lua_consent::LuaScriptBasenameKey(scriptName)];
+    if (!sha256.empty()) {
+        shown = sha256;
+    }
 }
 
 bool LuaScriptLibraryService::CheckSetupScriptConsent(const std::string& resolvedPath, const std::string& bytes,
@@ -346,21 +400,37 @@ bool LuaScriptLibraryService::CheckSetupScriptConsent(const std::string& resolve
 }
 
 VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scriptName, const std::string* onlyVersion,
-                                                         std::uint64_t revokeSnapshot, std::string& outResolvedPath,
-                                                         std::string& outBytes) {
+                                                         bool fromEditor, std::uint64_t revokeSnapshot,
+                                                         std::string& outResolvedPath, std::string& outBytes) {
     const std::string resolved = ResolveLuaScriptPath(scriptName);
     if (resolved.empty()) {
         return VoidResult::Err("Invalid or unresolvable script name: " + scriptName);
     }
+    // Refusing a version the editor sent leaves none approvable without the editor: neither the bytes on disk now nor
+    // the ones held back before were shown. Clicks the window refuses itself never get here and drop nothing.
+    const auto dropHeldBack = [this, &resolved]() {
+        std::lock_guard<std::mutex> lock(heldBackMutex_);
+        heldBack_.erase(resolved);
+    };
     std::string bytes;
     if (!ReadLuaScriptBytesCapped(resolved, bytes)) {
+        if (fromEditor) {
+            dropHeldBack();
+        }
         return VoidResult::Err("Script could not be read: " + resolved);
     }
     const std::string sha = smatchet::lua_consent::FingerprintLuaScript(bytes);
+    if (onlyVersion != nullptr && *onlyVersion != sha && fromEditor) {
+        // The editor shows other text than the file holds. Keep refusing until it reloads.
+        dropHeldBack();
+        LOG_INFO("Lua consent: %s is not the version open in the editor; not approved", resolved.c_str());
+        return VoidResult::Err(scriptName + " on disk is not the version shown in the Scripting editor; use Reload "
+                                            "from disk to review it, then approve again");
+    }
     if (onlyVersion != nullptr && *onlyVersion != sha) {
         // The click approved the version held back then. Other bytes on disk now (an edit by another
         // program, or by the user in the Scripting editor) were never shown as the version to approve:
-        // refuse once, and make them the version the next click approves.
+        // refuse, and hold them back instead (HeldBackVersion says when a later click may approve them).
         {
             std::lock_guard<std::mutex> lock(heldBackMutex_);
             heldBack_[resolved] = sha;
@@ -368,7 +438,14 @@ VoidResult LuaScriptLibraryService::ApproveLuaScriptImpl(const std::string& scri
         LOG_INFO("Lua consent: %s changed since it was held back; not approved", resolved.c_str());
         return VoidResult::Err(
             scriptName +
-            " changed since it was held back for approval; use Reload from disk to review it, then approve again");
+            " changed since it was held back or reviewed; open it in the Scripting editor to review it, then approve "
+            "again");
+    }
+    if (bytes.find('\0') != std::string::npos) {
+        LOG_INFO("Lua consent: %s contains a NUL byte; not approved", resolved.c_str());
+        return VoidResult::Err(scriptName +
+                               " contains a NUL byte, so it is not plain Lua source. Use the source text, saved "
+                               "as UTF-8 (not a compiled script), and write \\0 inside a string");
     }
 
     // Update, not Load-modify-Save: the read happens inside the config write lock, so a UI config

@@ -3,6 +3,7 @@
 #include "IPlugin.h"
 #include "LuaAutocompletePure.h"
 #include "LuaConsole.h"
+#include "ShownTextTracker.h"
 #include "TextEditor.h"
 #include <future>
 #include <string>
@@ -63,12 +64,22 @@ class LuaConsolePlugin : public IPlugin {
     /// SyncSelectionToList auto-selects an unrelated script (#2042). SaveCurrentScript writes only
     /// when the two agree, so a buffer that never loaded can never be written over a real file.
     std::string editorContentName_;
+    /// Fingerprint of the raw file bytes behind `editorContentName_`, taken by the load worker. Empty when
+    /// no file was read. With `editorSavedSinceLoad_` the file holds `diskSnapshot_` instead (Save wrote it),
+    /// which the approve worker hashes, so Save never hashes on the UI thread. See DecideApproveClick.
+    std::string editorLoadedSha_;
+    bool editorSavedSinceLoad_ = false;
+    /// The editor shows some bytes of the file as escapes (EditorTextForScript): read-only, never written back or run.
+    bool editorHasEscapes_ = false;
+    lua_console_detail::ShownTextTracker shownText_;
 
     /// Payload of one off-thread script read (Pillar 2, Issue #1925). `name` is echoed back so
     /// the poll can drop a result whose selection moved while the read was in flight.
     struct ScriptLoadResult {
         std::string name;
-        std::string content;
+        std::string content; ///< editor text (EditorTextForScript), not the raw bytes
+        std::string sha256;  ///< of the raw file bytes; set only on Ok
+        bool hasEscapes = false;
         /// Defaults to the SAFE status, not the stub one: a result that never came back from the
         /// worker must never look like "no file here, seed the placeholder". See
         /// LuaScriptReadStatus for why only NotFound may stub.
@@ -132,10 +143,14 @@ class LuaConsolePlugin : public IPlugin {
     bool StartLoadSelectedScriptIntoEditor(const AppController& app, std::string& outErr);
     /// Launch the worker for `name`. Assumes no read is already in flight.
     void KickScriptLoad(const AppController& app, const std::string& name);
+    /// Records which script the editor text came from, and the fingerprint of the file bytes behind it.
+    void SetEditorProvenance(const std::string& name, const std::string& loadedSha);
+    /// The Approve and run click: approves only the version on screen, or says why it cannot.
+    void RequestApproveAndRun(AppController& app, const std::string& name);
     /// Per-frame non-blocking poll of `scriptLoadFuture_`; applies the text once ready. Called at
     /// the top of OnDraw, before the window-hidden early-out, so a read kicked from OnEarlyInit
     /// (or while the window was closed) still lands.
-    void PollScriptLoad(const AppController& app);
+    void PollScriptLoad(AppController& app);
     /// Second chance for the OnEarlyInit resolve when the scripts root was not configured yet
     /// (#2144). Runs from the top of OnDraw for a bounded number of frames after a failed early
     /// init, and does its work on the first frame the root becomes available: re-scan the script
@@ -143,12 +158,15 @@ class LuaConsolePlugin : public IPlugin {
     /// fired, expired, or the editor already holds a script.
     void RetryEarlyScriptLoadIfNeeded(AppController& app);
     bool SaveCurrentScript(const AppController& app, std::string& outErr);
+    /// Every Run saves first. A read-only view (editorHasEscapes_) has no edits to save: the file runs as it is.
+    bool SaveBeforeRun(const AppController& app, std::string& outErr);
     void ApplyErrorMarkersFromMessage(const std::string& errMsg);
     void ClearErrorMarkers();
     /// Draws the suggestion list under the caret (rows_ ranked by acRows_) and applies a clicked row.
     void DrawAutocompletePopup();
     /// Up/Down/Tab/Enter/Esc while the suggestion list is up; runs before the editor reads its keys.
     void HandleAutocompleteKeys();
+    void AcceptCompletion(size_t row);
     static int TryParseLuaErrorLine(const std::string& err);
     static bool IsHooksFile(const std::string& rel);
 
@@ -172,7 +190,7 @@ class LuaConsolePlugin : public IPlugin {
     void DrawRunButtonRow(DrawCtx& ctx, const std::string& curName);
     void DrawRegisteredActionsRow(DrawCtx& ctx);
     void DrawPendingApprovalsRow(DrawCtx& ctx);
-    void DrawEditorAndAutocomplete();
+    void DrawEditorAndAutocomplete(AppController& app);
     void DrawToolsTab(DrawCtx& ctx);
     void DrawSplitterAndConsole(DrawCtx& ctx);
 };

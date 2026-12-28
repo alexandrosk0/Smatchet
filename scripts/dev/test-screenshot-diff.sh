@@ -183,7 +183,7 @@ SCENARIOS=(
 # Extract a JSON field from the CLI's text-wrapped output.
 extract() {
     local field="$1"
-    "$PY" -c "import sys,json,re; t=sys.stdin.read(); m=re.search(r'\{.*\}',t,re.S); d=json.loads(m.group(0)); print(json.dumps(d.get('data',{}).get('$field','MISSING')))"
+    "$PY" scripts/dev/lib/cli_envelope.py "$field"
 }
 
 assert() {

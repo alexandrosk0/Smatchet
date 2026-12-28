@@ -3,6 +3,7 @@
 #include "JiraBackendInstancesPure.h"
 #include "Sha256.h"
 #include "StringUtil.h"
+#include "UuidPure.h"
 
 #include <algorithm>
 #include <cstddef>
@@ -23,6 +24,24 @@ constexpr const char* kLinearDefaultApiHost = "api.linear.app";
 constexpr const char* kLabelSeparator = " \xC2\xB7 ";
 
 std::string LowerTrimmed(const std::string& s) { return ToLowerAsciiCopy(TrimCopyAsciiWhitespace(s)); }
+
+// The host[:port] of a link or base URL, or "" when it is not a plain one: a user part, an escape or a space could make
+// it read as another host than the one a request goes to.
+std::string PlainAuthority(const std::string& link) {
+    std::string::size_type begin = link.find("://");
+    begin = begin == std::string::npos || begin > link.find_first_of("/?#") ? 0 : begin + 3;
+    const std::string authority = link.substr(begin, link.find_first_of("/\\?#", begin) - begin);
+    const bool plain = std::none_of(authority.begin(), authority.end(),
+                                    [](unsigned char c) { return c <= ' ' || c == '@' || c == '%' || c == 0x7f; });
+    return plain ? authority : std::string();
+}
+
+// The GitHub address in the settings could be read as another host than the one a request goes to, such as
+// "https://known-host:x@other-host". Preferences flag such an address but still save it.
+bool GitHubAddressIsUnclear(const TrackerConfig& cfg) {
+    const std::string url = TrimCopyAsciiWhitespace(cfg.GitHubBaseUrl); // empty: github.com
+    return !url.empty() && (url.find('\\') != std::string::npos || PlainAuthority(url).empty());
+}
 
 std::string HostOr(const std::string& url, const char* fallback) {
     const std::string host = jira_backends::NormalizeJiraHost(url);
@@ -161,6 +180,96 @@ bool ConfigNamesCacheKeySite(const TrackerConfig& cfg, const std::string& key) {
     return key == kind || ResolvePaneCacheKey(cfg, kind) == key;
 }
 
+bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
+    return CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key);
+}
+
+namespace {
+
+const char* const kNoAccount = "none"; // the mark of a write made while no API key was set
+const char* const kUnknownAccountHold =
+    "Waiting: this was saved without a record of its Linear account, so it cannot be sent safely. Discard it and write "
+    "it again.";
+
+// True when LinearClient sends a create for `project` with a team id instead of looking a team key up.
+bool LinearCreateNamesTeamId(const TrackerConfig& cfg, const std::string& project) {
+    if (IsUuid(project)) {
+        return true;
+    }
+    return !TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() &&
+           (project.empty() || EqualsIgnoreCaseAscii(project, cfg.LinearTeamKey));
+}
+
+} // namespace
+
+std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) {
+    if (CacheBackendKeyKind(key) != "Linear") {
+        return std::string();
+    }
+    const std::string apiKey = TrimCopyAsciiWhitespace(cfg.LinearApiKey);
+    return apiKey.empty() ? std::string(kNoAccount) : hashing::Sha256Hex(apiKey).substr(0, kAccountHashHexChars);
+}
+
+std::string QueuedCreateAccountMark(const TrackerConfig& cfg, const std::string& key, const std::string& project) {
+    return LinearCreateNamesTeamId(cfg, project) ? std::string() : QueuedAccountMark(cfg, key);
+}
+
+std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key) {
+    // GitHubClient refuses these (ConfigNamesOtherGitHubServer), so a replay would only spend its attempts.
+    if (CacheBackendKeyKind(key) == "GitHub" && key != "GitHub" && GitHubAddressIsUnclear(cfg)) {
+        return "Waiting: the GitHub address in the settings holds a login, a space or another character that does not "
+               "belong there. Correct it in Preferences to send this.";
+    }
+    if (CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key)) {
+        return std::string();
+    }
+    return "Waiting: this was written for " + DescribeCacheBackendKey(key) + ", but the settings name another site.";
+}
+
+bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key) {
+    // "GitHub@<host>/<owner>/<repo>"; a bare "GitHub" names no server.
+    const std::string::size_type repo = key.rfind('/');
+    if (CacheBackendKeyKind(key) != "GitHub" || repo == std::string::npos || repo == 0) {
+        return false;
+    }
+    const std::string::size_type owner = key.rfind('/', repo - 1);
+    if (owner == std::string::npos) {
+        return false;
+    }
+    if (GitHubAddressIsUnclear(cfg)) {
+        return true;
+    }
+    TrackerConfig sameRepo = cfg;
+    sameRepo.GitHubOwner = key.substr(owner + 1, repo - owner - 1);
+    sameRepo.GitHubRepo = key.substr(repo + 1);
+    return !ConfigNamesCacheKeySite(sameRepo, key);
+}
+
+std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
+    const std::string site = QueuedSiteHoldReason(cfg, key);
+    if (!site.empty() || QueuedAccountMark(cfg, key) == storedMark) {
+        return site;
+    }
+    if (storedMark.empty()) {
+        return TrimCopyAsciiWhitespace(cfg.LinearTeamId).empty() ? std::string(kUnknownAccountHold) : std::string();
+    }
+    if (storedMark == kNoAccount) {
+        return kUnknownAccountHold; // no key to switch back to
+    }
+    return "Waiting: this was written with another Linear API key, which may belong to another workspace. Switch back "
+           "to that key to send it, or discard it and write it again. The full text of a comment is in the "
+           "comments window of its issue.";
+}
+
+std::string QueuedCreateHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                                   const std::string& project) {
+    if (!storedMark.empty()) {
+        return QueuedWriteHoldReason(cfg, key, storedMark);
+    }
+    const std::string site = QueuedSiteHoldReason(cfg, key);
+    return !site.empty() || QueuedCreateAccountMark(cfg, key, project).empty() ? site : kUnknownAccountHold;
+}
+
 std::vector<std::string> ConfiguredCacheBackendKeys(const TrackerConfig& cfg,
                                                     const std::vector<std::string>& paneKeys) {
     std::vector<std::string> keys;
@@ -189,6 +298,33 @@ std::string CacheBackendKeyKind(const std::string& key) {
 bool StartedKeyCoversKey(const std::string& startedKey, const std::string& nowKey) {
     // CacheBackendKeyKind returns a bare kind unchanged, so equality holds only for a key that names no site.
     return startedKey.empty() || startedKey == nowKey || startedKey == CacheBackendKeyKind(nowKey);
+}
+
+namespace {
+
+// The host users see: a hosted tracker's API and its web app differ only in the first label
+// ("api.linear.app" / "linear.app", "api.plane.so" / "app.plane.so").
+std::string WebHost(const std::string& host) {
+    const std::string label = host.substr(0, 4);
+    return label == "api." || label == "app." || label == "www." ? host.substr(4) : host;
+}
+
+} // namespace
+
+bool LinkIsOnAnotherSite(const std::string& link, const std::string& key) {
+    const std::string::size_type at = key.find('@');
+    if (at == std::string::npos) {
+        return false;
+    }
+    const std::string site = key.substr(at + 1, key.find_first_of("/#", at + 1) - at - 1);
+    if (site.empty()) {
+        return false;
+    }
+    const std::string linkHost = jira_backends::NormalizeJiraHost(PlainAuthority(link));
+    if (linkHost == site) {
+        return false;
+    }
+    return linkHost.empty() || CacheBackendKeyKind(key) == "Jira" || WebHost(linkHost) != WebHost(site);
 }
 
 std::string DescribeCacheBackendKey(const std::string& key) {

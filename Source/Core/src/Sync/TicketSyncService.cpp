@@ -39,13 +39,14 @@ namespace {
 // Quality Pillar 6: a synced row replaces the cached one wholesale, rich values included. Keep the
 // comment thread and tooltip blob this session already holds when the row brings none and the
 // comment count is unchanged (LazyEnrichmentCarryForwardPure.h), so the comments modal still has
-// the thread offline. Only the matching rows' comment fields are copied, under the lock; the
-// caller's save runs after it is released.
-void CarryForwardLazyComments(ITicketSyncDeps& deps, std::vector<CachedTicket>& incoming) {
+// the thread offline, and keep the project-board values when the board could not be read. Only the
+// matching rows' fields are copied, under the lock; the caller's save runs after it is released.
+void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& incoming) {
     std::unordered_set<std::string> ids;
     for (const CachedTicket& t : incoming) {
         if (!t.id.empty() && (t.GetFieldValueRef("comment").empty() ||
-                              t.fieldRichValues.find(kCommentThreadRichKey) == t.fieldRichValues.end())) {
+                              t.fieldRichValues.find(kCommentThreadRichKey) == t.fieldRichValues.end() ||
+                              !smatchet::sync::HasBoardFields(t))) {
             ids.insert(t.id);
         }
     }
@@ -53,12 +54,20 @@ void CarryForwardLazyComments(ITicketSyncDeps& deps, std::vector<CachedTicket>& 
         return;
     }
     std::unordered_map<std::string, smatchet::sync::LazyCommentFields> previous;
+    std::unordered_map<std::string, std::vector<std::pair<std::string, std::string>>> previousBoard;
     {
         std::lock_guard<std::mutex> lock(deps.ActiveTicketsMutex());
         for (const CachedTicket& t : deps.ActiveTickets()) {
+            if (ids.find(t.id) == ids.end()) {
+                continue;
+            }
             smatchet::sync::LazyCommentFields fields;
-            if (ids.find(t.id) != ids.end() && smatchet::sync::SnapshotLazyCommentFields(t, fields)) {
+            if (smatchet::sync::SnapshotLazyCommentFields(t, fields)) {
                 previous.emplace(t.id, std::move(fields));
+            }
+            auto board = smatchet::sync::SnapshotBoardFields(t);
+            if (!board.empty()) {
+                previousBoard.emplace(t.id, std::move(board));
             }
         }
     }
@@ -66,6 +75,10 @@ void CarryForwardLazyComments(ITicketSyncDeps& deps, std::vector<CachedTicket>& 
         const auto it = previous.find(t.id);
         if (it != previous.end()) {
             smatchet::sync::CarryForwardLazyCommentFields(it->second, t);
+        }
+        const auto boardIt = previousBoard.find(t.id);
+        if (boardIt != previousBoard.end()) {
+            smatchet::sync::CarryForwardBoardFields(boardIt->second, t);
         }
     }
 }
@@ -354,7 +367,7 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
     // Latch the namespace once per apply — the key only changes on a backend swap, which
     // happens on this (UI) thread between sessions (multi-grid Slice 1b).
     const std::string backendKey = deps_.CacheBackendKey();
-    CarryForwardLazyComments(deps_, pack.Tickets);
+    CarryForwardLazyFields(deps_, pack.Tickets);
     // An inline pack is not a Full sync session (activeMode_ belongs to the last streaming session, not this
     // pack): keep the older-version guard.
     SaveRowsWithMeta(*deps_.Cache(), backendKey, freshTickets, /*overwriteOlder=*/false);
@@ -599,6 +612,7 @@ void TicketSyncService::DrainPendingStreamingBatches() {
     std::vector<CachedTicket> batchToProcess;
     std::vector<CachedTicket> fetchedThisFrame;
     std::vector<CachedTicket> unchangedThisFrame;
+    std::vector<std::string> appliedIds;
 
     while (true) {
         batchToProcess.clear();
@@ -637,10 +651,11 @@ void TicketSyncService::DrainPendingStreamingBatches() {
 
         // The worker already persisted the batch (QueueBatch), so this thread touches memory only. Both kinds
         // keep a lazily fetched comment thread the resident row gained since the worker prepared the batch.
-        CarryForwardLazyComments(deps_, batchToProcess);
+        CarryForwardLazyFields(deps_, batchToProcess);
         for (const auto& t : batchToProcess) {
             if (!t.id.empty()) {
                 activeStreamingSync_.KeepIds.insert(t.id);
+                appliedIds.push_back(t.id);
             }
         }
         std::size_t& counter = cachedUnchanged ? unchangedInFrame : fetchedInFrame;
@@ -661,6 +676,7 @@ void TicketSyncService::DrainPendingStreamingBatches() {
     if (fetchedThisFrame.empty() && unchangedThisFrame.empty()) {
         return;
     }
+    deps_.NoteSyncAppliedIds(appliedIds); // before the merge: a refresh right after it must already know them
     std::vector<std::string> movedIds;
     const bool changed = MergeRowsIntoActiveTickets(deps_, mergeIndex_, fetchedThisFrame, unchangedThisFrame, movedIds);
     if (!movedIds.empty()) {
@@ -923,9 +939,9 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
         // keep that read's order for good. The tracker's listing decides it, and the owned set recorded below
         // carries it to the next start.
         const bool reordered = smatchet::OrderTicketsByIds(rows, listed);
-        ownedIds.reserve(rows.size());
-        for (std::size_t i = 0; i < rows.size(); ++i) {
-            ownedIds.push_back(rows[i].id);
+        ownedIds.reserve(keep.size());
+        for (const CachedTicket& row : rows) {
+            ownedIds.push_back(row.id);
         }
         if (dropped != 0 || reordered) {
             deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>(rows));
@@ -938,7 +954,23 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
     }
     // Published OUTSIDE the roster lock: the adapter reads the context's backend key under its own
     // mutex, and activeTicketsMutex_ must stay the innermost of that pair.
+    // The grid's rows in their order, then the ids the session kept that the grid lacks for any reason: they are
+    // still this pane's, and the next refresh from the cache brings them back (#2987).
+    if (ownedIds.size() < keep.size()) {
+        std::unordered_set<std::string> named(ownedIds.begin(), ownedIds.end());
+        for (const std::string& id : listed) {
+            if (keep.count(id) != 0 && named.insert(id).second) {
+                ownedIds.push_back(id);
+            }
+        }
+        for (const std::string& id : keep) {
+            if (named.insert(id).second) {
+                ownedIds.push_back(id);
+            }
+        }
+    }
     deps_.PublishOwnedTicketIds(ownedIds);
+    appliedIdsRecorded_ = true;
 }
 
 void TicketSyncService::PublishViewListing(bool fullSyncCompleted, std::vector<std::string> listed) {
@@ -1241,7 +1273,14 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
     sessionCfg_ = cfgCopy;
     sessionViews_ = std::make_shared<const ViewsStore>(viewsCopy);
     const ViewDefinition* sessionView = ConfigManager::FindActiveViewOrFirst(viewsCopy.Views, viewsCopy.ActiveViewId);
-    sessionViewId_ = sessionView != nullptr ? sessionView->Id : std::string();
+    const std::string viewId = sessionView != nullptr ? sessionView->Id : std::string();
+    // A sync of this same view that ended early never recorded its rows: they stay this pane's until a sync does.
+    const bool sameView = viewId == sessionViewId_ && cfgCopy.JqlQuery == sessionQuery_;
+    if (appliedIdsRecorded_ || !sameView) {
+        deps_.ResetSyncAppliedIds();
+    }
+    appliedIdsRecorded_ = false;
+    sessionViewId_ = viewId;
     sessionViewName_ = sessionView != nullptr ? sessionView->Name : std::string();
     sessionQuery_ = cfgCopy.JqlQuery;
     convergedOutRows_.clear();
@@ -1451,7 +1490,7 @@ bool TicketSyncService::QueueBatch(std::uint64_t reqId, std::vector<CachedTicket
         }
         // Worker thread, no lock held: carry the comment thread forward (takes ActiveTicketsMutex alone),
         // drop rows older than the cached version, then persist rows + versions in one transaction.
-        CarryForwardLazyComments(deps_, rows);
+        CarryForwardLazyFields(deps_, rows);
         // A Full sync is authoritative: it neither drops nor refuses a row for being older than the cached copy.
         const bool fullSync = activeMode_ == smatchet::sync::SyncMode::Full;
         const std::size_t dropped = fullSync ? 0 : DropRowsOlderThanCached(rows, sessionMeta_, keepOnlyIds);

@@ -131,3 +131,5 @@ Triggered-follow-up: when=pr-count:base=develop;since=2026-08-17;n=15; action=ch
 Follow-up check (2026-10-18): resolved for the font. Since #2296, `.github/actions/fetch-fontawesome` only sha256-verifies the committed `assets/fonts/fa-solid-900.ttf` (no network). The 8 develop `build-and-test.yml` failures in the last 40 runs were all 10-04..10-06; the 5 inspected failed only in the Windows-on-ARM ctest step, not a font or Set up job step. PR-head Set up job failures not checked.
 
 Re-scoped 2026-10-04 (backlog-sweep-2026-10): surface 1 is fixed (backlog-sweep PR #2296: the committed font is verified offline against its pinned sha256; no fetch). Surface 2 remains: 'Set up job' downloads the SHA-pinned uses: action tarballs from codeload.github.com, which a workflow cannot cache or mirror from inside the repo, so a codeload 429 can still red required jobs.
+
+  Last-reviewed: 2026-12-22 — surface 2 needs the owner to choose and host a mirror.

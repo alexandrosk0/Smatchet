@@ -8,11 +8,12 @@
 #include "PendingActionTypes.h"
 
 #include "imgui.h"
-#include "Ui/SmatchetDialogScope.h"
+#include "Ui/SmatchetQueuedRowDiscardUi.h"
 #include "SmatchetLocalizedImGui.h"
 // Routes all ImGui::* calls in this TU through the localization/wrapper namespace.
 #define ImGui SmatchetLocalizedImGui
 
+#include <algorithm>
 #include <climits>
 #include <cstddef>
 #include <cstdint>
@@ -42,9 +43,7 @@ struct ActionRowView {
 
 std::shared_ptr<const PendingActionsSnapshot> s_viewSource;
 std::vector<ActionRowView> s_views;
-std::int64_t s_discardId = 0;           ///< queued row awaiting the discard confirmation, or 0
-bool s_discardConfirmRequested = false; ///< open the confirmation at the popup's own ID scope
-int s_heldRowsDrawn = 0;                ///< held rows drawn since the last test reset
+int s_heldRowsDrawn = 0; ///< held rows drawn since the last test reset
 
 const char* KindLabel(const std::string& wire) {
     PendingActionKind kind;
@@ -179,8 +178,10 @@ void DrawRowActions(IAppPendingActions& app, const ActionRowView& v) {
         ImGui::SameLine();
     }
     if (ImGui::SmallButton("Discard")) {
-        s_discardId = v.Id;
-        s_discardConfirmRequested = true; // opened by DrawDiscardConfirm: a row's ID scope differs
+        smatchet::sync::QueuedRowRef row;
+        row.Queue = SyncQueue::Actions;
+        row.Id = v.Id;
+        smatchet::ui::DiscardQueuedRowsWithUndo(app.QueueDiscards(), {row});
     }
 }
 
@@ -218,32 +219,6 @@ void DrawRow(IAppPendingActions& app, const ActionRowView& v, bool held, std::in
     DrawRowActions(app, v);
 }
 
-void DrawDiscardConfirm(IAppPendingActions& app) {
-    if (s_discardConfirmRequested) {
-        s_discardConfirmRequested = false;
-        ImGui::OpenPopup("Discard queued change?###pendingActionDiscard");
-    }
-    // Keys: smatchet::ui::ConfirmFooter. Destructive, so Keep takes the keyboard on open and Enter keeps.
-    static smatchet::ui::DialogScopeState s_discardDialog;
-    if (!smatchet::ui::BeginDialog(s_discardDialog, "Discard queued change?###pendingActionDiscard", nullptr,
-                                   ImGuiWindowFlags_AlwaysAutoResize)) {
-        return;
-    }
-    ImGui::TextUnformatted("This change has not reached the tracker. Discarding deletes the only copy.");
-    const smatchet::dialogkeys::ConfirmPick pick =
-        smatchet::ui::ConfirmFooter(s_discardDialog, smatchet::ui::DestructiveFooter("Discard", "Keep"));
-    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
-        if (s_discardId != 0) {
-            app.DiscardPendingActions({s_discardId});
-        }
-        s_discardId = 0;
-        ImGui::CloseCurrentPopup();
-    } else if (pick == smatchet::dialogkeys::ConfirmPick::Cancel) {
-        s_discardId = 0;
-    }
-    smatchet::ui::EndDialog(s_discardDialog);
-}
-
 } // namespace
 
 namespace SmatchetOfflineQueueActionsUi {
@@ -273,6 +248,14 @@ bool HasRows(const IAppPendingActions& app) {
     return !snap->Pending.empty() || !snap->Dead.empty();
 }
 
+float TableOuterHeight(std::size_t rowCount) {
+    const int visibleDataRows = static_cast<int>((std::min)(rowCount, std::size_t(10)));
+    const ImGuiStyle& st = ImGui::GetStyle();
+    const float headerH = ImGui::GetFrameHeightWithSpacing();
+    const float rowH = ImGui::GetTextLineHeightWithSpacing();
+    return headerH + static_cast<float>(visibleDataRows) * rowH + st.CellPadding.y * 2.0f + 2.0f;
+}
+
 void Draw(IAppPendingActions& app) {
     const std::shared_ptr<const PendingActionsSnapshot> snap = app.GetPendingActionsSnapshot();
     if (snap != s_viewSource) {
@@ -294,7 +277,8 @@ void Draw(IAppPendingActions& app) {
     // keyboard-equivalent: ui.table.column_grow, ui.table.column_shrink
     if (ImGui::BeginTable("pendingActionsTbl", columnCount,
                           ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_Resizable |
-                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_NoSavedSettings)) {
+                              ImGuiTableFlags_ScrollX | ImGuiTableFlags_ScrollY | ImGuiTableFlags_NoSavedSettings,
+                          ImVec2(0.0f, TableOuterHeight(s_views.size())))) {
         for (const ColumnSpec& column : kColumns) {
             ImGui::TableSetupColumn(column.Name,
                                     column.Width > 0.0f ? ImGuiTableColumnFlags_WidthFixed
@@ -316,7 +300,6 @@ void Draw(IAppPendingActions& app) {
         ImGui::EndTable();
         smatchet::ui::ResizeTableColumnFromKeys("pendingActionsTbl");
     }
-    DrawDiscardConfirm(app);
     ImGui::PopID();
 }
 

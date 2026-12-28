@@ -84,6 +84,16 @@ struct GridContextFieldCatalog {
     // Per-project component options are not per-pane: ProjectComponentsCacheService keys them by
     // tracker and project, so panes on one tracker share them.
 
+    /// Copies of the error and warning texts, taken under the mutex: a catalog worker replaces both. Any thread.
+    std::string ErrorCopy() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return LastTrackerFieldCatalogError;
+    }
+    std::string WarningCopy() const {
+        std::lock_guard<std::mutex> lock(availableFieldsMutex_);
+        return LastTrackerFieldCatalogWarning;
+    }
+
     /// The catalog field with this id, or null when the catalog has none. The handle shares the lifetime of
     /// the generation it was found in, so the field stays readable after a writer swaps the catalog. Costs one
     /// lock and one refcount bump, never a field copy. Safe on any thread.
@@ -167,6 +177,10 @@ struct GridLiveContext {
     /// Guards ActiveTickets + activeTicketsPublished_ (same contract as the old
     /// AppController::activeTicketsMutex_).
     mutable std::mutex activeTicketsMutex_;
+    /// The ids the running (or last) sync session put in ActiveTickets. A refresh from the cache keeps those rows even
+    /// when the recorded owned set, which only changes when a session ends, does not name them (#2987).
+    /// Guarded by activeTicketsMutex_.
+    std::unordered_set<std::string> syncAppliedIds_;
 
     /// THIS context's published active-tickets snapshot, materialised on first read. Mirrors
     /// AppController::GetActiveTicketsSnapshot() but without the focused-context re-resolve, so a
@@ -255,13 +269,14 @@ struct GridLiveContext {
     /// moves. Overwritten by the next request, never cleared.
     std::string lastKickSiteKey;
     /// JQL the most-recent kicked sync for this context used (UI thread only — written by
-    /// the EnsurePaneLiveSyncStarted main-thread post and AppController::RecordPaneSyncKick,
+    /// the EnsurePaneLiveSyncStarted main-thread post and AppController::RecordPaneSyncKick (a focus switch, and every
+    /// SyncWithCurrentView of the focused pane, a query run without saving it included),
     /// cleared by the session-end deps hook on fetch error; same single-thread discipline
     /// as initialSyncKicked). Compared against the adopted view's saved JQL on a pane focus
     /// switch: a drift (view edited after the context synced) re-kicks the sync instead of
-    /// rendering stale rows (review MEDIUM-2). Not updated when a view is opened in place, so it is
-    /// NOT the query the pane's rows answer: the change monitor polls with
-    /// TicketSyncService::LastSessionConfig and falls back to this only before the first session.
+    /// rendering stale rows (review MEDIUM-2). It names the query asked for, not the one a session
+    /// ran: the change monitor polls with TicketSyncService::LastSessionConfig and falls back to this only before the
+    /// first session.
     std::string lastSyncedJql;
 
     /// The pane's OWN ViewDefinition, resolved from ITS backend's views bucket by the
