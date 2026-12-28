@@ -3431,6 +3431,7 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ## Review comments\n\n#### Security Findings\n\nText.
 ## Review comments\n\n#### Architecture Findings\n\nText.
 ## Review findings\n\nText.
+## Actionable comments\n\nText.
 ### Review comments of another kind\n\nText.
 ## Review comments\n\n<!-- severity:major -->\n\nText.
 ## Review comments\n\n<a href="https://app.coderabbit.ai/x#finding-0123456789abcdef">Text.</a>
@@ -3442,7 +3443,7 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ## Review comments\n\n<details>\n<summary>Files with findings: 3</summary>\n\nText.\n</details>
 ## Review comments\n\n<details>\n<summary>Security-2: 2</summary>\n\nText.\n</details>
 CASES
-    [ "$n" -eq 13 ]
+    [ "$n" -eq 14 ]
     # An unclosed fence after everything known hides no heading.
     b=$( { cat "$(body $'## Review comments\n\n#### Inline Comments')"; printf '```\nnever closed\n'; } | v1_file)
     [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 1)")" = "$V1_CLEAN_PASS" ]
