@@ -1,8 +1,9 @@
 # Plan — Release gate R7: soak the candidate
+<!-- plan-date: 2026-12-28 -->
 
 > **Slug**: `release-gate-r7-soak`
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 ## Context
 
@@ -173,18 +174,32 @@ None for the owner. Settled by measurement during implementation: whether each o
 - R5, R8, R9: their own plans.
 
 ## Implementation log
-*(populated post-ship per `AGENTS.md` § Plan revision after implementation — bullet per shipped commit: `<sha> · <one-line summary>`)*
+- `2c3a8267e` · the plan.
+- `5a8c94dcf` · bats cases for the soak proof and the open-findings check, red first.
+- `d43003f5b` · `release-gate.py` and `release-gate.json`: a release soak per lane, and no open lane finding.
+- `e2c4e4d28` · `soak-profile.py`; the monkey runners move to `scripts/ci/` and need a verdict line.
+- `3cf021c84` · the soak profile in the four lane workflows, three more sanitizer jobs, `allow_open_findings` in `release.yml`.
+- `669781a42` · Issue #3461 points 2 and 3 in `release-workflow-lint.py`.
+- `02b41cd2a` · review round before the first runs.
+- `1be093b23` · `BUILD.md`: the five jobs of the sanitizer nightly.
+- `d2c6920d9`, `907a330c4` · the UI monkey holds app-quit requests (UI-test builds only) and counts them; first clang-cl fix in `tests/ui`.
+- `5b5a426c8` · UI monkey step minimum 20,000, from the measured walks.
+- `9efc66219`, `d69dbac87`, `dc4a41fe9` · finding kinds `quit` and `hung`; second clang-cl fix; `-k 0` on the UI sanitizer builds.
+- `bca0ad4e5`, `127874de9`, `feac9e6eb` · a minidump of an app that does not exit or whose walk timed out, taken from outside the process (`scripts/ci/write-minidump.ps1`).
+- `751aa28f3`, `c44e6cf77` · merge of `develop` with R4 (#3466); `prove-commit` digest updated; the MSVC rig timeouts are `develop`'s.
 
 ## Deviations from plan
-*(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
+- **Quit hold in product source.** The plan touched no file under `Source/`. The first release-size UI monkey run ended with the app quitting mid-walk (Issue #3469), so the walk now holds app-quit requests through a seam compiled only into UI-test builds. Held quits are input the monkey no longer exercises; the run summary counts them.
+- **UI monkey step minimum 20,000, not 30,000.** Twelve walks under the 240 s budget gave 22,564 to 34,605 steps on the runners; 30,000 would fail a clean soak on a slow one.
+- **Finding kinds `quit` and `hung`, and the minidump.** Not planned; added because the second and third runs ended in ways the `crash` kind described wrongly (Issue #3479).
+- **MSVC rig timeout.** Planned here, landed on `develop` first (#3465); this branch no longer changes it.
+- **Clang UI sanitizer job is red.** It builds, and the app stops at start on a UBSan report inside sol2 (Issue #3481). The job stays required by the gate; nothing was suppressed.
+- **Deferred to one follow-up PR**: a gate snapshot without `open_issues` reads as none; the waiver sentence rule is loose; a deterministic UI test for the quit hold; the updater path launching the installer before a held quit; bats for the exit-code dump triggers; a dump line in the crash issue body; a note when the process list is unknown.
+- **Parked**: the plan-lock claim (push to `refs/locks/` answered HTTP 403).
 
 ## Verification (actual)
-*(populated post-ship — what was actually tested + result, passed / failed / not-run)*
-
-## Archive (post-ship — DO IN THIS PR, never a follow-up)
-*The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
-1. *flip the § Status header to `shipped`,*
-2. *`git mv docs/plans/active/<slug>.md docs/plans/shipped/<slug>.md`,*
-3. *regen the index: `bash agents/scripts/core/test-plan-index.sh --fix`.*
-
-*(Delete this `## Archive` block as part of step 2 — once moved to `shipped/`, the file is reference material and the checklist has served its purpose.)*
+- **bats** (passed): `release_gate`, `release_workflow_shape`, `monkey_soak` (30), `soak_profile`, `release_ui_suite`, `release_fixtures`, `release_upgrade_matrix`, `workflow_*`, `fail_open_gate_cluster`. `release-workflow-lint.py`: OK, 44 workflows. `test-docs.sh`: 19 of 19. `test-lint-rules.sh --diff origin/develop`: pass.
+- **Release-size runs on the branch** (passed, each with its proof job): perf 52320709074 (32 min, 3 passes of 6 scenarios), command monkey 52320699055 (73 min, 3 seeds), fuzzers 52320705734 (1 h 53 min, 21 drivers).
+- **UI monkey at release size**: 52320702345 failed (walk 11, app quit; fixed, replay 52342897152 passed with one held quit), 52342893255 failed (walk 10, app did not exit; #3479), 52370739695 failed (walk 2 hung; #3479), 52393377066 passed (12 walks, 34,605 steps, 68 min).
+- **Sanitizer nightly** 52320712484, 52343006380, 52370742446: both rigs passed (MSVC 44 to 46 min, Clang 51 to 53 min); all features with both rigs passed (39 to 50 min); MSVC UI suite and monkey passed twice (about 43 min); Clang UI failed (two compile errors fixed, then #3481).
+- **Not run**: a local C++ or Windows build; `shellcheck`, `actionlint`, PowerShell (not installed here). `write-minidump.ps1` has not yet taken a real dump.
