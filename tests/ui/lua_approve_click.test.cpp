@@ -6,6 +6,7 @@
 
 #include "AppController.h"
 #include "LuaScriptConsent.h"
+#include "SmatchetDefaults.h"
 #include "SmatchetUiSession.h"
 
 #include "imgui.h"
@@ -19,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <thread>
 #include <vector>
@@ -37,6 +39,8 @@ constexpr const char* kScriptOtherCase = "SMATCHET_UI_TEST_APPROVE_CLICK.lua"; /
 constexpr const char* kVersionA = "ui.register_ticket_action('approve_click_A', 'none')\n";
 constexpr const char* kVersionB = "ui.register_ticket_action('approve_click_B', 'none')\n";
 constexpr const char* kVersionC = "ui.register_ticket_action('approve_click_C', 'none')\n";
+// Not UTF-8: the editor shows the last byte as an escape.
+constexpr const char* kVersionNotText = "ui.register_ticket_action('approve_click_A', 'none') -- caf\xE9";
 constexpr const char* kActionA = "approve_click_A";
 constexpr const char* kActionB = "approve_click_B";
 constexpr const char* kActionC = "approve_click_C";
@@ -123,6 +127,11 @@ class ApproveClickRig {
         std::ofstream out(path_, std::ios::binary | std::ios::trunc);
         out << bytes;
         return out.good();
+    }
+    std::string Read() const {
+        /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - test harness (TestFunc coroutine), not the product UI thread
+        std::ifstream in(path_, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
     }
     void Delete() const { std::remove(path_.c_str()); }
 
@@ -215,19 +224,29 @@ class ApproveClickRig {
         if (editor == nullptr) {
             return std::string();
         }
-        ctx_->WindowFocus(editor->ID); // not a click: the approval row can push the editor below the visible pane
+        // The approval rows can push the editor below the visible pane, and only text on screen can be approved. Scroll
+        // back after: a "**/" ref finds only what is in view.
+        ImGuiWindow* const pane = editor->ParentWindow;
+        const float scrollY = pane->Scroll.y;
+        ImGui::SetScrollY(pane, pane->ScrollMax.y);
+        ctx_->Yield(2);
+        ctx_->WindowFocus(editor->ID);
         ImGui::SetClipboardText("");
         ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
         ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+        ImGui::SetScrollY(pane, scrollY);
+        ctx_->Yield(2);
         const char* clip = ImGui::GetClipboardText();
         return clip != nullptr ? clip : "";
     }
     bool EditorShows(const char* text) const {
         return YieldUntil(ctx_, [&] { return EditorText().find(text) != std::string::npos; });
     }
-    /// Replaces the text; the editor must be focused with all of it selected, as EditorShows leaves it.
+    /// Replaces the text; the editor must be focused, as EditorShows leaves it. Selects the text again: when a load
+    /// landed between the two keys of EditorText, nothing is selected and Copy took the caret's line.
     void Paste(const char* text) const {
         ImGui::SetClipboardText(text);
+        ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
         ctx_->KeyPress(ImGuiMod_Ctrl | ImGuiKey_V);
     }
 
@@ -292,6 +311,9 @@ void NotOpen(ImGuiTestContext* ctx) {
     IM_CHECK(rig.Ready());
     rig.Pick("Automation.lua");
     IM_CHECK(rig.HoldBack(kVersionA));
+    // An earlier case in this process may have loaded another version, which would block this click.
+    SmatchetActiveUiTestAppController()->NoteLuaScriptVersionInEditor(
+        kScript, smatchet::lua_consent::FingerprintLuaScript(kVersionA));
     ctx->Yield(2);
 
     rig.ClickApprove();
@@ -541,6 +563,387 @@ void SameVersionHeldBackAgainMeanwhile(ImGuiTestContext* ctx) {
     IM_CHECK(YieldUntil(ctx, [&] { return rig.IsPending(); }));
 }
 
+// Text that is not the file's own bytes can be reviewed and approved, but not edited, saved or run from the editor.
+void EscapedText(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionNotText));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows("-- caf\\xE9"));
+
+    g_ui.gridEditError.clear();
+    ctx->ItemClick("**/Save");
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("cannot be saved") != std::string::npos);
+    IM_CHECK(rig.EditorShows("-- caf\\xE9"));
+    rig.Paste(kVersionB);
+    IM_CHECK(rig.EditorShows("-- caf\\xE9")); // read-only
+
+    ctx->ItemUncheck("**/Background");
+    ctx->KeyPress(ImGuiKey_F5);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("Tick Background") != std::string::npos);
+    IM_CHECK(rig.Read() == kVersionNotText);
+    IM_CHECK(!rig.Ran(kActionA) && !rig.Ran(kActionB));
+
+    rig.ClickApprove();
+    IM_CHECK(rig.WaitRan(kActionA));
+
+    // The same file as plain text can be edited and saved again.
+    IM_CHECK(rig.Write(kVersionC));
+    ctx->ItemClick("**/Reload from disk");
+    IM_CHECK(rig.EditorShows(kActionC));
+    rig.Paste(kVersionB);
+    ctx->ItemClick("**/Save");
+    ctx->Yield(2);
+    IM_CHECK(rig.Read().find(kActionB) != std::string::npos);
+}
+
+// Once the editor has loaded B, the version held back before it is no longer one click away.
+void OtherVersionReviewed(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    IM_CHECK(rig.Write(kVersionB));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionB));
+    rig.Pick("Automation.lua");
+    ctx->Yield(5);
+    IM_CHECK(rig.Write(kVersionA));
+    for (int click = 0; click < 2; ++click) {
+        IM_CHECK(rig.ClickIsRefusedByWorker());
+        IM_CHECK(!rig.IsApproved());
+        ctx->Yield(2); // the row is back on screen
+    }
+}
+
+/// Rows that fill the pane and push the editor out of view; removed also when a check fails.
+class FillerRows {
+  public:
+    explicit FillerRows(AppController& app) : app_(app) {
+        for (int i = 0; i < 40; ++i) {
+            names_.push_back("smatchet_ui_test_fill_" + std::to_string(i) + ".lua");
+            app_.NotePendingLuaScriptApproval(names_.back());
+        }
+    }
+    ~FillerRows() { Remove(); }
+    FillerRows(const FillerRows&) = delete;
+    FillerRows& operator=(const FillerRows&) = delete;
+    void Remove() const {
+        for (const std::string& name : names_) {
+            app_.ClearPendingLuaScriptApproval(name);
+        }
+    }
+
+  private:
+    AppController& app_;
+    std::vector<std::string> names_;
+};
+
+/// Scrolls until the row with the file list and Reload is the last thing in view; true when the editor is below it.
+bool ShowFileRowOnly(ImGuiTestContext* ctx, ImGuiID reload) {
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    const float reloadBottom = ctx->ItemInfo(reload).RectFull.Max.y;
+    ImGui::SetScrollY(pane, pane->Scroll.y + reloadBottom + 4.0f - pane->InnerClipRect.Max.y);
+    ctx->Yield(2);
+    return EditorWindow()->Pos.y > pane->InnerClipRect.Max.y;
+}
+
+// A version that loaded while the pane clipped the editor away was not reviewed.
+void EditorOutOfView(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.Write(kVersionB));
+
+    // By ID from here on: the rows push both buttons out of view, where a "**/" ref cannot find them.
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    const ImGuiID reload = ctx->ItemInfo("**/Reload from disk").ID;
+    IM_CHECK(approve != 0 && reload != 0);
+    const FillerRows rows(*SmatchetActiveUiTestAppController());
+    ctx->Yield(2);
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    IM_CHECK(ShowFileRowOnly(ctx, reload));
+    g_ui.gridEditSuccess.clear();
+    ctx->ItemClick(reload);
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.gridEditSuccess.empty(); }));
+    IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+
+    g_ui.gridEditError.clear();
+    ctx->ItemClick(approve);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("not on screen") != std::string::npos);
+    IM_CHECK(!rig.IsApproved());
+
+    // Moving to another script does not turn the unseen version into a reviewed one.
+    IM_CHECK(rig.HoldBackFile());
+    IM_CHECK(ShowFileRowOnly(ctx, reload));
+    rig.Pick("Automation.lua");
+    ctx->Yield(5);
+    rows.Remove();
+    ImGui::SetScrollY(pane, 0.0f); // the button in view, for the "**/" ref
+    ctx->Yield(2);
+    for (int click = 0; click < 2; ++click) {
+        IM_CHECK(rig.ClickIsRefusedByWorker());
+        IM_CHECK(!rig.IsApproved());
+        ctx->Yield(2); // the row is back on screen
+    }
+
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionB));
+    ctx->ItemClick(approve);
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+// Text pasted and saved while the pane clips the editor away was not on screen either.
+void EditedOutOfView(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    const ImGuiID save = ctx->ItemInfo("**/Save").ID;
+    IM_CHECK(approve != 0 && save != 0);
+    const FillerRows rows(*SmatchetActiveUiTestAppController());
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    ImGui::SetScrollY(pane, 0.0f);
+    ctx->Yield(2);
+    IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+    rig.Paste(kVersionB);
+    ImGui::ActivateItemByID(save); // a click would scroll the editor into view
+    IM_CHECK(YieldUntil(ctx, [&] { return rig.Read().find(kActionB) != std::string::npos; }));
+    IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+
+    g_ui.gridEditError.clear();
+    ctx->ItemClick(approve);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("not on screen") != std::string::npos);
+    IM_CHECK(!rig.IsApproved());
+
+    rows.Remove();
+    IM_CHECK(rig.EditorShows(kActionB));
+    ctx->ItemClick(approve);
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+// The edits were on screen, the loaded version under them never was: discarding them does not make it a reviewed one.
+void LoadedOutOfViewThenEdited(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.Write(kVersionB));
+
+    const ImGuiID reload = ctx->ItemInfo("**/Reload from disk").ID;
+    IM_CHECK(reload != 0);
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    {
+        const FillerRows rows(*SmatchetActiveUiTestAppController());
+        ctx->Yield(2);
+        IM_CHECK(ShowFileRowOnly(ctx, reload));
+        g_ui.gridEditSuccess.clear();
+        ctx->ItemClick(reload);
+        IM_CHECK(YieldUntil(ctx, [] { return !g_ui.gridEditSuccess.empty(); }));
+        ctx->WindowFocus(EditorWindow()->ID);
+        rig.Paste("-- mine");
+        IM_CHECK(EditorWindow()->Pos.y > pane->InnerClipRect.Max.y);
+    }
+    ctx->Yield(2);
+    IM_CHECK(rig.EditorShows("-- mine"));
+
+    IM_CHECK(rig.HoldBackFile());
+    ImGui::SetScrollY(pane, 0.0f);
+    ctx->Yield(2);
+    rig.Pick("Automation.lua");
+    ctx->Yield(5);
+    ctx->ItemClick("//$FOCUSED/Discard");
+    ctx->Yield(5);
+    IM_CHECK(rig.ClickIsRefusedByWorker());
+    IM_CHECK(!rig.IsApproved());
+}
+
+// A row that goes away while a button is held must not turn the press into a click on another script's button.
+void RowsMoveUnderHeldButton(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    AppController& app = *SmatchetActiveUiTestAppController();
+    // No such files: an approve that is sent fails, and its row comes back at the end of the list.
+    const std::vector<std::string> rows = {"smatchet_ui_test_row_1.lua", "smatchet_ui_test_row_2.lua",
+                                           "smatchet_ui_test_row_3.lua", "smatchet_ui_test_row_4.lua"};
+    for (const std::string& name : rows) {
+        app.NotePendingLuaScriptApproval(name);
+    }
+    ctx->Yield(2);
+    ctx->MouseMove("**/smatchet_ui_test_row_2.lua/Approve and run");
+    ctx->MouseDown();
+    app.ClearPendingLuaScriptApproval(rows[0]); // the third row's button is now under the mouse
+    ctx->Yield(2);
+    ctx->MouseUp();
+    ctx->SleepNoSkip(0.5f, 0.05f);
+    IM_CHECK_NO_RET(app.PendingLuaScriptApprovals() == std::vector<std::string>({rows[1], rows[2], rows[3]}));
+
+    ctx->ItemClick("**/smatchet_ui_test_row_3.lua/Approve and run"); // an ordinary click does reach its own script
+    IM_CHECK_NO_RET(YieldUntil(
+        ctx, [&] { return app.PendingLuaScriptApprovals() == std::vector<std::string>({rows[1], rows[3], rows[2]}); }));
+    for (const std::string& name : rows) {
+        app.ClearPendingLuaScriptApproval(name);
+    }
+}
+
+// ImGui IDs ignore what comes before a "###", and a file name can hold one: each row still needs its own button.
+void RowsWithSameIdSuffix(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    AppController& app = *SmatchetActiveUiTestAppController();
+    const std::vector<std::string> rows = {"smatchet_ui_test_a###same.lua", "smatchet_ui_test_b###same.lua"};
+    for (const std::string& name : rows) {
+        app.NotePendingLuaScriptApproval(name);
+    }
+    ctx->Yield(2);
+    ImGuiTestItemList items;
+    ctx->GatherItems(&items, EditorWindow()->ParentWindow->ID);
+    int buttons = 0;
+    for (const ImGuiTestItemInfo& item : items) { // one entry per ID
+        buttons += std::strcmp(item.DebugLabel, "Approve and run") == 0 ? 1 : 0;
+    }
+    for (const std::string& name : rows) {
+        app.ClearPendingLuaScriptApproval(name);
+    }
+    IM_CHECK_EQ(buttons, 2);
+}
+
+/// Scrolls the pane to its end; true when at least two lines of the editor are in view.
+bool ShowEditor(ImGuiTestContext* ctx) {
+    ImGuiWindow* const pane = EditorWindow()->ParentWindow;
+    ImGui::SetScrollY(pane, pane->ScrollMax.y);
+    ctx->Yield(2);
+    return EditorWindow()->InnerClipRect.GetHeight() >= 2.0f * ImGui::GetTextLineHeightWithSpacing();
+}
+
+// The editor is in view, but only blank lines of the script are.
+void OnlyBlankLinesInView(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    IM_CHECK(rig.HoldBack(kVersionA));
+    rig.WaitForRescan();
+    rig.Pick(kScript);
+    IM_CHECK(rig.EditorShows(kActionA));
+    IM_CHECK(rig.Write(std::string(300, '\n') + kVersionB));
+    const ImGuiID approve = ctx->ItemInfo("**/Approve and run").ID;
+    IM_CHECK(approve != 0);
+    g_ui.gridEditSuccess.clear();
+    ctx->ItemClick("**/Reload from disk");
+    IM_CHECK(YieldUntil(ctx, [] { return !g_ui.gridEditSuccess.empty(); }));
+
+    IM_CHECK(ShowEditor(ctx));
+    g_ui.gridEditError.clear();
+    ctx->ItemClick(approve);
+    ctx->Yield(2);
+    IM_CHECK(g_ui.gridEditError.find("not on screen") != std::string::npos);
+    IM_CHECK(!rig.IsApproved());
+
+    IM_CHECK(ShowEditor(ctx));
+    ImGui::SetScrollY(EditorWindow(), EditorWindow()->ScrollMax.y);
+    ctx->Yield(2);
+    ctx->ItemClick(approve);
+    IM_CHECK(rig.WaitRan(kActionB));
+}
+
+/// Puts the font size back, also when a check fails.
+class FontSizeGuard {
+  public:
+    FontSizeGuard() : before_(g_ui.cfg.FontSizePt) {}
+    ~FontSizeGuard() { g_ui.cfg.FontSizePt = before_; }
+    FontSizeGuard(const FontSizeGuard&) = delete;
+    FontSizeGuard& operator=(const FontSizeGuard&) = delete;
+
+  private:
+    int before_;
+};
+
+// Approval rows fill the pane, so the editor has its minimum height: text must still fit at the largest font.
+void EditorFitsTextAtLargestFont(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    float textHeight = 0.0f;
+    float editorHeight = 0.0f;
+    {
+        const FillerRows rows(*SmatchetActiveUiTestAppController());
+        const FontSizeGuard font;
+        g_ui.cfg.FontSizePt = SmatchetDefaults::kFontSizeMaxPt;
+        ctx->Yield(3);
+        textHeight = 2.0f * ImGui::GetTextLineHeightWithSpacing();
+        editorHeight = EditorWindow()->Size.y;
+    }
+    ctx->Yield(3);                  // the usual layout again, for the rig's cleanup
+    IM_CHECK_GT(textHeight, 60.0f); // the larger font was in use
+    IM_CHECK_GE(editorHeight, textHeight + ImGui::GetStyle().ScrollbarSize - 1.0f);
+}
+
+/// A second script, removed also when a check fails.
+class ExtraScript {
+  public:
+    ExtraScript(AppController& app, const char* name, const char* text) : path_(app.ResolveLuaScriptPath(name)) {
+        std::ofstream out(path_, std::ios::binary | std::ios::trunc);
+        out << text;
+    }
+    ~ExtraScript() { std::remove(path_.c_str()); }
+    ExtraScript(const ExtraScript&) = delete;
+    ExtraScript& operator=(const ExtraScript&) = delete;
+
+  private:
+    std::string path_;
+};
+
+// The list shows the whole name: ImGui would drop what follows "##".
+void FileListShowsWholeName(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    const ExtraScript script(*SmatchetActiveUiTestAppController(), "smatchet_ui_test_a.lua##b.lua", "-- whole name");
+    rig.WaitForRescan();
+    rig.Pick("smatchet_ui_test_a.lua#\\\\x23b.lua"); // the row's label: an item path needs "\\\\" for one backslash
+    IM_CHECK(rig.EditorShows("-- whole name"));
+}
+
+// No second row for the version just approved, also when the editor loaded another one before the user's Save.
+void ApprovedVersionHeldBackAgainMeanwhile(ImGuiTestContext* ctx) {
+    IM_CHECK(CanRun());
+    const ApproveClickRig rig(ctx);
+    IM_CHECK(rig.Ready());
+    AppController& app = *SmatchetActiveUiTestAppController();
+    IM_CHECK(rig.HoldBack(kVersionB));
+    app.NoteLuaScriptVersionInEditor(kScript, smatchet::lua_consent::FingerprintLuaScript(kVersionA));
+    smatchet::lua_consent::EditorScriptVersion saved;
+    saved.Source = smatchet::lua_consent::EditorScriptVersion::Kind::SavedText;
+    saved.ScriptName = kScript;
+    saved.SavedBytes = kVersionB;
+    app.ApproveAndRunLuaSetupScriptAsync(kScript, saved);
+    app.NotePendingLuaScriptApproval(kScript); // what a reload that holds it back does; hidden until the run
+    IM_CHECK(rig.WaitRan(kActionB));
+    ctx->Yield(2);
+    IM_CHECK(!rig.IsPending());
+}
+
 void RegisterCase(ImGuiTestEngine* engine, const char* name, ImGuiTestTestFunc func) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaConsole", name);
     t->TestFunc = func;
@@ -563,7 +966,18 @@ extern "C" void SmatchetRegisterLuaApproveClickTests(ImGuiTestEngine* engine) {
     RegisterCase(engine, "ApproveClick_AfterSave", AfterSave);
     RegisterCase(engine, "ApproveClick_NewerVersionHeldBackMeanwhile", NewerVersionHeldBackMeanwhile);
     RegisterCase(engine, "ApproveClick_SameVersionHeldBackAgainMeanwhile", SameVersionHeldBackAgainMeanwhile);
+    RegisterCase(engine, "ApproveClick_ApprovedVersionHeldBackAgainMeanwhile", ApprovedVersionHeldBackAgainMeanwhile);
+    RegisterCase(engine, "ApproveClick_OtherVersionReviewed", OtherVersionReviewed);
+    RegisterCase(engine, "ApproveClick_RowsMoveUnderHeldButton", RowsMoveUnderHeldButton);
+    RegisterCase(engine, "ApproveClick_RowsWithSameIdSuffix", RowsWithSameIdSuffix);
+    RegisterCase(engine, "ApproveClick_OnlyBlankLinesInView", OnlyBlankLinesInView);
+    RegisterCase(engine, "ApproveClick_EditorFitsTextAtLargestFont", EditorFitsTextAtLargestFont);
+    RegisterCase(engine, "FileList_ShowsWholeName", FileListShowsWholeName);
     RegisterCase(engine, "EditorText_CarriageReturns", CarriageReturns);
+    RegisterCase(engine, "EditorText_Escaped", EscapedText);
+    RegisterCase(engine, "ApproveClick_EditorOutOfView", EditorOutOfView);
+    RegisterCase(engine, "ApproveClick_EditedOutOfView", EditedOutOfView);
+    RegisterCase(engine, "ApproveClick_LoadedOutOfViewThenEdited", LoadedOutOfViewThenEdited);
     RegisterCase(engine, "ApproveAndRun_OnlyTheVersionTheEditorShows", OnlyTheVersionTheEditorShows);
 }
 

@@ -77,6 +77,8 @@ table pending_creates
   autoincrement pending_creates
   column pending_creates.attempts INTEGER notnull=1 default=0 pk=0
   column pending_creates.backend_key TEXT notnull=1 default='' pk=0
+  column pending_creates.claimed_at INTEGER notnull=1 default=0 pk=0
+  column pending_creates.claimed_by TEXT notnull=1 default='' pk=0
   column pending_creates.created_at INTEGER notnull=1 default=- pk=0
   column pending_creates.id INTEGER notnull=0 default=- pk=1
   column pending_creates.last_error TEXT notnull=0 default=- pk=0
@@ -86,6 +88,8 @@ table pending_creates_dead
   column pending_creates_dead.archived_at INTEGER notnull=1 default=- pk=0
   column pending_creates_dead.attempts INTEGER notnull=1 default=- pk=0
   column pending_creates_dead.backend_key TEXT notnull=1 default='' pk=0
+  column pending_creates_dead.claimed_at INTEGER notnull=1 default=0 pk=0
+  column pending_creates_dead.claimed_by TEXT notnull=1 default='' pk=0
   column pending_creates_dead.created_at INTEGER notnull=1 default=- pk=0
   column pending_creates_dead.dead_id INTEGER notnull=0 default=- pk=1
   column pending_creates_dead.last_error TEXT notnull=0 default=- pk=0

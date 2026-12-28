@@ -535,6 +535,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         #     Both are real ThreadSanitizer surfaces. All TUs cpr/ImGui/GL-free; the only new
         #     ThirdParty link is md4c (pure stateless C Markdown parser — no threads).
         Core/OfflineQueueServiceRuntime.test.cpp
+        Core/OfflineQueueRowActions.test.cpp
         Core/IssueCreatePipelineIntegration.test.cpp
         Core/TrackerPostTimeoutClassify.test.cpp
         Core/PendingActionQueueService.test.cpp
@@ -1319,6 +1320,7 @@ add_executable(SmatchetTests
     # production .cpp beyond what TicketSyncService.test.cpp already links.
     Core/TrackerBackendFactoryConfig.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
+    Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
     Core/PendingActionPolicyPure.test.cpp
@@ -1737,6 +1739,8 @@ add_executable(SmatchetTests
     # pulls cpr). Same shape as the GitHub PR12 split above.
     Core/PlaneIssueMappingPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMappingPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneListQuery.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneHistoryPure.cpp"
     # Fixture backends: the shared fixture loader's read/parse caps and the shared fixture factory.
     # The mappers they call (Linear / Plane / GitHub) are already linked above.
     Core/TrackerFixtureBackends.test.cpp
@@ -2266,6 +2270,9 @@ add_executable(SmatchetTests
     # LinearIssueSearch.cpp is free functions — no LinearClient vtable — and its helper TUs
     # (LinearClientHelpers / LinearIssueMappingPure / LinearQueryFromJql) are linked above.
     Core/PlaneIssueSearchHttp.test.cpp
+    # When a refresh of a Plane view may stop early, and when its list counts as complete.
+    Core/PlaneRefresh.test.cpp
+    Core/PlaneHistoryPure.test.cpp
     # The per-issue half of the Plane activity feed: which failures end the feed and which skip one issue.
     Core/PlaneActivityFeedHttp.test.cpp
     Core/LinearIssueSearchHttp.test.cpp
@@ -2747,6 +2754,7 @@ endif()
 set(_smatchet_pure_sync_test_files
     Core/BackendSwitchRace1081.test.cpp
     Core/OfflineQueueServiceRuntime.test.cpp
+    Core/OfflineQueueRowActions.test.cpp
     Core/PendingActionQueueService.test.cpp
     Core/QueuedRowDiscards.test.cpp
     Core/OfflineQueueTwoBackendReplay.test.cpp
@@ -2944,6 +2952,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerBulkEditShutdown.posix.test.cpp
         # A pane's roster read (owned ids only) and the in-memory apply of a saved row (cache-hardening RP-2).
         Core/AppControllerPaneRoster.posix.test.cpp
+        # A created or prefetched issue joins the pane it was made for; whose options resolve a queued row.
+        Core/AppControllerSavedIssueInPane.posix.test.cpp
         # The daily namespace retention sweep as the controller runs it: due, owned file only, queue-safe (RP-5).
         Core/AppControllerCacheRetention.posix.test.cpp
         # Each pane's owned id set saved and restored across a restart, and the stale-delete hold (RP-4).
