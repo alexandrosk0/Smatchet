@@ -16,6 +16,13 @@ with the current code (release gate R4, docs/audits/TESTING_INFRA_AUDIT.md).
              the capture instead.
     verify   Check every stored set against its manifest and the index. Runs
              anywhere; needs no executable.
+    published
+             Refuse when a published release has no stored set.
+    add      Verify a captured set, copy it into the store unchanged and list
+             it in the index.
+
+release.yml runs `capture` on the packages it built, `published` before it
+builds anything, and `add` once the release is public.
 
 Standard library only. Layout and manifest: tests/fixtures/releases/README.md.
 """
@@ -337,6 +344,11 @@ def unwrap_result(body):
     return value
 
 
+def error_code(envelope):
+    error = envelope.get("error") if isinstance(envelope, dict) else None
+    return error.get("code") if isinstance(error, dict) else None
+
+
 class Instance:
     """One running released build, driven through its own local command endpoint (the one its command line and
     `--spawn` use). Held open for the whole capture: a sync is asynchronous, and an instance that quits right after
@@ -391,13 +403,18 @@ class Instance:
             time.sleep(0.5)
         raise CaptureError("the build's command endpoint did not come up in %d s (%s)" % (seconds, last))
 
-    def call(self, command, arguments=None, required=False, record=True, timeout=120):
+    def call(self, command, arguments=None, required=False, record=True, timeout=120, confirm_if_asked=False):
+        """`confirm_if_asked`: whether a build wants this command confirmed depends on the build. It is sent plain, and
+        once more with the confirmation when the build answers that it needs one; the step records what was accepted."""
         arguments = dict(arguments or {})
         ok = False
         data = None
         error_text = None
         try:
             envelope = unwrap_result(self.post(command, arguments, timeout))
+            if confirm_if_asked and error_code(envelope) == "confirm-required":
+                arguments["__confirm"] = True
+                envelope = unwrap_result(self.post(command, arguments, timeout))
             ok = isinstance(envelope, dict) and envelope.get("ok") is True
             if ok:
                 data = envelope.get("data")
@@ -510,7 +527,7 @@ def run_steps(instance, expected_version, wanted_ids):
         for item in items_of(instance.call("view.list", required=True))
         if isinstance(item, dict)
     ]
-    instance.call("config.set", {"key": "logMinLevel", "value": "debug"}, required=True)
+    instance.call("config.set", {"key": "logMinLevel", "value": "debug"}, required=True, confirm_if_asked=True)
     reported["field_count"] = len(items_of(instance.call("fields.list_available", {"limit": 500})))
     reported["pane_count"] = len(items_of(instance.call("pane.list")))
 
@@ -907,6 +924,90 @@ def verify(args):
     return 0
 
 
+# --------------------------------------------------------------------------- store
+
+
+# What release.yml asks the API for, which is also the most one answer holds.
+RELEASES_PER_PAGE = 100
+
+
+def version_key(version):
+    return [int(part) for part in version.lstrip("v").split(".")]
+
+
+def read_index(root):
+    index = read_json_object(os.path.join(root, "index.json"))
+    sets = index.get("sets")
+    if index.get("schema") != INDEX_SCHEMA or not isinstance(sets, list) or not all(
+            isinstance(name, str) and VERSION_RE.match(name) for name in sets):
+        raise CaptureError("index.json is not a schema %d list of versions" % INDEX_SCHEMA)
+    return sets
+
+
+def published(args):
+    """Every published release must have a set, or its data format is never tested again. `--releases` is the GitHub
+    API's answer to `releases?per_page=100`; anything that is not such a list fails."""
+    releases = read_json(args.releases)
+    if not isinstance(releases, list) or not all(
+            isinstance(entry, dict) and isinstance(entry.get("tag_name"), str) and isinstance(entry.get("draft"), bool)
+            for entry in releases):
+        raise CaptureError("%s is not a list of releases" % args.releases)
+    if len(releases) >= RELEASES_PER_PAGE:
+        raise CaptureError("%s holds a full page of %d releases, so there may be more: read every page"
+                           % (args.releases, RELEASES_PER_PAGE))
+    tags = [entry["tag_name"] for entry in releases if not entry["draft"]]
+    skipped = sorted(tag for tag in tags if not VERSION_RE.match(tag))
+    if skipped:
+        print("published: not a version, so no fixture set is asked for: %s" % log_text(", ".join(skipped)))
+    versions = sorted((tag for tag in tags if VERSION_RE.match(tag)), key=version_key)
+    if not versions:
+        raise CaptureError("%s names no published release" % args.releases)
+    stored = read_index(args.root)
+    missing = [version for version in versions if version not in stored and version != args.except_version]
+    for version in missing:
+        print("published: %s is published but has no fixture set in the commit being checked. Its release run pushed the "
+              "branch release-fixtures/%s: open a pull request from it and merge it. Without that branch, follow "
+              "tests/fixtures/releases/README.md, 'Adding the set for a new release'." % (version, version), file=sys.stderr)
+    if missing:
+        return 1
+    print("published: every published release has a fixture set: %s"
+          % ", ".join(version for version in versions if version != args.except_version))
+    return 0
+
+
+def add(args):
+    """Copies a verified set into the store and lists it in the index. The copied bytes are verified again before the
+    index names them, and a failure leaves the store as it was."""
+    if not VERSION_RE.match(args.version):
+        raise CaptureError("--version must look like v1.2.3")
+    stored = read_index(args.root)
+    target = os.path.join(args.root, args.version)
+    if args.version in stored or os.path.exists(target):
+        raise CaptureError("%s is already stored; a set is never replaced" % args.version)
+    problems = []
+    verify_set(args.source, args.version, problems)
+    if not problems:
+        try:
+            shutil.copytree(os.path.join(args.source, args.version), target)
+            verify_set(args.root, args.version, problems)
+        except BaseException:
+            shutil.rmtree(target, ignore_errors=True)
+            raise
+        if problems:
+            shutil.rmtree(target, ignore_errors=True)
+    if problems:
+        for problem in problems:
+            print("add: %s" % log_text(problem), file=sys.stderr)
+        return 1
+    index = {"schema": INDEX_SCHEMA, "sets": sorted(stored + [args.version], key=version_key)}
+    index_path = os.path.join(args.root, "index.json")
+    with open(index_path + ".new", "w", encoding="utf-8", newline="\n") as handle:
+        handle.write(json.dumps(index) + "\n")
+    os.replace(index_path + ".new", index_path)
+    print("add: stored %s" % args.version)
+    return 0
+
+
 def main(argv):
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     commands = parser.add_subparsers(dest="mode", required=True)
@@ -928,6 +1029,18 @@ def main(argv):
     ver.add_argument("--root", required=True, help="tests/fixtures/releases")
     ver.add_argument("--require", action="append", help="a set that must exist (repeatable)")
     ver.set_defaults(handler=verify)
+
+    pub = commands.add_parser("published", help="refuse when a published release has no stored set")
+    pub.add_argument("--root", required=True, help="tests/fixtures/releases")
+    pub.add_argument("--releases", required=True, help="JSON file: the GitHub API's list of releases")
+    pub.add_argument("--except", dest="except_version", default="", help="the release being made, which has no set yet")
+    pub.set_defaults(handler=published)
+
+    store = commands.add_parser("add", help="store a captured set and list it in the index")
+    store.add_argument("--root", required=True, help="tests/fixtures/releases")
+    store.add_argument("--from", dest="source", required=True, help="the directory `capture --out` wrote to")
+    store.add_argument("--version", required=True, help="release tag, e.g. v0.7.0")
+    store.set_defaults(handler=add)
 
     args = parser.parse_args(argv)
     try:
