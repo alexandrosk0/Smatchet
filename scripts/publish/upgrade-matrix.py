@@ -292,7 +292,7 @@ class Machine:
                 break
             time.sleep(1)
         # Still running at the deadline: said, not assumed done. A following install would race it. The loop's
-        # own last answer is used, so one process list that could not be read is asked again, not believed.
+        # own last answer is used: before the deadline a process list that could not be read is asked again.
         self.uninstaller_still_running = running
         return True
 
@@ -982,11 +982,11 @@ ENCRYPTED_SETTING = re.compile(r"_enc$")
 
 
 def cached_tickets(row, cache_path):
-    """ticket id -> its cached summary and status, as the cache database at `cache_path` holds them right now
-    (tickets_v2 and ticket_field_values_v2, LocalCacheManager_Tickets.cpp). Empty without the file or the
-    tables: a cache that cannot show a ticket holds none."""
+    """(ticket id -> its cached summary and status, the backend keys they are under), as the cache database at
+    `cache_path` holds them right now (tickets_v2 and ticket_field_values_v2, LocalCacheManager_Tickets.cpp).
+    Empty without the file or the tables: a cache that cannot show a ticket holds none."""
     if not os.path.isfile(cache_path):
-        return {}
+        return {}, []
     scratch = os.path.join(row.work, "db-read")
     if os.path.exists(scratch):
         shutil.rmtree(scratch)
@@ -997,7 +997,8 @@ def cached_tickets(row, cache_path):
     try:
         tables = {name for (name,) in connection.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "tickets_v2" not in tables:
-            return {}
+            return {}, []
+        keys = [key for (key,) in connection.execute("SELECT DISTINCT backend_key FROM tickets_v2 ORDER BY 1")]
         tickets = {str(ticket_id): {"summary": None, "status": None}
                    for (ticket_id,) in connection.execute("SELECT id FROM tickets_v2")}
         if "ticket_field_values_v2" in tables:
@@ -1006,7 +1007,7 @@ def cached_tickets(row, cache_path):
                     "ON t.backend_key = f.backend_key AND t.id = f.ticket_id "
                     "WHERE f.field_key IN ('summary', 'status')"):
                 tickets[str(ticket_id)][key] = value
-        return tickets
+        return tickets, keys
     finally:
         connection.close()
 
@@ -1065,10 +1066,14 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed):
             row.equal("%s: the last quit left every saved setting as it was" % label, settings_before, settings_after,
                       what="the last session's")
     # The tickets a build can show with the tracker out of reach are its cache. `listed`: what the last
-    # session listed, with the tracker in reach. The quit must leave exactly those on disk.
+    # session listed, with the tracker in reach. The quit must leave at least those on disk, under one key.
     row.check("%s: the last session listed tickets" % label, bool(listed), "it listed none")
+    cached, keys = cached_tickets(row, cache_path)
     row.equal("%s: the last quit left every listed ticket in the cache, with its summary and status" % label,
-              listed, cached_tickets(row, cache_path), what="the last session's")
+              listed, cached, what="the last session's")
+    # Two keys would let the rows of one stand in for rows lost under the other.
+    row.check("%s: after the last quit the cached tickets are under one key" % label, len(keys) <= 1,
+              "they are under %s" % keys)
     disk = snapshot_disk(row, machine, label)
     caches = [database for database in disk["databases"] if database["path"] == cache_path]
     queued = sorted(str(key) for database in caches for key in pending_identity(database))

@@ -436,6 +436,10 @@ PY
     _fails_with ticket-fields-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
 }
 
+@test "a candidate that leaves cached tickets under two keys as its last session quits fails" {
+    _fails_with second-key-at-last-quit "candidate: after the last quit the cached tickets are under one key -- they are under ["
+}
+
 @test "a candidate that saves a setting back at its default as its last session quits fails: the settings file is read" {
     _fails_with settings-reset-at-last-quit "candidate: the last quit left every saved setting as it was -- the last session's data differs: log_min_level changed from debug to info"
     [[ "$output" == *"FAIL: candidate again: the last quit left every saved setting as it was"* ]]
