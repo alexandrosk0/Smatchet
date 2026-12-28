@@ -452,6 +452,141 @@ TEST_CASE("pane roster: a change probe the tracker answered before a save does n
     CHECK(rig.StatusOf("A-1") == "Done");
 }
 
+TEST_CASE("pane roster: a sync the tracker answered before a save does not put the old value back") {
+    smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta;
+    SUBCASE("a refresh") {}
+    SUBCASE("a full refresh") { mode = smatchet::sync::SyncMode::Full; }
+    StoringRig rig;
+    rig.Tracker->HoldReads();
+    rig.Sync(mode);
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+    rig.Save("A-1", "Done");
+    REQUIRE(rig.StatusOf("A-1") == "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    rig.Tracker->ReleaseReads();
+
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+
+    rig.Sync(mode); // reads the ticket as the tracker stored it, and takes over its new stamp
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.FieldOf("A-1", "updated") == kStampSaved);
+}
+
+TEST_CASE("pane roster: storing the shown rows again does nothing once the pane or the database was replaced") {
+    StoringRig rig;
+    TempDb replacement;
+    replacement.Path += ".new";
+    const std::shared_ptr<ISyncCache> cache = rig.Base.Adapter.CacheShared();
+    rig.Save("A-1", "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    smatchet::sync::SaveFetchedRows(*cache, kKey, {StatusRow("A-1", "To Do", kStampHeld)});
+    {
+        // The roster lock holds the first task (which stores nothing), and so the one behind it, until the pane or the
+        // database has moved on.
+        std::unique_lock<std::mutex> roster(rig.Pane->activeTicketsMutex_);
+        rig.Base.Adapter.ResaveShownRows({"none"});
+        rig.Base.Adapter.ResaveShownRows({"A-1"});
+        SUBCASE("another tracker") { rig.Pane->backendGeneration_.fetch_add(1); }
+        SUBCASE("a new database") { REQUIRE(rig.Base.App.OpenLocalCacheFileForTest(replacement.Path)); }
+    }
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    const std::vector<CachedTicket> rows = cache->GetTicketsByIds(kKey, {"A-1"});
+    REQUIRE(rows.size() == 1);
+    CHECK(rows.front().GetFieldValue("status") == "To Do");
+}
+
+TEST_CASE("pane roster: a comment thread read during a sync does not keep the sync's newer row out") {
+    bool savedFirst = true;
+    SUBCASE("its save lands before the sync's row") {}
+    SUBCASE("its save lands after the sync's row") { savedFirst = false; }
+    StoringRig rig;
+    CachedTicket changed = StatusRow("A-1", "Done", kStampSaved); // a colleague's change
+    changed.fieldValues["comments"] = "1";
+    rig.Tracker->Store(changed);
+    rig.Tracker->HoldReads();
+    rig.Sync();
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+    std::promise<void> release;
+    if (!savedFirst) {
+        const std::shared_future<void> released = release.get_future().share();
+        rig.Base.App.QueueAmongTicketSavesForTest([released]() { released.wait_for(std::chrono::seconds(30)); });
+    }
+    TrackerIssueComment comment;
+    comment.Id = "1";
+    comment.Body = "hello";
+    rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment});
+    REQUIRE(rig.FieldOf("A-1", "comments") == "1");
+    if (savedFirst) {
+        REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    }
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    REQUIRE(rig.StatusOf("A-1") == "Done");
+    release.set_value();
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+    CHECK_FALSE(rig.FieldOf("A-1", "comment").empty());
+}
+
+TEST_CASE("pane roster: the late save of a comment thread does not bring back a row that left the pane") {
+    StoringRig rig;
+    std::promise<void> release;
+    const std::shared_future<void> released = release.get_future().share();
+    rig.Base.App.QueueAmongTicketSavesForTest([released]() { released.wait_for(std::chrono::seconds(30)); });
+    TrackerIssueComment comment;
+    comment.Id = "1";
+    comment.Body = "hello";
+    rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment});
+    {
+        std::lock_guard<std::mutex> lock(rig.Pane->activeTicketsMutex_);
+        std::vector<CachedTicket>& rows = rig.Pane->ActiveTickets;
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [](const CachedTicket& t) { return t.id == "A-1"; }),
+                   rows.end());
+        rig.Pane->activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(rows);
+    }
+    release.set_value();
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(SortedIds(rig.Base.App.GetActiveTicketsSnapshot()) == std::vector<std::string>{"A-2"});
+}
+
+TEST_CASE("pane roster: a sync answered before the user's own comment does not take it away") {
+    StoringRig rig;
+    rig.Tracker->HoldReads();
+    rig.Sync();
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+    TrackerIssueComment comment;
+    comment.Id = "1";
+    comment.Body = "hello";
+    SUBCASE("the read after the post brings it") {}
+    SUBCASE("an earlier read already brought it") { rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment}); }
+    rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment}, /*afterOwnPost=*/true);
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.FieldOf("A-1", "comments") == "1");
+    CHECK_FALSE(rig.FieldOf("A-1", "comment").empty());
+}
+
+TEST_CASE("pane roster: storing the shown rows again replaces an older copy and forgets its version") {
+    StoringRig rig;
+    rig.Save("A-1", "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    const std::shared_ptr<ISyncCache> cache = rig.Base.Adapter.CacheShared();
+    // A sync's worker stores the copy from before the save on top of it.
+    smatchet::sync::SaveFetchedRows(*cache, kKey, {StatusRow("A-1", "To Do", kStampHeld)});
+    REQUIRE(rig.CachedStatusOf("A-1") == "To Do");
+
+    rig.Base.Adapter.ResaveShownRows({"A-1"});
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    const std::unordered_map<std::string, TicketSyncMeta> versions = cache->GetTicketSyncMeta(kKey);
+    CHECK(versions.count("A-1") == 0); // the next delta sync reads the ticket again
+    CHECK(versions.count("A-2") == 1);
+}
+
 TEST_CASE("pane roster: a refresh in the middle of a sync keeps the rows the sync just loaded (#2987)") {
     Rig rig;
     rig.Adapter.PublishOwnedTicketIds({"A-1"}); // what the sync before this one recorded

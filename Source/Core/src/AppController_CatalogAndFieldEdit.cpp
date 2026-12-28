@@ -12,6 +12,7 @@
 #include "LookupPayloadsPure.h"       // lookup_cache kinds + the user roster codec (Pillar 6).
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
+#include "Sync/RemoteVersionPure.h"   // whether a shown row still is the tracker version a saved one was read at
 #include "TimeNowPure.h"
 #include "Ui/AsyncLoadGatePure.h" // LaunchIntoSlot / TakeFromSlot for the single-slot startup restore
 #include "LabelListCacheService.h"
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <cstring>
 #include <functional>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -594,7 +596,7 @@ void AppController::UpdateTicket(const CachedTicket& ticket) {
 }
 
 void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                           const CachedTicket& ticket) {
+                                           const CachedTicket& ticket, bool userEdit) {
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
     if (!cache) {
         return;
@@ -616,14 +618,14 @@ void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t c
     // Pillar 2: callers run on the UI thread, so the grid shows the change now and the SQLite write plus
     // the in-memory apply of the saved row run on a worker, in call order (two quick edits of one ticket never
     // land reversed).
-    const std::uint64_t edit = PatchActiveTicketInPlace_(ctx, capturedGeneration, capturedKey, ticket);
+    const std::uint64_t edit = PatchActiveTicketInPlace_(ctx, capturedGeneration, capturedKey, ticket, userEdit);
     // A context is never freed while the app runs (retired ones become husks), and the queued cache is
     // held weakly so a queued save never keeps a replaced database file open.
     GridLiveContext* const ctxPtr = &ctx;
     const std::weak_ptr<LocalCacheManager> queuedCache = cache;
     const std::string launchError =
-        ticketSaves_.Post([this, ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache, edit]() {
-            SaveTicketThenRefresh_(*ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache, edit);
+        ticketSaves_.Post([this, ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache, edit, userEdit]() {
+            SaveTicketThenRefresh_(*ctxPtr, capturedGeneration, capturedKey, ticket, queuedCache, edit, userEdit);
             // Also when the save failed or was dropped: a refresh from here on shows what the cache holds.
             std::lock_guard<std::mutex> lock(ctxPtr->activeTicketsMutex_);
             ctxPtr->localRefreshGate_.SettleEdit(edit);
@@ -636,14 +638,15 @@ void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t c
 }
 
 std::uint64_t AppController::PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                                       const std::string& capturedKey, const CachedTicket& ticket) {
+                                                       const std::string& capturedKey, const CachedTicket& ticket,
+                                                       bool userEdit) {
     std::uint64_t edit = 0;
     {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
         if (ctx.backendGeneration_.load() != capturedGeneration) {
             return edit;
         }
-        edit = ctx.localRefreshGate_.RecordEditedRow(capturedGeneration, capturedKey, ticket);
+        edit = ctx.localRefreshGate_.RecordEditedRow(capturedGeneration, capturedKey, ticket, userEdit);
         const auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
                                      [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
         if (it == ctx.ActiveTickets.end()) {
@@ -659,7 +662,8 @@ std::uint64_t AppController::PatchActiveTicketInPlace_(GridLiveContext& ctx, std
 
 void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
                                            const std::string& capturedKey, const CachedTicket& ticket,
-                                           const std::weak_ptr<LocalCacheManager>& queuedCache, std::uint64_t edit) {
+                                           const std::weak_ptr<LocalCacheManager>& queuedCache, std::uint64_t edit,
+                                           bool userEdit) {
     const std::shared_ptr<LocalCacheManager> cache = queuedCache.lock();
     if (!cache || cache != std::atomic_load(&Cache)) {
         // The database was recreated since: it resyncs from the tracker, and this row with it.
@@ -675,7 +679,7 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
     try {
         // The edit does not change which tracker version the row stands for: keep its sync meta, or the next
         // delta sync would refetch a ticket it already holds.
-        cache->SaveTicketKeepingSyncMeta(capturedKey, ticket);
+        cache->SaveTicketKeepingSyncMeta(capturedKey, ticket, /*keepOtherVersion=*/!userEdit);
     } catch (const std::exception& ex) {
         LOG_ERROR("AppController::UpdateTicket local cache write failed key='%s' ticket='%s' err=%s",
                   capturedKey.c_str(), ticket.id.c_str(), ex.what());
@@ -688,7 +692,7 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
     // Apply the saved row to the pane in memory: no namespace re-read, and a read already in flight cannot put the
     // older row back (the refresh gate's overlay).
     try {
-        ApplySavedRowToPane_(ctx, capturedGeneration, capturedKey, ticket, edit);
+        ApplySavedRowToPane_(ctx, capturedGeneration, capturedKey, ticket, edit, /*onlyIfShown=*/false, userEdit);
     } catch (const std::exception& ex) {
         // The grid keeps its patched row; the next refresh re-reads the cache.
         LOG_ERROR("AppController::UpdateTicket could not apply the saved row key='%s' ticket='%s' err=%s",
@@ -698,7 +702,7 @@ void AppController::SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t c
 
 void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
                                          const std::string& capturedKey, const CachedTicket& ticket, std::uint64_t edit,
-                                         bool onlyIfShown) {
+                                         bool onlyIfShown, bool userEdit) {
     if (localDataRefreshCounterForTest_) {
         localDataRefreshCounterForTest_->fetch_add(1, std::memory_order_relaxed);
     }
@@ -722,6 +726,15 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         const auto it = std::find_if(ctx.ActiveTickets.begin(), ctx.ActiveTickets.end(),
                                      [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
         if (onlyIfShown && it == ctx.ActiveTickets.end()) {
+            return;
+        }
+        if (!userEdit && (it == ctx.ActiveTickets.end() ||
+                          !smatchet::sync::IsSameRemoteVersion(it->GetFieldValueRef("updated"),
+                                                               ticket.GetFieldValueRef("updated")))) {
+            LOG_DEBUG(
+                "cache.rows: row '%s' with its comments not shown in pane '%s': a sync removed the row or brought "
+                "another version while its save waited",
+                ticket.id.c_str(), ctx.PaneId.c_str());
             return;
         }
         if (ctx.localRefreshGate_.IsNewestEdit(edit, ticket.id)) {
@@ -759,6 +772,51 @@ void AppController::ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t cap
         // A replaced row was announced by PatchActiveTicketInPlace_; a newly shown one was not.
         PruneEditMetaCacheToActiveTickets();
         NotifyLuaTicketDataChanged();
+    }
+}
+
+std::uint64_t AppController::MarkUserEditsForTest() { return focusedContext().localRefreshGate_.Begin(); }
+
+bool AppController::UserEditedSinceForTest(const std::string& id, std::uint64_t mark) {
+    GridLiveContext& ctx = focusedContext();
+    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+    return ctx.localRefreshGate_.EditedSince(id, mark);
+}
+
+void AppController::ResaveShownRows_(GridLiveContext& ctx, const std::vector<std::string>& ids) {
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache || ids.empty()) {
+        return;
+    }
+    const std::uint64_t generation = ctx.backendGeneration_.load();
+    const std::string key = ctx.CacheBackendKeyCopy();
+    GridLiveContext* const ctxPtr = &ctx; // never freed while the app runs (retired contexts become husks)
+    const std::weak_ptr<LocalCacheManager> queuedCache = cache;
+    const std::string launchError = ticketSaves_.Post([this, ctxPtr, generation, key, ids, queuedCache]() {
+        const std::shared_ptr<LocalCacheManager> target = queuedCache.lock();
+        if (!target || target != std::atomic_load(&Cache)) {
+            return; // the database was recreated since: it resyncs from the tracker
+        }
+        std::vector<CachedTicket> rows;
+        {
+            std::lock_guard<std::mutex> lock(ctxPtr->activeTicketsMutex_);
+            if (ctxPtr->backendGeneration_.load() != generation || ctxPtr->CacheBackendKeyCopy() != key) {
+                return; // the pane switched tracker: its rows are another site's now
+            }
+            const std::unordered_set<std::string> wanted(ids.begin(), ids.end());
+            std::copy_if(ctxPtr->ActiveTickets.begin(), ctxPtr->ActiveTickets.end(), std::back_inserter(rows),
+                         [&wanted](const CachedTicket& row) { return wanted.count(row.id) != 0; });
+        }
+        try {
+            target->SaveTickets(key, rows); // without a version: the next delta sync fetches them again
+        } catch (const std::exception& ex) {
+            LOG_ERROR("AppController::ResaveShownRows_ cache write failed key='%s' rows=%zu err=%s", key.c_str(),
+                      rows.size(), ex.what());
+        }
+    });
+    if (!launchError.empty()) {
+        // It stays queued and runs with the next save.
+        LOG_ERROR("AppController::ResaveShownRows_ could not start the cache write worker: %s", launchError.c_str());
     }
 }
 
@@ -1966,7 +2024,8 @@ AppController::FetchIssueCommentsTyped(const std::string& issueKey) {
 }
 
 void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
-                                                   const std::vector<TrackerIssueComment>& comments) {
+                                                   const std::vector<TrackerIssueComment>& comments,
+                                                   bool afterOwnPost) {
     // issue-comments fix (#1291, extended) — after a comment-thread fetch (comments modal open,
     // post-success re-fetch, or the grid tooltip's first-hover lazy fetch), push the observed
     // thread into the cached ticket so the grid reflects it without a full re-sync: the numeric
@@ -1992,8 +2051,10 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
         const bool threadSame =
             threadIt == ticket.fieldRichValues.end() ? newThread.empty() : threadIt->second == newThread;
         if (ticket.GetFieldValueRef("comments") == newCount && ticket.GetFieldValueRef("comment") == newBlob &&
-            threadSame) {
-            return; // no change (avoid a needless grid refresh)
+            threadSame && !afterOwnPost) {
+            // No change (avoid a needless grid refresh). After the user's own post the row is recorded all the same: an
+            // earlier read may have brought the comment without protecting it.
+            return;
         }
         CachedTicket updated = ticket;
         updated.fieldValues["comments"] = newCount;
@@ -2003,7 +2064,8 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
         } else {
             updated.fieldRichValues[kCommentThreadRichKey] = newThread;
         }
-        UpdateTicket(updated);
+        GridLiveContext& ctx = focusedContext();
+        UpdateTicketInContext_(ctx, ctx.backendGeneration_.load(), updated, /*userEdit=*/afterOwnPost);
         return;
     }
 }

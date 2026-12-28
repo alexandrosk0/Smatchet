@@ -133,6 +133,9 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
     void ResetSyncAppliedIds() override;
     void NoteSyncAppliedIds(const std::vector<std::string>& ids) override;
+    std::uint64_t MarkLocalEdits() override;
+    bool LocallyEditedSince(const std::string& id, std::uint64_t mark) const override;
+    void ResaveShownRows(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
     void OnRosterClearedByBackendSwap() override;
     void OnViewListingCompleted(ViewListingCompletion completion) override;

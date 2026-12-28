@@ -196,6 +196,19 @@ class ITicketSyncDeps {
     /// drain keeps its id -> index map across frames and trusts it only while this value is the one it recorded.
     virtual std::uint64_t ActiveTicketsRevisionNow() const = 0;
 
+    // ---- Local edits made while a session runs -----------------------------------------
+    /// A number that is lower than that of every local edit made from here on. Taken when a session starts: the tracker
+    /// may answer it before such an edit was saved there. UI thread. Defaulted, like the two below, for the test fakes.
+    virtual std::uint64_t MarkLocalEdits() { return 0; }
+    /// Whether ticket `id` was edited in this pane after `mark` was taken, so a row the session fetched may be the one
+    /// from before the edit. Any thread; the caller holds `ActiveTicketsMutex`.
+    virtual bool LocallyEditedSince(const std::string& /*id*/, std::uint64_t /*mark*/) const { return false; }
+    /// Saves the pane's shown copies of `ids` to the cache again, after the local edits already queued there: the
+    /// session may have stored an older copy over an edit. The rows lose their stored tracker version, so the next
+    /// delta session reads them again. Any thread, called without `ActiveTicketsMutex` held; the write runs on a
+    /// worker.
+    virtual void ResaveShownRows(const std::vector<std::string>& /*ids*/) {}
+
     // ---- Edit-meta + Lua glue ---------------------------------------------------------
     virtual void PruneEditMetaCacheToActiveTickets() = 0;
     virtual void WarmIssueTypeEditMetaAtStartAsync(TrackerConfig cfg) = 0;
