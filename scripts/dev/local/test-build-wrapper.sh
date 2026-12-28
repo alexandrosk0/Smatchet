@@ -92,7 +92,7 @@ test_run_standalone_prints_exe() {
     out="$(bash "$SCRIPT_DIR/run-standalone.sh" --build-dir "$dir" -- --version 2>&1)"
 
     case "$out" in *"$dir/Smatchet.exe"*) ;; *) fail "Expected the exe path in output. Got: $out"; return 1 ;; esac
-    printf '%s' "$out" | grep -Eq 'Time[[:space:]]*:' || { fail "Expected a 'Time :' line. Got: $out"; return 1; }
+    grep -Eq 'Time[[:space:]]*:' <<<"$out" || { fail "Expected a 'Time :' line. Got: $out"; return 1; }
 }
 
 # ---------------------------------------------------------------------------
@@ -377,7 +377,7 @@ test_preflight_clang_cl_missing() {
             *) fail "[$preset] expected the missing-clang-cl diagnosis. Got: $out"; return 1 ;; esac
         # The clang-cl message contains the cl.exe message as a substring, so
         # strip it before checking that the earlier gate stayed quiet.
-        if printf '%s' "$out" | sed 's/clang-cl\.exe is not on PATH//g' | grep -q "cl\.exe is not on PATH"; then
+        if grep -q "cl\.exe is not on PATH" <<<"${out//clang-cl.exe is not on PATH/}"; then
             fail "[$preset] cl.exe IS on PATH here; the earlier gate must not fire. Got: $out"
             return 1
         fi

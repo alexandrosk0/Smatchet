@@ -153,10 +153,10 @@ deadline=$((SECONDS + TIMEOUT_S))
 saw_boot=0
 while [ "$SECONDS" -lt "$deadline" ]; do
     dump="$(adb logcat -d -s Smatchet:I 2>/dev/null | tr -d '\r')"
-    if printf '%s\n' "$dump" | grep -qF "$BOOT_MARKER"; then
+    if grep -qF "$BOOT_MARKER" <<<"$dump"; then
         saw_boot=1
     fi
-    if printf '%s\n' "$dump" | grep -qF "$MARKER"; then
+    if grep -qF "$MARKER" <<<"$dump"; then
         echo "==> saw first-frame marker: '$MARKER'"
         [ "$saw_boot" = 1 ] && echo "==> window-independent '$BOOT_MARKER' marker also present"
         pid="$(app_pid)"

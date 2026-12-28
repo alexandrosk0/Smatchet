@@ -116,7 +116,7 @@ if [ -z "$existing" ]; then
         --title "chore(plan-locks): regenerate _plan-locks.generated.md from refs/locks/*" \
         --body "Manual sync via \`scripts/dev/manual-locks-render-sync.sh\`. Runs when the \`locks-render.yml\` workflow can't open its own PR (typically because \`LOCK_RENDER_PAT\` is not configured — see [Operational requirements](../blob/develop/docs/plans/shipped/git-ref-plan-locks.md#operational-requirements))." \
         >/dev/null
-    pr_number=$(gh pr list --head "$sync_branch" --base "$base_branch" --state open --json number --jq '.[].number' | head -n1)
+    pr_number=$(gh pr list --head "$sync_branch" --base "$base_branch" --state open --json number --jq '.[0].number // empty')
     echo "manual-locks-render-sync: opened PR #${pr_number}."
 else
     pr_number="$existing"
