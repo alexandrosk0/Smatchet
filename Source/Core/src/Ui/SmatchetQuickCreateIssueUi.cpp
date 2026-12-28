@@ -11,7 +11,6 @@
 #include "Diagnostics/EngineContextFormat.h"
 #include "Diagnostics/EngineHostContext.h"
 #include "FilterDropdown.h"
-#include "SmatchetDestructiveButton.h"
 #include "TrackerOptionDropdown.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
@@ -26,6 +25,7 @@
 #include "SmatchetWindowExpand.h"
 #include "StringUtil.h"
 #include "Ui/SmatchetComposerAssist.h"
+#include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
 #include "Ui/SmatchetNewIssueDraftFields.h"
 #include "Ui/SmatchetSubmitKeys.h"
@@ -320,6 +320,7 @@ void SeedOnOpen(AppController& app, UiDrawSession& d) {
     d.quickCreateLastFetchedProjectKey = d.quickCreateDraft.ProjectKey;
 }
 
+smatchet::ui::DialogScopeState s_quickCreateDiscardDialog;
 const char* const kDiscardPopupId = "Discard this issue?##quickcreate_discard";
 
 // The user typed something this popup would lose: a summary, or a description they edited
@@ -329,10 +330,10 @@ bool QuickCreateHasUserContent(const UiDrawSession& d) {
            (d.quickCreateDescUserEdited && !TrimCopy(BufText(d.quickCreateDescBuf)).empty());
 }
 
-// A popup (a dropdown or the discard question) was open over the quick-create window at the end
-// of the last frame. ImGui's keyboard-nav cancel closes that popup in NewFrame and gives the
-// keyboard back to the window before it draws, so the same Esc would otherwise also reach the
-// window and close it, or open the discard question again.
+// A popup was open over the quick-create window at the end of the last frame. ImGui's keyboard-nav cancel
+// closes a dropdown in NewFrame and gives the keyboard back to the window before it draws, so the same Esc would
+// otherwise also reach the window and close it, or open the discard question. (That question counts as a popup here
+// too, but it is a modal and takes its own Esc.)
 bool s_quickCreatePopupOpenLastFrame = false;
 
 // Is a popup open that the window being drawn opened, directly or through another popup? A popup of some
@@ -354,7 +355,7 @@ bool PopupOpenOverCurrentWindow() {
 
 // Keys for the popup, read before its fields draw so a field keeps its text: an InputText that
 // is still active when a key reaches it acts on it itself. Only while the popup itself has the
-// keyboard, and never for the Esc that just closed a dropdown or the discard question.
+// keyboard, and never for the Esc that just closed a dropdown.
 struct QuickCreateKeys {
     bool Submit = false;
     bool Escape = false;
@@ -665,20 +666,15 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
             ResetAndClose(d);
         }
     }
-    if (ImGui::BeginPopup(kDiscardPopupId)) {
-        ImGui::TextUnformatted(SmatchetLocalization::T("quickcreate.discard_confirm",
-                                                       "Discard this issue? The summary and description you typed "
-                                                       "will be lost."));
-        if (SmatchetDestructiveButton(SmatchetLocalization::T("quickcreate.discard", "Discard"))) {
-            ImGui::CloseCurrentPopup();
-            EraseQuickCreateDraft();
-            ResetAndClose(d);
-        }
-        ImGui::SameLine();
-        if (ImGui::Button(SmatchetLocalization::T("quickcreate.keep_editing", "Keep editing"))) {
-            ImGui::CloseCurrentPopup();
-        }
-        ImGui::EndPopup();
+    const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::DiscardQuestion(
+        s_quickCreateDiscardDialog, kDiscardPopupId,
+        SmatchetLocalization::T("quickcreate.discard_confirm",
+                                "Discard this issue? The summary and description you typed will be lost."),
+        SmatchetLocalization::T("quickcreate.discard", "Discard"),
+        SmatchetLocalization::T("quickcreate.keep_editing", "Keep editing"));
+    if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
+        EraseQuickCreateDraft();
+        ResetAndClose(d);
     }
 }
 

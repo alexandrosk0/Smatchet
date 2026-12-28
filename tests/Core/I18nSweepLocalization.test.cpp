@@ -122,6 +122,12 @@ TEST_CASE("i18n-sweep quick-create popup keys resolve to French under fr-FR") {
         CHECK(std::string(SmatchetLocalization::TranslateSource("Quick Create Issue")) ==
               u8"Création rapide de ticket");
     }
+
+    SUBCASE("the discard questions: title bars, and the row's button") {
+        CHECK(std::string(SmatchetLocalization::TranslateSource("Discard this issue?")) == u8"Abandonner ce ticket ?");
+        CHECK(std::string(SmatchetLocalization::TranslateSource("Discard draft?")) == u8"Abandonner le brouillon ?");
+        CHECK(std::string(SmatchetLocalization::TranslateSource("Discard draft")) == u8"Abandonner le brouillon");
+    }
 }
 
 TEST_CASE("View and Windows menu labels translate by English source under fr-FR") {

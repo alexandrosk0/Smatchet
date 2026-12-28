@@ -46,7 +46,7 @@ on:
   pull_request_review:
   pull_request_review_comment:
   issue_comment:
-    types: [created, edited]
+    types: [created, edited, deleted]
 
 permissions:
   contents: read
@@ -112,7 +112,9 @@ jobs:
     #   (a) CodeRabbit-authored (CR signals "0 actionable" with no review node), OR
     #   (b) the body asks `@coderabbitai review` / `full review` — the human
     #       OSS manual-trigger (process 2026-08-30); re-running lets decide()
-    #       see human_asked and wait instead of sitting on the terminal failure.
+    #       see human_asked and wait instead of sitting on the terminal failure, OR
+    #   (c) the body answers an architecture finding (`cr-arch-disposition:`), which
+    #       decide() reads from the PR conversation, or did before an edit or its deletion.
     # Base-branch is re-checked after PR resolution below.
     if: >-
       github.event.pull_request.base.ref == 'develop' ||
@@ -121,7 +123,9 @@ jobs:
        (github.event.comment.user.login == 'coderabbitai[bot]' ||
         github.event.comment.user.login == 'coderabbitai' ||
         contains(github.event.comment.body, '@coderabbitai review') ||
-        contains(github.event.comment.body, '@coderabbitai full review')))
+        contains(github.event.comment.body, '@coderabbitai full review') ||
+        contains(github.event.comment.body, 'cr-arch-disposition:') ||
+        contains(github.event.changes.body.from, 'cr-arch-disposition:')))
     steps:
       # all-checks-green.yml publishes its verdict only when an evaluation gets a runner, so
       # a green would outlive a change that can turn a check red without a new head: a waiver
@@ -157,12 +161,6 @@ jobs:
           done
           exit 1
 
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-
       # Resolve PR number + CURRENT head SHA + base ref uniformly across all
       # trigger events (issue_comment has no pull_request payload). Reads the
       # live head via the API so the status lands on the right commit, except
@@ -175,6 +173,9 @@ jobs:
       # credential on the reviewed commit, or misses a findings failure on it.
       # The new head has its own pull_request run. Event values arrive via env,
       # not expression interpolation inside run: (zizmor template-injection).
+      # Before the checkout, which it does not need: if that fails, the fallback
+      # below still knows the commit. A PR that cannot be read fails the job, so
+      # that this required check is red instead of leaving an older pass alone.
       - name: Resolve PR
         id: pr
         env:
@@ -189,15 +190,30 @@ jobs:
           else
             num="${{ github.event.pull_request.number }}"
           fi
-          read -r sha base < <(gh api "repos/${{ github.repository }}/pulls/${num}" \
-                                 --jq '"\(.head.sha) \(.base.ref)"' 2>/dev/null || echo " ")
-          if [ -n "${sha:-}" ] && [ "${EVENT_NAME:-}" = "pull_request_review" ] \
+          sha="" base=""
+          for attempt in 1 2 3; do
+            line=$(gh api "repos/${{ github.repository }}/pulls/${num}" \
+                     --jq '"\(.head.sha) \(.base.ref)"') || line=""
+            read -r sha base <<<"$line"
+            [[ "$sha" =~ ^[0-9a-f]{40}$ && -n "$base" ]] && break
+            sha="" base=""
+            echo "attempt $attempt of 3 to read PR #${num} failed" >&2
+            [ "$attempt" = 3 ] || sleep "$(( attempt * 5 ))"
+          done
+          [ -n "$sha" ] || exit 1
+          if [ "${EVENT_NAME:-}" = "pull_request_review" ] \
              && [[ "${REVIEW_COMMIT:-}" =~ ^[0-9a-f]{40}$ ]]; then
             sha="$REVIEW_COMMIT"
           fi
           echo "num=${num}"   >> "$GITHUB_OUTPUT"
           echo "sha=${sha}"   >> "$GITHUB_OUTPUT"
           echo "base=${base}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
 
       # Provenance: record WHICH gate code this run executes. An `issue_comment`
       # run resolves against the default branch (GITHUB_REF is the default
@@ -260,20 +276,26 @@ jobs:
       # keeps whatever value it had and nothing re-triggers this workflow. Post
       # PENDING on its behalf so a later CR review event or a re-run still has a
       # path to resolve it. The action runs `set +e` and exits 0 on every
-      # terminal verdict (incl. `post failure`), so outcome != success/skipped
-      # genuinely means "did not conclude". The description names the next
+      # terminal verdict (incl. `post failure`), so outcome != success
+      # genuinely means "did not conclude"; skipped on a develop PR means that
+      # the checkout failed. The description names the next
       # step (ASCII, <=140 chars — GitHub's status-description limit).
       - name: Post PENDING if the evaluation could not conclude
         if: >-
-          always() && steps.eval.outcome != 'success' && steps.eval.outcome != 'skipped'
+          always() && steps.eval.outcome != 'success'
           && steps.pr.outputs.base == 'develop' && steps.pr.outputs.sha != ''
         env:
           GH_TOKEN: ${{ github.token }}
         shell: bash
         run: |
           set -uo pipefail
-          gh api "repos/${{ github.repository }}/statuses/${{ steps.pr.outputs.sha }}" \
-            -f state=pending \
-            -f context='CR findings (0 actionable)' \
-            -f description="gate evaluation did not conclude (timeout/runner fault): re-run it; if CR is stalled, a human comments '@coderabbitai review'" \
-            >/dev/null || echo "WARN: fallback status POST failed" >&2
+          for attempt in 1 2 3; do
+            gh api "repos/${{ github.repository }}/statuses/${{ steps.pr.outputs.sha }}" \
+              -f state=pending \
+              -f context='CR findings (0 actionable)' \
+              -f description="gate evaluation did not conclude (timeout/runner fault): re-run it; if CR is stalled, a human comments '@coderabbitai review'" \
+              >/dev/null && exit 0
+            echo "WARN: fallback status POST failed (attempt $attempt of 3)" >&2
+            [ "$attempt" = 3 ] || sleep "$(( attempt * 5 ))"
+          done
+          exit 1

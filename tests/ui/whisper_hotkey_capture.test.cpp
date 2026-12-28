@@ -41,6 +41,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -896,6 +897,19 @@ void RegisterSimulatedKeyOverMcp(ImGuiTestEngine* engine) {
             }
         }
         IM_CHECK(!g_dictationRouter.IsRecording());
+
+        // The recording command reads `seconds` as an int: 2^32 + 5 must not reach it as 5.
+        const std::vector<smatchet::cmd::Command> commands = app->Commands().ByCategory("whisper");
+        bool bounded = false;
+        for (const smatchet::cmd::Command& command : commands) {
+            for (const smatchet::cmd::ParamSpec& param : command.Params) {
+                if (command.Name == "whisper.transcribe-once" && param.Name == "seconds") {
+                    bounded = param.MinInt && *param.MinInt >= (std::numeric_limits<int>::min)() && param.MaxInt &&
+                              *param.MaxInt <= (std::numeric_limits<int>::max)();
+                }
+            }
+        }
+        IM_CHECK(bounded);
     };
 }
 

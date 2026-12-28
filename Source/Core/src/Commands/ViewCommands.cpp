@@ -9,6 +9,7 @@
 #include "Commands/CommandRegistry.h"
 #include "Commands/MainThreadDispatch.h"
 #include "Commands/PaletteOpenLatch.h"
+#include "Commands/ParamBoundsPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "SmatchetUiSession.h"
@@ -23,6 +24,7 @@
 #include <cmath>
 #include <string>
 #include <unordered_map>
+#include <utility>
 #include <vector>
 
 // The include block + namespace-open + first-JSON-builder-function shape below matches
@@ -118,14 +120,14 @@ void RegisterViewListCommand(AppController& app, Views& views, CommandRegistry& 
                     p.Name = "limit";
                     p.Type = ParamType::Int;
                     p.Default = std::make_shared<nlohmann::json>(50);
-                    return p;
+                    return BoundedToInt(std::move(p));
                 }(),
                 [] {
                     ParamSpec p;
                     p.Name = "offset";
                     p.Type = ParamType::Int;
                     p.Default = std::make_shared<nlohmann::json>(0);
-                    return p;
+                    return BoundedToInt(std::move(p));
                 }()};
     // view.list reads ViewState.Slice_.Views — written by Views Dashboard window on
     // the UI thread without an internal mutex. Hop to UI thread for race-free read.
