@@ -3,6 +3,7 @@
 // See docs/plans/shipped/command-system-plan.md §PriorityGridScrollScenario.
 
 #include "Commands/Scenarios/IScenario.h"
+#include "Commands/Scenarios/ScenarioFrameMathPure.h"
 #include "Ui/UiPerfRowsJson.h"
 
 #include "Interfaces/IAppScenarioHost.h"
@@ -43,7 +44,9 @@ class PriorityGridScrollScenario : public IScenario {
         // (No public Reset() yet; snapshot at start and diff at finish as a proxy.)
     }
 
-    void OnFrame(IAppScenarioHost& /*app*/, int /*frameIndex*/) override { scrollY_ += pixPerFrame_; }
+    void OnFrame(IAppScenarioHost& /*app*/, int /*frameIndex*/) override {
+        scrollY_ = SaturatingAdd(scrollY_, pixPerFrame_);
+    }
 
     bool IsDone(int frameIndex) const override { return frameIndex >= frames_; }
 

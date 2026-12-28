@@ -6,6 +6,7 @@
 #include "Sync/QueuedRowDiscards.h"
 
 #include <cstdint>
+#include <functional>
 #include <vector>
 
 namespace smatchet {
@@ -16,7 +17,10 @@ void DiscardQueuedRowsWithUndo(smatchet::sync::QueuedRowDiscards* discards,
                                const std::vector<smatchet::sync::QueuedRowRef>& rows);
 
 /// "Discard my edit" in the conflict resolver (audit finding #116): the same for one field edit, in its own words.
-void DiscardConflictedEditWithUndo(smatchet::sync::QueuedRowDiscards* discards, std::int64_t id);
+/// `onDeleted` (may be empty) runs on a worker once the Undo is over and the edit is deleted, also while the app
+/// closes.
+void DiscardConflictedEditWithUndo(smatchet::sync::QueuedRowDiscards* discards, std::int64_t id,
+                                   std::function<void()> onDeleted);
 
 } // namespace ui
 } // namespace smatchet

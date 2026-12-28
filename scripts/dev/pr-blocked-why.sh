@@ -286,7 +286,7 @@ run_selftest() {
         {"isResolved":false,"isOutdated":false,"path":"src/foo.cpp",
          "comments":{"nodes":[{"author":{"login":"alice","__typename":"User"}}]}}]}}'
     out=$(classify_blockers "$j1" "Windows + MSVC" orch)
-    if printf '%s' "$out" | grep -q 'THREADS' && printf '%s' "$out" | grep -q 'src/foo.cpp'; then
+    if grep -q 'THREADS' <<<"$out" && grep -q 'src/foo.cpp' <<<"$out"; then
         echo "selftest CASE1 PASS — unresolved thread reported with path"
     else
         echo "selftest CASE1 FAIL — should report the unresolved thread (got: '$out')" >&2
@@ -300,7 +300,7 @@ run_selftest() {
         {"__typename":"StatusContext","context":"Windows + MSVC","state":"FAILURE","isRequired":true}]}}}}]},
       "reviewThreads":{"nodes":[]}}'
     out=$(classify_blockers "$j2" "Windows + MSVC" orch)
-    if printf '%s' "$out" | grep -q 'CHECKS' && printf '%s' "$out" | grep -q 'FAILING'; then
+    if grep -q 'CHECKS' <<<"$out" && grep -q 'FAILING' <<<"$out"; then
         echo "selftest CASE2 PASS — failing required check named"
     else
         echo "selftest CASE2 FAIL — should name the failing check (got: '$out')" >&2
@@ -314,7 +314,7 @@ run_selftest() {
         {"__typename":"StatusContext","context":"Linux + Clang","state":"SUCCESS","isRequired":true}]}}}}]},
       "reviewThreads":{"nodes":[]}}'
     out=$(classify_blockers "$j3" "Windows + MSVC" orch)
-    if printf '%s' "$out" | grep -q 'ABSENT' && printf '%s' "$out" | grep -q 'Windows + MSVC'; then
+    if grep -q 'ABSENT' <<<"$out" && grep -q 'Windows + MSVC' <<<"$out"; then
         echo "selftest CASE3 PASS — absent required context reported"
     else
         echo "selftest CASE3 FAIL — should report the absent required context (got: '$out')" >&2
@@ -328,7 +328,7 @@ run_selftest() {
         {"__typename":"StatusContext","context":"Windows + MSVC","state":"SUCCESS","isRequired":true}]}}}}]},
       "reviewThreads":{"nodes":[]}}'
     out=$(classify_blockers "$j4" "Windows + MSVC" orch)
-    if printf '%s' "$out" | grep -q 'REVIEW' && printf '%s' "$out" | grep -q 'REVIEW_REQUIRED'; then
+    if grep -q 'REVIEW' <<<"$out" && grep -q 'REVIEW_REQUIRED' <<<"$out"; then
         echo "selftest CASE4 PASS — review shortfall reported"
     else
         echo "selftest CASE4 FAIL — should report the review shortfall (got: '$out')" >&2
@@ -342,7 +342,7 @@ run_selftest() {
         {"__typename":"StatusContext","context":"Windows + MSVC","state":"SUCCESS","isRequired":true}]}}}}]},
       "reviewThreads":{"nodes":[]}}'
     out=$(classify_blockers "$j5" "Windows + MSVC" orch)
-    if printf '%s' "$out" | grep -q 'OK' && printf '%s' "$out" | grep -qi 'stale'; then
+    if grep -q 'OK' <<<"$out" && grep -qi 'stale' <<<"$out"; then
         echo "selftest CASE5 PASS — clean PR reports the stale-cache OK line"
     else
         echo "selftest CASE5 FAIL — should report OK/stale-cache (got: '$out')" >&2
@@ -357,7 +357,7 @@ run_selftest() {
         {"__typename":"StatusContext","context":"Windows + MSVC","state":"SUCCESS","isRequired":true}]}}}}]},
       "reviewThreads":{"nodes":[]}}'
     out=$(classify_blockers "$j6" "Windows + MSVC" orch)
-    if printf '%s' "$out" | grep -q 'PENDING' && printf '%s' "$out" | grep -q 'Sanitizer'; then
+    if grep -q 'PENDING' <<<"$out" && grep -q 'Sanitizer' <<<"$out"; then
         echo "selftest CASE6 PASS — pending allow-listed Sanitizer reported"
     else
         echo "selftest CASE6 FAIL — should report pending Sanitizer (got: '$out')" >&2
@@ -367,7 +367,7 @@ run_selftest() {
     # CASE 7 — asserts-failure: a MALFORMED PR object must fail closed (emit the
     # explicit ERROR/BLOCKED line, never a silent OK that reads as a clean PR).
     out=$(classify_blockers 'this is not json' "" orch)
-    if printf '%s' "$out" | grep -q 'ERROR' && printf '%s' "$out" | grep -qi 'fail-closed'; then
+    if grep -q 'ERROR' <<<"$out" && grep -qi 'fail-closed' <<<"$out"; then
         echo "selftest CASE7 PASS — malformed PR object fails closed (no silent OK)"
     else
         echo "selftest CASE7 FAIL — malformed input should fail closed (got: '$out')" >&2
@@ -409,8 +409,8 @@ STUB
         {"isResolved":false,"isOutdated":false,"path":"src/foo.cpp",
          "comments":{"nodes":[{"author":{"login":"coderabbitai","__typename":"Bot"}}]}}]}}'
     out=$(classify_blockers "$j9" "Windows + MSVC" orch true)
-    if printf '%s' "$out" | grep -q 'CONVERSATION' \
-       && printf '%s' "$out" | grep -q 'requires conversation resolution'; then
+    if grep -q 'CONVERSATION' <<<"$out" \
+       && grep -q 'requires conversation resolution' <<<"$out"; then
         echo "selftest CASE9 PASS — CONVERSATION blocker named when rule is ON"
     else
         echo "selftest CASE9 FAIL — should name the CONVERSATION blocker (got: '$out')" >&2
@@ -420,9 +420,9 @@ STUB
     # CASE 10 — require_conversation_resolution UNKNOWN (rule unreadable): still
     # surfaces a CONVERSATION line (fail-safe) but does NOT assert the rule is on.
     out=$(classify_blockers "$j9" "Windows + MSVC" orch unknown)
-    if printf '%s' "$out" | grep -q 'CONVERSATION' \
-       && printf '%s' "$out" | grep -q 'could not be confirmed' \
-       && ! printf '%s' "$out" | grep -q 'requires conversation resolution'; then
+    if grep -q 'CONVERSATION' <<<"$out" \
+       && grep -q 'could not be confirmed' <<<"$out" \
+       && ! grep -q 'requires conversation resolution' <<<"$out"; then
         echo "selftest CASE10 PASS — CONVERSATION fail-safe when rule unknown"
     else
         echo "selftest CASE10 FAIL — unknown rule should fail-safe (got: '$out')" >&2
@@ -432,8 +432,8 @@ STUB
     # CASE 11 — require_conversation_resolution OFF: unresolved threads do NOT by
     # themselves block; the CONVERSATION line says so (no false BLOCKED claim).
     out=$(classify_blockers "$j9" "Windows + MSVC" orch false)
-    if printf '%s' "$out" | grep -q 'CONVERSATION' \
-       && printf '%s' "$out" | grep -q 'is OFF'; then
+    if grep -q 'CONVERSATION' <<<"$out" \
+       && grep -q 'is OFF' <<<"$out"; then
         echo "selftest CASE11 PASS — CONVERSATION notes rule OFF (non-blocking)"
     else
         echo "selftest CASE11 FAIL — OFF rule should not claim a block (got: '$out')" >&2
@@ -470,7 +470,7 @@ STUB
       PATH="$gh_stub_dir2:$PATH" read_conversation_resolution_required owner repo "claude/foo/bar" ) >/dev/null 2>&1
     captured_path=$(cat "$stub_log" 2>/dev/null)
     rm -rf "$gh_stub_dir2"
-    if printf '%s' "$captured_path" | grep -q 'branches/claude%2Ffoo%2Fbar/protection'; then
+    if grep -q 'branches/claude%2Ffoo%2Fbar/protection' <<<"$captured_path"; then
         echo "selftest CASE13 PASS — slashed branch URL-encoded into the REST path"
     else
         echo "selftest CASE13 FAIL — branch should be %2F-encoded in REST path (got: '$captured_path')" >&2

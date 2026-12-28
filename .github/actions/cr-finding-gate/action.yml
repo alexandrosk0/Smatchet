@@ -94,11 +94,28 @@ runs:
           if [ -n "${GITHUB_RUN_ID:-}" ]; then
             url_args=(-f target_url="${GITHUB_SERVER_URL:-https://github.com}/${OWNER}/${REPO}/actions/runs/${GITHUB_RUN_ID}")
           fi
-          gh api "repos/${OWNER}/${REPO}/statuses/${SHA}" \
-            -f state="${state}" \
-            -f context="${CONTEXT}" \
-            -f description="${desc}" "${url_args[@]}" >/dev/null \
-            || echo "WARN: gh api statuses POST failed (fork PR / missing statuses:write?)" >&2
+          local write
+          for write in 1 2 3; do
+            gh api "repos/${OWNER}/${REPO}/statuses/${SHA}" \
+              -f state="${state}" \
+              -f context="${CONTEXT}" \
+              -f description="${desc}" "${url_args[@]}" >/dev/null && return 0
+            [ "$write" = 3 ] || sleep 5
+          done
+          echo "WARN: gh api statuses POST failed (fork PR / missing statuses:write?)" >&2
+          # If a pass stands that this verdict had to replace, or nobody can tell,
+          # end the step, so that the workflow's fallback tries to post pending.
+          # Otherwise the warning is enough: nothing is green, and the token of a
+          # fork's PR can never write, which must not fail its job.
+          [ "$state" != success ] || return 0
+          local standing
+          standing=$(gh api "repos/${OWNER}/${REPO}/commits/${SHA}/status?per_page=100" \
+            --jq "[.statuses[] | select(.context == \"${CONTEXT}\")][0].state // \"\"" 2>/dev/null) || standing=unknown
+          case "$standing" in
+            success|unknown)
+              echo "CR finding gate: '${state}' could not be written and the status on ${SHA:0:12} is '${standing}'; ending the step for the fallback" >&2
+              exit 1 ;;
+          esac
         }
 
         # --- Stale-evidence auto-nudge (shapes 1-2 of the 2026-08-12 entry) ----
@@ -218,7 +235,7 @@ runs:
               # and suppress the nudge in exactly its target scenario.
               # "Reviews are available now" is deliberately NOT busy: it is CR
               # saying the limit has CLEARED.
-              if printf '%s' "$cmt" | grep -qiE 'review limit reached|next review available|currently processing|review in progress by coderabbit'; then
+              if grep -qiE 'review limit reached|next review available|currently processing|review in progress by coderabbit' <<<"$cmt"; then
                 if [ "$ts" \> "$busy_ts" ]; then busy_ts="$ts"; busy_note="$cmt"; fi
               fi
               # Clean-pass vocabulary: CR's own verdict phrases only. "No
@@ -228,8 +245,8 @@ runs:
               # ends its line — a bare `no findings` substring matched chat
               # text ("there were no findings in X, but ...") and could post a
               # full-review request into a live rate-limit window.
-              if ! printf '%s' "$cmt" | grep -q 'walkthrough_start' \
-                 && printf '%s' "$cmt" | grep -qiE 'no actionable (comments|findings)|(^|[.!?:][[:space:]]+)[*_]*no findings[.!]?[*_]*[[:space:]]*$'; then
+              if ! grep -q 'walkthrough_start' <<<"$cmt" \
+                 && grep -qiE 'no actionable (comments|findings)|(^|[.!?:][[:space:]]+)[*_]*no findings[.!]?[*_]*[[:space:]]*$' <<<"$cmt"; then
                 [ "$ts" \> "$clean_ts" ] && clean_ts="$ts"
               fi
             fi
@@ -353,7 +370,7 @@ runs:
             if [ "$login" = "coderabbitai[bot]" ] || [ "$login" = "coderabbitai" ]; then
               if [ "$asked" = true ] && { [ -z "$cr_ts" ] || [ "$ts" \> "$cr_ts" ]; }; then
                 cr_ts="$ts"
-                if printf '%s' "$cmt" | grep -qiE 'an error occurred during the review process|review failed'; then
+                if grep -qiE 'an error occurred during the review process|review failed' <<<"$cmt"; then
                   cr_err=true
                 else
                   cr_err=false
@@ -364,7 +381,7 @@ runs:
             case "$utype" in Bot) continue ;; esac
             case "$login" in *\[bot\]|github-actions*|cursor) continue ;; esac
             [ -n "$cr_first_at" ] && [ "$created" \> "$cr_first_at" ] || continue
-            if printf '%s' "$cmt" | grep -qiE '@coderabbitai[[:space:]]+(full[[:space:]]+)?review'; then
+            if grep -qiE '@coderabbitai[[:space:]]+(full[[:space:]]+)?review' <<<"$cmt"; then
               asked=true
               cr_ts=""
               cr_err=false
@@ -657,10 +674,10 @@ runs:
         waiver_present() {
           local labels pr_body
           labels=$(gh api "repos/${OWNER}/${REPO}/issues/${PR}/labels" --jq '.[].name' 2>/dev/null) || return 2
-          printf '%s\n' "$labels" | grep -qx 'cr-out-of-band' || return 1
-          printf '%s\n' "$labels" | grep -qE '^cr-disposition:[^[:space:]<]' && return 0
+          grep -qx 'cr-out-of-band' <<<"$labels" || return 1
+          grep -qE '^cr-disposition:[^[:space:]<]' <<<"$labels" && return 0
           pr_body=$(gh api "repos/${OWNER}/${REPO}/pulls/${PR}" --jq '.body // ""' 2>/dev/null) || return 2
-          printf '%s' "$pr_body" | grep -qiE '^[[:blank:]]*([-*][[:blank:]]+)?cr-disposition:[[:blank:]]*[^[:space:]<]' && return 0
+          grep -qiE '^[[:blank:]]*([-*][[:blank:]]+)?cr-disposition:[[:blank:]]*[^[:space:]<]' <<<"$pr_body" && return 0
           echo "WARN: cr-out-of-band present but no cr-disposition:<reason> label/body marker — override not honoured (PR-3)." >&2
           return 1
         }
@@ -759,7 +776,7 @@ runs:
           local path="$1" out rc=0
           out=$(gh api "repos/${OWNER}/${REPO}/contents/${path}?ref=${SHA}" 2>&1 >/dev/null) || rc=$?
           if [ "$rc" -eq 0 ]; then echo ok; return; fi
-          if printf '%s' "$out" | grep -q "HTTP 404"; then echo 404; else echo err; fi
+          if grep -q "HTTP 404" <<<"$out"; then echo 404; else echo err; fi
         }
         cr_installed=true
         yaml_probe=$(probe_404 .coderabbit.yaml)
@@ -783,7 +800,7 @@ runs:
             local path="$1" out rc=0
             out=$(gh api "repos/${OWNER}/${REPO}/contents/${path}" 2>&1 >/dev/null) || rc=$?
             if [ "$rc" -eq 0 ]; then echo ok; return; fi
-            if printf '%s' "$out" | grep -q "HTTP 404"; then echo 404; else echo err; fi
+            if grep -q "HTTP 404" <<<"$out"; then echo 404; else echo err; fi
           }
           if [ "$(probe_default_404 .coderabbit.yaml)" != 404 ] || [ "$(probe_default_404 .coderabbit.yml)" != 404 ]; then
             echo "WARN: head ${SHA:0:12} has no CodeRabbit config but the default branch does (or could not be read); the gate still applies" >&2
@@ -803,20 +820,26 @@ runs:
         # pass must have posted no new inline comment on the head. The review
         # threads (resolution, file and line, who opened each one and from which
         # review) feed the v1-layout arm: each declared finding is matched to a
-        # CodeRabbit thread on SHA at its location, and unresolved ones block.
+        # CodeRabbit thread on SHA by its id or location, and unresolved ones
+        # block. The PR conversation carries the written answers to architecture
+        # findings, which have no thread; the newest 100 comments are read, and an
+        # answer older than those must be given again.
         q='query($owner:String!,$repo:String!,$pr:Int!){
           repository(owner:$owner,name:$repo){
             pullRequest(number:$pr){
               headRefOid
               reviews(first:100){
                 pageInfo{ hasNextPage }
-                nodes{ author{login} state submittedAt commit{oid} body
+                nodes{ author{login} state submittedAt lastEditedAt url commit{oid} body
                        comments(first:100){ totalCount nodes{ replyTo{ id } } } }
               }
               reviewThreads(first:100){
                 pageInfo{ hasNextPage }
                 nodes{ isResolved path line originalLine
-                       comments(first:1){ nodes{ author{login} pullRequestReview{ commit{oid} } } } }
+                       comments(first:1){ nodes{ author{login} body pullRequestReview{ commit{oid} } } } }
+              }
+              comments(last:100){
+                nodes{ author{login} authorAssociation body createdAt lastEditedAt }
               }
               commits(last:1){
                 nodes{ commit{ statusCheckRollup{ contexts(first:100){
@@ -1026,7 +1049,7 @@ runs:
               cr_desc="${cr_desc} (manual review required: CodeRabbit check-run skipped)"
             fi
             if [ "$cr_ctx" = "SUCCESS" ] \
-               && printf '%s' "$cr_desc" | grep -qiE 'rate.?limit|limit reached'; then
+               && grep -qiE 'rate.?limit|limit reached' <<<"$cr_desc"; then
               # Not settled: CR has not reviewed this head yet. The poll window
               # will not outlive a multi-minute limit, so this resolves to
               # PENDING and the workflow's CR-comment trigger re-runs it once the
@@ -1069,7 +1092,7 @@ runs:
             # filter), labeled/unlabeled waiver, or a human
             # `@coderabbitai review` comment (workflow also matches that body).
             if [ "$cr_ctx" = "SUCCESS" ] \
-               && printf '%s' "$cr_desc" | grep -qi 'manual review required'; then
+               && grep -qi 'manual review required' <<<"$cr_desc"; then
               # Shape 5: a merge-only head CodeRabbit skipped. The earlier
               # verdict carries forward only under merge_carry_forward()'s three
               # conditions; on any doubt it returns non-zero and this arm runs
@@ -1206,8 +1229,9 @@ runs:
                          and ((.body // "") | test("\\S")))
                 | .body ] as $b
             | if any($b[]; gsub("<!-- actionable-findings-layout:v1 -->"; "") | test("<!--\\s*actionable-findings-layout:"; "i")) then "other"
+              elif any($b[]; test("<!--\\s*actionable-(?!inline:|findings-layout:|architecture-row:(start|end) )"; "i")) then "other"
               elif any($b[]; contains("<!-- actionable-findings-layout:v1 -->")) then "true"
-              elif any($b[]; test("<!--\\s*actionable-inline:"; "i")) then "other"
+              elif any($b[]; test("<!--\\s*actionable-(inline|architecture-row):"; "i")) then "other"
               else "false" end
             ' 2>/dev/null) || v1_on_sha=""
           v1_on_sha="${v1_on_sha//$'\r'/}"
@@ -1233,13 +1257,29 @@ runs:
             # checkbox), so shapes 3 and 4 both refused it: every v1 review
             # parked the gate on PENDING until a human applied the waiver.
             #
+            # Its second form (from 2026-12-25; #3371, #3417) has the heading
+            # `## Review comments`; the badge count reads `· N`, or `· <title>` for
+            # a single finding. An inline finding is `<li><a href="https://app.
+            # coderabbit.ai/…#finding-<id>">…</a><!-- actionable-inline:<hash> -->`,
+            # and `<!-- cr-comment:v1:<id> -->` is in the first comment of its
+            # thread. An architecture finding is an `<!-- actionable-architecture-
+            # row:start -->` block: it is about no line, so it has no thread.
+            #
             # Every CodeRabbit review on SHA is read, not only the latest, so a
             # later review cannot launder an earlier one's findings:
             #   - declared: the distinct actionable-inline markers, each with
             #     the file and end line its link names; a review whose badge
             #     counts sum higher than its markers adds the excess as findings
             #     with no location (a marker CR stops writing must not lower the
-            #     count, and such a finding can never be matched below);
+            #     count, and such a finding can never be matched below). The
+            #     architecture rows are declared findings too, except one listed
+            #     inside an inline finding ("Architecture context"): that is part
+            #     of the finding, and its thread settles both. A marker quoted in
+            #     a fenced block (the "Prompt to fix issues") still asks for its
+            #     thread or answer, but does not lower that excess. The excess is
+            #     counted over the severity badges, whose findings carry a marker;
+            #     a finding under any other badge ("outside diff") has none, so all
+            #     of those are findings with no location;
             #   - open: CodeRabbit-opened review threads (first comment is
             #     CodeRabbit's, from a review on SHA) that are still unresolved,
             #     plus unresolved CodeRabbit threads whose review commit cannot
@@ -1248,8 +1288,19 @@ runs:
             #     declared findings: an unresolved CR thread on SHA blocks
             #     whatever it is (branch protection's resolution rule does too);
             #   - unmatched: declared findings with no CodeRabbit thread on SHA
-            #     at their file and line. Matched per location by count, so two
-            #     findings on one line need two threads there.
+            #     that carries their id, so findings that share a thread all
+            #     match it. A finding whose link has no id is matched at its file
+            #     and line, per location by count: two findings on one line need
+            #     two threads there;
+            #   - unanswered: architecture findings with no written answer. An
+            #     answer is a line `cr-arch-disposition: <review id>#<n> <reason>`
+            #     in a PR comment by an owner, member or collaborator (the people
+            #     who can resolve a thread), where n counts that review's
+            #     architecture findings from the top. It names the review, so it
+            #     answers nothing a later review raises, and it must be newer than
+            #     the last edit of the review body: an edit can change what n is.
+            #     An edited comment answers nothing: the edit of one line would
+            #     give every other line in it a new time.
             # Verdicts, safe direction first:
             #   - open > 0 -> failure. Resolving a thread fires no event this
             #     workflow can run on (GitHub Actions has no thread trigger), so
@@ -1265,14 +1316,23 @@ runs:
             #     takes it as a credential.
             #   - declared > 0, unmatched > 0 -> failure, the pre-v1 "N > 0"
             #     verdict: a finding with no thread cannot be shown resolved.
+            #   - unanswered > 0 -> failure; the log lists the lines to write. The
+            #     exits are those lines, the cr-out-of-band waiver, or a push: only
+            #     reviews of SHA are read, and unlike an inline finding, whose open
+            #     thread stays on the PR, an architecture finding of an older head
+            #     leaves nothing behind.
             #   - declared 0 -> success in the clean wording (a carry-forward
-            #     credential) only with no CodeRabbit thread on SHA, no line
-            #     pairing "actionable" with a digit, and no `## Actionable
-            #     comments` heading anywhere: a heading with nothing counted
-            #     under it is a layout this gate cannot read (and parsing the
-            #     HTML beneath it is a guess). No clean v1 body has been seen
-            #     yet; if CodeRabbit keeps the heading on one, this retries into
-            #     PENDING and wants a captured fixture, not a looser rule.
+            #     credential) only when nothing in a body hints at a finding: no
+            #     CodeRabbit thread on SHA, no line pairing "actionable" with a
+            #     digit, no severity marker, no link to a finding, no <summary>
+            #     title but the few a real review has around its findings, and no
+            #     heading (outside code: a `#` comment in a diff is none) but `## Review comments` and `#### Inline Comments`, and
+            #     those only over badges that are all "additional
+            #     comments" or "nitpick" (body-only, not counted; review 6512760736
+            #     on #3251 is such a body). A heading with nothing counted under it
+            #     is a layout this gate cannot read (and parsing the HTML beneath
+            #     it is a guess): that retries into PENDING and wants a captured
+            #     fixture, not a looser rule.
             #     Anything else retries.
             #   - retry: a review or thread page that overflowed (a PR past 100
             #     reviews or threads stays PENDING for good; the cr-out-of-band
@@ -1291,26 +1351,86 @@ runs:
             # marker on any CodeRabbit review on SHA (v1_on_sha, above); a
             # later layout's marker retries there, before any count is parsed.
             if [ "$v1_on_sha" = true ]; then
-              local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched
+              local v1_counts v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched v1_arch v1_unanswered v1_unknown v1_refs v1_ref
               v1_counts=$(printf '%s' "$resp" | CR_SHA="$SHA" CR_ACTIONABLE_DIGIT_RE="$actionable_digit_re" jq -r '
                 def is_cr: (.author.login // "") as $l | ($l == "coderabbitai" or $l == "coderabbitai[bot]");
                 .data.repository.pullRequest as $pr
                 | ($ENV.CR_SHA // "") as $oid
                 | [ $pr.reviews.nodes[]
                     | select(is_cr and (.commit.oid // "") == $oid and ((.body // "") | test("\\S")))
-                    | .body ] as $bodies
-                | [ $bodies[] | select(contains("<!-- actionable-findings-layout:v1 -->")) ] as $v1
-                | [ $v1[] | {
-                      f: [ scan("<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=\"[^\"]*/blob/[0-9a-f]+/([^\"#]+)#L([0-9]+)(-L([0-9]+))?\")?")
-                           | { h: .[0], k: (if .[2] == null then null else "\(.[2])#\(.[5] // .[3])" end) } ],
-                      b: ([ scan("review-finding-badges[^\n]*</sub>\\s*([0-9]+)\\s*</summary>") | .[0] | tonumber ] | add // 0),
+                    | { body, edited: (.lastEditedAt // ""),
+                        id: ((.url // "") | [ scan("#pullrequestreview-([0-9]+)$") | .[0] ] | first // "?") } ] as $bodies
+                | [ $bodies[] | select(.body | contains("<!-- actionable-findings-layout:v1 -->")) ] as $v1
+                # Architecture rows, less the "Architecture context" ones in a list item that holds `own`.
+                | def rows(re; own): ([ scan(re) ] | length)
+                                - ([ split("<li>")[1:][] | split("</li>")[0]
+                                     | select(contains(own))
+                                     | split("Architecture context</summary>")[1:][]
+                                     | scan(re) ] | length);
+                  # Text outside code fences: .out. A fence opens at any indent, in a
+                  # quote or a list, and closes only on a bare line of its own kind and
+                  # prefix. After one that never closes, or holds another fence line of
+                  # its kind (nested?), nothing is known to be prose: .buf.
+                  def unfence: reduce split("\n")[] as $l ({o: null, out: [], buf: []};
+                      ($l | capture("^(?<p>[ \t>]*(([-*+]|[0-9]+[.)])[ \t]+)*)(?<f>`{3,}|~{3,})(?<i>.*)$") // null) as $f
+                      | if .o == null then
+                          if $f == null or (($f.f[0:1] == "`") and ($f.i | contains("`"))) then .out += [$l]
+                          else .o = $f | .buf = [$l] end
+                        else
+                          .buf += [$l]
+                          | if .nested or $f == null or $f.f[0:1] != .o.f[0:1]
+                               or ($f.f | length) < (.o.f | length) then .
+                            elif $f.p == .o.p and ($f.i | test("^\\s*$")) then .o = null | .buf = []
+                            else .nested = true end
+                        end)
+                    | { out: (.out | join("\n")), buf: (.buf | join("\n")) };
+                  def unpre: [ split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else empty end) ] | join("\n");
+                  [ $v1[] | . as $rev | .body
+                    | unfence as $u | ($u.out + "\n" + $u.buf) as $prose
+                    | [ split("<summary>")[1:][] | split("</summary>")[0]
+                        | select(contains("review-finding-badges"))
+                        | { kind: (split("</sub>")[0]
+                                   | if test("review-finding-badges[^\"]*/(additional-comments|nitpick)(-dark)?[.]svg") then "optional"
+                                     elif test("review-finding-badges[^\"]*/(critical|major|minor|trivial)(-dark)?[.]svg") then "marked"
+                                     else "bare" end),
+                            n: ([ split("</sub>")[1:] | join("</sub>") | scan("^\\s*(?:\u00b7\\s*)?([0-9]{1,6})\\s*$")
+                                  | .[0] | tonumber ] | first // 1) } ] as $badges
+                    | {
+                      id: $rev.id, edited: $rev.edited,
+                      f: [ scan("(?:#finding-([0-9a-f]+)\"[^\n]*?)?<!-- actionable-inline:([0-9a-f]+) -->\\s*(<a href=\"[^\"]*/blob/[0-9a-f]+/([^\"#]+)#L([0-9]+)(-L([0-9]+))?\")?")
+                           | { h: .[1], id: .[0], k: (if .[3] == null then null else "\(.[3])#\(.[6] // .[4])" end) } ],
+                      # A context row is settled by the thread of its inline finding. Under
+                      # anything else it has none, so it needs an answer.
+                      a: rows("<!-- actionable-architecture-row:start -->"; "<!-- actionable-inline:"),
+                      # Markers in place of the missing one hide a finding, so only a
+                      # row at the start of a line outside code counts here, and no context
+                      # row: no badge counts those.
+                      seen: ($u.out | unpre
+                             | rows("(?:^|\n)(?:<li>)?<!-- actionable-architecture-row:start -->"; "")
+                               + ([ scan("(?:^|\n)<li>[^\n]*?<!-- actionable-inline:([0-9a-f]+) -->") | .[0] ] | unique | length)),
+                      b: ([ $badges[] | select(.kind == "marked") | .n ] | add // 0),
+                      bare: ([ $badges[] | select(.kind == "bare") | .n ] | add // 0),
                       d: ([ split("\n")[]
                             | select(test($ENV.CR_ACTIONABLE_DIGIT_RE; "i")
                                      and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
-                      h: test("(^|\n)[ \t]*##[ \t]*Actionable comments"; "i"),
+                      # Section titles outside code: the headings, and whether a
+                      # <summary> is none of the known ones.
+                      heads: [ $prose | split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end)
+                             | scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ],
+                      title: (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
+                                   | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
+                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|(Proposed|Suggested) fix( [(][^\n]*[)])?|Step by step|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)),
+                      badges: ($badges | length),
+                      hint: test("<!--\\s*severity:|#finding-"; "i"),
                       p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")
                            | { id: .[0], i: (.[1] | tonumber), n: (.[2] | tonumber) } ]
-                    } ] as $per
+                    }
+                    # u: a section this gate cannot count in, so nothing beside it is settled.
+                    # h: any sign of a finding, for a review that declares none.
+                    | .u = (.title or any(.heads[]; test("^(Review comments|Inline Comments|Architecture Findings|Actionable comments)$"; "i") | not)
+                            or (.a == 0 and any(.heads[]; test("^Architecture Findings$"; "i"))))
+                    | .h = (.u or .hint or ((.heads | length) > 0 and .badges == 0)
+                            or any(.heads[]; test("^(Architecture Findings|Actionable comments)$"; "i"))) ] as $per
                 | $pr.reviewThreads as $t
                 | if ($v1 | length) == 0 or ($v1 | length) != ($bodies | length) then "mixed"
                   elif ([ $per[].p[] ] | group_by(.id)
@@ -1330,20 +1450,34 @@ runs:
                     | [ $crt[] | select((.comments.nodes[0].pullRequestReview.commit.oid // "") == ""
                                         and (.isResolved | not)) ] as $orphan
                     | ([ $per[].f[] ] | unique_by(.h)) as $marks
-                    | ([ $per[] | ((.b - (.f | length)) | if . > 0 then . else 0 end) ] | max // 0) as $extra
+                    | ([ $per[] | (.bare + ((.b - .seen) | if . > 0 then . else 0 end)) ] | max // 0) as $extra
                     | [ $mine[] | ((.path // "") as $p | ((.originalLine // .line) | tostring) as $l
                                    | [ "\($p)#\($l)", "\($p | split("/") | map(@uri) | join("/"))#\($l)" ] | unique) ] as $tkeys
-                    | ([ $marks | group_by(.k)[]
+                    | [ $mine[] | select(.isResolved) | .comments.nodes[0].body // "" ] as $texts
+                    | ([ $marks[] | select(.id != null) | "<!-- cr-comment:v1:\(.id) -->" as $m
+                         | select(any($texts[]; contains($m)) | not) ] | length) as $lost
+                    | [ ($pr.comments.nodes // [])[]
+                        | select(type == "object") | select(is_cr | not)
+                        | select((.author.login // "") != "")
+                        | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
+                        | select(.lastEditedAt == null) | (.createdAt // "") as $at
+                        | (.body // "") | split("\n")[]
+                        | capture("^[ \t]*([-*][ \t]+)?cr-arch-disposition:[ \t]*(?<ref>[0-9]+#[0-9]+)[ \t]+[^\\s<]")
+                        | { ref, at: $at } ] as $answers
+                    | [ $per[] | . as $rev | range(1; .a + 1) | "\($rev.id)#\(.)" as $ref
+                        | select(any($answers[]; .ref == $ref and .at > $rev.edited) | not) | $ref ] as $refs
+                    | ([ $per[].a ] | add // 0) as $arch
+                    | ([ $marks | map(select(.id == null)) | group_by(.k)[]
                          | (.[0].k) as $k | length as $want
                          | if $k == null then $want
                            else ([ $tkeys[] | select(any(.[]; . == $k)) ] | length) as $have
                                 | (if $want > $have then $want - $have else 0 end) end ] | add // 0) as $unm
-                    | "\(($marks | length) + $extra) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end) \(if any($per[]; .h) then 1 else 0 end) \($unm + $extra)"
+                    | "\(($marks | length) + $extra + $arch) \(([ $mine[] | select(.isResolved | not) ] | length) + ($orphan | length)) \($mine | length) \(if any($per[]; .d) then 1 else 0 end) \(if any($per[]; .h) then 1 else 0 end) \($unm + $lost + $extra) \($arch) \($refs | length) \(if any($per[]; .u) then 1 else 0 end) \($refs | join(",") | if . == "" then "-" else . end)"
                   end
                 ' 2>/dev/null) || v1_counts=unknown
               v1_counts="${v1_counts//$'\r'/}"
-              v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_heading="" v1_unmatched=""
-              read -r v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched <<<"$v1_counts"
+              v1_declared="" v1_open="" v1_threads="" v1_digit="" v1_heading="" v1_unmatched="" v1_arch="" v1_unanswered="" v1_unknown="" v1_refs=""
+              read -r v1_declared v1_open v1_threads v1_digit v1_heading v1_unmatched v1_arch v1_unanswered v1_unknown v1_refs <<<"$v1_counts"
               case "$v1_counts" in
                 unauthored)
                   echo "CR finding gate: an unresolved review thread on ${SHA:0:12} has no readable first-comment author (a deleted account?); resolve it, then re-run this gate"
@@ -1356,7 +1490,8 @@ runs:
                   return 1 ;;
               esac
               if ! [[ "$v1_declared" =~ ^[0-9]+$ && "$v1_open" =~ ^[0-9]+$ && "$v1_threads" =~ ^[0-9]+$ \
-                      && "$v1_digit" =~ ^[01]$ && "$v1_heading" =~ ^[01]$ && "$v1_unmatched" =~ ^[0-9]+$ ]]; then
+                      && "$v1_digit" =~ ^[01]$ && "$v1_heading" =~ ^[01]$ && "$v1_unmatched" =~ ^[0-9]+$ \
+                      && "$v1_arch" =~ ^[0-9]+$ && "$v1_unanswered" =~ ^[0-9]+$ && "$v1_unknown" =~ ^[01]$ ]]; then
                 echo "CR finding gate: v1-layout review on ${SHA:0:12}, but its reviews or review threads could not be read in full; retrying"
                 return 1
               fi
@@ -1364,6 +1499,30 @@ runs:
                 post failure "CodeRabbit (v1 layout): ${v1_open} unresolved CR thread(s), ${v1_declared} actionable finding(s) posted; resolve, then re-run this gate"; exit 0
               fi
               if [ "$v1_declared" -gt 0 ]; then
+                if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
+                  for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
+                  post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
+                fi
+                if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unknown" = 1 ]; then
+                  echo "CR finding gate: every counted finding on ${SHA:0:12} is settled, but its v1-layout review has a heading or section this gate does not know, which may hold more; not settled"
+                  return 1
+                fi
+                if [ "$v1_unmatched" -eq 0 ] && [ "$v1_arch" -gt 0 ]; then
+                  # This pass rests on a comment, which can be edited or deleted while
+                  # this run evaluates: posted last, it would replace the failure of the
+                  # run that change started. So read everything again after posting. A
+                  # change later than that read starts a run that posts after this one.
+                  [ "${answers_reread:-}" != true ] || exit 0
+                  post success "CodeRabbit (v1 layout): ${v1_declared} actionable finding(s) settled: every thread resolved, ${v1_arch} architecture finding(s) answered"
+                  answers_reread=true
+                  local reread
+                  for reread in 1 2 3; do
+                    decide
+                    [ "$reread" = 3 ] || sleep 5
+                  done
+                  post pending "the answers to the architecture findings could not be read again; re-run this gate"; exit 0
+                fi
                 if [ "$v1_unmatched" -eq 0 ]; then
                   post success "CodeRabbit (v1 layout): ${v1_declared} actionable finding(s), every CodeRabbit thread on this commit resolved"; exit 0
                 fi
@@ -1372,7 +1531,7 @@ runs:
               if [ "$v1_threads" -eq 0 ] && [ "$v1_digit" = 0 ] && [ "$v1_heading" = 0 ]; then
                 post success "CodeRabbit: 0 actionable findings on current head (v1 layout)"; exit 0
               fi
-              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread, a count line or an Actionable heading; not settled"
+              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread, a count line, a severity marker, a link to a finding, a findings heading with no badge under it, or a heading or section this gate does not know; not settled"
               return 1
             fi
             # Shape 3 (2026-08-12 entry, observed #2002 round 12): a clean pass

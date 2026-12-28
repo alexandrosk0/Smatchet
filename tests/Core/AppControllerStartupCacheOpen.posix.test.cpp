@@ -10,8 +10,11 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "Commands/BuiltinCommands.h"
+#include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
+#include "GridLiveContext.h"
 #include "LeftViewHistoryService.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
@@ -20,14 +23,18 @@
 
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <ghc/filesystem.hpp>
+#include <nlohmann/json.hpp>
 
 #include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace {
 
@@ -293,6 +300,26 @@ TEST_CASE("startup cache open: the left-view history saved by an earlier run sho
     CHECK(PumpUntil(app, [&]() { return !app.LeftViewHistory()->Rows().empty(); }));
     REQUIRE(app.LeftViewHistory()->Rows().size() == 1);
     CHECK(app.LeftViewHistory()->Rows()[0].issueKey == "ABC-1");
+
+    // A limit beyond int used to wrap: 2^32 arrived as 0, which returns no rows.
+    smatchet::cmd::CommandRegistry reg;
+    smatchet::cmd::RegisterBuiltinCommands(reg, app);
+    smatchet::cmd::CommandContext ctx;
+    ctx.Threading = &app;
+    // From a worker, as MCP does: the command waits for the UI thread, which is this one.
+    const auto rowsFor = [&](const nlohmann::json& limit) {
+        std::future<smatchet::cmd::CommandResult> pending =
+            std::async(std::launch::async, [&]() { return reg.Dispatch("left_view.list", {{"limit", limit}}, ctx); });
+        CHECK(PumpUntil(app, [&]() { return pending.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }));
+        const smatchet::cmd::CommandResult r = pending.get();
+        REQUIRE(r.Ok);
+        return (*r.Data)["rows"].size();
+    };
+    CHECK(rowsFor(4294967296LL) == 1);
+    CHECK(rowsFor((std::numeric_limits<unsigned long long>::max)()) == 1);
+    CHECK(rowsFor(1) == 1);
+    CHECK(rowsFor(-1) == 1);
+    CHECK(rowsFor(0) == 0);
 }
 
 TEST_CASE("startup cache open: the saved user roster is seeded once the cache is published") {
@@ -419,6 +446,69 @@ TEST_CASE("startup cache open: a second retry while the first retry's worker is 
     const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
     REQUIRE(cache);
     CHECK(cache->EnqueuePendingCreate(kKey, "{}") > 0);
+    std::error_code ec;
+    ghc::filesystem::remove_all(dir, ec);
+}
+
+TEST_CASE("startup cache open: a retry keeps the rows every pane shows, whether it opens the file or not") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string dir = ConfigManager::GetUserDataDirectory() + "retry_rows_dir/";
+    TempDb db("retry_rows_dir/cache.sqlite");
+    db.Path = dir + "cache.sqlite";
+    AppController app;
+    app.SetBackendFactory(std::make_unique<smatchet_tests::FakeTrackerBackendFactory>());
+    const std::shared_ptr<std::atomic<std::uint32_t>> rereads = std::make_shared<std::atomic<std::uint32_t>>(0);
+    app.SetLocalDataRefreshCounterForTest(rereads); // before any worker runs
+    app.StartStartupCacheOpenForTest(db.Path, kKey);
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
+
+    // The open itself re-reads the focused pane on a worker. That one must be over, or it takes the rows below away.
+    GridLiveContext* const focused = app.EnsurePaneContextLive("main", "Jira");
+    REQUIRE(focused != nullptr);
+    REQUIRE(PumpUntil(app, [&]() { return focused->ActiveTicketsRevision.load() > 0; }));
+    CHECK(rereads->exchange(0u) == 1u);
+
+    // Rows a live sync put on screen in the focused pane and in a second one.
+    GridLiveContext* const other = app.EnsurePaneContextLive("pane-2", "Jira");
+    REQUIRE(other != nullptr);
+    const auto show = [](GridLiveContext& ctx, const char* id) {
+        std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        CachedTicket t;
+        t.id = id;
+        ctx.ActiveTickets.assign(1, t);
+        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+    };
+    const auto shown = [](GridLiveContext& ctx) {
+        std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        return ctx.ActiveTickets.empty() ? std::string() : ctx.ActiveTickets.front().id;
+    };
+    show(*focused, "A-1");
+    show(*other, "B-1");
+    other->SetCacheBackendKey(kKey);
+    other->initialSyncKicked = true;
+    other->lastSyncedJql = "project = B";
+    const std::shared_ptr<ISyncCache> session = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(session);
+    REQUIRE(app.StartReopenLocalCache().has_value()); // the directory is still missing
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::SessionOnly);
+    CHECK_FALSE(app.IsLocalCacheRecreating());
+    CHECK(GridContextDepsAdapter(app).CacheShared().get() == session.get()); // the cache with the session's rows
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));             // a re-read would have run by now
+    CHECK(rereads->load() == 0u);
+    CHECK(shown(*focused) == "A-1");
+    CHECK(shown(*other) == "B-1");
+    CHECK(other->initialSyncKicked); // nothing changed for the pane, so nothing to sync again
+
+    ghc::filesystem::create_directories(dir);
+    REQUIRE(app.StartReopenLocalCache().has_value());
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().State == LocalCacheState::Ready);
+    CHECK_FALSE(other->initialSyncKicked); // the pane syncs into the file on its next frame
+    CHECK(other->lastSyncedJql.empty());
+    std::this_thread::sleep_for(std::chrono::milliseconds(200));
+    CHECK(shown(*other) == "B-1");
     std::error_code ec;
     ghc::filesystem::remove_all(dir, ec);
 }

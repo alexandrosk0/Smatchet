@@ -17,14 +17,18 @@
 #include "AppController.h"
 #include "CachedTicketTypes.h"
 #include "ConfigManager.h"
+#include "DraftStore.h"
+#include "GridContextDepsAdapter.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
 #include "SmatchetUiSession.h"
+#include "Ui/SmatchetQueuedRowDiscardUi.h"
 
 #include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
+#include <fstream>
 #include <future>
 #include <memory>
 #include <string>
@@ -129,6 +133,59 @@ TEST_CASE("~AppController leaves every queued UpdateTicket save in the cache fil
             CHECK(row.GetFieldValue("summary") == "saved before quit " + std::to_string(i));
         }
     }
+    removeFiles();
+}
+
+// "Use Theirs" and "Discard my edit", then quit while the Undo is on offer (#3181): nothing posted to the UI runs any
+// more, but the row must not keep the dropped value as the tracker's current one, nor the store the typed text.
+TEST_CASE("~AppController finishes a discarded edit: its row loses its version and its kept text goes") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const std::string path = ConfigManager::GetUserDataDirectory() + "shutdown_discard_test.sqlite";
+    const std::string draftsPath = ConfigManager::GetUserDataDirectory() + "shutdown_discard_drafts.json";
+    const auto removeFiles = [&]() {
+        for (const char* suffix : {"", "-wal", "-shm", "-journal"}) {
+            std::remove((path + suffix).c_str());
+        }
+        std::remove(draftsPath.c_str());
+    };
+    removeFiles();
+    const std::string site = "Jira@discard.example";
+    {
+        AppController app;
+        REQUIRE(app.OpenLocalCacheFileForTest(path));
+        smatchet::drafts::ResetForTests();
+        smatchet::drafts::Start(draftsPath);
+        const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+        REQUIRE(cache);
+        CachedTicket row;
+        row.id = "A-1";
+        row.fieldValues["summary"] = "mine";
+        TicketSyncMeta version;
+        version.RemoteUpdated = "2026-01-02T03:04:05.000+0000";
+        cache->SaveTicketsWithSyncMeta(site, {row}, {version});
+        const std::int64_t id =
+            cache->EnqueuePendingFieldEdit(site, "A-1", "summary", "{\"summary\":\"mine\"}", "", "", false);
+        REQUIRE(id > 0);
+        REQUIRE(smatchet::drafts::Put("offline.conflict", "1", "typed by hand", "base"));
+        AppController* const appPtr = &app;
+        smatchet::ui::DiscardConflictedEditWithUndo(app.QueueDiscards(), id, [appPtr, site]() {
+            smatchet::drafts::Erase("offline.conflict", "1");
+            appPtr->RefetchIssueOfSite(site, "A-1", "summary");
+        });
+    } // ~AppController, with the Undo still on offer
+    {
+        LocalCacheManager reopened(path);
+        CHECK(reopened.LoadPendingFieldEdits().empty());
+        CHECK(reopened.GetTicketSyncMeta(site).count("A-1") == 0u);
+        CachedTicket kept;
+        CHECK(reopened.TryGetTicket(site, "A-1", kept)); // never wiped: the next sync downloads it
+    }
+    std::ifstream drafts(draftsPath, std::ios::binary);
+    std::string text;
+    std::getline(drafts, text, '\0');
+    CHECK(text.find("typed by hand") == std::string::npos);
+    drafts.close();
+    smatchet::drafts::ResetForTests();
     removeFiles();
 }
 

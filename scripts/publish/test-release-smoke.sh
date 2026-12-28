@@ -124,9 +124,9 @@ ASSETS_DIR="$RELEASE_ROOT/assets"
 find_asset() {
     local pattern="$1" description="$2" exclude="${3:-}" match
     if [ -n "$exclude" ]; then
-        match="$(find "$ASSETS_DIR" -maxdepth 1 -type f -name "$pattern" ! -name "$exclude" | sort | head -1)"
+        match="$(find "$ASSETS_DIR" -maxdepth 1 -type f -name "$pattern" ! -name "$exclude" | sort | head -1 || true)"
     else
-        match="$(find "$ASSETS_DIR" -maxdepth 1 -type f -name "$pattern" | sort | head -1)"
+        match="$(find "$ASSETS_DIR" -maxdepth 1 -type f -name "$pattern" | sort | head -1 || true)"
     fi
     [ -n "$match" ] || die "Could not find $description ($pattern) under $ASSETS_DIR"
     printf '%s\n' "$match"
@@ -186,9 +186,9 @@ fi
 find_previous_asset() {
     local pattern="$1" exclude="${2:-}" match
     if [ -n "$exclude" ]; then
-        match="$(find "$PREVIOUS_ASSETS" -maxdepth 1 -type f -name "$pattern" ! -name "$exclude" | sort | head -1)"
+        match="$(find "$PREVIOUS_ASSETS" -maxdepth 1 -type f -name "$pattern" ! -name "$exclude" | sort | head -1 || true)"
     else
-        match="$(find "$PREVIOUS_ASSETS" -maxdepth 1 -type f -name "$pattern" | sort | head -1)"
+        match="$(find "$PREVIOUS_ASSETS" -maxdepth 1 -type f -name "$pattern" | sort | head -1 || true)"
     fi
     [ -n "$match" ] || die "The previous release ($PREVIOUS_TAG) has no $pattern under $PREVIOUS_ASSETS"
     printf '%s\n' "$match"
@@ -365,7 +365,7 @@ if [ "$SKIP_SOURCE_ZIP" -eq 0 ]; then
     source_top_count="$(find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -type d | wc -l | tr -d ' ')"
     [ "$source_top_count" -eq 1 ] \
         || die "Source zip should expand to exactly one top-level directory, found $source_top_count."
-    SOURCE_TREE="$(find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -type d | head -1)"
+    SOURCE_TREE="$(find "$SOURCE_DIR" -mindepth 1 -maxdepth 1 -type d)"
     for excluded in .claude backlog; do
         if [ -e "$SOURCE_TREE/$excluded" ]; then
             die "Source zip should not contain '$excluded': $SOURCE_ZIP"

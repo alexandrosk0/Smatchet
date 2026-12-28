@@ -103,6 +103,19 @@ TEST_CASE("AttachmentStagingStore: a file is copied, hashed and resolvable by it
     CHECK(CountEntries(store) == 0);
 }
 
+TEST_CASE("AttachmentStagingStore: a run on another database deletes a copy its queue does not name (today, #2894)") {
+    ScopedTempDir data("staging_store_data_");
+    AttachmentStagingStore store(data.Path(), 0, Limits(1024, 10000));
+    const StageResult r = store.StageFromBytes(std::vector<unsigned char>(600, 'x'), "a.png", StageOrigin::Paste);
+    REQUIRE(r.Ok);
+    const std::int64_t later = static_cast<std::int64_t>(std::time(nullptr)) + 8 * 24 * 60 * 60;
+    AttachmentStagingStore other(data.Path(), later, Limits(1024, 10000)); // another database, the same folder
+    CHECK(other.SweepOrphans(std::set<std::string>(), later) == 1);
+    std::string path;
+    std::uint64_t size = 0;
+    CHECK_FALSE(store.Resolve(r.StagedId, path, size));
+}
+
 TEST_CASE("AttachmentStagingStore: caps are checked before any byte is read") {
     ScopedTempDir data("staging_store_data_");
     ScopedTempDir src("staging_store_src_");

@@ -910,6 +910,14 @@ jobs:
           python scripts/publish/upgrade-matrix.py run --candidate-installer "$installer" \
             --repo "$GITHUB_REPOSITORY" --work out/upgrade-matrix --releases 3 --min-releases 2 --disposable-machine
 
+      # Release gate R4, on every develop commit: the capture that job
+      # capture-fixtures of release.yml runs on the release's own zip. It drives
+      # the build through its commands, so a command that changed is found here
+      # and not at the next tag. The set is checked and thrown away.
+      - name: Capture the user data this build writes (capture-built-release.sh)
+        shell: bash
+        run: bash scripts/publish/capture-built-release.sh --assets out/x64-installer/assets --scratch /c/smatchet-fixture --no-checksums
+
       - name: Silent-install + launch smoke (DX12/WARP)
         shell: pwsh
         env:
@@ -2560,7 +2568,7 @@ jobs:
           PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
         run: |
           oob=0
-          if printf '%s' "$PR_LABELS" | grep -q '"sanitizer-out-of-band"'; then oob=1; fi
+          if grep -q '"sanitizer-out-of-band"' <<<"$PR_LABELS"; then oob=1; fi
           echo "oob=$oob" >> "$GITHUB_OUTPUT"
 
       # ctest here runs the cmake-only android-openssl fail-fast probes. The full
@@ -2713,7 +2721,7 @@ jobs:
           PR_LABELS: ${{ toJson(github.event.pull_request.labels) }}
         run: |
           oob=0
-          if printf '%s' "$PR_LABELS" | grep -q '"ubsan-out-of-band"'; then oob=1; fi
+          if grep -q '"ubsan-out-of-band"' <<<"$PR_LABELS"; then oob=1; fi
           echo "oob=$oob" >> "$GITHUB_OUTPUT"
 
       - name: Run ctest under ASan+UBSan
@@ -3418,7 +3426,7 @@ jobs:
           fi
           # Block ONLY on the [error] tier (empty catch). [warning] (catch without
           # LOG_) is surfaced above but never fails the job.
-          if printf '%s\n' "$out" | grep -q '\[error\]'; then
+          if grep -q '\[error\]' <<<"$out"; then
             echo "::error::unmarked empty catch(...) block in diff — add LOG_ or // catch-all-ok: <reason>"
             exit 1
           fi
