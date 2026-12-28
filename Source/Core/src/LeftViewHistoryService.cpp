@@ -454,6 +454,10 @@ void LeftViewHistoryService::RunLookups_(const std::shared_ptr<const LeftViewCap
                 auto exists = capture->reader->ProbeIssueExists(capture->cfg, job.issueKey);
                 if (exists.has_value() && !exists.value()) {
                     reason = DeletedReason();
+                    if (deps_.OnIssueGone) {
+                        deps_.PostToUi(
+                            [this, capture, key = job.issueKey]() { deps_.OnIssueGone(capture->backendKey, key); });
+                    }
                 }
             }
         } else {

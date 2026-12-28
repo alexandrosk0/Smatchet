@@ -23,6 +23,7 @@
 
 #include <atomic>
 #include <chrono>
+#include <future>
 #include <string>
 #include <vector>
 
@@ -406,6 +407,29 @@ TEST_CASE("GitHub streamed fetch — a cancel drops the batch, a failed page fil
     }
 }
 
+TEST_CASE("GitHub changed-since probe — a complete list with a warning is used, a cut one is refused (#2941)") {
+    JiraCatalogHttpFixture fx;
+    TrackerConfig cfg = GitHubConfig(fx);
+    cfg.JqlQuery = "status = open ORDER BY updated DESC"; // the dropped ORDER BY is a warning
+    GitHubClient client("http://bogus.invalid", "pat");
+    const auto probe = [&]() {
+        return client.FetchIssuesChangedSince(cfg, ViewsStore(), std::chrono::seconds(120), {});
+    };
+    SUBCASE("complete") {
+        fx.ScriptJson("/graphql", SinglePageSearch(), "POST");
+        const auto changed = probe();
+        REQUIRE(changed.has_value());
+        REQUIRE(changed.value().size() == 1u);
+        CHECK(changed.value()[0].id == "o/r#5");
+    }
+    SUBCASE("cut short: the next page has no cursor") {
+        nlohmann::json page = SinglePageSearch();
+        page["data"]["search"]["pageInfo"]["hasNextPage"] = true;
+        fx.ScriptJson("/graphql", page, "POST");
+        CHECK_FALSE(probe().has_value());
+    }
+}
+
 namespace {
 
 // One changed-since monitor cycle (Sync/ChangeMonitorRosterProbe.h) of a real client at the loopback.
@@ -646,13 +670,19 @@ TEST_CASE("GitHub teams of a person - one question per team") {
     }
     SUBCASE("a cancel ends the round, even when an activity read starts after it") {
         TrackerActivityProgress progress;
+        std::promise<bool> laterRead;
+        std::future<bool> laterReadOk = laterRead.get_future();
         fx.ScriptJson("/repos/o/r/issues/events", nlohmann::json::array());
         fx.ScriptHandler("/orgs/o/teams/core/memberships/octocat", [&](const httplib::Request&) {
             client.ClearUserActivity();
-            CHECK(client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
+            laterRead.set_value(
+                client.FetchUserActivity(cfg, "octocat", "2026-01-01", "2026-01-31", "o/r", progress).has_value());
             return nlohmann::json::object();
         });
         const auto names = client.FetchUserGroupNames(cfg, "octocat");
+        // The cancelled read can return first; the handler still uses the client and the server.
+        REQUIRE(fx.RequestCount("/orgs/o/teams/core/memberships/octocat") == 1); // else get() has no end
+        CHECK(laterReadOk.get());
         REQUIRE_FALSE(names.has_value());
         CHECK(names.error().Kind == TrackerErrorKind::Cancelled);
         CHECK(fx.RequestCount("/orgs/o/teams/docs/memberships/octocat") == 0);
