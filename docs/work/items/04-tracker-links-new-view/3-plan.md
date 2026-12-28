@@ -38,7 +38,7 @@ PR 1 and PR 2 change no request that the snapshots of #3408 record: none of its 
 | Old behaviour | Existing test | Characterization to add |
 |---|---|---|
 | A `key in (…)` list without a place is dropped (GitHub, Linear) or ignored (Plane) | `GitHubQueryFromJql.test.cpp:456-490`, `LinearQueryFromJql.test.cpp:137-155`, `PlaneIssueMappingPure.test.cpp:463` | **S0a, permanent:** result and warning for a list alone, beside another clause, with OR, two lists, `not in`, empty, unclosed, one bad key, a key of another repository. These stay green through every slice |
-| `place = "…"` is an unknown word | none | **S0a:** dropped with a warning; S2 to S4 change it |
+| `place = "…"` is an unknown word | none | **S0a:** the translators drop it with a warning (stays); a view with it reads the whole list (S2 to S4 change that); `summary ~ "place = x"` is an ordinary query (stays) |
 | One GitHub 301 fails a read by key | none found | **S0a:** 200 and 301 together give an error. Stays true for `FetchIssuesForKeys` |
 | GitHub's single read takes the repository from the answer | none found | **S0a:** pinned for `FetchIssuesForKeys`, where it stays |
 | A refused Plane project is only logged; all refused is an error | `PlaneRefresh.test.cpp:652` | **S0a:** the all-refused and single-key cases |
@@ -127,7 +127,7 @@ The agent that ships a slice fills `## Implementation log`, `## Deviations from 
 
 ## Extraction sizing
 
-S5 moves about 90 lines out of `JiraLinkGesturePure.cpp` (707). S3 and S4 move one small function each. New stage code goes to a new file, so `SmatchetLinkGestureUi.cpp` (880) stays under 1,200.
+S5 moves about 90 lines out of `JiraLinkGesturePure.cpp` (707). S1 moves two small functions. New stage code goes to a new file, so `SmatchetLinkGestureUi.cpp` (880) stays under 1,200.
 
 ## UX Pillar callouts
 
@@ -135,7 +135,7 @@ S5 moves about 90 lines out of `JiraLinkGesturePure.cpp` (707). S3 and S4 move o
 - **UI never freezes:** no request or file read on the UI thread. Every read runs on the sync or monitor worker.
 - **Never crash:** bounded input, fuzzed, JSON through `json_safe`.
 - **Accessibility:** no new dialog; new keys are none.
-- **Offline-first:** cached rows first, no pruning on an incomplete read, error kinds kept.
+- **Offline-first:** cached rows first, no cached row is ever deleted for a named view, error kinds kept.
 
 ## Perf-review-system gates
 
