@@ -1,425 +1,71 @@
 name: Sanitizer nightly
-
-# Nightly sanitizer run on develop (plan: gate-enforcement-hardening § Slice 4).
-# The per-PR sanitizer checks in build-and-test.yml run only on PRs that touch
-# Core or plugin C++ (and in the merge queue); this workflow covers whatever
-# reached develop without them. The gate is "last nightly was clean"; a failure
-# auto-opens an issue. Trade-off (accepted): a regression can sit up to ~24 h
-# before this catches it.
-#
-# Two jobs, one per toolchain, and each builds the SmatchetTests doctest rig
-# instrumented and RUNS it:
-#
-#   sanitizer-nightly      ninja-clang-asan (clang-cl, pinned LLVM). The app and
-#                          the rig, instrumented with ASan + UBSan, over the
-#                          Whisper-off / Lua-off feature shape (the Clang warning
-#                          set). The rig is the same one the per-PR
-#                          "Sanitizer (UBSan via Clang)" job runs.
-#   sanitizer-nightly-rig  ninja-msvc-asan (cl.exe). The rig instrumented with
-#                          ASan (MSVC has no UBSan), same shape as the per-PR
-#                          "Sanitizer (ASAN via MSVC)" job.
-#
-# Why the clang job runs the rig, not just builds the app: the per-PR UBSan lane is
-# delta-gated, so a change to the lane's own configuration can skip on every PR it
-# touches, and a skipped required check is a pass. #2400 turned on UBSan and the
-# instrumented rig for that lane with no Core C++ in its diff; the lane skipped on
-# it, and this job, then build-only, went green that night without executing an
-# instrumented binary. The LLVM-20 catch-funclet crash first surfaced on three
-# unrelated PRs a day later. Running the rig here executes any lane change on
-# develop within a day, whatever the per-PR gate decided.
-#
-# A lane like this goes hollow quietly: a `ctest` over a configure that
-# registered no test prints "No tests were found!!!" and exits 0 — a green run
-# that executed nothing. Both jobs therefore assert what they claim: the built
-# rig must import the ASan runtime (the clang rig also the UBSan handlers), and
-# its own summary must report at least one test case, or the job fails.
-
+# Throwaway measurement on a probe branch. Never merged.
 on:
-  schedule:
-    - cron: '0 4 * * *'   # 04:00 UTC daily
-  workflow_dispatch: {}    # manual trigger; from a feature branch it builds that branch
-
+  workflow_dispatch: {}
 permissions:
   contents: read
-  issues: write
-
-# Per ref: a verification dispatch from a feature branch must not queue behind,
-# or displace, the scheduled develop run. GitHub keeps one pending run per group
-# and a newer one cancels it, and a cancelled nightly files no Issue.
 concurrency:
   group: sanitizer-nightly-${{ github.ref_name }}
   cancel-in-progress: false
-
 env:
-  # Force JS actions onto Node 24 (Node 20 deprecated 2026-06-16). Covers
-  # actions/checkout, actions/cache, ilammy/msvc-dev-cmd, upload-artifact —
-  # incl. third-party actions with no Node 24 release yet.
   FORCE_JAVASCRIPT_ACTIONS_TO_NODE24: "true"
-
+  SCCACHE_DIR: ${{ github.workspace }}\.sccache
 jobs:
-  sanitizer-nightly:
-    name: Sanitizer nightly (Clang ASan+UBSan, instrumented rig)
+  probe:
+    name: Probe the MSVC ASan rig
     runs-on: windows-2022
-    # App + rig build with no object cache, plus the rig run. A job-level timeout
-    # CANCELS the job, and a cancelled job files no Issue, so this cap sits well
-    # above the expected time; the run step has its own, tighter timeout.
-    timeout-minutes: 90
+    timeout-minutes: 120
     steps:
-      # No `ref:` — default checkout builds the right tree for both triggers: the
-      # default branch (develop) on schedule, the dispatched branch on
-      # workflow_dispatch. Pinning develop would make a dispatch from a feature
-      # branch build develop's sources under that branch's workflow file, so a
-      # change to anything this workflow builds could not be verified before it
-      # merged.
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           submodules: recursive
           persist-credentials: false
-
-      - name: Setup MSVC dev environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-
-      # Same pinned clang-cl as the per-PR "Sanitizer (UBSan via Clang)" job;
-      # cmake/Sanitizers.cmake refuses the runner image's older LLVM under asan.
-      - name: Set up pinned LLVM (clang-cl)
-        uses: ./.github/actions/setup-pinned-llvm
-
-      - name: Cache FetchContent _deps (clang-asan)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          # FETCHCONTENT_BASE_DIR defaults to .fetchcontent-src (CMakeLists.txt:469),
-          # NOT build/ninja-clang-asan/_deps — the old path cached nothing and every
-          # nightly cold-fetched all deps (ci-workflows-04; same fix coverage.yml
-          # already applied at its line 145).
-          path: |
-            .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-clang-asan-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
+          path: ${{ github.workspace }}\.sccache
+          key: ${{ runner.os }}-sccache-msvc-asan-${{ github.sha }}
           restore-keys: |
-            ${{ runner.os }}-fetchcontent-
-
-      # Same configure line as the per-PR "Sanitizer (UBSan via Clang)" job:
-      # SMATCHET_BUILD_TESTS adds the rig, SMATCHET_SANITIZE_TESTS instruments it
-      # (without it the rig compiles its Core TUs uninstrumented and the run below
-      # proves nothing).
-      - name: Configure ninja-clang-asan (ASan+UBSan, tests on)
-        run: cmake --preset ninja-clang-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZE_TESTS=ON
-
-      - name: Build (Clang ASan+UBSan)
+            ${{ runner.os }}-sccache-msvc-asan-
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .fetchcontent-src
+          key: ${{ runner.os }}-fetchcontent-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-
+      - run: cmake --preset ninja-msvc-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF
+      - run: cmake --build --preset ninja-msvc-asan --target SmatchetTests
+      - name: Shards 4 of 4
+        if: always()
         shell: bash
-        # Tee the build output so the auto-Issue step can tell a COMPILE-phase
-        # failure (a build break) apart from a failure outside compilation —
-        # the two want different Issue titles. pipefail keeps the real cmake
-        # exit code despite the tee. The build preset names only
-        # SmatchetStandalone, so the rig is named here.
-        run: |
-          set -o pipefail
-          cmake --build --preset ninja-clang-asan --target SmatchetStandalone SmatchetTests 2>&1 | tee build-clang-asan.log
-
-      - name: Check the rig is instrumented
-        shell: bash
-        run: |
-          # An instrumented exe imports the ASan runtime DLL and, under clang-cl's
-          # UBSan, the __ubsan_handle_* entry points it exports. If the rig lacks
-          # either, a sanitize knob was lost somewhere and the run below would still
-          # go green — on an uninstrumented rig, proving nothing. The LLVM runtime
-          # DLL must also sit beside the rig: cmake/Sanitizers.cmake copies it there
-          # because MSVC's same-named DLL, first on PATH under msvc-dev-cmd, lacks
-          # the UBSan exports and the rig would not start.
-          rig=build/ninja-clang-asan/tests/SmatchetTests.exe
-          if ! grep -a -q 'clang_rt\.asan' "$rig"; then
-            echo "::error::$rig does not import the ASan runtime — the doctest rig is not instrumented."
-            exit 1
-          fi
-          if ! grep -a -q '__ubsan_handle_' "$rig"; then
-            echo "::error::$rig carries no __ubsan_handle_* reference — the doctest rig is not UBSan-instrumented."
-            exit 1
-          fi
-          if [ ! -f build/ninja-clang-asan/tests/clang_rt.asan_dynamic-x86_64.dll ]; then
-            echo "::error::the LLVM ASan runtime DLL is not beside $rig — the loader would pick MSVC's copy, which lacks the UBSan exports."
-            exit 1
-          fi
-
-      # Run directly rather than through ctest, as the rig job does: the exe is the
-      # instrumented surface, and its own output is what the assertions below read.
-      # abort_on_error=0 so a stray abort() surfaces with a stack, not an opaque
-      # SIGABRT; print_stacktrace=1 gives a UBSan report its stack.
-      # UBSan needs no halt flag: cmake/Sanitizers.cmake builds with
-      # -fno-sanitize-recover=all, so the first UB violation terminates the rig.
-      #
-      # The step has its own timeout because a direct run has none of ctest's: a
-      # deadlocked rig would otherwise sit until the job-level timeout, which
-      # CANCELS the job — and a cancelled job files no Issue. A step timeout is a
-      # failure.
-      - name: Run the instrumented doctest rig (ASan+UBSan)
-        shell: bash
-        timeout-minutes: 25
-        working-directory: build/ninja-clang-asan
+        working-directory: build/ninja-msvc-asan
         env:
           ASAN_OPTIONS: abort_on_error=0
-          UBSAN_OPTIONS: print_stacktrace=1
-        run: |
-          set -o pipefail
-          ./tests/SmatchetTests.exe 2>&1 | tee ../../rig-clang-asan.log
-          # A run that reports no test case is a failure, never a pass.
-          if ! grep -qE '^\[doctest\] test cases: +[1-9]' ../../rig-clang-asan.log; then
-            echo "::error::the doctest rig exited 0 without reporting a single test case."
-            exit 1
-          fi
-
-      - name: Surface sanitizer report in job summary
-        if: failure()
+        run: python ../../scripts/ci/run-doctest-shards.py tests/SmatchetTests.exe --jobs 4 --shards 16
+      - name: Shards 4 again, other cuts
+        if: always()
         shell: bash
-        run: |
-          echo "## Sanitizer nightly failure (Clang ASan+UBSan, instrumented rig)" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          if [ -f rig-clang-asan.log ]; then
-            grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' rig-clang-asan.log \
-              | head -120 >> "$GITHUB_STEP_SUMMARY" || true
-            grep -a -E '^\[doctest\] (test cases|assertions):' rig-clang-asan.log \
-              >> "$GITHUB_STEP_SUMMARY" || true
-          fi
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-
-      # Only a run on develop files an Issue. A workflow_dispatch from a feature
-      # branch is someone verifying a change — its failures are theirs to read in
-      # the run, not a regression on develop.
-      - name: Open or update issue on failure
-        if: failure() && github.ref == 'refs/heads/develop'
-        shell: bash
+        working-directory: build/ninja-msvc-asan
         env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -uo pipefail
-          # Four ways this job fails, and they want different owners (the same
-          # split as the rig job below):
-          #   compile failure          the build never produced a rig        (BUILD BREAK)
-          #   ASan or UBSan report     a sanitizer finding                   (the lane's purpose)
-          #   a test failed            doctest reached its summary, no report (TEST FAILURE)
-          #   none of the above        the rig never reached a verdict        (HARNESS BREAK)
-          # NOTE: match only Ninja's FAILURE markers — `FAILED:` and `ninja: build
-          # stopped` appear ONLY on a compile break, whereas `Building CXX object`
-          # prints on every SUCCESSFUL TU too. `runtime error:` is the UBSan report
-          # line (a halting one under -fno-sanitize-recover=all).
-          build_log="build-clang-asan.log"
-          rig_log="rig-clang-asan.log"
-          if [ -f "$build_log" ] && \
-             grep -qE '^FAILED:|ninja: build stopped' "$build_log"; then
-            title="Sanitizer nightly BUILD BREAK (ninja-clang-asan compile failure, not a sanitizer finding)"
-            label="build-break"
-            body="The nightly clang-cl build on \`develop\` (job \`sanitizer-nightly\`,
-          preset \`ninja-clang-asan\`) failed during the COMPILE phase — it never
-          produced an instrumented rig, so this is a BUILD BREAK, not a sanitizer
-          finding.
-
-          Run: ${RUN_URL}
-
-          See the build log (\`build-clang-asan.log\`) in the run for the failing TU.
-          Fix it as a build break (BUILD.md § Troubleshooting), not as a sanitizer finding."
-          elif grep -a -qsE 'ERROR: AddressSanitizer|runtime error:' "$rig_log"; then
-            title="Sanitizer nightly failed (Clang ASan/UBSan report)"
-            label="bug"
-            body="The nightly instrumented doctest rig on \`develop\` (job
-          \`sanitizer-nightly\`, clang-cl ASan + UBSan) reported an AddressSanitizer
-          or UndefinedBehaviorSanitizer error.
-
-          Run: ${RUN_URL}
-
-          See the job summary for the report. A sanitizer regression has landed on
-          develop, or a change to the lane's configuration that the per-PR gate
-          skipped is executing for the first time."
-          elif grep -a -qsE '^\[doctest\] test cases: +[1-9]' "$rig_log"; then
-            title="Sanitizer nightly TEST FAILURE (Clang rig, no sanitizer report)"
-            label="bug"
-            body="A test failed in the nightly instrumented doctest rig on \`develop\`
-          (job \`sanitizer-nightly\`, clang-cl ASan + UBSan), and the output carries
-          no sanitizer report. Read it as a plain test failure under the sanitizer
-          build (an assertion, a wall-clock budget, or a crash doctest caught and
-          reported), not as a memory-safety or UB regression, unless the log says
-          otherwise.
-
-          Run: ${RUN_URL}"
-          else
-            title="Sanitizer nightly HARNESS BREAK (ninja-clang-asan job reached no verdict, not a sanitizer finding)"
-            label="build-break"
-            body="The nightly clang-cl job on \`develop\` (job \`sanitizer-nightly\`,
-          preset \`ninja-clang-asan\`) failed without a compile error, a sanitizer
-          report or a doctest summary — checkout, toolchain setup or configure failed,
-          or the rig never started, was not instrumented, ran no test case, or died
-          without a report. This is a broken harness until shown otherwise, and the
-          lane proves nothing meanwhile.
-
-          Run: ${RUN_URL}
-
-          Fix it as a broken harness (BUILD.md § Troubleshooting), not as a sanitizer finding."
-          fi
-          # De-dup: reuse the single open issue with this exact title if present.
-          existing=$(gh issue list --state open --label "$label" --search "$title in:title" \
-                       --json number --jq '.[0].number' 2>/dev/null || true)
-          if [ -n "$existing" ] && [ "$existing" != "null" ]; then
-            gh issue comment "$existing" --body "Recurred: ${RUN_URL}" || true
-          else
-            gh issue create --title "$title" --label "$label" --body "$body" || true
-          fi
-
-  sanitizer-nightly-rig:
-    name: Sanitizer nightly (MSVC ASan, instrumented rig)
-    runs-on: windows-2022
-    timeout-minutes: 60
-    steps:
-      - name: Checkout
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          submodules: recursive
-          persist-credentials: false
-
-      - name: Setup MSVC dev environment
-        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
-
-      - name: Cache FetchContent _deps (msvc-asan)
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: |
-            .fetchcontent-src
-          key: ${{ runner.os }}-fetchcontent-msvc-asan-nightly-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
-          restore-keys: |
-            ${{ runner.os }}-fetchcontent-
-
-      # The ninja-msvc-asan preset turns on SMATCHET_BUILD_TESTS and
-      # SMATCHET_SANITIZE_TESTS itself, so the rig is built and instrumented with
-      # /fsanitize=address; its build preset names SmatchetTests as a target. Same
-      # feature shape as the per-PR "Sanitizer (ASAN via MSVC)" job.
-      - name: Configure ninja-msvc-asan
-        run: cmake --preset ninja-msvc-asan -DSMATCHET_WITH_WHISPER=OFF -DSMATCHET_WITH_LUA_AUTOMATION=OFF
-
-      - name: Build (MSVC ASan)
+          ASAN_OPTIONS: abort_on_error=0
+        run: python ../../scripts/ci/run-doctest-shards.py tests/SmatchetTests.exe --jobs 4 --shards 27
+      - name: Shards 3
+        if: always()
         shell: bash
-        # Teed for the auto-Issue step, as in the clang job.
-        run: |
-          set -o pipefail
-          cmake --build --preset ninja-msvc-asan 2>&1 | tee build-msvc-asan.log
-
-      - name: Check the rig is instrumented
+        working-directory: build/ninja-msvc-asan
+        env:
+          ASAN_OPTIONS: abort_on_error=0
+        run: python ../../scripts/ci/run-doctest-shards.py tests/SmatchetTests.exe --jobs 3 --shards 12
+      - name: Baseline, one process
+        if: always()
         shell: bash
-        run: |
-          # An instrumented exe imports the ASan runtime DLL by name. If the rig does
-          # not, the sanitize knob was lost somewhere and the run below would still
-          # go green — on an uninstrumented rig, proving nothing.
-          rig=build/ninja-msvc-asan/tests/SmatchetTests.exe
-          if ! grep -a -q 'clang_rt\.asan' "$rig"; then
-            echo "::error::$rig does not import the ASan runtime — the doctest rig is not instrumented."
-            exit 1
-          fi
-
-      # The rig is run directly rather than through ctest, as the per-PR job does:
-      # the exe is the instrumented surface, and its own output is what the
-      # assertions below read. abort_on_error=0 so a stray abort() surfaces with a
-      # stack, not an opaque SIGABRT.
-      #
-      # The step has its own timeout because a direct run has none of ctest's: a
-      # deadlocked rig would otherwise sit until the job-level timeout, which
-      # CANCELS the job — and a cancelled job files no Issue. A step timeout is a
-      # failure. The rig takes about six minutes.
-      - name: Run the instrumented doctest rig (ASan)
-        shell: bash
-        timeout-minutes: 20
         working-directory: build/ninja-msvc-asan
         env:
           ASAN_OPTIONS: abort_on_error=0
         run: |
-          set -o pipefail
-          ./tests/SmatchetTests.exe 2>&1 | tee ../../rig-msvc-asan.log
-          # A run that reports no test case is a failure, never a pass.
-          if ! grep -qE '^\[doctest\] test cases: +[1-9]' ../../rig-msvc-asan.log; then
-            echo "::error::the doctest rig exited 0 without reporting a single test case."
-            exit 1
-          fi
-
-      - name: Surface sanitizer report in job summary
-        if: failure()
-        shell: bash
-        run: |
-          echo "## Sanitizer nightly failure (MSVC ASan, instrumented rig)" >> "$GITHUB_STEP_SUMMARY"
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-          if [ -f rig-msvc-asan.log ]; then
-            grep -a -A 30 'ERROR: AddressSanitizer' rig-msvc-asan.log \
-              | head -120 >> "$GITHUB_STEP_SUMMARY" || true
-            grep -a -E '^\[doctest\] (test cases|assertions):' rig-msvc-asan.log \
-              >> "$GITHUB_STEP_SUMMARY" || true
-          fi
-          echo '```' >> "$GITHUB_STEP_SUMMARY"
-
-      # Only a run on develop files an Issue (see the clang job).
-      - name: Open or update issue on failure
-        if: failure() && github.ref == 'refs/heads/develop'
-        shell: bash
-        env:
-          GH_TOKEN: ${{ github.token }}
-          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-        run: |
-          set -uo pipefail
-          # Four ways this job fails, and they want different owners:
-          #   compile failure        the build never produced a rig        (BUILD BREAK)
-          #   ASan report            a memory-safety finding               (the lane's purpose)
-          #   a test failed          doctest reached its summary, no report (TEST FAILURE)
-          #   none of the above      the rig never reached a verdict        (HARNESS BREAK)
-          # Match only Ninja's FAILURE markers for the compile (see the clang job).
-          build_log="build-msvc-asan.log"
-          rig_log="rig-msvc-asan.log"
-          if [ -f "$build_log" ] && \
-             grep -qE '^FAILED:|ninja: build stopped' "$build_log"; then
-            title="Sanitizer nightly BUILD BREAK (ninja-msvc-asan compile failure, not a sanitizer finding)"
-            label="build-break"
-            body="The nightly MSVC ASan build on \`develop\` (job \`sanitizer-nightly-rig\`,
-          preset \`ninja-msvc-asan\`) failed during the COMPILE phase — it never
-          produced an instrumented rig, so this is a BUILD BREAK, not a sanitizer
-          finding.
-
-          Run: ${RUN_URL}
-
-          See the build log (\`build-msvc-asan.log\`) in the run for the failing TU.
-          Fix it as a build break (BUILD.md § Troubleshooting), not as a sanitizer finding."
-          elif grep -a -qs 'ERROR: AddressSanitizer' "$rig_log"; then
-            title="Sanitizer nightly failed (MSVC ASan report)"
-            label="bug"
-            body="The nightly instrumented doctest rig on \`develop\` (job
-          \`sanitizer-nightly-rig\`, MSVC ASan) reported an AddressSanitizer error.
-
-          Run: ${RUN_URL}
-
-          See the job summary for the report. This is the safety-net gate from
-          gate-enforcement-hardening § Slice 4 — a sanitizer regression has landed
-          on develop."
-          elif grep -a -qsE '^\[doctest\] test cases: +[1-9]' "$rig_log"; then
-            title="Sanitizer nightly TEST FAILURE (no sanitizer report)"
-            label="bug"
-            body="A test failed in the nightly instrumented doctest rig on \`develop\`
-          (job \`sanitizer-nightly-rig\`, MSVC ASan), and the output carries no
-          AddressSanitizer report. Read it as a plain test failure under the
-          sanitizer build (an assertion, a wall-clock budget, or a crash doctest
-          caught and reported), not as a memory-safety regression, unless the log
-          says otherwise.
-
-          Run: ${RUN_URL}"
-          else
-            title="Sanitizer nightly HARNESS BREAK (the doctest rig reached no verdict, not a sanitizer finding)"
-            label="build-break"
-            body="The nightly instrumented doctest rig on \`develop\` (job
-          \`sanitizer-nightly-rig\`, MSVC ASan) failed without a compile error, an
-          AddressSanitizer report or a doctest summary — it never started, was not
-          instrumented, ran no test case, or died without a report. This is a broken
-          harness until shown otherwise, and the lane proves nothing meanwhile.
-
-          Run: ${RUN_URL}
-
-          Fix it as a broken harness (BUILD.md § Troubleshooting), not as a sanitizer finding."
-          fi
-          # De-dup: reuse the single open issue with this exact title if present.
-          existing=$(gh issue list --state open --label "$label" --search "$title in:title" \
-                       --json number --jq '.[0].number' 2>/dev/null || true)
-          if [ -n "$existing" ] && [ "$existing" != "null" ]; then
-            gh issue comment "$existing" --body "Recurred: ${RUN_URL}" || true
-          else
-            gh issue create --title "$title" --label "$label" --body "$body" || true
-          fi
+          ./tests/SmatchetTests.exe --duration=true --no-colors=true > ../../base.log 2>&1; echo "rc=$?"
+          grep -aE '^\[doctest\]' ../../base.log
+          grep -aoE '[0-9]+\.[0-9]{6} s: .*' ../../base.log | sort -rn > ../../sorted.log
+          head -120 ../../sorted.log
+          awk '{t+=$1; n++; b=($1>=10)?"a >=10s":($1>=3)?"b 3-10s":($1>=1)?"c 1-3s":($1>=0.3)?"d 0.3-1s":($1>=0.05)?"e 0.05-0.3s":"f <0.05s"; s[b]+=$1; c[b]++} END{print n, t; for(k in s) print k, c[k], s[k]}' ../../sorted.log
