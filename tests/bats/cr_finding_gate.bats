@@ -3426,8 +3426,12 @@ cs_settled() { printf 'success: CodeRabbit (v1 layout): %s actionable finding(s)
 ### Review comments of another kind\n\nText.
 ## Review comments\n\n<!-- severity:major -->\n\nText.
 ## Review comments\n\n<a href="https://app.coderabbit.ai/x#finding-0123456789abcdef">Text.</a>
+## Review comments\n\n<details>\n<summary>Outside diff · 1</summary>\n\nText.\n</details>
+## Review comments\n\n<details>\n<summary>Major comments (2)</summary>\n\nText.\n</details>
+## Review comments\n\n<details>\n<summary>&nbsp;&nbsp;<strong>Security</strong> · 2</summary>\n\nText.\n</details>
+## Review comments\n\n# Security Findings\n\nText.
 CASES
-    [ "$n" -eq 6 ]
+    [ "$n" -eq 10 ]
     # The real bodies with markers and badges renamed.
     for b in "$ARCH_FIXTURE" "$CTX_FIXTURE"; do
         b=$(sed -e 's/<!-- actionable-\(inline\|architecture-row\):[0-9a-z]* -->//' -e 's#badges-v1/compact-v1/\(major\|minor\)#labels/\1#g' \
@@ -3438,11 +3442,28 @@ CASES
 
 @test "v1 change-stack: a quoted or repeated marker does not hide a finding outside the diff" {
     setup_decide
-    local b ans thr out
+    local b ans thr out q n=0
     out='<details>\n<summary><sub><picture><img src="https://x/review-finding-badges-v1/compact-v1/outside-diff.svg" /></picture></sub> · 1</summary>\n\nText.\n</details>'
     ans="$(pr_comment 'cr-arch-disposition: 7#1 answered')"
     b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n\n```\nQuoted <!-- actionable-architecture-row:start --> text\n```\n' "$out" | v1_file)
     [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(v1_unthreaded_fail 2)" ]
+    # However it is quoted: a longer, nested, tilde, indented or open fence, a quote, inline code.
+    while IFS= read -r q; do
+        [ -n "$q" ] || continue
+        echo "case: $q"
+        b=$(printf '<!-- actionable-findings-layout:v1 -->\n\n## Review comments\n\n%b\n\n%b\n' "$out" "$q" | v1_file)
+        [ "$(cs_verdict "$(cs_payload "$b" "$(v1_threads)" 7 "$ans")")" = "$(v1_unthreaded_fail 2)" ]
+        n=$((n + 1))
+    done <<'QUOTES'
+````\n```\nx\n```\n<!-- actionable-architecture-row:start -->\n````
+```\nx\n```text\n<!-- actionable-architecture-row:start -->\n```\n```
+~~~\n<!-- actionable-architecture-row:start -->\n~~~
+  ```\n  <!-- actionable-architecture-row:start -->\n  ```
+> ```\n> <!-- actionable-architecture-row:start -->\n> ```
+`<!-- actionable-architecture-row:start -->`
+```\nopen\n```\n```\n```\n<!-- actionable-architecture-row:start -->
+QUOTES
+    [ "$n" -eq 7 ]
     # The same inline marker twice is one finding.
     thr="$(v1_threads "$(cs_thread true HEAD "$CS_ID1" "$CS_ID2")")"
     ans="$(pr_comment $'cr-arch-disposition: 7#1 a\ncr-arch-disposition: 7#2 b')"

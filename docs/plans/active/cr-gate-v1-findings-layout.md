@@ -248,7 +248,8 @@ all: a review with nothing else passed as clean, and #3371 merged that way
 - Badges `additional comments` and `nitpick` are body-only and are not counted, as
   before. Any other badge counts, so a finding outside the diff stays red.
 - An unknown `actionable-…` marker retries, and so does a body that declares nothing
-  but holds an unknown heading, a severity marker or a link to a finding.
+  but holds an unknown heading or section title, a severity marker or a link to a
+  finding.
 
 Limits: only the newest 100 PR comments are read, and deleting an answer re-runs
 nothing. A marker of another kind quoted in the review's fix prompt keeps the head

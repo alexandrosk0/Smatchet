@@ -1259,7 +1259,10 @@ runs:
             #     inside an inline finding ("Architecture context"): that is part
             #     of the finding, and its thread settles both. A marker quoted in
             #     a fenced block (the "Prompt to fix issues") still asks for its
-            #     thread or answer, but does not lower that excess;
+            #     thread or answer, but does not lower that excess. The excess is
+            #     counted over the severity badges, whose findings carry a marker;
+            #     a finding under any other badge ("outside diff") has none, so all
+            #     of those are findings with no location;
             #   - open: CodeRabbit-opened review threads (first comment is
             #     CodeRabbit's, from a review on SHA) that are still unresolved,
             #     plus unresolved CodeRabbit threads whose review commit cannot
@@ -1302,9 +1305,10 @@ runs:
             #   - declared 0 -> success in the clean wording (a carry-forward
             #     credential) only when nothing in a body hints at a finding: no
             #     CodeRabbit thread on SHA, no line pairing "actionable" with a
-            #     digit, no severity marker, no link to a finding, and no `##` to
-            #     `######` heading but `## Review comments` and `#### Inline
-            #     Comments`, and those only over badges that are all "additional
+            #     digit, no severity marker, no link to a finding, no <summary>
+            #     title but the few a real review has around its findings, and no
+            #     heading but `## Review comments` and `#### Inline Comments`, and
+            #     those only over badges that are all "additional
             #     comments" or "nitpick" (body-only, not counted; review 6512760736
             #     on #3251 is such a body). A heading with nothing counted under it
             #     is a layout this gate cannot read (and parsing the HTML beneath
@@ -1347,7 +1351,10 @@ runs:
                     | gsub("(^|\n)```[^\n]*\n([^\n]*\n)*?```"; "\n") as $prose
                     | [ split("<summary>")[1:][] | split("</summary>")[0]
                         | select(contains("review-finding-badges"))
-                        | { extra: (split("</sub>")[0] | test("review-finding-badges[^\"]*/(additional-comments|nitpick)")),
+                        | { kind: (split("</sub>")[0]
+                                   | if test("review-finding-badges[^\"]*/(additional-comments|nitpick)(-dark)?[.]svg") then "optional"
+                                     elif test("review-finding-badges[^\"]*/(critical|major|minor|trivial)(-dark)?[.]svg") then "marked"
+                                     else "bare" end),
                             n: ([ split("</sub>")[1:] | join("</sub>") | scan("^\\s*(?:\u00b7\\s*)?([0-9]{1,6})\\s*$")
                                   | .[0] | tonumber ] | first // 1) } ] as $badges
                     | {
@@ -1356,12 +1363,16 @@ runs:
                            | { h: .[1], id: .[0], k: (if .[3] == null then null else "\(.[3])#\(.[6] // .[4])" end) } ],
                       a: rows,
                       seen: ($prose | rows + ([ scan("<!-- actionable-inline:([0-9a-f]+) -->") | .[0] ] | unique | length)),
-                      b: ([ $badges[] | select(.extra | not) | .n ] | add // 0),
+                      b: ([ $badges[] | select(.kind == "marked") | .n ] | add // 0),
+                      bare: ([ $badges[] | select(.kind == "bare") | .n ] | add // 0),
                       d: ([ split("\n")[]
                             | select(test($ENV.CR_ACTIONABLE_DIGIT_RE; "i")
                                      and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
-                      h: (([ scan("(?:^|\n)[ \t]*#{2,6}[ \t]*([^\n]*)") | .[0] | sub("\\s+$"; "") ]) as $heads
+                      h: (([ scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ]) as $heads
                           | any($heads[]; test("^(Review comments|Inline Comments)$"; "i") | not)
+                            or any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
+                                   | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
+                                   test("^\\s*(Review info|Run configuration|Commits|Files [a-z ]+: [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|Proposed fix|Additional comments: [0-9]+|\\S+-[0-9]+: [0-9]+)\\s*$") | not)
                             or (($heads | length) > 0 and ($badges | length) == 0)
                             or test("<!--\\s*severity:|#finding-"; "i")),
                       p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")
@@ -1386,7 +1397,7 @@ runs:
                     | [ $crt[] | select((.comments.nodes[0].pullRequestReview.commit.oid // "") == ""
                                         and (.isResolved | not)) ] as $orphan
                     | ([ $per[].f[] ] | unique_by(.h)) as $marks
-                    | ([ $per[] | ((.b - .seen) | if . > 0 then . else 0 end) ] | max // 0) as $extra
+                    | ([ $per[] | (.bare + ((.b - .seen) | if . > 0 then . else 0 end)) ] | max // 0) as $extra
                     | [ $mine[] | ((.path // "") as $p | ((.originalLine // .line) | tostring) as $l
                                    | [ "\($p)#\($l)", "\($p | split("/") | map(@uri) | join("/"))#\($l)" ] | unique) ] as $tkeys
                     | [ $mine[] | select(.isResolved) | .comments.nodes[0].body // "" ] as $texts
@@ -1436,7 +1447,7 @@ runs:
               fi
               if [ "$v1_declared" -gt 0 ]; then
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
-                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>):"
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review does not count; save it again:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
                 fi
@@ -1451,7 +1462,7 @@ runs:
               if [ "$v1_threads" -eq 0 ] && [ "$v1_digit" = 0 ] && [ "$v1_heading" = 0 ]; then
                 post success "CodeRabbit: 0 actionable findings on current head (v1 layout)"; exit 0
               fi
-              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread, a count line or an Actionable heading; not settled"
+              echo "CR finding gate: v1-layout review on ${SHA:0:12} declares no finding but shows a CodeRabbit thread, a count line, a severity marker, a link to a finding, a findings heading with no badge under it, or a heading or section this gate does not know; not settled"
               return 1
             fi
             # Shape 3 (2026-08-12 entry, observed #2002 round 12): a clean pass
