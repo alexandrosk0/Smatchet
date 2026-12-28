@@ -1387,21 +1387,24 @@ runs:
                   def unpre: [ split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else empty end) ] | join("\n");
                   # Text whose code blocks are gone; an unclosed <pre> stays.
                   def noclosedpre: [ split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end) ] | join("\n");
-                  # Section titles in any form but the <summary> ones: "#", underlined,
-                  # HTML (<h6> around a whole <details> is none), or a line all in bold
-                  # that is no sentence (a finding title is one).
+                  # Section titles but the <summary> ones: "#", also in a quote or a list, and
+                  # HTML (<h6> around a whole <details> is none). Not a bold line: real reviews
+                  # have those without a section.
                   def titles:
-                    def bare: gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ") | gsub("^\\s+|\\s+$"; "") | select(. != "");
                     ( scan("(?:^|\n)(?:[ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ),
-                    ( split("<details")[] | scan("<h[1-6]\\b[^>]*>([\\s\\S]*?)(?:</h[1-6]|\\z)"; "i") | .[0] | bare ),
-                    ( scan("(?:^|\n)[ \t>]*([^\n]*)(?=\n[ \t>]*(?:=+|-+)[ \t\r]*(?:\n|\\z))") | .[0] | bare ),
-                    ( scan("(?:^|\n)[ \t>]*(?:\\*\\*|__|<b>|<strong>)([^\n]*?)(?:\\*\\*|__|</b>|</strong>):?[ \t\r]*(?=\n|\\z)"; "i") | .[0] | bare | select(endswith(".") | not) );
-                  # Whether a comment may hold an answer. One with a code block, an HTML
-                  # block that hides or quotes, or a code span over several lines may show
-                  # an answer as an example, so it holds none.
-                  def plain: (test("```|~~~|<(pre|code|blockquote|!--)"; "i") or any(split("\n")[]; ([ scan("`") ] | length) % 2 == 1)) | not;
+                    ( split("<details")[] | scan("(?i)<h[1-6]\\b[^>]*>([\\s\\S]*?)(?:</h[1-6]|\\z)") | .[0]
+                      | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ") | gsub("^\\s+|\\s+$"; "") | select(. != "") );
+                  # Whether a comment may hold an answer. A line in a code block, in HTML or
+                  # right under a quote may be an example, so with one of those it holds none.
+                  # Code spans on one line do not matter, nor
+                  # the placeholder of a line that was copied from the log and not filled in.
+                  def plain: (gsub("(?<t>``+)[^\n]+?\\k<t>"; "") | gsub("`[^`\n]+`"; "")
+                              | test("`|~~~|(?i)<(?!https?:|what |reason>)[a-z!?/]|(?:^|\n) {0,3}>[^\n]*\n {0,3}cr-arch-disposition:")) | not;
                   [ $v1[] | . as $rev | .body
                     | unfence as $u | ($u.out + "\n" + $u.buf) as $prose
+                    # Code blocks removed in both orders: a fence line inside a <pre>, or the
+                    # other way round, must not hide what stands between two of them.
+                    | [ ($prose | noclosedpre), (noclosedpre | unfence | .out + "\n" + .buf) ] as $bare
                     | [ split("<summary>")[1:][] | split("</summary>")[0]
                         | select(contains("review-finding-badges"))
                         | { kind: (split("</sub>")[0]
@@ -1430,8 +1433,8 @@ runs:
                                      and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
                       # Section titles outside code: the headings, and whether a
                       # <summary> is none of the known ones.
-                      heads: [ $prose | noclosedpre | titles ],
-                      title: ($prose | noclosedpre | test("<summary\\s"; "i") or (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
+                      heads: [ $bare[] | titles ],
+                      title: any($bare[]; test("(?i)<summary\\s") or (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
                                    | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
                                    test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|(Proposed|Suggested) fix( [(][^\n]*[)])?|Step by step|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not))),
                       badges: ($badges | length),
@@ -1514,7 +1517,7 @@ runs:
               fi
               if [ "$v1_declared" -gt 0 ]; then
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
-                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited or that holds a code block, a quoted HTML block or an HTML comment, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited or in one that holds a code block or HTML, or right under a quote, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
                 fi

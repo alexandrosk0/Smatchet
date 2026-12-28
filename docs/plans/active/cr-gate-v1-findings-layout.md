@@ -257,10 +257,11 @@ all: a review with nothing else passed as clean, and #3371 merged that way
   verdict that cannot be written in three tries while a pass stands fails the step,
   and the workflow's fallback tries to post pending. If that write fails too, the
   old pass stands until the next run.
-- A section title counts in every form Markdown has: `#`, underlined, HTML, in a
-  quote or list, or a line all in bold that is no sentence. In code it does not.
-- A comment that shows code or a quote as a block, hides text in an HTML comment, or
-  has a code span over several lines holds no answer: a line in it may be an example.
+- A section title also counts in a quote, a list or HTML, but not in code. A title
+  that is only a bold or underlined line is not seen: real reviews have bold lines
+  that are no sections, such as "Failed pre-merge checks (1)".
+- A comment with a code block or HTML holds no answer, and neither does a line right
+  under a quote: it may be an example. Code spans on one line do not matter.
 - The workflow reads the PR before the checkout and in three tries. If it cannot, the
   job fails; it used to skip the evaluation and end green, with an older pass left
   in place. If the checkout fails, the fallback posts pending.
