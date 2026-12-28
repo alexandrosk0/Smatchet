@@ -489,8 +489,10 @@ jobs:
           # 1. Always: full table to the run's Step Summary.
           cat /tmp/perf-report.md >> "$GITHUB_STEP_SUMMARY"
           # 2. Find a prior marker comment (update target), if any.
-          existing_id=$(gh api "repos/${{ github.repository }}/issues/${PR}/comments" --paginate \
-            -q ".[] | select(.body | startswith(\"$MARKER\")) | .id" | head -1) || existing_id=""
+          # Not `| head -1`: with two of them, gh could die of SIGPIPE and the id would be lost.
+          existing_ids=$(gh api "repos/${{ github.repository }}/issues/${PR}/comments" --paginate \
+            -q ".[] | select(.body | startswith(\"$MARKER\")) | .id") || existing_ids=""
+          existing_id="${existing_ids%%$'\n'*}"
           # MISSING_COUNT is intentionally EXCLUDED — a pure missing-baseline
           # run must not post a PR comment (see policy note above). It still
           # reaches the step summary + Gate-decision ::notice::.
