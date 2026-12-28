@@ -40,14 +40,26 @@ struct TempDir {
     std::string File(const std::string& name) const { return Path + "/" + name; }
 };
 
+/// The tables as the app makes them: a file with others is not taken for a cache.
+const char* const kCreatesTable =
+    "CREATE TABLE pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL, "
+    "backend_key TEXT NOT NULL DEFAULT '', attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, "
+    "created_at INTEGER NOT NULL)";
+const char* const kEditsTable =
+    "CREATE TABLE pending_field_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, issue_key TEXT NOT NULL, "
+    "field_id TEXT NOT NULL, fields_payload_json TEXT NOT NULL, backend_key TEXT NOT NULL DEFAULT '', "
+    "attempts INTEGER NOT NULL DEFAULT 0, last_error TEXT, created_at INTEGER NOT NULL)";
+const char* const kTicketsTable =
+    "CREATE TABLE tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(backend_key, id))";
+const char* const kQueueOne = "INSERT INTO pending_creates (payload, created_at) VALUES ('{}', 1700000000)";
+
 void MakeLegacyDb(const std::string& path, int pendingRows, int ticketRows) {
     SQLite::Database db(path, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
-    db.exec("CREATE TABLE pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)");
-    db.exec("CREATE TABLE pending_field_edits (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)");
-    db.exec("CREATE TABLE pending_actions (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)");
-    db.exec("CREATE TABLE tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, PRIMARY KEY(backend_key, id))");
+    db.exec(kCreatesTable);
+    db.exec(kEditsTable);
+    db.exec(kTicketsTable);
     for (int i = 0; i < pendingRows; ++i) {
-        db.exec("INSERT INTO pending_creates (payload) VALUES ('{}')");
+        db.exec(kQueueOne);
     }
     for (int i = 0; i < ticketRows; ++i) {
         db.exec("INSERT INTO tickets_v2 (backend_key, id) VALUES ('k', 'T-" + std::to_string(i) + "')");
@@ -148,9 +160,9 @@ TEST_CASE("import: rows still in the legacy file's WAL come across") {
         SQLite::Database holder(legacy, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
         holder.exec("PRAGMA journal_mode=WAL");
         holder.exec("PRAGMA wal_autocheckpoint=0");
-        holder.exec("CREATE TABLE pending_creates (id INTEGER PRIMARY KEY AUTOINCREMENT, payload TEXT NOT NULL)");
+        holder.exec(kCreatesTable);
         for (int i = 0; i < 5; ++i) {
-            holder.exec("INSERT INTO pending_creates (payload) VALUES ('{}')");
+            holder.exec(kQueueOne);
         }
         // The rows live in legacy.sqlite-wal while this connection stays open. That is a session at work: this one
         // joins it in the same file, because a copy would send the queue a second time.
@@ -373,10 +385,10 @@ TEST_CASE("import: a copy holding a trigger, a view or a virtual table is not im
     const std::string implant = dir.File("implant.sqlite");
     {
         SQLite::Database db(implant, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
-        db.exec("CREATE TABLE tickets_v2 (backend_key TEXT, id TEXT)");
-        db.exec("CREATE TABLE pending_field_edits (id INTEGER PRIMARY KEY, payload TEXT)");
-        db.exec("CREATE TRIGGER t AFTER INSERT ON tickets_v2 BEGIN INSERT INTO pending_field_edits (payload) "
-                "VALUES ('x'); END");
+        db.exec(kTicketsTable);
+        db.exec(kEditsTable);
+        db.exec("CREATE TRIGGER t AFTER INSERT ON tickets_v2 BEGIN INSERT INTO pending_field_edits (issue_key, "
+                "field_id, fields_payload_json, created_at) VALUES ('x', 'y', '{}', 1); END");
         db.exec("INSERT INTO tickets_v2 VALUES ('Jira@t#1', 'A-1')");
     }
     const std::string target = dir.File("cache.sqlite");
@@ -468,7 +480,7 @@ TEST_CASE("import: a hostile legacy file's view is never evaluated, and a crashe
         // Counting this view would spin on an unbounded recursive query; only plain tables are ever counted.
         db.exec("CREATE VIEW pending_creates AS WITH RECURSIVE r(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM r) "
                 "SELECT x FROM r");
-        db.exec("CREATE TABLE tickets_v2 (backend_key TEXT, id TEXT)");
+        db.exec(kTicketsTable);
         db.exec("INSERT INTO tickets_v2 VALUES ('Jira@t#1', 'A-1')");
     }
     // Rejected by the probe itself, without the view ever being counted (it would spin): the file is not one of ours,

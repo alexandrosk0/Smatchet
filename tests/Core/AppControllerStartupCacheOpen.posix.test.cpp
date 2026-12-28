@@ -233,7 +233,7 @@ TEST_CASE("startup cache open: destroying the controller during a contended open
     lock.Release();
 }
 
-TEST_CASE("startup cache open: an older cache file is copied to the new location and left untouched") {
+TEST_CASE("startup cache open: an older cache file is copied to the new location and its queue moves with it") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb legacy("startup_legacy_source.sqlite");
     TempDb target("startup_legacy_target.sqlite");
@@ -243,7 +243,6 @@ TEST_CASE("startup cache open: an older cache file is copied to the new location
         draft.ProjectKey = "PROJ"; // a draft with a project is left alone by the legacy-project sweep
         REQUIRE(old.EnqueuePendingCreate(kKey, IssueDraftHelpers::ToJson(draft)) > 0);
     }
-    const std::int64_t legacyBytes = static_cast<std::int64_t>(ghc::filesystem::file_size(legacy.Path));
     AppController app;
     std::vector<std::string> candidates;
     candidates.push_back(legacy.Path);
@@ -260,7 +259,45 @@ TEST_CASE("startup cache open: an older cache file is copied to the new location
     LocalCacheManager* const concrete = dynamic_cast<LocalCacheManager*>(cache.get());
     REQUIRE(concrete != nullptr);
     CHECK(concrete->LoadPendingCreates().size() == 1);
-    CHECK(static_cast<std::int64_t>(ghc::filesystem::file_size(legacy.Path)) == legacyBytes);
+    CHECK(status.OlderQueues.empty());
+    SQLite::Database older(legacy.Path, SQLite::OPEN_READONLY);
+    CHECK(older.execAndGet("SELECT COUNT(*) FROM pending_creates").getInt() == 0); // an older version sends nothing
+    CHECK(older.execAndGet("SELECT COUNT(*) FROM pending_creates_dead").getInt() == 1);
+}
+
+TEST_CASE("startup cache open: changes an older version queued later are announced and taken over on request (#3460)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb legacy("startup_older_queue_source.sqlite");
+    TempDb target("startup_older_queue_target.sqlite");
+    { LocalCacheManager planned(target.Path); }
+    {
+        LocalCacheManager old(legacy.Path);
+        IssueDraft draft;
+        draft.ProjectKey = "PROJ";
+        REQUIRE(old.EnqueuePendingCreate("", IssueDraftHelpers::ToJson(draft)) > 0);
+    }
+    { // a newer version had used that file as well, and an older one queued the row later, without a site
+        SQLite::Database raw(legacy.Path, SQLite::OPEN_READWRITE);
+        raw.exec("INSERT OR REPLACE INTO cache_meta (key, value) VALUES ('pending_queue_backend_key_stamp_v1', '1')");
+        REQUIRE(raw.execAndGet("SELECT backend_key FROM pending_creates").getString().empty());
+    }
+    AppController app;
+    app.StartStartupCacheOpenForTest(target.Path, kKey, {legacy.Path});
+    REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+    REQUIRE(app.GetLocalCacheStatus().OlderQueues.size() == 1);
+    CHECK(app.GetLocalCacheStatus().OlderQueues[0].Rows == 1);
+    CHECK(app.TakeLocalCacheStartupNotice().find(legacy.Path) != std::string::npos);
+    CHECK(app.TakeLocalCacheStartupNotice().empty());
+
+    REQUIRE(app.StartTakeOverOlderQueues().has_value());
+    CHECK_FALSE(app.StartTakeOverOlderQueues().has_value()); // one at a time
+    REQUIRE(PumpUntil(app, [&]() { return app.GetLocalCacheStatus().OlderQueues.empty(); }));
+    const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
+    REQUIRE(cache);
+    CHECK(cache->LoadPendingCreates().size() == 1);
+    CHECK_FALSE(app.StartTakeOverOlderQueues().has_value()); // nothing is left
+    SQLite::Database taken(target.Path, SQLite::OPEN_READONLY);
+    CHECK(taken.execAndGet("SELECT backend_key FROM pending_creates").getString() == kKey); // or it is never sent
 }
 
 TEST_CASE("startup cache open: another process holding the import lock defers: session-only, nothing created") {
