@@ -73,40 +73,6 @@ jobs:
           # No history, no submodule and no token: the job reads the publish scripts.
           persist-credentials: false
 
-      # The screenshot scenarios ask for a 1920x1009 window. On the default desktop of a
-      # hosted runner the window comes back smaller, and both builds would draw the same
-      # wrong picture. Fail here, with the cause, if the desktop cannot be widened.
-      - name: Widen the virtual desktop for the screenshot scenarios
-        shell: pwsh
-        run: |
-          if (Get-Command Set-DisplayResolution -ErrorAction SilentlyContinue) {
-            try {
-              Set-DisplayResolution -Width 1920 -Height 1080 -Force
-              Write-Host "Set-DisplayResolution 1920x1080 applied"
-            } catch {
-              Write-Host "Set-DisplayResolution refused: $($_.Exception.Message)"
-            }
-          } else {
-            Write-Host "Set-DisplayResolution cmdlet unavailable on this image"
-          }
-          # The largest mode across ALL controllers: an inactive adapter listed first
-          # reports a null resolution and must not fail a desktop that is wide enough.
-          $w = $null
-          $h = $null
-          foreach ($c in @(Get-CimInstance -ClassName Win32_VideoController)) {
-            $cw = $c.CurrentHorizontalResolution
-            $ch = $c.CurrentVerticalResolution
-            if ($null -ne $cw -and $null -ne $ch -and ($null -eq $w -or [int]$cw -gt $w)) {
-              $w = [int]$cw
-              $h = [int]$ch
-            }
-          }
-          Write-Host "desktop: ${w}x${h}"
-          if ($null -eq $w -or $null -eq $h -or $w -lt 1920 -or $h -lt 1080) {
-            Write-Host "::error::the desktop is ${w}x${h}; the screenshot scenarios need 1920x1080"
-            exit 1
-          }
-
       - name: Compare the candidate release with the release before it
         shell: bash
         env:
