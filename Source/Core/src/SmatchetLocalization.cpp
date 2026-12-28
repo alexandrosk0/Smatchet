@@ -3241,6 +3241,15 @@ std::uint64_t LanguageGeneration() {
     return LanguageGenerationRef();
 }
 
+std::vector<const char*> BuiltInKeys() {
+    std::vector<const char*> keys;
+    keys.reserve(sizeof(kEntries) / sizeof(kEntries[0]));
+    for (const TranslationEntry& entry : kEntries) {
+        keys.push_back(entry.Key);
+    }
+    return keys;
+}
+
 const char* T(const char* key, const char* englishFallback) {
     if (!key || key[0] == '\0') {
         return englishFallback ? englishFallback : "";
