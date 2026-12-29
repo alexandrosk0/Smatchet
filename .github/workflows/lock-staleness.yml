@@ -67,8 +67,8 @@ jobs:
         run: |
           # Idempotent: create the label only if missing. `gh label create`
           # exits non-zero on duplicate, hence the existence check first.
-          if ! gh label list --repo "${{ github.repository }}" --limit 500 \
-              --json name --jq '.[].name' | grep -qx 'plan-lock-stale'; then
+          if ! grep -qx 'plan-lock-stale' <<<"$(gh label list --repo "${{ github.repository }}" --limit 500 \
+              --json name --jq '.[].name')"; then
             gh label create plan-lock-stale \
               --repo "${{ github.repository }}" \
               --color "fbca04" \

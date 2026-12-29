@@ -374,7 +374,7 @@ inno_install_locations() {
                 [ -n "$key" ] || continue
                 loc="$(reg query "$key" /v InstallLocation 2>/dev/null \
                     | sed -n 's/.*InstallLocation[[:space:]]*REG_[A-Z_]*[[:space:]]*//p' \
-                    | head -1)"
+                    | head -1 || true)"
                 loc="${loc%$'\r'}"
                 [ -n "${loc//[[:space:]]/}" ] && printf '%s\n' "$loc"
                 ;;
@@ -927,7 +927,7 @@ if [ "$PUBLISH" -eq 1 ]; then
 
     if [ "$probe_code" -eq 0 ]; then
         release_exists=1
-    elif printf '%s' "$probe_text" | grep -qiE 'release not found|HTTP 404'; then
+    elif grep -qiE 'release not found|HTTP 404' <<<"$probe_text"; then
         release_exists=0
     else
         die "Could not determine whether release '$EFFECTIVE_TAG' already exists (gh exited $probe_code): $(printf '%s' "$probe_text" | tr -d '\r')"

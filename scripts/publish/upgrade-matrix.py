@@ -10,6 +10,11 @@ For each of the newest published releases the script runs one ROW on this machin
 One more row installs the newest published release over the candidate (a downgrade), checks
 that nothing is destroyed, then installs the candidate again and replays the queue.
 
+Two more rows per release go back to it after the upgrade. In the first the candidate has delivered
+the old build's queue, and the old build must send none of it again (#3454). In the second the old
+build queues creates after the way back, and the candidate, installed again, must list them or report
+them in the older cache file, and send nothing twice (#3460).
+
 The script never builds. The caller hands it the candidate installer; the old installers are
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
@@ -23,9 +28,12 @@ refuses to start without --disposable-machine.
 
 Everything fails closed. A release that cannot be listed, downloaded or installed, a build
 that cannot create the data, a session that does not exit 0 and a row that did not run are
-failures. There is no flag that skips a row or a check. A difference between two versions
+failures. No flag skips a row or a check of a candidate that is about to be published
+(--candidate-is-published, for the workflow that tries this script against a published installer, is
+refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
-comparisons made item by item read it; any other check is changed itself, in the same way).
+comparisons made item by item read it; any other check is changed itself, in the same way). One difference
+needs no entry: an older build cannot list a setting it never had (settings_known_to).
 
 What each row asserts, and why: the plan `release-gate-r3-upgrade-matrix` under docs/plans/.
 
@@ -33,6 +41,7 @@ Usage:
   upgrade-matrix.py run --candidate-installer <setup.exe> --repo <owner/name> --work <dir>
                         --releases <n> --min-releases <m> --disposable-machine [--candidate-tag <tag>]
                         [--candidate-version <v>] [--baseline-tag <tag>] [--expect-latest]
+                        [--candidate-is-published]
 
 Exit: 0 every row passed · 1 a row failed or did not run · 2 bad usage.
 """
@@ -103,6 +112,10 @@ VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
 CONTROL_SUMMARY = "Upgrade matrix control create"
 # One plain, one with text outside ASCII: an encoding slip in a migration shows on the second.
 PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+# What the build keeps for its Create issue window. A build before the two commands creates no draft.
+DRAFT = {"summary": "Upgrade matrix kept draft \u2014 \u00e9\u00f1\u00fc \u65e5\u672c", "description": "First line\nSecond line, never sent."}
+DRAFT_COMMANDS = frozenset(("draft.save", "draft.list"))
+DRAFTS_FILE = "smatchet_drafts.json"
 LUA_MARKER = "-- edited by the upgrade matrix"
 LAYOUT_RESET_LOG = "resetting layout"
 MAX_RELEASES = 10
@@ -116,14 +129,13 @@ VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)"
 
 # Releases that shipped without Scripts/SmatchetHooks.lua, with the reason. For any other release a missing
 # script is a failure: the "an upgrade keeps the user's edit" check must not drop out unseen.
-# An installer up to 0.6.9 wrote the Lua scripts into its uninstall log, and that log outlives an upgrade.
-# After such a release the uninstaller still removes them, the user's edit included (SmatchetStandalone.iss
-# says so; #3449). After any later one it must leave every script as it found it. When #3449 is fixed this
-# exception ends: set this tuple below every release.
-SCRIPTS_IN_UNINSTALL_LOG_UP_TO = (0, 6, 9)
-# A different fact about the same releases, and one no later release can change: their installer carries
-# the Lua scripts and replaces the ones it finds. (0.7.0's installer has the same rule and carries none.)
-INSTALLER_REPLACES_SCRIPTS_UP_TO = (0, 6, 9)
+# The installer of a release up to 0.6.9 carries the Lua scripts, replaces the ones it finds and writes them
+# into its uninstall log. No later release can change that. (0.7.0's installer has the same rule and carries none.)
+INSTALLER_OWNS_SCRIPTS_UP_TO = (0, 6, 9)
+# That uninstall log outlives an upgrade, so the uninstaller of these published releases still removes the
+# scripts it names, the user's edits included (#3449). Every later one must leave them. The entry counts only
+# where the published release itself stands in as the candidate (removes_logged_scripts).
+UNINSTALLER_REMOVES_LOGGED_SCRIPTS = ("v0.7.0",)
 LUA_SCRIPT = re.compile(r"^Scripts/[^/]+\.lua$")
 NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
 
@@ -141,6 +153,11 @@ KNOWN_EXIT_DEFECTS = {
     "v0.7.0": {"code": STD_TERMINATE_ON_EXIT, "issue": "#2282", "what": "the sync worker of a pane without focus is not joined when the app exits (std::terminate)"},
 }
 
+# Published releases from before the fix of #3454 and #3460. One of them stands in as the candidate only in the
+# workflow that tries this script (--candidate-is-published): what they do after a rollback is known, and is not
+# what that run is about. A build that is about to be published is never excused.
+RELEASES_WITHOUT_ROLLBACK_FIX = ("v0.6.9", "v0.7.0")
+
 # (check name, item) -> reason. A comparison leaves these items out. Each entry is a difference
 # between versions that was looked at and found intended; nothing else may differ.
 # The check name is the part after the row's "<from> -> <to>: " label.
@@ -149,6 +166,11 @@ EXPECTED_DIFFERENCES = {
         "stored, but overwritten at each start with the query of the active view, so it reads differently once "
         "the new pane has the focus at start. check_intact requires that rule instead; views and panes are compared.",
 }
+
+
+# Settings that not every release of the matrix has, with a value that is not the default: a build that lists one
+# gets it. An older build must leave it in the settings file, and at its default a loss would not show.
+SETTINGS_OF_NEWER_BUILDS = (("bareDurationIsHours", "true"),)  # after 0.7.0 (#3467)
 
 
 def clean_environment():
@@ -164,6 +186,11 @@ def known_exit_defect(options, tag, is_candidate):
     if is_candidate and not options.candidate_is_published:
         return None
     return KNOWN_EXIT_DEFECTS.get(tag)
+
+
+def removes_logged_scripts(options):
+    """True when the candidate is a published release whose uninstaller has #3449. Never for a new candidate."""
+    return options.candidate_is_published and options.candidate_tag in UNINSTALLER_REMOVES_LOGGED_SCRIPTS
 
 
 def _same_exit_code(code, known):
@@ -273,8 +300,9 @@ class Machine:
                                 env=clean_environment(), timeout=INSTALL_TIMEOUT_S, check=False)
         return result.returncode
 
-    def uninstall(self):
-        """Runs the registered uninstaller and waits until it is done. Returns False when none is registered."""
+    def uninstall(self, must_refuse=False):
+        """Runs the registered uninstaller and waits until it is done. Returns False when none is registered.
+        `must_refuse`: it is expected to stop and stay registered, so only the end of its process is waited for."""
         self.uninstaller_still_running, self.uninstaller_exit_code = False, None
         entry = self.uninstall_entry()
         if not entry or not entry.get("UninstallString", "").strip():
@@ -288,7 +316,7 @@ class Machine:
         deadline = time.time() + max(5.0, 120 * SETTLE)
         while True:
             registered, running = self.uninstall_entry() is not None, _second_phase_running()
-            if not (registered or running) or time.time() >= deadline:
+            if not (registered and not must_refuse or running) or time.time() >= deadline:
                 break
             time.sleep(1)
         # Still running at the deadline: said, not assumed done. A following install would race it. The loop's
@@ -557,6 +585,7 @@ def read_state(current):
             creates[str(item["id"])] = _payload(item.get("payload"))
     edits = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
     config = current.call("config.get") or {}
+    drafts = listed_drafts(current)
     return {
         "version": str((current.call("app.version") or {}).get("version", "")),
         "tickets": tickets,
@@ -566,7 +595,43 @@ def read_state(current):
         "pending_creates": creates,
         "pending_field_edits": len(edits),
         "config": config if isinstance(config, dict) else {},
+        "drafts": drafts,
     }
+
+
+def listed_drafts(current):
+    """The drafts the build says it keeps: where each belongs -> its size. The build never returns their text;
+    read_drafts takes that from the file. Empty for a build that has no such command."""
+    if "draft.list" not in current.tool_names():
+        return {}
+    # The build reads its drafts file on a worker and refuses the command until that is done.
+    data = current.poll("draft.list", {"limit": 200}, lambda answer: isinstance(answer, dict), 60, "the build lists its drafts")
+    return {"%s / %s" % (item.get("surface"), item.get("scope")): item.get("textBytes")
+            for item in capture.items_of(data) if isinstance(item, dict)}
+
+
+def read_drafts(machine):
+    """The text of every draft in the drafts file, by where it belongs. Empty without a file or a readable one."""
+    try:
+        with open(os.path.join(machine.user_data, DRAFTS_FILE), "r", encoding="utf-8") as handle:
+            rows = json.load(handle)["drafts"]
+        return {"%s / %s" % (entry["surface"], entry["scope"]): entry["text"] for entry in rows}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def save_draft(current):
+    """Has the build keep an unsent issue, when it can: the first releases cannot."""
+    if "draft.save" not in current.tool_names():
+        return
+    saved = current.call("draft.save", DRAFT)
+    current.row.require("%s: the build keeps a draft" % current.label, isinstance(saved, dict) and saved.get("saved") is True,
+                        "it answered %s" % _short(saved))
+    sizes = {field: len(text.encode("utf-8")) for field, text in DRAFT.items()}
+    listed = listed_drafts(current)
+    current.row.require("%s: the build lists the draft it keeps" % current.label,
+                        all(listed.get("quickcreate.%s / popup" % field) == size for field, size in sizes.items()),
+                        "it lists %s; the texts are %s bytes" % (_short(listed), sizes))
 
 
 def _payload(value):
@@ -686,7 +751,7 @@ def install_build(row, machine, installer, label, expect_version, expect_sha256=
                   entry.get("DisplayVersion") == expect_version, "it names %r" % entry.get("DisplayVersion"))
 
 
-def setup_session(row, machine, label, backend, renderer, expect_version):
+def setup_session(row, machine, label, backend, renderer, expect_version, needs_drafts=False):
     """Configures the tracker through the build's own config.set. Those keys need a restart, so the build quits."""
     with session(row, machine, label + " setup", renderer) as current:
         version = str((current.call("app.version") or {}).get("version", ""))
@@ -694,12 +759,20 @@ def setup_session(row, machine, label, backend, renderer, expect_version):
             row.require("%s reports version %s" % (label, expect_version), version.lstrip("v") == expect_version,
                         "it reports %r" % version)
         draft_commands = [name for name in current.tool_names() if name.startswith("draft.") or name.startswith("drafts.")]
-        row.check("%s: no draft command the data set leaves out" % label, not draft_commands,
-                  "this build can create drafts (%s); add them to the data set of upgrade-matrix.py"
-                  % ", ".join(draft_commands))
+        row.check("%s: no draft command the data set leaves out" % label,
+                  not draft_commands or set(draft_commands) == DRAFT_COMMANDS,
+                  "this build has the draft commands %s and the data set uses %s; bring upgrade-matrix.py in step"
+                  % (", ".join(draft_commands), ", ".join(sorted(DRAFT_COMMANDS))))
+        if needs_drafts:
+            row.check("%s: the build has the commands that keep a draft" % label, DRAFT_COMMANDS.issubset(draft_commands),
+                      "without them no row carries a draft")
         for key, value in (("readOnlyMode", "false"), ("trackerType", "Jira"), ("domain", backend.url),
                            ("email", FIXTURE_EMAIL), ("logMinLevel", "debug")):
             current.call("config.set", {"key": key, "value": value}, confirm=True)
+        listed = current.call("config.get") or {}
+        for key, value in SETTINGS_OF_NEWER_BUILDS:
+            if key in listed:
+                current.call("config.set", {"key": key, "value": value}, confirm=True)
         current.quit()
     return version
 
@@ -779,6 +852,7 @@ def create_data(row, machine, label, backend, renderer):
         backend.down()
         for summary in PENDING_SUMMARIES:
             queue_create(current, summary)
+        save_draft(current)
         time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
         state = read_state(current)
         current.quit()
@@ -822,7 +896,8 @@ def snapshot_disk(row, machine, label):
     databases = [read_database(path, os.path.join(row.work, "db-read")) for path in cache_databases(machine)]
     row.require("%s wrote a cache database" % label, bool(databases),
                 "none under %s or %s" % (machine.user_data, machine.install_dir))
-    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True)}
+    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True),
+            "drafts": read_drafts(machine)}
 
 
 def without_sent(state, disk, sent_summaries):
@@ -852,6 +927,11 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
     row.check("%s: the same pane has the focus" % label, before["focused_pane"] == after["focused_pane"],
               "was %r, is %r" % (before["focused_pane"], after["focused_pane"]))
     row.equal("%s: every setting keeps its value" % label, before["config"], after["config"])
+    row.equal("%s: every draft is listed with the same size" % label, before["drafts"], after["drafts"])
+    row.check("%s: every draft the old build lists was in its drafts file" % label,
+              sorted(before["drafts"]) == sorted(before_disk["drafts"]),
+              "listed: %s; in the file: %s" % (sorted(before["drafts"]), sorted(before_disk["drafts"])))
+    row.equal("%s: every draft is in the drafts file with the same text" % label, before_disk["drafts"], after_disk["drafts"])
     focused_view = after["panes"].get(str(after["focused_pane"]), {}).get("viewId")
     wanted_query = after["views"].get(str(focused_view), {}).get("jql")
     row.check("%s: the stored query is the query of the focused pane's view" % label,
@@ -951,6 +1031,8 @@ def _check_kept_since_quit(row, label, kept, state):
               "was %r, is %r" % (kept["focused_pane"], state["focused_pane"]))
     row.equal("%s: every setting still keeps its value" % label, kept["config"], state["config"],
               what="the last session's")
+    row.equal("%s: every draft is still listed with the same size" % label, kept["drafts"], state["drafts"],
+              what="the last session's")
 
 
 def second_start(row, machine, label, backend, renderer, kept):
@@ -1013,8 +1095,9 @@ def cached_tickets(row, cache_path):
 
 
 def saved_layout_files(machine):
-    """The bytes of the files a build saves its views, panes and settings in, as they are on disk right now."""
-    saved = {}
+    """The bytes of the files a build saves its views, panes and settings in, and the texts of its drafts, as
+    they are on disk right now."""
+    saved = {DRAFTS_FILE: read_drafts(machine)}
     for name in LAYOUT_FILES + (SETTINGS_FILE,):
         try:
             with open(os.path.join(machine.user_data, name), "rb") as handle:
@@ -1054,6 +1137,8 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
                   "no such file before the session" if before is None else "gone" if after is None else
                   "%d bytes before, %d after; it now starts %s" % (len(before), len(after), _short(
                       after.decode("utf-8", errors="replace"))))
+    row.equal("%s: the last quit left every draft in the drafts file with the same text" % label,
+              saved_before[DRAFTS_FILE], saved_after[DRAFTS_FILE], what="the last session's")
     settings_before = _saved_settings(saved_before[SETTINGS_FILE])
     settings_after = _saved_settings(saved_after[SETTINGS_FILE])
     row.check("%s: the settings file was readable before the last session" % label, settings_before is not None,
@@ -1120,7 +1205,58 @@ def _check_replayed_creates(row, label, sent, control, summaries):
               "the old build sent %s; the replay sent %s" % (_short(wanted), "; ".join(different)))
 
 
-def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
+@contextlib.contextmanager
+def held_exclusively(path):
+    """Keeps `path` open so that no other process can open it, as a program that is writing the file may."""
+    if os.name != "nt":
+        import fcntl
+        with open(path, "rb") as handle:  # the stub's uninstaller asks for the same lock
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                     wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, share_nothing, open_existing = 0x80000000, 0, 3
+    sharing_violation = 32
+    for attempt in range(10):  # a virus scanner or the indexer may have the file open for a moment
+        handle = kernel32.CreateFileW(path, generic_read, share_nothing, None, open_existing, 0, None)
+        if handle != wintypes.HANDLE(-1).value:
+            break
+        error = ctypes.get_last_error()
+        if error != sharing_violation or attempt == 9:
+            raise ctypes.WinError(error)
+        time.sleep(0.5)
+    try:
+        yield
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def check_refused_uninstall(row, machine, label, script):
+    """The uninstaller cannot protect a script another program holds. It must then stop before it removes
+    anything and say that it failed; the user can close the program and uninstall again."""
+    before = _tree(machine.install_dir)
+    with held_exclusively(script):
+        row.require("%s: the uninstaller runs while a script is held" % label, machine.uninstall(must_refuse=True),
+                    "no uninstaller is registered")
+    row.check("%s: an uninstall that cannot protect a script exits with an error" % label,
+              machine.uninstaller_exit_code not in (None, 0), "it exited with code %s" % machine.uninstaller_exit_code)
+    row.check("%s: the refused uninstall ended" % label, not machine.uninstaller_still_running, "it is still running")
+    after = _tree(machine.install_dir)
+    changed = sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+    row.check("%s: the refused uninstall removed and changed nothing" % label, not changed,
+              "gone or changed: %s" % changed[:20])
+    row.require("%s: Smatchet can still be uninstalled after the refusal" % label,
+                machine.uninstall_entry() is not None and os.path.isfile(machine.uninstaller),
+                "the registration or unins000.exe is gone")
+
+
+def uninstall_and_check(row, machine, label, installer_files, removable_scripts=frozenset()):
     """Runs the registered uninstaller. It must remove the program and leave the user's data."""
     data_before = user_data_files(machine, False)
     install_before = _tree(machine.install_dir)
@@ -1142,11 +1278,11 @@ def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
               {name: digest for name, digest in install_after.items() if name in own_before}, what="the user's")
     scripts_before = {name: digest for name, digest in install_before.items() if LUA_SCRIPT.match(name)}
     scripts_after = {name: digest for name, digest in install_after.items() if LUA_SCRIPT.match(name)}
-    # Only the scripts the old installer itself put there are in its uninstall log; any other must stay.
-    gone = sorted(name for name in scripts_before if name not in scripts_after and name in logged_scripts)
+    # Empty for a new candidate: it must leave every script, whichever release installed it.
+    gone = sorted(name for name in scripts_before if name not in scripts_after and name in removable_scripts)
     if gone:
-        print("[%s] note: %s: the uninstaller removed %s, which an installer up to 0.6.9 had put into its "
-              "uninstall log (#3449)" % (row.name, label, gone))
+        print("[%s] note: %s: the uninstaller removed %s, a known defect of that published release (#3449)"
+              % (row.name, label, gone))
     scripts_before = {name: digest for name, digest in scripts_before.items() if name not in gone}
     row.equal("%s: the Lua scripts are left untouched" % label, scripts_before, scripts_after, what="the user's")
     data_after = user_data_files(machine, False)
@@ -1166,10 +1302,11 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         install_build(row, machine, old_installer, old_tag, old_version)
         installer_files = machine.installed_files()
         logged_scripts = (set(name for name in installer_files if LUA_SCRIPT.match(name))
-                          if _version_tuple(old_tag) <= SCRIPTS_IN_UNINSTALL_LOG_UP_TO else set())
+                          if _version_tuple(old_tag) <= INSTALLER_OWNS_SCRIPTS_UP_TO else set())
         old_exe = capture.sha256_file(machine.exe)
         setup_session(row, machine, old_tag, backend, options.renderer, old_version)
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        options.settings_of[old_tag] = frozenset(before["config"])
         hooks = edit_hooks_script(row, machine, old_tag)
         hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, old_tag)
@@ -1205,11 +1342,41 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
             row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
                       "the file changed while the candidate ran")
-        uninstall_and_check(row, machine, label, installer_files, logged_scripts)
+        if removes_logged_scripts(options):
+            print("[%s] note: %s has the uninstaller of #3449; its protection of the scripts is not checked"
+                  % (row.name, options.candidate_tag))
+            uninstall_and_check(row, machine, label, installer_files, logged_scripts)
+        else:
+            check_refused_uninstall(row, machine, label,
+                                    os.path.join(machine.install_dir, "Scripts", "SmatchetHooks.lua"))
+            uninstall_and_check(row, machine, label, installer_files)
         row.finished = True
     finally:
         backend.close()
         _keep_evidence(row, machine)
+
+
+def check_settings_file(row, label, before, after):
+    """Every setting the candidate had saved is still in the settings file after the older build's sessions, those
+    the older build does not have included. By name only: the older build may write its own settings. The value of
+    the candidate's settings is compared once the candidate is back."""
+    gone = sorted(set(before or {}) - set(after or {}))
+    row.check("%s: every setting the candidate saved is still in the settings file" % label, bool(before) and not gone,
+              "gone: %s" % ", ".join(gone) if before else "the candidate left no readable settings file")
+
+
+def settings_known_to(row, options, old_tag, settings):
+    """`settings` of the candidate without those the older build does not have: it cannot list them. Which ones it
+    has is what it listed itself, on its own data, in its upgrade row; when that row did not get so far, nothing is
+    left out. That the older build keeps them is what check_settings_file and the comparison after the candidate
+    is back are for."""
+    known = options.settings_of.get(old_tag)
+    if not known:
+        return settings
+    newer = sorted(set(settings) - known)
+    if newer:
+        print("[%s] note: %s does not have the candidate's setting(s) %s" % (row.name, old_tag, ", ".join(newer)))
+    return {key: value for key, value in settings.items() if key in known}
 
 
 def downgrade_row(row, machine, options, old_tag, old_installer):
@@ -1222,12 +1389,14 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
-        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
+        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                      needs_drafts=not options.candidate_is_published)
         before, control = create_data(row, machine, "candidate", backend, options.renderer)
         hooks = edit_hooks_script(row, machine, options.candidate_tag, "the candidate")
         hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, "the candidate")
         queue_before = queue_database(before_disk)
+        saved_before = _saved_settings(saved_layout_files(machine)[SETTINGS_FILE])
 
         install_build(row, machine, old_installer, "%s over the candidate" % old_tag, old_version)
         label = "candidate -> %s" % old_tag
@@ -1237,7 +1406,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   what="the candidate's")
         row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], old_state["panes"],
                   what="the candidate's")
-        row.equal("%s: every setting keeps its value" % label, before["config"], old_state["config"], what="the candidate's")
+        row.equal("%s: every setting keeps its value" % label, settings_known_to(row, options, old_tag, before["config"]),
+                  old_state["config"], what="the candidate's")
         backend.up()
         # Marked before the build starts: a build replays what it finds right after it starts. A build that
         # keeps its cache elsewhere does not see the candidate's queue and sends nothing. One that shares the
@@ -1276,8 +1446,11 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   "%d expected, %d there" % (len(pending_identity(queue_expected)), len(pending_identity(survivors[0]))))
         row.check("%s: no queued row was given up as dead" % label, dead_count(survivors[0]) == dead_count(queue_before),
                   "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
+        row.equal("%s: every draft is in the drafts file with the same text" % label, before_disk["drafts"], mid_disk["drafts"],
+                  what="the candidate's")
         gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
         row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
+        check_settings_file(row, label, saved_before, _saved_settings(saved_layout_files(machine)[SETTINGS_FILE]))
 
         if hooks:
             hooks_hash = _hooks_after_old_build(row, label, hooks, hooks_hash, old_tag)
@@ -1309,13 +1482,129 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         _keep_evidence(row, machine)
 
 
+ROLLBACK_SUMMARIES = ("Upgrade matrix rollback create one", "Upgrade matrix rollback create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+
+
+def _require_version(row, current, label, version):
+    """A rollback row is about the old build: it must not pass on what another exe did."""
+    reported = str((current.call("app.version") or {}).get("version", ""))
+    row.require("%s reports version %s" % (label, version), reported.lstrip("v") == version, "it reports %r" % reported)
+
+
+def rollback_delivered_row(row, machine, options, old_tag, old_installer):
+    """The old build queues creates offline, the candidate delivers them, and the user goes back to the old
+    build and starts it with the tracker in reach: the tracker must get no create a second time (#3454)."""
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        after, _ = offline_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                                   len(before["tickets"]), known_exit_defect(options, options.candidate_tag, True))
+        # Checks that each queued create reached the tracker once: what follows must add none.
+        replay_session(row, machine, "candidate", backend, options.renderer, control, PENDING_SUMMARIES, after)
+
+        install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
+        label = "%s -> candidate -> %s" % (old_tag, old_tag)
+        mark = backend.mark()  # before the start: a build replays its queue with its first tick
+        with session(row, machine, old_tag + " again online", options.renderer) as current:
+            _require_version(row, current, old_tag + " again", old_version)
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)  # the stand-in records a request on its own thread
+        again = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+        row.check("%s: the old build sends no create the candidate had delivered" % label, not again,
+                  "%d create request(s) received a second time: %s" % (len(again), _short(again)))
+        _check_no_other_writes(row, "%s: the old build's online session" % label, backend.other_writes_since(mark))
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
+def rollback_queued_row(row, machine, options, old_tag, old_installer):
+    """The user upgrades, goes back to the old build, queues creates there offline, and installs the candidate
+    again: it must list those creates, or say where they are (#3460)."""
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        with session(row, machine, old_tag + " sync", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        with session(row, machine, "candidate sync", options.renderer) as current:
+            wait_synced(current, backend)
+            current.quit()
+
+        install_build(row, machine, old_installer, "%s again" % old_tag, old_version)
+        with session(row, machine, old_tag + " again", options.renderer) as current:
+            _require_version(row, current, old_tag + " again", old_version)
+            wait_synced(current, backend)
+            backend.down()
+            for summary in ROLLBACK_SUMMARIES:
+                queue_create(current, summary)
+            state = read_state(current)
+            current.quit(known_exit_defect(options, old_tag, False))
+        row.require("%s again lists the creates it queued" % old_tag,
+                    sorted(_summary_of(payload) for payload in state["pending_creates"].values())
+                    == sorted(ROLLBACK_SUMMARIES), "it lists %s" % _short(state["pending_creates"]))
+        disk = snapshot_disk(row, machine, old_tag + " again")
+        older = queue_database(disk)["path"]
+
+        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate -> %s -> candidate" % (old_tag, old_tag)
+        after, log_text = offline_session(row, machine, "candidate again", backend, options.renderer,
+                                          options.candidate_version, len(state["tickets"]),
+                                          known_exit_defect(options, options.candidate_tag, True))
+        listed = [_summary_of(payload) for payload in after["pending_creates"].values()]
+        # No command reports the notice Preferences shows for another cache file. The log line written together
+        # with it (LocalCacheManager::FindOlderQueues) is what a build can be held to here: it must name the file
+        # and count every create queued there. A line that only mentions the file says nothing to the user.
+        plain = older.replace("\\", "/").lower()
+        counted = re.compile(r"\blevel=(info|warn|error)\b.*\bholds %d queued change" % len(ROLLBACK_SUMMARIES))
+        said = [line.strip() for line in log_text.splitlines()
+                if plain in line.replace("\\", "/").lower() and counted.search(line)]
+        found = all(listed.count(summary) == 1 for summary in ROLLBACK_SUMMARIES)
+        print("[%s] note: the candidate lists %s; its log reports the creates in the older cache file (%s) in %d line(s): %s"
+              % (row.name, _short(listed), older, len(said), _short(said)))
+        row.check("%s: the creates queued during the rollback are listed, or the user is told of the older cache file"
+                  % label, found or bool(said), "queued in %s; the candidate lists %s and its log does not report them"
+                  % (older, _short(listed)))
+        mark = backend.mark()
+        backend.up()
+        with session(row, machine, "candidate again online", options.renderer) as current:
+            wait_synced(current, backend, at_least=True)
+            time.sleep(12 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)
+        sent = [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+        row.check("%s: the candidate sends each create it listed once, and no other" % label,
+                  sorted(sent) == sorted(listed), "it listed %s and sent %s" % (_short(listed), _short(sent)))
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
 def _hooks_after_old_build(row, label, hooks, edited_hash, old_tag):
     """The user's edit to the candidate's hooks script, after the old installer and two sessions of the old
     build. Returns the hash the candidate's own installer must then leave alone, or None when the file is
     gone. An installer up to 0.6.9 replaces the scripts by design of that release, which no candidate can
     change: that is said, not failed. Any later release must leave the file as the user had it."""
     now = capture.sha256_file(hooks) if os.path.isfile(hooks) else None
-    if _version_tuple(old_tag) <= INSTALLER_REPLACES_SCRIPTS_UP_TO:
+    if _version_tuple(old_tag) <= INSTALLER_OWNS_SCRIPTS_UP_TO:
         if now != edited_hash:
             print("[%s] note: %s replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"
                   % (row.name, old_tag))
@@ -1424,12 +1713,20 @@ def run(options):
     os.makedirs(work, exist_ok=True)
 
     machine = Machine()
+    options.settings_of = {}  # tag -> the settings that release lists on its own data (its upgrade row runs first)
     tags = matrix_tags(options)
     print("upgrade-matrix: upgrading from %s; downgrading to %s" % (", ".join(tags), tags[0]))
     installers = {tag: fetch_installer(options.repo, tag, os.path.join(work, "installers", tag)) for tag in tags}
 
     plan = [("upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
     plan.append(("downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    without_fix = options.candidate_is_published and options.candidate_tag in RELEASES_WITHOUT_ROLLBACK_FIX
+    if without_fix:
+        print("upgrade-matrix: note: no rollback rows: %s was published before the fix of #3454 and #3460"
+              % options.candidate_tag)
+    for tag in () if without_fix else tags:
+        plan.append(("back to %s after the upgrade delivered its queue" % tag, rollback_delivered_row, tag))
+        plan.append(("back to %s, queue there, upgrade again" % tag, rollback_queued_row, tag))
     rows = []
     for index, (name, body, tag) in enumerate(plan):
         row = Row(name, os.path.join(work, "row-%d-%s" % (index + 1, re.sub(r"[^A-Za-z0-9.]+", "-", name))))

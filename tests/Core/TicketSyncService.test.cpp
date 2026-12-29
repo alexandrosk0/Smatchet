@@ -24,7 +24,9 @@
 #include "ITicketSyncDeps.h"
 #include "TicketSyncService.h"
 #include "Sync/ChangeMonitorRosterProbe.h"
+#include "PaneSyncKickPolicy.h"
 #include "Sync/MonitorProbeConfigPure.h"
+#include "Sync/PaneQueryPure.h"
 #include "Sync/WalkOwnedKeysPure.h"
 #include "Sync/DeltaSyncPure.h"
 #include "Sync/RemoteChangeInvalidationPure.h"
@@ -100,7 +102,7 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack partial-fetch leaves rows outs
     CHECK(deps.LastTrackerTicketSyncWarning.empty());
 }
 
-TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync deletes stale rows outside the fetched set" *
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync keeps the rows outside the fetched set cached (#3169)" *
           doctest::test_suite("[high-risk]")) {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-1"));
@@ -115,93 +117,20 @@ TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync deletes stale rows o
     pack.FullSyncCompleted = true;
     svc.ApplyIssueFetchPack(pack);
 
-    std::vector<std::string> ids = deps.CacheImpl->GetAllTicketIds("Jira");
-    std::sort(ids.begin(), ids.end());
-    REQUIRE(ids.size() == 2);
-    CHECK(ids[0] == "ABC-1");
-    CHECK(ids[1] == "ABC-2");
-
+    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 4u); // they age out 30 days after they were last listed
     CachedTicket got;
-    CHECK_FALSE(deps.CacheImpl->TryGetTicket("Jira", "ABC-3", got));
-    CHECK_FALSE(deps.CacheImpl->TryGetTicket("Jira", "ABC-4", got));
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "ABC-3", got));
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "ABC-4", got));
 
     CHECK(deps.PendingLuaWindowBumpImpl == true);
     CHECK(deps.DeferredLiveNotifyCalls == 1);
-    // The stale sweep is one batched delete over the id list, and reads no row bodies.
-    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 1);
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
     CHECK(deps.CacheImpl->GetAllTicketsCallCount() == 0);
 }
 
-TEST_CASE("TicketSyncService::FilterStaleIdsRetainedElsewhere drops sibling-pane ids and preserves order") {
-    std::vector<std::string> stale;
-    stale.push_back("ABC-1");
-    stale.push_back("ABC-2");
-    stale.push_back("ABC-3");
-    stale.push_back("ABC-4");
-
-    SUBCASE("empty retention set is a pass-through") {
-        std::vector<std::string> kept =
-            TicketSyncService::FilterStaleIdsRetainedElsewhere(stale, std::vector<std::string>());
-        CHECK(kept == stale);
-    }
-
-    SUBCASE("ids held by another pane survive, order preserved") {
-        std::vector<std::string> retained;
-        retained.push_back("ABC-3");
-        retained.push_back("ABC-1");
-        retained.push_back("ZZZ-9"); // not stale here — an unrelated id must not disturb the result
-        std::vector<std::string> kept = TicketSyncService::FilterStaleIdsRetainedElsewhere(stale, retained);
-        REQUIRE(kept.size() == 2);
-        CHECK(kept[0] == "ABC-2");
-        CHECK(kept[1] == "ABC-4");
-    }
-
-    SUBCASE("every stale id retained elsewhere yields an empty deletion set") {
-        std::vector<std::string> kept = TicketSyncService::FilterStaleIdsRetainedElsewhere(stale, stale);
-        CHECK(kept.empty());
-    }
-}
-
-TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync keeps rows a sibling pane is displaying" *
+TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync empty pack preserves the cache" *
           doctest::test_suite("[high-risk]")) {
-    // Multi-grid collision (ADR-0018 decision 4): panes share ONE backend-keyed cache namespace
-    // but each syncs its own query, so "cached row my query did not return" over-claims. Rows a
-    // sibling pane is displaying must survive this pane's full-sync sweep.
-    FakeTicketSyncDeps deps;
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-1"));
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-2"));
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("SIB-1"));
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("SIB-2"));
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("GONE-1"));
-    deps.RetainedByOtherContextsImpl.push_back("SIB-1");
-    deps.RetainedByOtherContextsImpl.push_back("SIB-2");
-    TicketSyncService svc(deps);
-
-    TrackerIssueFetchPack pack;
-    pack.Tickets.push_back(MakeTicket("ABC-1", "kept"));
-    pack.Tickets.push_back(MakeTicket("ABC-2", "kept"));
-    pack.FullSyncCompleted = true;
-    svc.ApplyIssueFetchPack(pack);
-
-    std::vector<std::string> ids = deps.CacheImpl->GetAllTicketIds("Jira");
-    std::sort(ids.begin(), ids.end());
-    REQUIRE(ids.size() == 4);
-    CHECK(ids[0] == "ABC-1");
-    CHECK(ids[1] == "ABC-2");
-    CHECK(ids[2] == "SIB-1");
-    CHECK(ids[3] == "SIB-2");
-
-    // A row nobody holds and this query did not return is still genuinely stale.
-    CachedTicket got;
-    CHECK_FALSE(deps.CacheImpl->TryGetTicket("Jira", "GONE-1", got));
-}
-
-TEST_CASE("TicketSyncService::ApplyIssueFetchPack full-sync empty pack rejects stale-deletion and preserves cache" *
-          doctest::test_suite("[high-risk]")) {
-    // Guard at TicketSyncService.cpp:82-86 — a full-sync that returns zero tickets cannot
-    // prove the cache is stale, so the stale-deletion branch is skipped. A 200-with-empty-
-    // body network glitch (or a transient backend bug) must NOT silently wipe every cached
-    // row. Genuinely-empty projects re-converge on the next non-empty fetch.
+    // A 200-with-empty-body network glitch (or a transient backend bug) must not wipe the cached rows.
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-1"));
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-2"));
@@ -1232,8 +1161,8 @@ TEST_CASE("TicketSyncService surfaces a soft warning when the children fetch fai
 }
 
 // Pillar 6: a descendant / ancestor walk that failed did not see every row the view holds through the
-// hierarchy, so the sync must not purge rows an earlier, complete walk cached. The control case proves
-// the purge does run here when the walk completes.
+// hierarchy, so the sync must not drop rows an earlier, complete walk found. The control case proves
+// that a completed walk does drop them from the pane.
 TEST_CASE("TicketSyncService keeps cached descendants when the children fetch fails") {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1")); // cached by an earlier sync
@@ -1250,7 +1179,7 @@ TEST_CASE("TicketSyncService keeps cached descendants when the children fetch fa
     svc.SyncWithBackend(&cfg, &views);
 
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    SpinUntil(svc, []() { return false; }, 50); // let any stale purge run to completion
+    CHECK(deps.OwnedIds.empty()); // not authoritative: the pane was not narrowed to this answer
     CachedTicket got;
     CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
     CHECK(deps.CacheImpl->TryGetTicket("Jira", "EPIC-1", got));
@@ -1258,7 +1187,8 @@ TEST_CASE("TicketSyncService keeps cached descendants when the children fetch fa
     svc.CancelAndJoinActiveStreamingSync();
 }
 
-TEST_CASE("TicketSyncService purges a cached row the completed descendant walk no longer reaches") {
+TEST_CASE(
+    "TicketSyncService drops a row the completed descendant walk no longer reaches from the pane, not the cache") {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1"));
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
@@ -1274,71 +1204,42 @@ TEST_CASE("TicketSyncService purges a cached row the completed descendant walk n
     svc.SyncWithBackend(&cfg, &views);
 
     CachedTicket got;
-    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got); }));
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    CHECK(deps.OwnedIds == std::vector<std::string>{"EPIC-1"});
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
 
     svc.CancelAndJoinActiveStreamingSync();
 }
 
-// cache-hardening RP-4: until the owned id sets saved before the restart are restored, the retention set misses the
-// rows a pane that has not synced this session still owns, so neither stale-delete path may delete anything yet.
-TEST_CASE("TicketSyncService::ApplyIssueFetchPack defers the stale delete until the saved owned id sets are restored" *
-          doctest::test_suite("[high-risk]")) {
+TEST_CASE("TicketSyncService records every row the tracker listed as seen, saved or not (#3169)") {
     FakeTicketSyncDeps deps;
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("ABC-1"));
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("OWNED-BY-SLEEPER"));
-    deps.StaleDeleteRetentionReadyImpl = false;
-    TicketSyncService svc(deps);
-
-    TrackerIssueFetchPack pack;
-    pack.Tickets.push_back(MakeTicket("ABC-1", "kept"));
-    pack.FullSyncCompleted = true;
-    svc.ApplyIssueFetchPack(pack);
-
-    CachedTicket got;
-    CHECK(deps.CacheImpl->TryGetTicket("Jira", "OWNED-BY-SLEEPER", got));
-    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
-
-    // Once the restore has settled, the next full sync deletes what is still stale.
-    deps.StaleDeleteRetentionReadyImpl = true;
-    svc.ApplyIssueFetchPack(pack);
-    CHECK_FALSE(deps.CacheImpl->TryGetTicket("Jira", "OWNED-BY-SLEEPER", got));
-    CHECK(deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
-}
-
-TEST_CASE("TicketSyncService streaming full sync defers the stale delete until the saved owned id sets are restored" *
-          doctest::test_suite("[high-risk]")) {
-    FakeTicketSyncDeps deps;
-    deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1"));
-    deps.StaleDeleteRetentionReadyImpl = false;
+    // Newer in the cache than in the answer: the sync keeps the cached copy and saves nothing for it.
+    CachedTicket newer = MakeTicket("ABC-1");
+    newer.fieldValues["updated"] = "2026-01-02T03:09:05.000+0000";
+    smatchet::sync::SaveFetchedRows(*deps.CacheImpl, "Jira", {newer});
+    CachedTicket older = newer;
+    older.fieldValues["updated"] = "2026-01-02T03:04:05.000+0000";
+    deps.CacheImpl->SaveTicket("Jira", MakeTicket("OLD-1"));
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
-    std::vector<CachedTicket> scripted;
-    scripted.push_back(MakeTicket("EPIC-1", "Root epic"));
-    fake->SetFetchIssuesResult(scripted, /*fullSyncCompleted=*/true);
-    fake->SetFetchChildrenOfKeysResult(true, std::vector<CachedTicket>()); // STORY-1 is stale for this query
+    bool complete = true;
+    SUBCASE("a complete sync") {}
+    SUBCASE("a partial one: what it did list was seen all the same") { complete = false; }
+    fake->SetFetchIssuesResult({older, MakeTicket("ABC-2")}, complete);
 
     TicketSyncService svc(deps);
     TrackerConfig cfg;
     cfg.TrackerType = "fake";
     ViewsStore views;
-    svc.SyncWithBackend(&cfg, &views);
+    svc.SyncWithBackend(&cfg, &views, smatchet::sync::SyncMode::Full);
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    for (int i = 0; i < 20; ++i) {
-        svc.TickStreamingApply(); // a seeded delete would run on these ticks
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    CachedTicket got;
-    CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
-    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
-
-    deps.StaleDeleteRetentionReadyImpl = true;
-    svc.SyncWithBackend(&cfg, &views);
-    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got); }));
+    CHECK(deps.CacheImpl->SeenIds("Jira") == std::vector<std::string>{"ABC-1", "ABC-2"});
+    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 3u);
 
     svc.CancelAndJoinActiveStreamingSync();
 }
 
 // A children fetch the backend's page cap stopped did not read every child, so the children it did not
-// return are not proven gone: the walk keeps them rather than stale-purging them.
+// return are not proven gone: the pane keeps them.
 TEST_CASE("TicketSyncService keeps cached descendants when the children fetch was truncated") {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1")); // cached by an earlier sync
@@ -1356,7 +1257,7 @@ TEST_CASE("TicketSyncService keeps cached descendants when the children fetch wa
     svc.SyncWithBackend(&cfg, &views);
 
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    SpinUntil(svc, []() { return false; }, 50); // let any stale purge run to completion
+    CHECK(deps.OwnedIds.empty()); // not authoritative: the pane was not narrowed to this answer
     CachedTicket got;
     CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
 
@@ -1379,7 +1280,7 @@ TEST_CASE("TicketSyncService keeps cached ancestors when the parent fetch fails"
     svc.SyncWithBackend(&cfg, &views);
 
     REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
-    SpinUntil(svc, []() { return false; }, 50);
+    CHECK(deps.OwnedIds.empty()); // not authoritative: the pane was not narrowed to this answer
     CachedTicket got;
     CHECK(deps.CacheImpl->TryGetTicket("Jira", "EPIC-9", got));
     CHECK(deps.CacheImpl->TryGetTicket("Jira", "CHILD-1", got));
@@ -1387,9 +1288,9 @@ TEST_CASE("TicketSyncService keeps cached ancestors when the parent fetch fails"
     svc.CancelAndJoinActiveStreamingSync();
 }
 
-// A key the tracker refuses on its own is a definitive answer that repeats on every sync; leaving the
-// purge off for it would never purge rows deleted on the server. The refused key is named.
-TEST_CASE("TicketSyncService still purges when the tracker refuses a single key's children outright") {
+// A key the tracker refuses on its own is a definitive answer that repeats on every sync; counting
+// the sync as partial for it would never let the pane drop rows that left the view. The refused key is named.
+TEST_CASE("TicketSyncService stays authoritative when the tracker refuses a single key's children outright") {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeChildTicket("STORY-1", "EPIC-1"));
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
@@ -1405,18 +1306,20 @@ TEST_CASE("TicketSyncService still purges when the tracker refuses a single key'
     svc.SyncWithBackend(&cfg, &views);
 
     CachedTicket got;
-    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got); }));
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    CHECK(deps.OwnedIds == std::vector<std::string>{"EPIC-1"}); // the pane converged on the answer
+    CHECK(deps.CacheImpl->TryGetTicket("Jira", "STORY-1", got));
     CHECK(deps.LastTrackerTicketSyncWarning.find("refused by the tracker: EPIC-1") != std::string::npos);
 
     svc.CancelAndJoinActiveStreamingSync();
 }
 
 // One key the tracker cannot browse rejects the whole batch (Jira's `key in (...)` 400). The walk
-// isolates it, still loads and keeps every valid ancestor, and stays authoritative for the purge.
+// isolates it, still loads and keeps every valid ancestor, and stays authoritative.
 TEST_CASE("TicketSyncService isolates a refused parent key and keeps the valid ancestors") {
     FakeTicketSyncDeps deps;
     deps.CacheImpl->SaveTicket("Jira", MakeTicket("EPIC-9", "cached by an earlier sync"));
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("GONE-1", "no longer in the view or its hierarchy"));
+    deps.ActiveTicketsImpl.push_back(MakeTicket("GONE-1", "no longer in the view or its hierarchy"));
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     std::vector<CachedTicket> scripted;
     scripted.push_back(MakeChildTicket("CHILD-1", "EPIC-9"));
@@ -1434,7 +1337,9 @@ TEST_CASE("TicketSyncService isolates a refused parent key and keeps the valid a
     svc.SyncWithBackend(&cfg, &views);
 
     CachedTicket got;
-    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "GONE-1", got); }));
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    CHECK(std::none_of(deps.ActiveTicketsImpl.begin(), deps.ActiveTicketsImpl.end(),
+                       [](const CachedTicket& t) { return t.id == "GONE-1"; })); // the answer is authoritative
     CHECK(deps.CacheImpl->TryGetTicket("Jira", "EPIC-9", got));
     CHECK(deps.LastTrackerTicketSyncWarning.find("refused by the tracker: BAD-1") != std::string::npos);
     CHECK(fake->FetchIssuesForKeysCallsFor("EPIC-9") >= 2); // the batch, then its own half
@@ -1444,9 +1349,9 @@ TEST_CASE("TicketSyncService isolates a refused parent key and keeps the valid a
 
 TEST_CASE("TicketSyncService isolates two refused parent keys in one wide hop") {
     // 40 parents in one hop, two of them refused: a fixed budget of 16 extra requests ran out before the
-    // second refused key was isolated, which kept the stale purge off for the view on every sync.
+    // second refused key was isolated, which kept the view's sync partial every time.
     FakeTicketSyncDeps deps;
-    deps.CacheImpl->SaveTicket("Jira", MakeTicket("GONE-1", "no longer in the view or its hierarchy"));
+    deps.ActiveTicketsImpl.push_back(MakeTicket("GONE-1", "no longer in the view or its hierarchy"));
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     std::vector<CachedTicket> scripted;
     std::vector<CachedTicket> parents;
@@ -1467,8 +1372,9 @@ TEST_CASE("TicketSyncService isolates two refused parent keys in one wide hop") 
     ViewsStore views;
     svc.SyncWithBackend(&cfg, &views);
 
-    CachedTicket got;
-    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && !deps.CacheImpl->TryGetTicket("Jira", "GONE-1", got); }));
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    CHECK(std::none_of(deps.ActiveTicketsImpl.begin(), deps.ActiveTicketsImpl.end(),
+                       [](const CachedTicket& t) { return t.id == "GONE-1"; })); // the answer is authoritative
     CHECK(deps.ActiveTicketsImpl.size() == 40 + 38); // every child and every parent that was not refused
     CHECK(deps.LastTrackerTicketSyncWarning.find("refused by the tracker: BAD-1 BAD-2") != std::string::npos);
 
@@ -2187,13 +2093,14 @@ TEST_CASE("Delta reload: an incomplete roster does not purge rows it did not lis
     rig.Sync();
     REQUIRE(rig.Settle());
 
+    CHECK(rig.deps.OwnedIds.empty()); // not authoritative: the pane was not narrowed to this answer
     CachedTicket got;
     CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "ABC-9", got)); // not proven gone
     CHECK_FALSE(rig.svc.LastSessionStats().Completed);
     CHECK(rig.svc.LastSessionStats().Mode == "delta");
 }
 
-TEST_CASE("Delta reload: a complete roster purges cached rows that left the view") {
+TEST_CASE("Delta reload: a complete roster drops rows that left the view from the pane and keeps them cached (#3169)") {
     DeltaRig rig;
     rig.Seed({Stamped("ABC-1", "T1"), Stamped("ABC-9", "T1")});
     rig.fake->SetRoster(MakeRoster({{"ABC-1", "T1"}}, /*complete=*/true));
@@ -2202,9 +2109,10 @@ TEST_CASE("Delta reload: a complete roster purges cached rows that left the view
     REQUIRE(rig.Settle());
 
     CachedTicket got;
-    CHECK_FALSE(rig.deps.CacheImpl->TryGetTicket("Jira", "ABC-9", got));
+    CHECK(rig.deps.OwnedIds == std::vector<std::string>{"ABC-1"});
+    CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "ABC-9", got));
     CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "ABC-1", got));
-    CHECK(rig.deps.CacheImpl->GetTicketSyncMeta("Jira").count("ABC-9") == 0u);
+    CHECK(rig.deps.CacheImpl->SeenIds("Jira") == std::vector<std::string>{"ABC-1"}); // ABC-9 starts to age
 }
 
 TEST_CASE("Delta reload: cancelling during the roster request stops without a fallback fetch") {
@@ -2305,10 +2213,14 @@ TEST_CASE("Delta reload: an empty roster over a non-empty cache keeps the cache 
     DeltaRig rig;
     rig.Seed({Stamped("ABC-1", "T1"), Stamped("ABC-2", "T1")});
     rig.fake->SetRoster(MakeRoster({}, /*complete=*/true));
+    rig.deps.OwnedIds = {"ABC-1", "ABC-2"};
+    rig.deps.ActiveTicketsImpl = {Stamped("ABC-1", "T1"), Stamped("ABC-2", "T1")};
 
     rig.Sync();
     REQUIRE(rig.Settle());
 
+    CHECK(rig.deps.OwnedIds.size() == 2u);
+    CHECK(rig.deps.ActiveTicketsImpl.size() == 2u);
     CHECK(rig.CachedCount() == 2); // a zero-row "complete" view is suspect and never wipes on its own
 }
 
@@ -2322,7 +2234,7 @@ TEST_CASE("Delta reload: a roster key that comes back with no row is kept but ma
     rig.Sync();
     REQUIRE(rig.Settle());
 
-    CHECK_FALSE(rig.svc.LastSessionStats().Completed); // not authoritative: no purge
+    CHECK_FALSE(rig.svc.LastSessionStats().Completed); // not authoritative
     CachedTicket got;
     CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "ABC-9", got));
 }
@@ -2465,11 +2377,12 @@ TEST_CASE("After a Full session an inline fetch pack older than the stored stamp
     svc.CancelAndJoinActiveStreamingSync();
 }
 
-TEST_CASE("The stale sweep is one worker-side batch delete plus one in-memory pass") {
+TEST_CASE("Rows a full sync does not return leave the pane in one pass and stay in the cache (#3169)") {
     FakeTicketSyncDeps deps;
     auto* fake = static_cast<FakeTrackerClient*>(deps.BackendImpl.get());
     for (int i = 1; i <= 25; ++i) {
         deps.CacheImpl->SaveTicket("Jira", MakeTicket("OLD-" + std::to_string(i)));
+        deps.ActiveTicketsImpl.push_back(MakeTicket("OLD-" + std::to_string(i)));
     }
     fake->SetFetchIssuesResult({MakeTicket("NEW-1")}, /*fullSyncCompleted=*/true);
 
@@ -2478,10 +2391,10 @@ TEST_CASE("The stale sweep is one worker-side batch delete plus one in-memory pa
     cfg.TrackerType = "fake";
     ViewsStore views;
     svc.SyncWithBackend(&cfg, &views);
-    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive() && deps.CacheImpl->GetAllTicketIds("Jira").size() == 1; }));
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
 
-    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 1); // 25 rows, ONE transaction
-    CHECK(deps.BackgroundTasksLaunched == 1);             // and it ran as a background task
+    CHECK(deps.CacheImpl->DeleteTicketsCallCount() == 0);
+    CHECK(deps.CacheImpl->GetAllTicketIds("Jira").size() == 26u);
     REQUIRE(deps.ActiveTicketsImpl.size() == 1);
     CHECK(deps.ActiveTicketsImpl[0].id == "NEW-1");
     svc.CancelAndJoinActiveStreamingSync();
@@ -2624,9 +2537,10 @@ TEST_CASE("Delta reload: a refused roster-listed ancestor keeps the cache and ma
     REQUIRE(rig.Settle());
 
     CHECK(rig.fake->FetchIssuesCallCount() == 0); // the rows were queued already: no second full queue
+    CHECK(rig.deps.OwnedIds.empty());             // not authoritative: the pane was not narrowed to this answer
     CachedTicket got;
     CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "EPIC-1", got));
-    CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "OTHER-1", got)); // no purge on a non-authoritative walk
+    CHECK(rig.deps.CacheImpl->TryGetTicket("Jira", "OTHER-1", got));
     CHECK(rig.deps.LastTrackerTicketSyncWarning.find("EPIC-1") != std::string::npos);
 }
 
@@ -2781,40 +2695,6 @@ TEST_CASE("A view switch requested mid-Full supersedes it: the new view's own se
     CHECK(rig.firstFetchCancelled.load()); // view A's Full did not keep streaming
     CHECK(rig.svc.SessionEpoch() == parkedEpoch + 1);
     CHECK(rig.fake->FetchIssuesLastActiveViewId() == "view-b"); // the replacement fetched the new view
-}
-
-TEST_CASE("A superseding request waits for the stale-row delete instead of starting over it") {
-    DeltaRig rig;
-    rig.deps.DeferBackgroundTasks = true;
-    rig.Seed({Stamped("OLD-1", "T1"), Stamped("OLD-2", "T1")});
-    rig.fake->SetFetchIssuesResult({Stamped("NEW-1", "T1")}, true);
-
-    rig.Sync(smatchet::sync::SyncMode::Full);
-    REQUIRE(SpinUntil(rig.svc, [&]() { return !rig.deps.DeferredTasks.empty(); })); // delete parked "in flight"
-    const std::uint64_t epoch = rig.svc.SessionEpoch();
-    rig.Sync(smatchet::sync::SyncMode::Full); // supersedes; the delete is still running
-    for (int i = 0; i < 20; ++i) {
-        rig.svc.TickStreamingApply();
-        std::this_thread::sleep_for(std::chrono::milliseconds(2));
-    }
-    CHECK(rig.svc.SessionEpoch() == epoch); // not started over the pending delete
-
-    rig.deps.RunDeferredTasks();
-    REQUIRE(SpinUntil(rig.svc, [&]() { return rig.svc.SessionEpoch() > epoch && !rig.svc.IsActive(); }));
-}
-
-TEST_CASE("A stale-row delete that throws a non-std exception still releases the busy flag") {
-    DeltaRig rig;
-    rig.deps.DeferBackgroundTasks = true;
-    rig.Seed({Stamped("OLD-1", "T1")});
-    rig.fake->SetFetchIssuesResult({Stamped("NEW-1", "T1")}, true);
-    rig.deps.CacheImpl->ThrowNonStdOnDelete(true);
-
-    rig.Sync(smatchet::sync::SyncMode::Full);
-    REQUIRE(SpinUntil(rig.svc, [&]() { return !rig.deps.DeferredTasks.empty(); }));
-    CHECK(rig.svc.IsActive());
-    rig.deps.RunDeferredTasks();
-    REQUIRE(SpinUntil(rig.svc, [&]() { return !rig.svc.IsActive(); }));
 }
 
 // --- delta-sync Phase 6: the change monitor's roster path ---------------------------------------------------
@@ -3233,11 +3113,10 @@ TEST_CASE("Monitor probe config: an unfocused pane is probed with its own sessio
     const TrackerConfig focused = FocusedPaneConfigForProbe();
     // GitHub pane A (repo X) is unfocused while pane B (repo Y) has focus: A's probe must run against repo X,
     // or the membership reconcile reads A's rows as having left the view and drops them.
-    const TrackerConfig probed =
-        ChooseMonitorProbeConfig(focused, /*sessionStarted=*/true, UnfocusedPaneSessionConfigForProbe(), "stale-kick");
+    const TrackerConfig probed = ChooseMonitorProbeConfig(focused, UnfocusedPaneSessionConfigForProbe());
     CHECK(probed.GitHubOwner == "owner");
     CHECK(probed.GitHubRepo == "repo-x");
-    CHECK(probed.JqlQuery == "is:open label:pane-a"); // the session's query, never the kick stamp's
+    CHECK(probed.JqlQuery == "is:open label:pane-a"); // the session's query
     CHECK(probed.SelectedFields == std::vector<std::string>{"summary", "assignee"});
     // The monitor's own settings stay global.
     CHECK(probed.TicketChangeMonitorEnabled);
@@ -3249,27 +3128,9 @@ TEST_CASE("Monitor probe config: an empty session query is the backend's default
     using smatchet::sync::ChooseMonitorProbeConfig;
     TrackerConfig session = UnfocusedPaneSessionConfigForProbe();
     session.JqlQuery.clear();
-    const TrackerConfig probed =
-        ChooseMonitorProbeConfig(FocusedPaneConfigForProbe(), true, session, "creator=currentUser()");
+    const TrackerConfig probed = ChooseMonitorProbeConfig(FocusedPaneConfigForProbe(), session);
     CHECK(probed.JqlQuery.empty());
     CHECK(probed.GitHubRepo == "repo-x");
-}
-
-TEST_CASE("Monitor probe config: before a session the focused config is kept, its query from the kick stamp") {
-    using smatchet::sync::ChooseMonitorProbeConfig;
-    const TrackerConfig focused = FocusedPaneConfigForProbe();
-    // The session config is ignored when no session started (the service hands out an untouched default).
-    TrackerConfig probed =
-        ChooseMonitorProbeConfig(focused, /*sessionStarted=*/false, UnfocusedPaneSessionConfigForProbe(), "kicked");
-    CHECK(probed.JqlQuery == "kicked");
-    CHECK(probed.GitHubRepo == "repo-y");
-    CHECK(probed.SelectedFields == focused.SelectedFields);
-    CHECK(probed.TicketChangeMonitorIntervalSec == 45);
-
-    // Nothing known about the pane: the focused config's query stands.
-    probed = ChooseMonitorProbeConfig(focused, false, TrackerConfig(), "");
-    CHECK(probed.JqlQuery == "is:open label:focused");
-    CHECK(probed.GitHubRepo == "repo-y");
 }
 
 TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its probes on the same site") {
@@ -3284,7 +3145,7 @@ TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its
     global.ApiToken = "fresh-token"; // the user saved a new token; only the focused pane re-synced
     global.JqlQuery = "project = B";
 
-    const TrackerConfig probed = ChooseMonitorProbeConfig(global, true, session, "");
+    const TrackerConfig probed = ChooseMonitorProbeConfig(global, session);
     CHECK(probed.ApiToken == "fresh-token");
     CHECK(probed.Email == "dev@acme.test");
     CHECK(probed.JqlQuery == "project = A"); // the pane's own query still wins
@@ -3297,7 +3158,7 @@ TEST_CASE("Monitor probe config: a token saved after the pane's sync reaches its
     planeSession.PlaneApiKey = "old-key";
     TrackerConfig planeGlobal = planeSession;
     planeGlobal.PlaneApiKey = "new-key";
-    CHECK(ChooseMonitorProbeConfig(planeGlobal, true, planeSession, "").PlaneApiKey == "new-key");
+    CHECK(ChooseMonitorProbeConfig(planeGlobal, planeSession).PlaneApiKey == "new-key");
 }
 
 TEST_CASE("Monitor probe config: a pane on another site or account keeps its own secrets") {
@@ -3311,14 +3172,14 @@ TEST_CASE("Monitor probe config: a pane on another site or account keeps its own
     TrackerConfig otherSite = session;
     otherSite.Domain = "other.atlassian.net";
     otherSite.ApiToken = "other-token";
-    TrackerConfig probed = ChooseMonitorProbeConfig(otherSite, true, session, "");
+    TrackerConfig probed = ChooseMonitorProbeConfig(otherSite, session);
     CHECK(probed.Domain == "acme.atlassian.net");
     CHECK(probed.ApiToken == "acme-token"); // never the other site's token against this host
 
     TrackerConfig otherAccount = session;
     otherAccount.Email = "someone-else@acme.test";
     otherAccount.ApiToken = "someone-else-token";
-    probed = ChooseMonitorProbeConfig(otherAccount, true, session, "");
+    probed = ChooseMonitorProbeConfig(otherAccount, session);
     CHECK(probed.Email == "dev@acme.test");
     CHECK(probed.ApiToken == "acme-token");
 
@@ -3327,7 +3188,7 @@ TEST_CASE("Monitor probe config: a pane on another site or account keeps its own
     repoX.GitHubPat = "pat-x";
     TrackerConfig repoY = FocusedPaneConfigForProbe();
     repoY.GitHubPat = "pat-y";
-    CHECK(ChooseMonitorProbeConfig(repoY, true, repoX, "").GitHubPat == "pat-x");
+    CHECK(ChooseMonitorProbeConfig(repoY, repoX).GitHubPat == "pat-x");
 }
 
 TEST_CASE("Monitor pane state: the remembered refusals are bounded") {
@@ -4570,4 +4431,306 @@ TEST_CASE("Roster order: a sync that did not complete leaves the rows where they
 
     CHECK(RosterIds(deps.ActiveTicketsImpl) == std::vector<std::string>({"ABC-1", "ABC-10", "ABC-2"}));
     svc.CancelAndJoinActiveStreamingSync();
+}
+
+TEST_CASE("Pane sync failures: a refusal is told from what can pass by itself (#3008)") {
+    using smatchet::ClassifyPaneSyncFailure;
+    using smatchet::PaneSyncFailure;
+    CHECK(ClassifyPaneSyncFailure(TrackerErrorKind::None) == PaneSyncFailure::None);
+    for (TrackerErrorKind kind :
+         {TrackerErrorKind::Auth, TrackerErrorKind::NotFound, TrackerErrorKind::InvalidRequest}) {
+        CHECK(ClassifyPaneSyncFailure(kind) == PaneSyncFailure::Refused);
+    }
+    for (TrackerErrorKind kind :
+         {TrackerErrorKind::Transport, TrackerErrorKind::RateLimited, TrackerErrorKind::ServerError,
+          TrackerErrorKind::Parse, TrackerErrorKind::Cancelled, TrackerErrorKind::Unknown}) {
+        CHECK(ClassifyPaneSyncFailure(kind) == PaneSyncFailure::MayPass);
+    }
+}
+
+TEST_CASE("A refused sync runs again when what it asks changed (#3008)") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "example.atlassian.net";
+    cfg.ApiToken = "expired";
+    smatchet::PaneSyncRequestMark refused;
+    refused.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
+    refused.ViewId = "v1";
+    refused.Query = "bad";
+    const auto changed = [&](const TrackerConfig& now, const std::string& view, const std::string& query, bool focus) {
+        return smatchet::RefusedSyncRequestChanged(refused, smatchet::sync::TrackerConnectionFingerprint(now),
+                                                   smatchet::sync::TrackerSignInSet(now), view, query, focus);
+    };
+    CHECK_FALSE(changed(cfg, "v1", "bad", true));
+    CHECK_FALSE(changed(cfg, "v1", "the focused pane's", false)); // another pane's query says nothing about this one
+    CHECK(changed(cfg, "v1", "good", true));
+    CHECK(changed(cfg, "v2", "bad", true));
+    TrackerConfig fresh = cfg;
+    fresh.ApiToken = "fresh";
+    CHECK(changed(fresh, "v1", "bad", false));
+    TrackerConfig saved = cfg; // saving any preference fills in the other trackers' addresses
+    saved.GitHubBaseUrl = "https://api.github.com";
+    saved.PlaneUrl = "https://api.plane.so";
+    CHECK_FALSE(changed(saved, "v1", "bad", true));
+}
+
+TEST_CASE("Without a sign-in only changed settings run a refused sync again (#3008)") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    smatchet::PaneSyncRequestMark refused;
+    refused.Connection = smatchet::sync::TrackerConnectionFingerprint(cfg);
+    refused.ViewId = "v1";
+    refused.Query = "one";
+    const auto changed = [&](const TrackerConfig& now, const std::string& view, const std::string& query) {
+        return smatchet::RefusedSyncRequestChanged(refused, smatchet::sync::TrackerConnectionFingerprint(now),
+                                                   smatchet::sync::TrackerSignInSet(now), view, query, true);
+    };
+    CHECK_FALSE(changed(cfg, "v1", "two"));
+    CHECK_FALSE(changed(cfg, "v2", "one"));
+    cfg.Domain = "example.atlassian.net";
+    CHECK(changed(cfg, "v1", "one"));
+}
+
+TEST_CASE("A sign-in is what each tracker's client needs before it sends anything (#3008)") {
+    using smatchet::sync::TrackerSignInSet;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "example.atlassian.net";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.ApiToken = "t";
+    CHECK(TrackerSignInSet(cfg));
+    cfg.Domain.clear();
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.TrackerType = "GitHub";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.GitHubPat = "t"; // the query may name the repository itself
+    CHECK(TrackerSignInSet(cfg));
+    cfg.TrackerType = "Linear";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.LinearApiKey = "t";
+    CHECK(TrackerSignInSet(cfg));
+    cfg.TrackerType = "Plane";
+    cfg.PlaneUrl = "https://plane.example";
+    cfg.PlaneApiKey = "t";
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.PlaneWorkspaceSlug = "w";
+    CHECK(TrackerSignInSet(cfg));
+    cfg.PlaneUrl.clear();
+    CHECK_FALSE(TrackerSignInSet(cfg));
+    cfg.PlaneUrl = "https://plane.example";
+    cfg.PlaneApiKey.clear();
+    CHECK_FALSE(TrackerSignInSet(cfg));
+}
+
+TEST_CASE("The connection fingerprint covers each setting of its own tracker, and no other's (#3008)") {
+    using smatchet::sync::TrackerConnectionFingerprint;
+    struct Setting {
+        const char* Tracker;
+        std::string TrackerConfig::*Field;
+    };
+    const Setting settings[] = {{"Jira", &TrackerConfig::Domain},
+                                {"Jira", &TrackerConfig::Email},
+                                {"Jira", &TrackerConfig::ApiToken},
+                                {"Plane", &TrackerConfig::PlaneUrl},
+                                {"Plane", &TrackerConfig::PlaneWorkspaceSlug},
+                                {"Plane", &TrackerConfig::PlaneApiKey},
+                                {"GitHub", &TrackerConfig::GitHubBaseUrl},
+                                {"GitHub", &TrackerConfig::GitHubOwner},
+                                {"GitHub", &TrackerConfig::GitHubRepo},
+                                {"GitHub", &TrackerConfig::GitHubPat},
+                                {"Linear", &TrackerConfig::LinearBaseUrl},
+                                {"Linear", &TrackerConfig::LinearTeamId},
+                                {"Linear", &TrackerConfig::LinearTeamKey},
+                                {"Linear", &TrackerConfig::LinearApiKey}};
+    for (const char* tracker : {"Jira", "Plane", "GitHub", "Linear"}) {
+        TrackerConfig before;
+        before.TrackerType = tracker;
+        for (std::size_t i = 0; i < sizeof(settings) / sizeof(settings[0]); ++i) {
+            CAPTURE(tracker);
+            CAPTURE(i);
+            TrackerConfig after = before;
+            after.*settings[i].Field = "changed";
+            const bool own = std::string(settings[i].Tracker) == tracker;
+            CHECK((TrackerConnectionFingerprint(after) != TrackerConnectionFingerprint(before)) == own);
+        }
+        TrackerConfig project = before;
+        project.GitHubProjectNumber = before.GitHubProjectNumber + 1;
+        CHECK((TrackerConnectionFingerprint(project) != TrackerConnectionFingerprint(before)) ==
+              (std::string(tracker) == "GitHub"));
+    }
+}
+
+TEST_CASE("Recovery sync: at once after a probed loss, else only a failed pane, after its retry window (#2992)") {
+    using smatchet::DecideRecoverySync;
+    using smatchet::PaneSyncFailure;
+    using smatchet::RecoverySyncStep;
+    CHECK(DecideRecoverySync(true, PaneSyncFailure::None, false) == RecoverySyncStep::SyncNow);
+    CHECK(DecideRecoverySync(true, PaneSyncFailure::MayPass, false) == RecoverySyncStep::SyncNow);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::MayPass, false) == RecoverySyncStep::Wait);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::MayPass, true) == RecoverySyncStep::SyncNow);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::None, true) == RecoverySyncStep::Skip);
+    CHECK(DecideRecoverySync(false, PaneSyncFailure::Refused, true) == RecoverySyncStep::Skip);
+}
+
+TEST_CASE("A refused streaming sync reports its kind and says that the rows are the saved ones (#3008)") {
+    struct Deps : FakeTicketSyncDeps {
+        std::vector<TrackerErrorKind> Ended;
+        void OnStreamingSyncSessionFinished(TrackerErrorKind kind) override { Ended.push_back(kind); }
+    } deps;
+    static_cast<FakeTrackerClient*>(deps.BackendImpl.get())
+        ->EnqueueFetchResultWithError({}, false, TrackerErrorInvalidRequest("The query is not valid", 400));
+    TicketSyncService svc(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "fake";
+    ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+    REQUIRE(SpinUntil(svc, [&]() { return !svc.IsActive(); }));
+    CHECK(deps.Ended == std::vector<TrackerErrorKind>{TrackerErrorKind::InvalidRequest});
+    CHECK(deps.LastTrackerTicketSyncWarning.find("Showing cached issues") == 0u);
+    CHECK(deps.LastTrackerTicketSyncWarning.find("The query is not valid") != std::string::npos);
+    svc.CancelAndJoinActiveStreamingSync();
+}
+
+namespace {
+
+// The summary the pane shows / the cache holds for `id`, "" without the row.
+std::string ShownSummary(FakeTicketSyncDeps& deps, const std::string& id) {
+    std::lock_guard<std::mutex> lock(deps.ActiveTicketsMutexImpl);
+    for (const CachedTicket& row : deps.ActiveTicketsImpl) {
+        if (row.id == id) {
+            return row.GetFieldValue("summary");
+        }
+    }
+    return std::string();
+}
+std::string CachedSummary(FakeTicketSyncDeps& deps, const std::string& id) {
+    CachedTicket row;
+    return deps.CacheImpl->TryGetTicket("Jira", id, row) ? row.GetFieldValue("summary") : std::string();
+}
+
+// ABC-1 cached and shown at T1 as "before".
+struct EditDuringSyncRig : DeltaRig {
+    EditDuringSyncRig() {
+        Seed({Stamped("ABC-1", "T1", "before")});
+        deps.ActiveTicketsImpl = {Stamped("ABC-1", "T1", "before")};
+    }
+    // A local edit whose cache write has landed too.
+    void EditAndSave() {
+        const CachedTicket edited = Stamped("ABC-1", "T1", "edited");
+        deps.EditShownRow(edited);
+        Seed({edited}); // still the version it was fetched at
+    }
+    std::string StoredVersion() { return deps.CacheImpl->GetTicketSyncMeta("Jira")["ABC-1"].RemoteUpdated; }
+};
+
+} // namespace
+
+TEST_CASE("Edit during a sync: a row fetched for a sync that started before the edit is not used") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    // A colleague's change at T2, from before the edit: the fetched copy does not have it.
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+    rig.fake->SetOnRoster([&rig]() { rig.EditAndSave(); });
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+    CHECK(CachedSummary(rig.deps, "ABC-1") == "edited");
+    CHECK(rig.StoredVersion() == "T1"); // so the next sync fetches the row
+    CHECK(rig.deps.OwnedIds == std::vector<std::string>{"ABC-1"});
+    CHECK(rig.deps.ResavedIds.empty());
+
+    rig.fake->SetOnRoster(std::function<void()>());
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T3"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T3", "edited on the tracker")});
+    rig.Sync();
+    REQUIRE(rig.Settle());
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited on the tracker"); // an edit from before a sync does not block it
+    CHECK(rig.StoredVersion() == "T3");
+}
+
+TEST_CASE("Edit during a sync: an edit made after the fetched row was stored stays on screen") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+
+    rig.Sync();
+    // No tick yet: the worker has stored the row, the grid has not taken it.
+    for (int i = 0; i < 1000 && rig.StoredVersion() != "T2"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(rig.StoredVersion() == "T2");
+    rig.deps.EditShownRow(Stamped("ABC-1", "T1", "edited"));
+    REQUIRE(rig.Settle());
+
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+}
+
+TEST_CASE("Edit during a sync: a row edited while its fetched copy is stored is stored again, merged or not") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+    rig.deps.CacheImpl->RunBeforeNextSaveWithMeta(
+        [&rig]() { rig.deps.EditShownRow(Stamped("ABC-1", "T1", "edited")); });
+
+    rig.Sync();
+    for (int i = 0; i < 1000 && rig.StoredVersion() != "T2"; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+    }
+    REQUIRE(rig.StoredVersion() == "T2");
+    rig.svc.CancelAndJoinActiveStreamingSync(); // nothing was merged: no tick ran
+
+    CHECK(rig.deps.ResavedIds == std::vector<std::string>{"ABC-1"});
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+}
+
+TEST_CASE("Edit during a sync: an edited row the pane does not show any more is taken from the sync") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "before")});
+    rig.fake->SetOnRoster([&rig]() {
+        rig.EditAndSave();
+        std::lock_guard<std::mutex> lock(rig.deps.ActiveTicketsMutexImpl);
+        rig.deps.ActiveTicketsImpl.clear();
+        ++rig.deps.ActiveTicketsRevisionImpl;
+    });
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited"); // the cached copy, which holds the edit
+}
+
+TEST_CASE("Edit during a sync: the cached copy of an unchanged row does not replace an edit not saved yet") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T1"}}));
+    rig.fake->SetOnRoster([&rig]() { rig.deps.EditShownRow(Stamped("ABC-1", "T1", "edited")); });
+
+    rig.Sync();
+    REQUIRE(rig.Settle());
+
+    CHECK(rig.svc.LastSessionStats().Unchanged == 1);
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "edited");
+    CHECK(rig.deps.ResavedIds.empty()); // the sync stored nothing
+}
+
+TEST_CASE("Edit during a sync: a refused key served by the fallback is asked for again, though its row was not used") {
+    EditDuringSyncRig rig;
+    rig.fake->SetRoster(MakeRoster({{"ABC-1", "T2"}}));
+    rig.fake->SetFetchIssuesForKeysRefusedKeys({"ABC-1"});
+    rig.fake->SetFetchIssuesResult({Stamped("ABC-1", "T2", "before")}, true);
+    rig.fake->SetOnRoster([&rig]() { rig.EditAndSave(); });
+    rig.Sync(); // refused, falls back to the full fetch, which serves the key
+    REQUIRE(rig.Settle());
+    REQUIRE(rig.svc.LastSessionStats().Mode == "full");
+    REQUIRE(ShownSummary(rig.deps, "ABC-1") == "edited");
+
+    rig.fake->SetOnRoster(std::function<void()>());
+    rig.fake->SetFetchIssuesForKeysRefusedKeys({});
+    rig.fake->SetFetchIssuesForKeysResult(true, {Stamped("ABC-1", "T2", "with both changes")});
+    rig.Sync();
+    REQUIRE(rig.Settle());
+    CHECK(rig.svc.LastSessionStats().Mode == "delta");
+    CHECK(ShownSummary(rig.deps, "ABC-1") == "with both changes");
 }

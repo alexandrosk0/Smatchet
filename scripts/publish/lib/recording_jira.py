@@ -66,20 +66,28 @@ def free_port():
         return probe.getsockname()[1]
 
 
-class RecordingJira:
-    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token"):
+class RecordingTracker:
+    """The server every stand-in shares: the switch, the request log, the credential check. A subclass holds the
+    issues and answers: _seed(), _answer(), issue_keys(), and create_path, the route of an issue create."""
+
+    create_path = ""
+
+    def __init__(self, log_path, authorization, port=None, record_headers=()):
+        """`authorization`: the header value a request must carry; any other gets 401.
+        `port`: listen there and not on a free port (release gate R5 gives two builds the same address).
+        `record_headers`: lower-case names of request headers to keep with each recorded request; none by
+        default, and never Authorization (see _serve)."""
         self._lock = threading.Lock()
         self._log_path = log_path
-        self._expected_auth = "Basic " + base64.b64encode(("%s:%s" % (email, token)).encode("utf-8")).decode("ascii")
-        self._email = email
+        self._expected_auth = authorization
         self._requests = []
         self._issues = []
-        for summary, status in SEED_ISSUES:
-            self._add_issue(summary, status)
+        self._seed()
         self._server = None
         self._thread = None
         # The port is picked once and kept: the builds save the address in their config.
-        self.port = free_port()
+        self.port = free_port() if port is None else int(port)
+        self._record_headers = tuple(name.lower() for name in record_headers if name.lower() != "authorization")
         self.url = "http://127.0.0.1:%d" % self.port
         self.up()
 
@@ -126,7 +134,7 @@ class RecordingJira:
         """The create requests the stand-in accepted since `mark`, in the order they arrived."""
         with self._lock:
             return [request for request in self._requests[mark:]
-                    if request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201]
+                    if request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201]
 
     def other_writes_since(self, mark):
         """Every request since `mark` that could change the tracker and is not an accepted create: any method
@@ -134,13 +142,128 @@ class RecordingJira:
         with self._lock:
             return [request for request in self._requests[mark:]
                     if request["method"] not in READ_METHODS
-                    and not (request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201)]
+                    and not (request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201)]
+
+    def requests_since(self, mark):
+        """Copies of everything recorded since `mark`, in the order it arrived."""
+        with self._lock:
+            return [dict(request) for request in self._requests[mark:]]
+
+    def request_count(self):
+        with self._lock:
+            return len(self._requests)
+
+    # ----------------------------------------------------------------- internals
+
+    def _seed(self):
+        """Adds the issues the tracker starts with. Called before it listens."""
+
+    def _answer(self, method, path, query, body):
+        """Returns (status, JSON value)."""
+        raise NotImplementedError
+
+    def _record(self, entry):
+        with self._lock:
+            self._requests.append(entry)
+            try:
+                with open(self._log_path, "a", encoding="utf-8", newline="\n") as handle:
+                    handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
+            except OSError:
+                pass  # the log is evidence for a person; the checks read the list in memory
+
+    def _handler_class(self):
+        owner = self
+
+        class Handler(BaseHTTPRequestHandler):
+            # HTTP/1.0: one request per connection, so a build never keeps a connection that outlives down().
+            protocol_version = "HTTP/1.0"
+            # A client that connects and sends nothing must not hold down() (it joins the serving thread).
+            timeout = 30
+
+            def log_message(self, *args):
+                pass
+
+            def _serve(self, method):
+                parsed = urllib.parse.urlsplit(self.path)
+                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
+                raw = b""
+                length = int(self.headers.get("Content-Length") or 0)
+                truncated = False
+                if length > 0:
+                    try:
+                        raw = self.rfile.read(length)
+                    except OSError:  # the body stalled past the handler's timeout: recorded, as far as it came
+                        truncated = True
+                body = None
+                if raw:
+                    try:
+                        body = json.loads(raw.decode("utf-8"))
+                    except ValueError:
+                        body = {"unparsed": raw.decode("utf-8", "replace")[:2000]}
+                if self.headers.get("Authorization") != owner._expected_auth:
+                    status, answer = 401, {"errorMessages": ["The stand-in was not given its fixture credentials."]}
+                else:
+                    status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
+                entry = {"method": method, "path": parsed.path, "query": parsed.query, "body": body,
+                         "status": status, "user_agent": self.headers.get("User-Agent", "")}
+                if owner._record_headers:
+                    # The credential itself is never kept: only whether it was the fixture's.
+                    entry["headers"] = dict({name: self.headers.get(name) for name in owner._record_headers},
+                                            authorization="<fixture credentials>" if status != 401 else "<other>")
+                if truncated:
+                    entry["truncated"] = True
+                owner._record(entry)
+                payload = b"" if answer is None else json.dumps(answer).encode("utf-8")
+                try:
+                    self.send_response(status)
+                    self.send_header("Content-Type", "application/json")
+                    self.send_header("Content-Length", str(len(payload)))
+                    self.end_headers()
+                    self.wfile.write(payload)
+                except OSError:
+                    pass  # the build gave up on the request; it is recorded all the same
+
+            def do_GET(self):
+                self._serve("GET")
+
+            def do_POST(self):
+                self._serve("POST")
+
+            def do_PUT(self):
+                self._serve("PUT")
+
+            def do_DELETE(self):
+                self._serve("DELETE")
+
+            def do_PATCH(self):  # no client sends it today; unrecorded, it would pass as "no write"
+                self._serve("PATCH")
+
+            def __getattr__(self, name):
+                # Any other method (HEAD, OPTIONS, one nobody thought of) is recorded and answered like the
+                # rest. The base class would answer 501 and record nothing, and "sent nothing" would be wrong.
+                if name.startswith("do_") and len(name) > 3:
+                    return lambda: self._serve(name[3:])
+                raise AttributeError(name)
+
+        return Handler
+
+
+class RecordingJira(RecordingTracker):
+    create_path = CREATE_PATH
+
+    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token", port=None,
+                 record_headers=()):
+        self._email = email
+        credentials = base64.b64encode(("%s:%s" % (email, token)).encode("utf-8")).decode("ascii")
+        super().__init__(log_path, "Basic " + credentials, port, record_headers)
+
+    def _seed(self):
+        for summary, status in SEED_ISSUES:
+            self._add_issue(summary, status)
 
     def issue_keys(self):
         with self._lock:
             return sorted(issue["key"] for issue in self._issues)
-
-    # ----------------------------------------------------------------- internals
 
     def _add_issue(self, summary, status="To Do"):
         number = len(self._issues) + 1
@@ -158,15 +281,6 @@ class RecordingJira:
         }
         self._issues.append(issue)
         return issue
-
-    def _record(self, entry):
-        with self._lock:
-            self._requests.append(entry)
-            try:
-                with open(self._log_path, "a", encoding="utf-8", newline="\n") as handle:
-                    handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
-            except OSError:
-                pass  # the log is evidence for a person; the checks read the list in memory
 
     def _search(self, jql):
         with self._lock:
@@ -212,59 +326,3 @@ class RecordingJira:
                 issue = self._add_issue(summary)
             return 201, {"id": issue["id"], "key": issue["key"], "self": "%s%s/%s" % (self.url, CREATE_PATH, issue["id"])}
         return 404, {}
-
-    def _handler_class(self):
-        owner = self
-
-        class Handler(BaseHTTPRequestHandler):
-            # HTTP/1.0: one request per connection, so a build never keeps a connection that outlives down().
-            protocol_version = "HTTP/1.0"
-
-            def log_message(self, *args):
-                pass
-
-            def _serve(self, method):
-                parsed = urllib.parse.urlsplit(self.path)
-                query = urllib.parse.parse_qs(parsed.query, keep_blank_values=True)
-                raw = b""
-                length = int(self.headers.get("Content-Length") or 0)
-                if length > 0:
-                    raw = self.rfile.read(length)
-                body = None
-                if raw:
-                    try:
-                        body = json.loads(raw.decode("utf-8"))
-                    except ValueError:
-                        body = {"unparsed": raw.decode("utf-8", "replace")[:2000]}
-                if self.headers.get("Authorization") != owner._expected_auth:
-                    status, answer = 401, {"errorMessages": ["The stand-in was not given its fixture credentials."]}
-                else:
-                    status, answer = owner._answer(method, parsed.path.rstrip("/") or "/", query, body)
-                owner._record({"method": method, "path": parsed.path, "query": parsed.query, "body": body,
-                               "status": status, "user_agent": self.headers.get("User-Agent", "")})
-                payload = json.dumps(answer).encode("utf-8")
-                try:
-                    self.send_response(status)
-                    self.send_header("Content-Type", "application/json")
-                    self.send_header("Content-Length", str(len(payload)))
-                    self.end_headers()
-                    self.wfile.write(payload)
-                except OSError:
-                    pass  # the build gave up on the request; it is recorded all the same
-
-            def do_GET(self):
-                self._serve("GET")
-
-            def do_POST(self):
-                self._serve("POST")
-
-            def do_PUT(self):
-                self._serve("PUT")
-
-            def do_DELETE(self):
-                self._serve("DELETE")
-
-            def do_PATCH(self):  # no client sends it today; unrecorded, it would pass as "no write"
-                self._serve("PATCH")
-
-        return Handler

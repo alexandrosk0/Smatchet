@@ -199,9 +199,14 @@ ILuaBindingHost* AppController::GetLuaBindingHost() {
 // The user's own work that is still pending when the app closes. Undoable actions still inside their undo
 // window (a cleared chat) become final now, while the workers they write through are
 // still running; then the typed-text drafts are written and their worker is joined
-// (docs/plans/input-ux-w2-drafts-undo.md). Both are no-ops when nothing is pending.
-static void SettleUserWorkBeforeShutdown() {
+// (docs/plans/input-ux-w2-drafts-undo.md). A discarded edit's kept text goes with the edit, so the discards run before
+// the drafts are written; what does not finish in time is flushed again with the ticket saves. All are no-ops when
+// nothing is pending.
+static void SettleUserWorkBeforeShutdown(smatchet::sync::QueuedRowDiscards* discards) {
     SmatchetToastManager::Instance().CommitPendingUndos();
+    if (discards != nullptr && !discards->Flush(std::chrono::seconds(1))) {
+        LOG_WARN("AppController shutdown: a discard is still running; the text kept for it can come back.");
+    }
     smatchet::drafts::Stop();
 }
 
@@ -350,7 +355,7 @@ AppController::~AppController() {
         mergeWatchNotifyServer_->Stop();
         mergeWatchNotifyServer_.reset();
     }
-    SettleUserWorkBeforeShutdown(); // undo windows close, typed-text drafts reach the disk
+    SettleUserWorkBeforeShutdown(impl_->queuedDiscards_.get()); // undo windows close, typed-text drafts reach the disk
 #if defined(SMATCHET_WITH_AI)
     // Drop the AI assistant first — its worker may still be inside SendStreaming. The
     // dtor flips the cancel atom + joins; only after the join can the main-thread
@@ -565,6 +570,9 @@ void AppController::RetireBackend(std::shared_ptr<ITrackerBackend> old) {
     if (!old) {
         return;
     }
+    if (old->Activity() != nullptr) {
+        old->Activity()->ClearUserActivity(); // a scan still running on it would hold up the exit (#3146)
+    }
     std::lock_guard<std::mutex> lk(retiredBackendsMutex_);
     retiredBackends_.push_back(std::move(old));
 }
@@ -750,10 +758,42 @@ void AppController::TickStreamingApply() {
     }
 }
 
+namespace {
+
+// A sync-live pane that syncs a changed query (Apply & Sync, the search box, a facet chip) records it, so the next
+// focus switch does not take its fresh rows for those of the old query and fetch them again. A pane that is not
+// sync-live gets the stamp from its own first kick.
+void NoteRequestedSyncQuery(GridLiveContext& ctx, const TrackerConfig* cfg) {
+    if (cfg != nullptr && ctx.initialSyncKicked) {
+        ctx.lastSyncedJql = cfg->JqlQuery;
+    }
+}
+
+} // namespace
+
 void AppController::SyncWithBackend(const TrackerConfig* configOverride, const ViewsStore* viewsOverride) {
-    if (focusedContext().ticketSync_) {
-        noteRequestedSyncSite_(focusedContext(), configOverride);
-        focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride);
+    syncFocusedPane_(configOverride, viewsOverride, smatchet::sync::SyncMode::Delta);
+}
+
+void AppController::syncFocusedPane_(const TrackerConfig* cfg, const ViewsStore* views, smatchet::sync::SyncMode mode) {
+    GridLiveContext& ctx = focusedContext();
+    if (!ctx.ticketSync_) {
+        return;
+    }
+    const bool retriesFailedSync = ctx.lastSyncFailure != smatchet::PaneSyncFailure::None;
+    noteRequestedSyncSite_(ctx, cfg);
+    NoteRequestedSyncQuery(ctx, cfg);
+    if (cfg != nullptr) {
+        noteSyncRequest_(ctx, *cfg, views != nullptr ? views->ActiveViewId : ctx.lastSyncRequest.ViewId);
+    } else {
+        ctx.lastSyncFailure = smatchet::PaneSyncFailure::None; // the saved configuration, read on a worker
+    }
+    ctx.ticketSync_->SyncWithBackend(cfg, views, mode);
+    if (retriesFailedSync && ctx.ticketSync_->HasPendingWork()) {
+        // This request is the retry the failure re-armed the latch for. Without this the per-frame kick starts a second
+        // sync in the same frame, with the saved view's query instead of the one just asked for.
+        ctx.initialSyncKicked = true;
+        ctx.lastSyncedJql = cfg != nullptr ? cfg->JqlQuery : std::string();
     }
 }
 
@@ -780,10 +820,7 @@ const std::vector<TrackerUser>& AppController::GetPaneAvailableUsers(const std::
 
 void AppController::SyncWithBackendMode(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
                                         smatchet::sync::SyncMode mode) {
-    if (focusedContext().ticketSync_) {
-        noteRequestedSyncSite_(focusedContext(), configOverride);
-        focusedContext().ticketSync_->SyncWithBackend(configOverride, viewsOverride, mode);
-    }
+    syncFocusedPane_(configOverride, viewsOverride, mode);
 }
 
 bool AppController::IsStreamingSyncActive() const {
@@ -792,4 +829,8 @@ bool AppController::IsStreamingSyncActive() const {
 
 bool AppController::IsSyncPendingOrActive() const {
     return focusedContext().ticketSync_ && focusedContext().ticketSync_->HasPendingWork();
+}
+
+std::shared_ptr<const smatchet::sync::PendingCreateHold> AppController::HoldPendingCreate(const PendingCreate& row) {
+    return offlineQueue_ ? offlineQueue_->HoldPendingCreate(row) : nullptr;
 }

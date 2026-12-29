@@ -1,5 +1,4 @@
 #include "SmatchetGridUiSupport.h"
-#include "SmatchetDestructiveButton.h"
 #include "SmatchetNewIssueDraftUi_detail.h"
 
 #include "AppController.h"
@@ -178,8 +177,6 @@ std::string s_rowSiteKey;
 // (FollowNewIssueRowPane).
 std::string s_rowPaneId;
 bool s_rowPaneShowsOtherSite = false;
-// Whether the grid drawing the row takes no edits this frame.
-bool s_rowGridReadOnly = false;
 // The scope of a create still running for a kept row the user has since closed; its result settles it.
 std::string s_rowDraftClosedInFlightScope;
 // What that row held: the next issue ("Create another"), kept once the sent one exists and empty when no text was
@@ -522,6 +519,8 @@ void StartNextIssueInRow(UiDrawSession& d) {
         }
     }
     draft.ExistingIssueKey.clear();
+    draft.ReplacesPending.reset(); // the next issue takes no queued one's place; the sent copy has its own hold
+    draft.QueuedAccount.clear();   // that one's account; this issue goes to the account of its own submit
     draft.StagedAttachments.clear();
     smatchet::ui::ForgetChips(s_rowChips);
     s_rowDraftPending.clear();
@@ -576,16 +575,6 @@ const char* RowOtherSiteText() {
                                         smatchet::cache_keys::DescribeCacheBackendKey(s_rowSiteKey).c_str());
 }
 
-// False while the row is locked: another site is active, or its grid takes no edits.
-bool RowTakesInput(const AppController& app) { return !s_rowGridReadOnly && RowSiteHasFocus(app); }
-
-const char* RowLockedText(const AppController& app) {
-    return RowSiteHasFocus(app) ? SmatchetLocalization::T(
-                                      "draft.read_only",
-                                      "This grid is read-only now. The issue can be created once it takes edits again.")
-                                : RowOtherSiteText();
-}
-
 // The "Queue offline" button: the user chose to queue after a failed create.
 bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::string& okMessage) {
     if (RowFilesPreparing()) {
@@ -593,9 +582,9 @@ bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::
         d.gridEditError = WaitPreparingText();
         return false;
     }
-    if (!RowTakesInput(app)) {
+    if (!RowSiteHasFocus(app)) {
         d.gridEditSuccess.clear();
-        d.gridEditError = RowLockedText(app);
+        d.gridEditError = RowOtherSiteText();
         return true; // nothing queued, and the reason is told
     }
     PrepareNewIssueDraftForSubmit(d);
@@ -622,9 +611,9 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
         d.gridEditError = WaitPreparingText();
         return;
     }
-    if (!RowTakesInput(app)) {
+    if (!RowSiteHasFocus(app)) {
         d.gridEditSuccess.clear();
-        d.gridEditError = RowLockedText(app);
+        d.gridEditError = RowOtherSiteText();
         return;
     }
     PrepareNewIssueDraftForSubmit(d);
@@ -845,6 +834,20 @@ void DrawDraftDiscardConfirm(AppController& app, UiDrawSession& d) {
     }
 }
 
+// Brings the opened row into view, anchored on its tall first cell, whose group is the last item. A table body lower
+// than that cell (a short window with a panel docked under the grid) keeps the top of the row, and Create in any case.
+void ScrollDraftCellIntoView(float createBottomY) {
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    const float bodyHeight = window->InnerRect.GetHeight() - window->DecoInnerSizeY1; // under the frozen header
+    const float top = ImGui::GetItemRectMin().y;
+    const float bottom = ImGui::GetItemRectMax().y;
+    if (bottom - top <= bodyHeight) {
+        ImGui::SetScrollHereY(1.0f);
+        return;
+    }
+    ImGui::SetScrollFromPosY(std::max(top + bodyHeight, createBottomY) - window->Pos.y, 1.0f);
+}
+
 void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     ImGui::PushID("newissue_draft_id");
     ImGui::BeginGroup();
@@ -859,7 +862,7 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     // Submit requires an explicit project pick and every file prepared. Disable + tooltip otherwise.
     const bool projectMissing = d.newIssueDraft.ProjectKey.empty();
     const bool preparing = RowFilesPreparing();
-    const bool locked = !RowTakesInput(app);
+    const bool locked = !RowSiteHasFocus(app);
     const bool createBlocked = projectMissing || preparing || locked;
     if (createBlocked) {
         ImGui::BeginDisabled();
@@ -867,10 +870,11 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     if (ImGui::Button("Create", draftActionBtn)) {
         TrySubmitNewIssueDraft(app, d);
     }
+    const float createBottomY = ImGui::GetItemRectMax().y;
     if (createBlocked) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
-            ImGui::SetTooltip("%s", locked           ? RowLockedText(app)
+            ImGui::SetTooltip("%s", locked           ? RowOtherSiteText()
                                     : projectMissing ? SmatchetLocalization::T("draft.project.submit_disabled_tooltip",
                                                                                "Pick a project")
                                                      : WaitPreparingText());
@@ -919,8 +923,7 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
 
     ImGui::EndGroup();
     if (d.newIssueScrollDraftRowIntoViewPending) {
-        // Anchor scroll to ID column (tall); end-of-row cursor is last column (short).
-        ImGui::SetScrollHereY(1.0f);
+        ScrollDraftCellIntoView(createBottomY);
         d.newIssueScrollDraftRowIntoViewPending = false;
     }
     if (attachmentsOn && ImGui::BeginPopupContextItem("newissue_draft_att_ctx")) {
@@ -1412,7 +1415,9 @@ RowCloseOutcome KeepNewIssueRowDraftOnClose(const UiDrawSession& d) {
             kept || (!next.empty() && !smatchet::drafts::Get(kNewIssueRowDraftSurface, s_rowDraftScope, other));
         s_rowDraftClosedInFlightScope = ownsEntry ? s_rowDraftScope : std::string();
         s_rowClosedNextIssue = d.cfg.CreateAnotherIssue ? next : std::string();
-        s_rowClosedText = BuildRowDraftText(d);
+        // The queued entry this row was opened from is sent again once the row is gone: a kept copy would file it
+        // twice.
+        s_rowClosedText = d.newIssueDraft.ReplacesPending ? s_rowClosedNextIssue : BuildRowDraftText(d);
         return RowCloseOutcome::StillCreating;
     }
     if (!kept) {
@@ -1436,12 +1441,11 @@ void ForgetNewIssueRowDraft() {
 }
 
 void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vector<TicketGridColumn>& columns,
-                            const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket, bool readOnly) {
+                            const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket) {
     std::string catalogProject; // read with the fields: a worker can swap in another project's between two reads
     const std::shared_ptr<const std::vector<TrackerField>> catalogSnapshot = app.GetAvailableFields(catalogProject);
     const std::vector<TrackerField>& catalog = *catalogSnapshot;
 
-    s_rowGridReadOnly = readOnly;
     PollNewIssueCreateResult(d);
     FollowNewIssueRowPane(app, d);
     if (!d.newIssueDraftActive) {
@@ -1454,9 +1458,6 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
         d.newIssueDraftActive && (s_rowDraftKeep == RowDraftKeep::Undecided || s_rowPaneId == d.focusedPaneId);
     if (!d.newIssueDraftActive) {
         ResetRowDraftKeep();
-    }
-    if (readOnly && !drawsRow) {
-        return;
     }
 
     // Match one line of text + table cell Y padding.
@@ -1478,7 +1479,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     // If the user changed the draft's project mid-session, kick a per-project catalog refresh
     // on a worker thread so the returned create-meta becomes per-project required-fields for the next
     // submit attempt — the UI thread cannot block on HTTP.
-    if (RowTakesInput(app)) {
+    if (RowSiteHasFocus(app)) {
         MaybeRefetchCatalogForProjectChange(app, d, cfg);
     }
     ResolveRowType(app, d, catalog, catalogProject);
@@ -1498,6 +1499,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     // cached vector is a memory-only lookup with no disk hit, so it is safe to recompute every frame.
     const std::unordered_set<std::string> requiredIds = BuildDraftRequiredFieldIds(app, d);
 
+    const bool caretWasPending = d.newIssueFocusSummaryPending;
     for (int colIndex = 0; colIndex < static_cast<int>(columns.size()); ++colIndex) {
         const auto& column = columns[static_cast<size_t>(colIndex)];
         ImGui::TableSetColumnIndex(colIndex);
@@ -1507,20 +1509,19 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
             continue;
         }
 
-        if (!RowTakesInput(app)) {
+        if (!RowSiteHasFocus(app)) {
             DrawLockedDraftCell(d, column.FieldId);
             continue;
         }
         DrawDraftFieldColumnCell(app, d, catalog, cfg, column, missing, requiredIds);
     }
-    if (RowTakesInput(app)) {
+    if (RowSiteHasFocus(app)) {
         HandleDraftRowDrop(app, d);
     }
 
-    if (d.newIssueScrollDraftRowIntoViewPending) {
-        // Pending scroll is handled after ID column EndGroup; if no Id column, clear stale flag.
-        d.newIssueScrollDraftRowIntoViewPending = false;
-    }
+    // The caret's move into Summary scrolls on its own and wins over a scroll asked for in the same frame: ask once
+    // more. Also drops a request that no Id column took.
+    d.newIssueScrollDraftRowIntoViewPending = caretWasPending && !d.newIssueFocusSummaryPending;
     SyncNewIssueRowDraft(d);
     // No Id column drew the popup this frame: drop the request rather than open it later.
     s_openDiscardConfirmPending = false;

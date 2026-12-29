@@ -34,6 +34,60 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-29 · PR #3467 · post-merge break: the upgrade matrix fails for every candidate with a new setting
+
+### What escaped
+`Windows x64 installer smoke`, step "Upgrade from the published releases". #3467 added the setting `bareDurationIsHours` to `config.get`. The row "downgrade to v0.7.0" compared every setting the candidate lists with what v0.7.0 lists, and v0.7.0 cannot list a setting it never had. The release job runs the same matrix, so no release could have been published. No user data was at risk: v0.7.0 saves on top of the whole settings file and keeps keys it does not know.
+
+### Root cause
+The matrix was first tried between two published releases that list the same settings, so its rule "every setting keeps its value" had never met a new one. The job runs only after a merge. For #3467 (`99a6f6e88`, run 52447056318) it stopped at the installer build, which was broken on `develop` from #3443 to #3490 (see the entry below), so the matrix did not run. It was found by a manual run on the branch of #3487 (run 52494048070), the first one with a working build.
+
+### Preventing gate
+The matrix takes the settings of an older release from that release: what it listed itself on its own data in its upgrade row. A setting it has must keep its value; a newer one is noted. In place of the old rule for newer settings, every setting the candidate saved must still be in the settings file after the older release ran, and the data set gives the new setting a value that is not its default, so that a loss shows once the candidate is back. The bats suite, which runs on pull requests, now has a stand-in candidate with a setting the older release lacks.
+
+### Eval case
+none — not agent-reviewable (the diff of #3467 does not show that a release script compares the settings of two versions).
+
+### Second finding of the same kind
+With the matrix green, the next step of the job failed, the draft differential run of #3475. Its six steps for the grid column and save-view commands had never been sent to a build that has these commands: v0.7.0, the newest release it was tried with, has none of them (run 52521548866). The steps named the columns `status` and `summary` instead of `field:status` and `field:summary`, and expected a save to succeed with nothing to save. The stand-in app of the bats suite now answers these commands as the app does.
+
+### Filed as
+Fixed in the PR that adds this entry (#3487).
+
+## 2026-12-28 · PR #3443 · post-merge break: `develop` does not compile for the DX12 host
+
+### What escaped
+Every pull-request build. #3443 made `SmatchetImGuiHost.cpp` read `g_ui` without including the header that declares it. The Windows installer and the Unreal package could not be built from `develop` (`5b0d5a862`, merged 22:42 UTC) until this fix. The installer job on `develop` failed with this error at 02:06 UTC (run 52401404137), 02:28 and 02:53; it was noticed only when a manual run on an unrelated branch failed the same way at 02:55.
+
+### Root cause
+Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches that target. The one pull-request job for it, `Packaging graph smoke`, was a Ninja dry run: it checks that the graph resolves and compiles nothing, and it was green. The job that does compile it, `Windows x64 installer smoke`, runs only after the merge. It waited two hours for a runner. When it failed, no alarm followed: the daily sweep for red checks on `develop` opens an Issue only after three red runs, had not run since, and had itself failed on the two days before.
+
+### Preventing gate
+`Packaging graph smoke` now also compiles, without linking, what no other pull-request job compiles: the DX12 host and the DX12 plugin libraries (`scripts/ci/compile-dx12-only-objects.sh`). It takes the list from the build graph and fails if the host is not in it. Without the include it fails with the same error.
+
+### Eval case
+none — not agent-reviewable (a missing include is for the compiler to find; the diff does not show which jobs compile the file).
+
+### Filed as
+The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/applied.md)
+
+## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
+
+### What escaped
+`CR findings (0 actionable)`. CodeRabbit's review of the merged head `ca72d67af` (2026-12-26T11:14Z) holds three architecture findings, one of them Major. The gate posted "0 actionable findings on current head", and the PR merged at 15:30Z. The findings of the three reviews before it had been answered in PR comments; these three were not. The Major one still holds on `develop`: see the entry below. The same false verdict was posted on three older heads of #3251, which merged later on a newer head without a comment that answers them, and on three older heads of #3417, which is open.
+
+### Root cause
+CodeRabbit added architecture findings to its review body. They have no review thread and their own marker, `actionable-architecture-row`. It also changed the badge text from `1` to `· 1`. The gate counted inline markers and badges in the old form only, so a review with architecture findings alone declared nothing, and "nothing declared" was the clean verdict. The guard against an unreadable layout looked for the old heading, `## Actionable comments`, and the new one is `## Review comments`.
+
+### Preventing gate
+`.github/actions/cr-finding-gate/action.yml` counts architecture rows and both badge forms, wants a written answer for each row, and does not settle on an unknown marker or heading. It reads the reviews of the head only, so a push still drops an unanswered architecture finding. `tests/bats/cr_finding_gate.bats` runs it on the real body from #3371.
+
+### Eval case
+none — not agent-reviewable (an outside service changed its output format; no diff shows it).
+
+### Filed as
+Fixed in the PR that adds this entry. The findings themselves: [`categories/security/2026-12-28-release-rehearsal-runs-selected-code-with-actions-write.md`](categories/security/2026-12-28-release-rehearsal-runs-selected-code-with-actions-write.md)
+
 ## 2026-12-24 · PR #2923 · post-merge break: two unit tests red on `develop`
 
 ### What escaped

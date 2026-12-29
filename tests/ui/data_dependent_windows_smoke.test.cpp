@@ -94,11 +94,10 @@
 //      branches become reachable.
 //      EMPTY path: host window live ⇒ the panel's total==0 early-return branch ticked
 //      under the engine's assert trap.
-//      POPULATED path (opportunistic): enqueue one synthetic create via
+//      POPULATED path (needs SMATCHET_UITEST_WITH_LOCAL_CACHE=1): enqueue one synthetic create via
 //      AppController::QueueCreateOffline (a pure local-SQLite write — no backend) so
-//      total>0 forces the panel body (header + toolbar + table) to render. When
-//      QueueCreateOffline returns 0 (OfflineQueueService not constructed) the test
-//      stays on the empty-path coverage instead of failing. The synthetic row is
+//      total>0 forces the panel body (header + toolbar + table) to render. Without that
+//      setting a QueueCreateOffline that returns 0 is a skip. The synthetic row is
 //      removed via DeletePendingCreates so it never leaks.
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
@@ -109,6 +108,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "SmatchetLocalizedImGui.h" // InsertDictatedText
 #include "DraftStore.h"             // the Quick Create and draft-row drafts (audit #51)
+#include "FakeNetworkSwitch.h"      // keeps the queued create from being sent before the panel draws it (case 8)
 #include "IssueDraft.h"             // synthetic offline-create enqueue (case 8)
 #include "RecentSelections.h"       // the project picker lists a recent project before any fetch
 #include "SmatchetToast.h"
@@ -131,6 +131,7 @@
 #include <cstdlib> // getenv — fixture-env gate (case 7)
 #include <future>
 #include <cstring>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -616,15 +617,34 @@ void ClearNewIssueDraftForTest() {
     smatchet::drafts::Erase("newissue.row.maybe_created", RowDraftScope());
 }
 
-// The draft row's keys are exercised in a host table of their own: the fixture grid boots
-// read-only (its tracker banner reports an error with no credentials), and a grid of
-// a read-only profile does not draw the draft row. Drawn only while a test sets this.
+// The draft row's keys are exercised in a host table of their own, drawn only while a DraftRowHostScope lives.
 bool s_drawDraftRowHost = false;
 // The host's view shows the summary only: a kept description / environment has no column.
 bool s_draftRowHostSummaryOnly = false;
-bool s_draftRowHostReadOnly = false;
 // The host shows the project and the issue type instead of the text fields.
 bool s_draftRowHostProject = false;
+// Not 0: the host table scrolls, is this high and has rows above the draft, like the grid.
+float s_draftRowHostScrollHeight = 0.0f;
+
+// Draws the host table and keeps the real grid from drawing the same draft: two rows would share one draft and one
+// caret. A read-only grid draws no draft row; the host passes its own settings, which are not read-only.
+class DraftRowHostScope {
+  public:
+    DraftRowHostScope() : readOnlyBefore_(g_ui.cfg.ReadOnlyMode) {
+        g_ui.cfg.ReadOnlyMode = true;
+        s_drawDraftRowHost = true;
+    }
+    ~DraftRowHostScope() {
+        s_drawDraftRowHost = false;
+        s_draftRowHostScrollHeight = 0.0f;
+        g_ui.cfg.ReadOnlyMode = readOnlyBefore_;
+    }
+    DraftRowHostScope(const DraftRowHostScope&) = delete;
+    DraftRowHostScope& operator=(const DraftRowHostScope&) = delete;
+
+  private:
+    bool readOnlyBefore_;
+};
 
 std::vector<TicketGridColumn> DraftRowHostColumns() {
     std::vector<TicketGridColumn> cols(4);
@@ -661,8 +681,21 @@ void DrawDraftRowHost(ImGuiTestContext* /*ctx*/) {
                                                                              : kAllCols;
     ImGui::SetNextWindowSize(ImVec2(900.0f, 400.0f), ImGuiCond_Appearing);
     if (ImGui::Begin("Draft row keys host", nullptr, ImGuiWindowFlags_NoSavedSettings)) {
-        if (ImGui::BeginTable("draft_host", static_cast<int>(kCols.size()), ImGuiTableFlags_Borders)) {
-            RenderNewIssueDraftRow(*app, g_ui, kCols, g_ui.cfg, nullptr, s_draftRowHostReadOnly);
+        const bool scrolls = s_draftRowHostScrollHeight > 0.0f;
+        const ImGuiTableFlags flags = ImGuiTableFlags_Borders | (scrolls ? ImGuiTableFlags_ScrollY : 0);
+        if (ImGui::BeginTable("draft_host", static_cast<int>(kCols.size()), flags,
+                              ImVec2(0.0f, s_draftRowHostScrollHeight))) {
+            if (scrolls) {
+                ImGui::TableSetupScrollFreeze(0, 1);
+                for (int row = 0; row < 8; ++row) {
+                    ImGui::TableNextRow();
+                    ImGui::TableNextColumn();
+                    ImGui::TextUnformatted("above");
+                }
+            }
+            TrackerConfig hostCfg = g_ui.cfg;
+            hostCfg.ReadOnlyMode = false;
+            RenderNewIssueDraftRow(*app, g_ui, kCols, hostCfg, nullptr);
             ImGui::EndTable();
         }
     }
@@ -716,7 +749,7 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
-        s_drawDraftRowHost = true;
+        const DraftRowHostScope host;
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
 
@@ -770,7 +803,6 @@ void RegisterNewIssueDraftRowKeys(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == popupsEmpty);
 
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
         ctx->Yield();
     };
 }
@@ -791,7 +823,7 @@ void RegisterNewIssueDraftRowMissingMarksClear(ImGuiTestEngine* engine) {
             ctx->LogInfo("SKIP: SmatchetActiveUiTestAppController() returned nullptr — app not booted");
             return;
         }
-        s_drawDraftRowHost = true;
+        const DraftRowHostScope host;
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
 
@@ -838,7 +870,6 @@ void RegisterNewIssueDraftRowMissingMarksClear(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.gridEditError.c_str(), "Pick a project");
 
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
         ctx->Yield();
     };
 }
@@ -874,12 +905,11 @@ void RegisterNewIssueDraftRowDraftKept(ImGuiTestEngine* engine) {
             return;
         }
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        const DraftRowHostScope host;
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
 
         if (!OpenDraftWithNewIssueButton(ctx)) {
-            s_drawDraftRowHost = false;
             return;
         }
         ctx->KeyChars("Kept summary");
@@ -921,7 +951,6 @@ void RegisterNewIssueDraftRowDraftKept(ImGuiTestEngine* engine) {
 
         ClosePopupsAbove(popupsBefore);
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
         ctx->Yield();
     };
 }
@@ -949,14 +978,13 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
             return;
         }
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        const DraftRowHostScope host;
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         const std::string scope = RowDraftScope();
 
         // Not UTF-8 in one field: the entry is still written, with the bad bytes replaced.
         if (!OpenDraftWithNewIssueButton(ctx)) {
-            s_drawDraftRowHost = false;
             return;
         }
         ctx->KeyChars("Created summary");
@@ -982,7 +1010,6 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
 
         // A create that may have gone through, finishing after a view change closed the row.
         if (!OpenDraftWithNewIssueButton(ctx)) {
-            s_drawDraftRowHost = false;
             return;
         }
         IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), ""); // nothing kept came back
@@ -1003,7 +1030,6 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(KeptDraftText("newissue.row", scope.c_str()).find("Maybe summary") != std::string::npos);
         IM_CHECK_STR_EQ_NO_RET(KeptDraftText("newissue.row.maybe_created", scope.c_str()).c_str(), "1");
         if (!OpenDraftWithNewIssueButton(ctx)) {
-            s_drawDraftRowHost = false;
             return;
         }
         IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Maybe summary");
@@ -1026,7 +1052,6 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(KeptDraftText("newissue.row", scope.c_str()).c_str(), keptBefore.c_str());
 
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
         ctx->Yield();
     };
 }
@@ -1049,7 +1074,7 @@ void RegisterNewIssueDraftRowSendsHiddenKeptText(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         if (OpenDraftWithNewIssueButton(ctx)) {
@@ -1081,7 +1106,7 @@ void RegisterNewIssueDraftRowSendsHiddenKeptText(ImGuiTestEngine* engine) {
         }
         ClearNewIssueDraftForTest();
         s_draftRowHostSummaryOnly = false;
-        s_drawDraftRowHost = false;
+        host.reset();
         ctx->Yield();
     };
 }
@@ -1110,7 +1135,7 @@ void RegisterNewIssueDraftRowKeepsParent(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         if (OpenDraftWithNewIssueButton(ctx)) {
@@ -1134,7 +1159,7 @@ void RegisterNewIssueDraftRowKeepsParent(ImGuiTestEngine* engine) {
             }
         }
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         ctx->Yield();
     };
 }
@@ -1184,7 +1209,7 @@ void RegisterNewIssueDraftRowClosesOnSiteChange(ImGuiTestEngine* engine) {
         const JiraSiteSwitch site(*app);
         ClearNewIssueDraftForTest();
         IM_CHECK_NO_RET(site.To(ctx, "first.invalid"));
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         const std::string firstScope = RowDraftScope();
@@ -1234,7 +1259,7 @@ void RegisterNewIssueDraftRowClosesOnSiteChange(ImGuiTestEngine* engine) {
         smatchet::drafts::Erase("newissue.row", firstScope);
         smatchet::drafts::Erase("newissue.row", secondScope);
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         IM_CHECK_NO_RET(site.Restore(ctx));
     };
 }
@@ -1303,6 +1328,105 @@ void EraseQuickCreateDraftForTest() {
 
 std::string QuickCreateDescriptionText() {
     return g_ui.quickCreateDescBuf.empty() ? std::string() : std::string(g_ui.quickCreateDescBuf.data());
+}
+
+// #3300: both discard questions answer the keyboard as every other one does. Opens the question with Esc, answers it
+// with `key`, and checks that it is gone.
+void AskAndAnswerDiscard(ImGuiTestContext* ctx, ImGuiKey key) {
+    const int before = GImGui->OpenPopupStack.Size;
+    ctx->KeyPress(ImGuiKey_Escape); // asks
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before + 1);
+    ctx->KeyPress(key);
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before);
+}
+
+// A table lower than the draft row's stacked buttons (a short window with a panel docked under the grid) scrolls to
+// Create when the row opens, not past it to the last button. A higher one shows the whole cell.
+void RegisterDraftRowOpensOnCreate(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_LowTableShowsCreate");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet() || SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        const DraftRowHostScope host;
+        const float line = ImGui::GetTextLineHeightWithSpacing();
+        for (const float height : {line * 3.5f, line * 5.0f, line * 14.0f}) {
+            ClearNewIssueDraftForTest();
+            s_draftRowHostScrollHeight = height;
+            ctx->Yield(3);
+            g_ui.newIssueDraft.ProjectKey = "SMAT";
+            g_ui.newIssueDraftActive = true; // as "+ New Issue" does: the row in view, the caret in Summary
+            g_ui.newIssueScrollDraftRowIntoViewPending = true;
+            g_ui.newIssueFocusSummaryPending = true;
+            ctx->Yield(6);
+            IM_CHECK_NO_RET(!g_ui.newIssueScrollDraftRowIntoViewPending); // or the grid could not be scrolled any more
+            const ImGuiTestItemInfo create = ctx->ItemInfo("**/newissue_draft_id/Create", ImGuiTestOpFlags_NoError);
+            if (create.ID == 0) { // the engine looks nothing up after an error, so the other heights would tell nothing
+                ctx->LogError("Create is not drawn in a table %.0f px high", height);
+                IM_CHECK_NO_RET(create.ID != 0);
+                break;
+            }
+            const ImRect body = create.Window->InnerRect;
+            IM_CHECK_GE_NO_RET(create.RectFull.Min.y, body.Min.y + create.Window->DecoInnerSizeY1);
+            IM_CHECK_LE_NO_RET(create.RectFull.Max.y, body.Max.y);
+        }
+        ClearNewIssueDraftForTest();
+        ctx->Yield(2);
+    };
+}
+
+void RegisterRowDiscardQuestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "NewIssueDraftRow_DiscardQuestionEnterAndEsc");
+    t->GuiFunc = DrawDraftRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!FixtureEnvSet() || SmatchetActiveUiTestAppController() == nullptr) {
+            ctx->LogInfo("SKIP: the fixture backend is not running");
+            return;
+        }
+        const DraftRowHostScope host;
+        ctx->Yield(2);
+        ctx->WindowFocus("Draft row keys host");
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            IM_CHECK_NO_RET(OpenDraftWithCaretInSummary(ctx, "SMAT"));
+            ctx->KeyChars("Row text");
+            ctx->Yield(2);
+            AskAndAnswerDiscard(ctx, key);
+            IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+            IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Row text");
+            IM_CHECK_NO_RET(KeptDraftText("newissue.row", RowDraftScope().c_str()).find("Row text") !=
+                            std::string::npos);
+            DeactivateFieldForTest(ctx); // or ImGui hands its copy of the text to the next row's field
+        }
+        ClearNewIssueDraftForTest();
+        ctx->Yield(2);
+    };
+}
+
+void RegisterQuickCreateDiscardQuestionKeys(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_DiscardQuestionEnterAndEsc");
+    t->GuiFunc = ClearActiveIdGui;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        g_ui.quickCreateArgSummary.clear();
+        g_ui.quickCreateArgDescription.clear();
+        for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
+            EraseQuickCreateDraftForTest();
+            IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+            ctx->KeyChars("Popup text");
+            ctx->Yield(2);
+            AskAndAnswerDiscard(ctx, key);
+            IM_CHECK_NO_RET(g_ui.showQuickCreateIssue);
+            IM_CHECK_STR_EQ_NO_RET(QuickCreateSummaryText().c_str(), "Popup text");
+            IM_CHECK_STR_EQ_NO_RET(KeptDraftText("quickcreate.summary", "popup").c_str(), "Popup text");
+            DeactivateFieldForTest(ctx);
+            g_ui.showQuickCreateIssue = false;
+            ctx->Yield(2);
+        }
+        EraseQuickCreateDraftForTest();
+    };
 }
 
 // Audit #51: what is typed in Quick Create survives closing the window. It comes back at the next open
@@ -1729,7 +1853,7 @@ void OtherWindowGuiFunc(ImGuiTestContext* /*ctx*/) {
 }
 
 // A popup that belongs to another window is open: Esc in quick-create still closes quick-create. Only the popups
-// quick-create opened itself (a dropdown, the discard question) hold the Esc back for the frame that closes them.
+// quick-create opened itself (a dropdown) hold the Esc back for the frame that closes them.
 void RegisterQuickCreateEscIgnoresOtherWindowsPopups(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "QuickCreate_EscIgnoresOtherWindowsPopups");
     t->GuiFunc = OtherWindowGuiFunc;
@@ -1769,7 +1893,7 @@ void RegisterNewIssueDraftRowWaitsForRunningCreate(ImGuiTestEngine* engine) {
         const JiraSiteSwitch site(*app);
         ClearNewIssueDraftForTest();
         IM_CHECK_NO_RET(site.To(ctx, "first.invalid"));
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         const std::string firstScope = RowDraftScope();
@@ -1802,7 +1926,7 @@ void RegisterNewIssueDraftRowWaitsForRunningCreate(ImGuiTestEngine* engine) {
         }
         smatchet::drafts::Erase("newissue.row", firstScope);
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         IM_CHECK_NO_RET(site.Restore(ctx));
     };
 }
@@ -1825,7 +1949,7 @@ void RegisterNewIssueDraftRowOverTwoTrackers(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         g_ui.newIssueDraft.FieldValues["summary"] = "Corrected in the row";
         g_ui.newIssueDraft.FieldValues["environment"] = "Linux";
@@ -1891,7 +2015,7 @@ void RegisterNewIssueDraftRowOverTwoTrackers(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET((ctx->ItemInfo("**/Cancel").ItemFlags & ImGuiItemFlags_Disabled) == 0);
         smatchet::drafts::Erase("newissue.row", gitHubScope);
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         ctx->Yield(2);
     };
 }
@@ -1945,7 +2069,7 @@ void RegisterNewIssueDraftRowStaysWithItsPane(ImGuiTestEngine* engine) {
             [&] { return g_ui.gridPanes.size() == 2 && g_ui.focusedPaneId != homeId && !app->IsSyncPendingOrActive(); },
             600);
         IM_CHECK_NO_RET(opened);
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(5);
         ctx->SetRef("Draft row keys host");
         SmatchetToastManager::Instance().DismissAllLive();
@@ -1977,27 +2101,21 @@ void RegisterNewIssueDraftRowStaysWithItsPane(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(g_ui.newIssueDraftActive && !RowCreateIsLocked(ctx));
             IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Stays here");
 
-            s_draftRowHostReadOnly = true;
-            ctx->Yield(2);
-            IM_CHECK_NO_RET(RowCreateIsLocked(ctx));
-            IM_CHECK_NO_RET((ctx->ItemInfo("**/Cancel").ItemFlags & ImGuiItemFlags_Disabled) == 0);
-
-            // Closed and restored without an input drawn since: Cancel still asks, for the kept text would go with it.
+            // Closed and restored in a view without the text's column: Cancel still asks, for the kept text would go
+            // with it.
             CancelUnfinishedNewIssueForGridChange(g_ui);
-            s_draftRowHostReadOnly = false;
             ctx->Yield(2);
-            s_draftRowHostReadOnly = true;
+            s_draftRowHostProject = true;
             g_ui.newIssueDraft.ProjectKey = "SMAT";
             g_ui.newIssueDraftActive = true;
             g_ui.newIssueFocusSummaryPending = true;
             ctx->Yield(3);
-            IM_CHECK_NO_RET(RowCreateIsLocked(ctx));
             ctx->ItemClick("**/Cancel");
             ctx->Yield(2);
             IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
             IM_CHECK_NO_RET(KeptDraftText("newissue.row", scope.c_str()).find("Stays here") != std::string::npos);
             ctx->ItemClick("//$FOCUSED/Keep editing");
-            s_draftRowHostReadOnly = false;
+            s_draftRowHostProject = false;
             ctx->Yield(3);
             IM_CHECK_STR_EQ_NO_RET(DraftEditBufText("summary").c_str(), "Stays here");
             DeactivateFieldForTest(ctx);
@@ -2012,6 +2130,7 @@ void RegisterNewIssueDraftRowStaysWithItsPane(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.focusedPane().backendKey == "GitHub"; }, 600));
             ctx->Yield(6);
             IM_CHECK_NO_RET(g_ui.newIssueDraftActive && RowCreateIsLocked(ctx));
+            IM_CHECK_NO_RET((ctx->ItemInfo("**/Cancel").ItemFlags & ImGuiItemFlags_Disabled) == 0);
             // Another query in that pane under the other tracker: the row still waits.
             g_ui.cfg.JqlQuery = "is:open label:other";
             ctx->Yield(4);
@@ -2024,7 +2143,7 @@ void RegisterNewIssueDraftRowStaysWithItsPane(ImGuiTestEngine* engine) {
         }
         smatchet::drafts::Erase("newissue.row", scope);
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         IM_CHECK_NO_RET(RunCommand(ctx, *app, "view.activate", {{"id", homeViewId}}).Ok);
         IM_CHECK_NO_RET(RunCommand(ctx, *app, "view.delete", {{"id", otherViewId}}).Ok);
         ctx->Yield(3);
@@ -2048,7 +2167,7 @@ void RegisterDraftsAdoptTheFirstSite(ImGuiTestEngine* engine) {
         ClearNewIssueDraftForTest();
         EraseQuickCreateDraftForTest();
         IM_CHECK_NO_RET(site.ToNone(ctx));
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         const std::string noSiteScope = RowDraftScope();
@@ -2073,7 +2192,7 @@ void RegisterDraftsAdoptTheFirstSite(ImGuiTestEngine* engine) {
         g_ui.showQuickCreateIssue = false;
         EraseQuickCreateDraftForTest();
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         ctx->Yield(2);
         IM_CHECK_NO_RET(site.Restore(ctx));
     };
@@ -2133,7 +2252,24 @@ void RegisterQuickCreateWaitsForItsTracker(ImGuiTestEngine* engine) {
         DeactivateFieldForTest(ctx);
         g_ui.showQuickCreateIssue = false;
         EraseQuickCreateDraftForTest();
+        const std::string gitHubKey = app->FocusedCacheBackendKey();
         IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+
+        // Open and empty for Jira while GitHub has the focus: a draft that turns up now is read for Jira, so the
+        // people of GitHub in it are plain text.
+        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        DeactivateFieldForTest(ctx);
+        two_tracker::GitHubPane again;
+        if (again.Open(ctx, *app)) {
+            smatchet::drafts::Put("quickcreate.mention_site", "popup", gitHubKey);
+            smatchet::drafts::Put("quickcreate.description", "popup", "Ask [@Ann](mention:ann-id)");
+            ctx->Yield(3);
+            IM_CHECK_STR_EQ_NO_RET(QuickCreateDescriptionText().c_str(), "Ask @Ann");
+        }
+        DeactivateFieldForTest(ctx);
+        g_ui.showQuickCreateIssue = false;
+        EraseQuickCreateDraftForTest();
+        IM_CHECK_NO_RET(again.Close(ctx, *app));
     };
 }
 
@@ -2189,7 +2325,7 @@ void RegisterNewIssueDraftRowCreateOutcomes(ImGuiTestEngine* engine) {
         }
         BucketE::UiTestWriteScope writeScope;
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         const std::string scope = RowDraftScope();
@@ -2258,7 +2394,7 @@ void RegisterNewIssueDraftRowCreateOutcomes(ImGuiTestEngine* engine) {
 
         toasts.DismissAllLive();
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         ctx->Yield(2);
     };
 }
@@ -2364,7 +2500,7 @@ void RegisterDraftDiscardQuestionsKeepOnEnter(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(GImGui->OpenPopupStack.Size == before);
         };
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         for (const ImGuiKey key : {ImGuiKey_Enter, ImGuiKey_Escape}) {
@@ -2377,7 +2513,7 @@ void RegisterDraftDiscardQuestionsKeepOnEnter(ImGuiTestEngine* engine) {
             DeactivateFieldForTest(ctx); // or ImGui hands its copy of the text to the next row's field
         }
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = false;
+        host.reset();
         ctx->Yield(2);
         g_ui.quickCreateArgSummary.clear();
         g_ui.quickCreateArgDescription.clear();
@@ -2447,7 +2583,7 @@ void RegisterDraftFieldsKeepWhatIsGiven(ImGuiTestEngine* engine) {
         noOptions.Fields.push_back(SelectField("issuetype", TrackerFieldFamily::IssueType, "10001", "Bug"));
         catalogs.Use(noOptions);
         ClearNewIssueDraftForTest();
-        s_drawDraftRowHost = true;
+        std::unique_ptr<DraftRowHostScope> host = std::make_unique<DraftRowHostScope>();
         ctx->Yield(2);
         ctx->WindowFocus("Draft row keys host");
         IM_CHECK_NO_RET(OpenDraftWithNewIssueButton(ctx));
@@ -2531,7 +2667,7 @@ void RegisterDraftFieldsKeepWhatIsGiven(ImGuiTestEngine* engine) {
         ClearNewIssueDraftForTest();
         smatchet::recents::EndSharedTestScope();
         s_draftRowHostProject = false;
-        s_drawDraftRowHost = false;
+        host.reset();
 
         // #3269: opened for another project, whose "Bug" has an id of its own.
         TrackerFieldCatalogResult other;
@@ -2663,15 +2799,13 @@ void RegisterNewIssueDraftRowRenderSmoke(ImGuiTestEngine* engine) {
 //   a) EMPTY (always): the host window being live proves the panel's empty-guard
 //      branch (FetchOfflineQueueData → total==0 → return false) ticked under the
 //      engine's in-frame assert trap. This is the HARD assertion.
-//   b) POPULATED (opportunistic): we enqueue one synthetic create via
+//   b) POPULATED: we enqueue one synthetic create via
 //      AppController::QueueCreateOffline (a pure local-SQLite write — no backend) so
 //      total>0 forces the panel BODY (header + toolbar + table) to render. The
 //      OfflineQueueService is only constructed when the local cache is live, which
-//      the minimal UiTestScenario boot does not always provide — so when
-//      QueueCreateOffline returns 0 we log it and stay on the empty-path coverage
-//      rather than failing (the test self-upgrades the day the harness gains a live
-//      cache; see the tooling backlog entry). When it succeeds we clean up the row
-//      via DeletePendingCreates so it never leaks into a later test.
+//      test-ui-data-dependent-windows.sh asks for with SMATCHET_UITEST_WITH_LOCAL_CACHE=1.
+//      Without it a QueueCreateOffline that returns 0 is a skip; with it, a failure.
+//      The row is removed again via DeletePendingCreates so it never leaks into a later test.
 void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
     ImGuiTest* t =
         IM_REGISTER_TEST(engine, "DataDependentWindowsSmoke", "OfflineQueuePanel_RendersInlineInActiveProject");
@@ -2708,7 +2842,10 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
             return;
         }
 
-        // Populated-path coverage (opportunistic — needs a live local cache).
+        // Populated-path coverage (needs a live local cache). The network goes down first: with it up the queued issue
+        // is created at once, and its row is gone before the panel draws it.
+        const smatchet_tests::ScopedFakeNetworkReset networkReset;
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
         IssueDraft draft;
         draft.ProjectKey = "SMAT";
         draft.IssueTypeName = "Task";
@@ -2729,9 +2866,8 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(queuedId > 0);
                 return;
             }
-            ctx->LogInfo("OfflineQueue populated path SKIPPED: QueueCreateOffline returned %lld "
-                         "(OfflineQueueService not constructed — no live local cache under this harness). "
-                         "Empty-guard path covered above.",
+            ctx->LogInfo("SKIP: the panel with rows needs SMATCHET_UITEST_WITH_LOCAL_CACHE=1: QueueCreateOffline "
+                         "returned %lld. Only the empty panel was drawn.",
                          static_cast<long long>(queuedId));
             return;
         }
@@ -2748,11 +2884,9 @@ void RegisterOfflineQueuePanelRenderSmoke(ImGuiTestEngine* engine) {
         });
         IM_CHECK_NO_RET(stillVisible);
         if (stillVisible) {
-            // The panel wraps its toolbar in PushID("unifiedOfflineQueues"); address
-            // the Copy button through that scope. Best-effort (logged, not asserted) —
-            // the host-window-live + non-empty-queue pair is the hard past-guard proof.
-            const bool copyBtnPresent = ctx->ItemExists("unifiedOfflineQueues/Copy selected##unifiedoff");
-            ctx->LogInfo("OfflineQueue toolbar Copy button reachable: %d", copyBtnPresent ? 1 : 0);
+            // The toolbar is drawn only while the queue has a row, a few frames later because a worker publishes the
+            // queue: finding its Copy button proves that the panel drew past its empty guard.
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ctx->ItemExists("**/Copy selected##unifiedoff"); }));
         }
 
         // Restore: delete the synthetic row so it never leaks into a later test.
@@ -2792,6 +2926,9 @@ extern "C" void SmatchetRegisterDataDependentWindowsSmokeTests(ImGuiTestEngine* 
     RegisterQuickCreateEscKeys(engine);
     RegisterQuickCreateCreateNamesItsKey(engine);
     RegisterQuickCreateSaysWhatIsMissing(engine);
+    RegisterDraftRowOpensOnCreate(engine);
+    RegisterRowDiscardQuestionKeys(engine);
+    RegisterQuickCreateDiscardQuestionKeys(engine);
     RegisterQuickCreateDraftKept(engine);
 #if defined(SMATCHET_WITH_WHISPER)
     RegisterQuickCreateKeepsDictatedText(engine);

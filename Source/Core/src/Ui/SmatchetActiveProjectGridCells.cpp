@@ -27,6 +27,7 @@
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/ActionKeysPure.h"
 #include "UiPerfMonitor.h"
 
 #include "imgui.h"
@@ -817,9 +818,8 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
     const std::vector<CachedTicket>& tickets = ctx.tickets;
     const std::vector<TicketGridColumn>& columns = ctx.columns;
 
-    // The new-issue draft is session-level state (one draft) — focused pane only. Under a tracker error an open row is
-    // drawn locked: with its Cancel out of reach, no other pane could start an issue.
-    if (ctx.pane.focused && !d.cfg.ReadOnlyMode) {
+    // The new-issue draft is session-level state (one draft) — focused pane only.
+    if (smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode) && ctx.pane.focused) {
         SMATCHET_UI_PERF_SCOPE("activeProject:grid.newIssue");
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {
@@ -836,7 +836,7 @@ void SmatchetUI::drawActiveProjectGridNewIssue(ActiveProjectDrawCtx& ctx) {
         // row's.
         const ImGuiContext& g = *ImGui::GetCurrentContext();
         const bool aliveBefore = g.NavIdIsAlive;
-        RenderNewIssueDraftRow(app, d, columns, d.cfg, lastVisibleTicket, ctx.readOnlyMode);
+        RenderNewIssueDraftRow(app, d, columns, d.cfg, lastVisibleTicket);
         NoteRowControlFocus(ctx.pane.gridState, !aliveBefore && g.NavIdIsAlive);
     }
 }

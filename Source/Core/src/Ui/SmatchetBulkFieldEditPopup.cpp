@@ -487,6 +487,7 @@ void Proceed(PopupEnv& e, const std::vector<std::string>& values) {
         // Re-run the pre-flight with the values, so the confirm text knows how many rows will really change.
         std::vector<std::vector<std::string>> rowValues;
         req.Preview = PrepareBulkFieldEditJob(e.App, req.PaneId, field, req.IssueIds, values, mode, &rowValues);
+        req.EmptiesCells = smatchet::grid::bulk::EmptiesAnyCell(req.Preview, rowValues);
         req.CurrentStage = BulkEditPopupRequest::Stage::Confirm;
         req.ConfirmPending = true;
         return;
@@ -570,14 +571,15 @@ const char* FreeValueHint(const BulkEditPopupRequest& req) {
     return clears ? "Text (empty clears)" : "Text (required)";
 }
 
-// What the typed text means for the field on a row that holds `current`, in the form the editors queue; false when it
-// does not read as the field's kind. The paste reader, so a typed value and a pasted one parse alike.
-bool ReadFreeValue(const BulkEditPopupRequest& req, const std::string& text, const std::string& current,
+// What the typed text means for the popup's field on a row that holds `current`, in the form the editors queue; false
+// when it does not read as the field's kind. The paste reader, so a typed value and a pasted one parse alike.
+bool ReadFreeValue(const PopupEnv& e, const std::string& text, const std::string& current,
                    std::vector<std::string>& out) {
+    const BulkEditPopupRequest& req = e.Req;
     if (TrimCopy(text).empty() && !ClearAllowed(req)) {
         return false; // an empty value would clear a field that must keep one
     }
-    smatchet::grid::paste::PasteValueInput in;
+    smatchet::grid::paste::PasteValueInput in(TrackerParseExplain::BareUnitFromSetting(e.D.cfg.BareDurationIsHours));
     in.Text = text;
     in.Current = current;
     return smatchet::grid::paste::ResolveCellText(req.Field, in, GridToday(), out);
@@ -605,7 +607,7 @@ void ApplyFreeValue(PopupEnv& e) {
         smatchet::grid::bulk::BulkRowInput input;
         input.IssueId = issueId;
         if (it == byId.end() ||
-            !ReadFreeValue(req, req.FreeText, it->second->GetFieldValue(req.Field.Id), input.Values)) {
+            !ReadFreeValue(e, req.FreeText, it->second->GetFieldValue(req.Field.Id), input.Values)) {
             ++skipped;
             continue;
         }
@@ -685,7 +687,7 @@ void DrawDateValue(PopupEnv& e, bool isDateTime) {
     switch (outcome) {
     case TrackerDateTimeFieldEditor::FullPickerOutcome::Apply: {
         std::vector<std::string> unused;
-        if (ReadFreeValue(req, picked, sample, unused)) {
+        if (ReadFreeValue(e, picked, sample, unused)) {
             req.FreeText = picked;
             FinishFreeValue(e, FreeAction::Apply);
         }
@@ -716,8 +718,8 @@ void DrawDurationValue(PopupEnv& e) {
     DrawDurationFieldWithSuggestions(kLabel, buffer, sizeof(buffer), 0, nullptr, nullptr, nullptr, false,
                                      &explicitSubmit, /*typeToEditFocus=*/true);
     req.FreeText = buffer;
-    const TrackerParseExplain::DurationParse parsed =
-        TrackerParseExplain::ParseDurationInput(req.FreeText, TrackerParseExplain::BareNumberUnit::Minutes);
+    const TrackerParseExplain::DurationParse parsed = TrackerParseExplain::ParseDurationInput(
+        req.FreeText, TrackerParseExplain::BareUnitFromSetting(e.D.cfg.BareDurationIsHours));
     if (!parsed.Ok && !parsed.Empty) {
         smatchet::ui::DrawInlineParseError(parsed.Message);
     } else if (parsed.Ok && !parsed.Empty && !EqualsIgnoreCaseAscii(TrimCopy(req.FreeText), parsed.Canonical)) {
@@ -742,7 +744,7 @@ void DrawPlainValue(PopupEnv& e) {
     std::string sample;
     const bool haveSample = FirstSampleValue(req, sample);
     std::vector<std::string> unused;
-    const auto reads = [&]() { return haveSample && ReadFreeValue(req, req.FreeText, sample, unused); };
+    const auto reads = [&]() { return haveSample && ReadFreeValue(e, req.FreeText, sample, unused); };
     SmatchetInput::TextOptions options;
     options.hint = FreeValueHint(req);
     options.focusOnAppear = true;
@@ -885,6 +887,7 @@ void DrawConfirmBody(PopupEnv& e) {
     smatchet::ui::ConfirmFooterSpec footer;
     footer.PrimaryLabel = applyLabel.c_str();
     footer.CancelLabel = cancelLabel.c_str();
+    footer.PrimaryDestructive = req.EmptiesCells;
     const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(req.ConfirmScope, footer);
     if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         StartBulkFieldEdit(e.App, e.D, req.PaneId, EffectiveField(e.App, req), req.IssueIds, req.PendingValues,

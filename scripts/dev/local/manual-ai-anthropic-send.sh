@@ -32,7 +32,7 @@ OUT="$UI_TEST_OUTPUT"
 
 echo "$OUT"
 
-if echo "$OUT" | grep -q '"ok": true'; then
+if grep -q '"ok": true' <<<"$OUT"; then
     echo
     echo "ai.send-once: ok=true"
     exit 0

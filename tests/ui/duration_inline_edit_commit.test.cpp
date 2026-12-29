@@ -637,6 +637,38 @@ void RegisterSuggestionsTypedOpen(ImGuiTestEngine* engine) {
     };
 }
 
+// Bare unit. The row offered for a number with no unit follows the user's setting: "90" is 1h 30m in minutes only.
+void RegisterSuggestionsReadTheBareUnit(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DurationInlineEdit", "Suggestions_BareNumberFollowsTheSetting");
+    t->UserData = &g_state;
+    t->GuiFunc = [](ImGuiTestContext* ctx) { DrawDurationEditorHarness(ctx); };
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        const SuggestionsForTest suggestions({"15m", "1h 30m"});
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            ResetFixture("");
+            StartEditing("");
+            ctx->SetRef("SmatchetTest::DurationInlineEdit");
+            ctx->Yield(4);
+            IM_CHECK(SuggestionRow(ctx, "1h 30m") != 0);
+            ctx->KeyChars("90");
+            ctx->Yield(2);
+            IM_CHECK_STR_EQ_NO_RET(g_state.state.EditBuffer, "90");
+            IM_CHECK_NO_RET((SuggestionRow(ctx, "1h 30m") != 0) == !hours);
+            ctx->KeyPress(ImGuiKey_Escape); // the list, when it is up
+            if (IsEditing()) {
+                ctx->KeyPress(ImGuiKey_Escape);
+            }
+            ctx->Yield(2);
+            IM_CHECK(!IsEditing());
+        }
+    };
+}
+
 // NOTE on the two duration gestures NOT covered as bucket-E here:
 //   - Pure FOCUS-LOSS commit of a *changed* duration value, and
 //   - In-place EDIT (backspace/replace) of an existing duration value,
@@ -990,6 +1022,33 @@ void RegisterWorklogEnterOnBadTimeSpent(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(snap.TimeSpent.c_str(), "0m");
         IM_CHECK_NO_RET(g_worklogMutations.CallCount() == 0);
         CloseWorklogDialog(ctx);
+    };
+}
+
+// A time with no unit is minutes or hours, as the user's setting says, in what the dialog sends.
+void RegisterWorklogBareNumberFollowsSetting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_BareNumberFollowsTheSetting");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        struct RestoreSetting {
+            bool Saved = g_ui.cfg.BareDurationIsHours;
+            ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+        } restore;
+        for (const bool hours : {false, true}) {
+            g_ui.cfg.BareDurationIsHours = hours;
+            if (!OpenWorklogDialogForTest(ctx)) {
+                return;
+            }
+            IM_CHECK_NO_RET(WaitForCaretInTimeSpent(ctx));
+            ctx->KeyChars("2");
+            ctx->KeyPress(ImGuiKey_Enter);
+            IM_CHECK_NO_RET(WorklogYieldUntil(ctx, 300, []() { return !GetWorklogDialogSnapshotForTests().Active; }));
+            const std::vector<RecordingWorklogMutations::Call> calls = g_worklogMutations.Calls();
+            IM_CHECK_NO_RET(calls.size() == 1);
+            if (!calls.empty()) {
+                IM_CHECK_STR_EQ_NO_RET(calls.front().TimeSpent.c_str(), hours ? "2h" : "2m");
+            }
+            CloseWorklogDialog(ctx);
+        }
     };
 }
 
@@ -2520,9 +2579,11 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterSuggestionsButton(engine);                         // D5: the button, the scrollbar
     RegisterPressWhileCaretReturns(engine);                    // D6: a press elsewhere still ends the edit
     RegisterSuggestionsTypedOpen(engine);                      // D7: a typed character narrows the list
+    RegisterSuggestionsReadTheBareUnit(engine);                // Bare unit: "90" in minutes or hours
     RegisterTooLongStoredValueNeverCommits(engine);            // D8: too long for the buffer → no PUT, ends
     RegisterWorklogOpensWithCaretInTimeSpent(engine);          // E: worklog dialog, caret on open
     RegisterWorklogEnterOnBadTimeSpent(engine);                // F: Enter on a bad value
+    RegisterWorklogBareNumberFollowsSetting(engine);           // the unit of a number typed alone
     RegisterWorklogEnterSavesOnce(engine);                     // G: Enter saves once
     RegisterWorklogCtrlEnterFromDescription(engine);           // H: Ctrl+Enter from the description
     RegisterWorklogEscOnUntouchedDialog(engine);               // I: Esc, nothing typed

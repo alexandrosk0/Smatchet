@@ -9,10 +9,10 @@
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DraftStore.h"
+#include "QuickCreateDraftKeys.h"
 #include "Diagnostics/EngineContextFormat.h"
 #include "Diagnostics/EngineHostContext.h"
 #include "FilterDropdown.h"
-#include "SmatchetDestructiveButton.h"
 #include "TrackerOptionDropdown.h"
 #include "IssueDraft.h"
 #include "Json/BoundedJsonParse.h"
@@ -44,14 +44,15 @@
 #include <cstdint>
 #include <cstring>
 #include <future>
+#include <map>
 #include <memory>
 #include <string>
 #include <vector>
 
 namespace {
 
-const std::size_t kSummaryBufCap = 1024u;
-const std::size_t kQcDescBufCap = 64u * 1024u;
+const std::size_t kSummaryBufCap = smatchet::drafts::kQuickCreateSummaryBufBytes;
+const std::size_t kQcDescBufCap = smatchet::drafts::kQuickCreateDescriptionBufBytes;
 
 // The description box's composer (Template picker, Ctrl+P preview, people popup). Session-only; reset on open and on
 // close.
@@ -104,13 +105,12 @@ void AssignBuf(std::vector<char>& buf, std::size_t cap, const std::string& text)
 // does not lose it (INPUT_UX_AUDIT.md #51). One popup, so one scope. Only the two texts are kept: the
 // project and type come from the open's own seed. The description is kept only once the user edited it:
 // the context prefill writes it otherwise, and runs again at each open.
-constexpr const char* kQuickCreateSummaryDraftSurface = "quickcreate.summary";
-constexpr const char* kQuickCreateDescriptionDraftSurface = "quickcreate.description";
-// Set when a create of the kept text failed in a way that may still have created the issue.
-constexpr const char* kQuickCreateMaybeCreatedSurface = "quickcreate.maybe_created";
-// The pane the kept description was written for: its mention tokens hold that site's account ids.
-constexpr const char* kQuickCreateMentionSiteSurface = "quickcreate.mention_site";
-constexpr const char* kQuickCreateDraftScope = "popup";
+constexpr const char* kQuickCreateSummaryDraftSurface = smatchet::drafts::kQuickCreateSummarySurface;
+constexpr const char* kQuickCreateDescriptionDraftSurface = smatchet::drafts::kQuickCreateDescriptionSurface;
+using smatchet::drafts::kQuickCreateMaybeCreatedSurface;
+using smatchet::drafts::kQuickCreateMentionSiteSurface;
+using smatchet::drafts::kQuickCreateSavedByCommandSurface;
+constexpr const char* kQuickCreateDraftScope = smatchet::drafts::kQuickCreateScope;
 // The kept draft was marked "may have been created" before the running create started, so a definite refusal of this
 // one leaves the mark.
 bool s_quickCreateMarkedBeforeSend = false;
@@ -146,32 +146,74 @@ bool s_quickCreateDraftRestored = false;
 // then the edited text replaces it whole (TakeOverQuickCreateDraft).
 bool s_quickCreateSyncSuspended = false;
 
+// The fields show, or showed, the draft a command saved (draft.save), not the user's own.
+bool s_quickCreateShowsCommandDraft = false;
+
 const char* BufCStr(const std::vector<char>& buf) { return buf.empty() ? "" : buf.data(); }
+
+bool CommandDraftKept() {
+    smatchet::drafts::DraftEntry note;
+    return smatchet::drafts::Get(kQuickCreateSavedByCommandSurface, kQuickCreateDraftScope, note);
+}
+
+void ForgetSyncedQuickCreateText() {
+    s_quickCreateShowsCommandDraft = false;
+    s_quickCreateSyncedSummary.clear();
+    s_quickCreateSyncedDescription.clear();
+}
+
+// Everything the store keeps for this window, in one step.
+void EraseQuickCreateEntries() {
+    smatchet::drafts::EraseAll(kQuickCreateDraftScope, smatchet::drafts::QuickCreateSurfaces());
+    ForgetSyncedQuickCreateText();
+}
+
+// The fields were only emptied: what they showed goes. A kept text that this window never showed (the drafts file could
+// be read only after the window was open) stays, and comes up in the empty fields.
+void EraseShownQuickCreateEntries() {
+    std::vector<std::string> shown;
+    if (!s_quickCreateSyncedSummary.empty()) {
+        shown.push_back(kQuickCreateSummaryDraftSurface);
+    }
+    if (!s_quickCreateSyncedDescription.empty()) {
+        shown.push_back(kQuickCreateDescriptionDraftSurface);
+        shown.push_back(kQuickCreateMentionSiteSurface);
+    }
+    smatchet::drafts::EraseShown(kQuickCreateDraftScope, shown, smatchet::drafts::QuickCreateTextSurfaces(),
+                                 smatchet::drafts::QuickCreateNoteSurfaces());
+    ForgetSyncedQuickCreateText();
+}
 
 void SyncQuickCreateDraft(const UiDrawSession& d) {
     if (d.quickCreateInFlight || s_quickCreateSyncSuspended) {
         return; // being sent (the draft is erased when it lands), or the caller's text, not yet the user's
     }
-    bool changed = false;
     const char* summary = BufCStr(d.quickCreateSummaryBuf);
+    const char* editedDescription = d.quickCreateDescUserEdited ? BufCStr(d.quickCreateDescBuf) : "";
+    if (s_quickCreateSyncedSummary == summary && s_quickCreateSyncedDescription == editedDescription) {
+        return;
+    }
+    if (summary[0] == '\0' && editedDescription[0] == '\0') {
+        // Usually nothing is kept any more then, so no note either: a later draft could be mistaken for the one it was
+        // about.
+        EraseShownQuickCreateEntries();
+        return;
+    }
+    if (!s_quickCreateShowsCommandDraft && CommandDraftKept()) {
+        // Saved in the very frame the user began to type: never on screen, and it must not mix with their text.
+        EraseQuickCreateEntries();
+    }
     if (s_quickCreateSyncedSummary != summary) {
         s_quickCreateSyncedSummary = summary;
         smatchet::drafts::Put(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope, s_quickCreateSyncedSummary);
-        changed = true;
     }
-    const char* description = d.quickCreateDescUserEdited ? BufCStr(d.quickCreateDescBuf) : "";
-    if (s_quickCreateSyncedDescription != description) {
-        s_quickCreateSyncedDescription = description;
+    if (s_quickCreateSyncedDescription != editedDescription) {
+        s_quickCreateSyncedDescription = editedDescription;
         smatchet::drafts::Put(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope,
                               s_quickCreateSyncedDescription);
         smatchet::drafts::Put(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope,
                               s_quickCreateSyncedDescription.empty() ? std::string()
                                                                      : s_quickCreateComposer.mention.BackendKey);
-        changed = true;
-    }
-    if (changed && s_quickCreateSyncedSummary.empty() && s_quickCreateSyncedDescription.empty()) {
-        // Nothing kept any more, so nothing a later draft could be mistaken for.
-        smatchet::drafts::Erase(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope);
     }
 }
 
@@ -195,12 +237,7 @@ void EraseQuickCreateDraft() {
     if (s_quickCreateSyncSuspended) {
         return; // the caller's text, never edited: a kept draft this open did not show stays kept
     }
-    smatchet::drafts::Erase(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope);
-    smatchet::drafts::Erase(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope);
-    smatchet::drafts::Erase(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope);
-    smatchet::drafts::Erase(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope);
-    s_quickCreateSyncedSummary.clear();
-    s_quickCreateSyncedDescription.clear();
+    EraseQuickCreateEntries();
 }
 
 // The user edited text the open passed in: it is theirs now and replaces the kept entry whole (one popup,
@@ -219,24 +256,28 @@ void TakeOverQuickCreateDraft() {
 // At open, after the seed: puts back a kept summary / description, unless the open passed its own text
 // (`summary=` / `description=` arguments are what the caller wants in the fields). Then neither comes back,
 // and the kept entry stays as it is until the user edits a field; then the edited text replaces it whole
-// (TakeOverQuickCreateDraft).
-void RestoreQuickCreateDraft(const AppController& app, UiDrawSession& d, bool openPassedText) {
+// (TakeOverQuickCreateDraft). Mentions are read for the window's own site, not for the one focused now.
+void RestoreQuickCreateDraft(UiDrawSession& d, bool openPassedText) {
     s_quickCreateDraftRestored = false;
+    s_quickCreateShowsCommandDraft = false;
     s_quickCreateSyncSuspended = openPassedText;
     if (openPassedText) {
         return;
     }
-    smatchet::drafts::DraftEntry kept;
-    if (smatchet::drafts::Get(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope, kept)) {
-        AssignBuf(d.quickCreateSummaryBuf, kSummaryBufCap, kept.Text);
+    const std::map<std::string, std::string> kept =
+        smatchet::drafts::GetAll(kQuickCreateDraftScope, smatchet::drafts::QuickCreateSurfaces());
+    s_quickCreateShowsCommandDraft = kept.count(kQuickCreateSavedByCommandSurface) != 0;
+    const auto summary = kept.find(kQuickCreateSummaryDraftSurface);
+    if (summary != kept.end()) {
+        AssignBuf(d.quickCreateSummaryBuf, kSummaryBufCap, summary->second);
         s_quickCreateDraftRestored = true;
     }
-    if (smatchet::drafts::Get(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope, kept)) {
-        smatchet::drafts::DraftEntry site;
-        const bool siteKnown = smatchet::drafts::Get(kQuickCreateMentionSiteSurface, kQuickCreateDraftScope, site);
+    const auto description = kept.find(kQuickCreateDescriptionDraftSurface);
+    if (description != kept.end()) {
+        const auto site = kept.find(kQuickCreateMentionSiteSurface);
         AssignBuf(d.quickCreateDescBuf, kQcDescBufCap,
-                  smatchet::ui::composer::MentionTextFromStore(kept.Text, siteKnown ? site.Text : std::string(),
-                                                               app.FocusedCacheBackendKey()));
+                  smatchet::ui::composer::MentionTextFromStore(
+                      description->second, site != kept.end() ? site->second : std::string(), s_quickCreateSiteKey));
         d.quickCreateDescUserEdited = true; // typed by the user: the context prefill must not replace it
         s_quickCreateDraftRestored = true;
     }
@@ -244,32 +285,67 @@ void RestoreQuickCreateDraft(const AppController& app, UiDrawSession& d, bool op
     s_quickCreateSyncedDescription = d.quickCreateDescUserEdited ? BufCStr(d.quickCreateDescBuf) : "";
 }
 
+// A draft can turn up while the window is open: draft.save wrote it, or the drafts file could be read only now. With
+// nothing typed it comes up at once: kept unseen, it would be lost to the next text typed here. True in the frame in
+// which it comes up.
+bool ShowDraftSavedWhileOpen(UiDrawSession& d) {
+    // The texts themselves, not "was edited" or "was restored": those stay set when the user empties a field by hand.
+    const bool anyText = BufCStr(d.quickCreateSummaryBuf)[0] != '\0' ||
+                         (d.quickCreateDescUserEdited && BufCStr(d.quickCreateDescBuf)[0] != '\0');
+    if (anyText || d.quickCreateInFlight || s_quickCreateSyncSuspended) {
+        return false;
+    }
+    smatchet::drafts::DraftEntry kept;
+    if (!smatchet::drafts::Get(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope, kept) &&
+        !smatchet::drafts::Get(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope, kept)) {
+        return false; // nothing kept, or a note whose text a full store dropped: the caret must stay in its field
+    }
+    // The caret may be in a field: ImGui's own copy would write its old text over the new one.
+    SmatchetInput::DropFieldEdit(s_summaryInputId);
+    SmatchetInput::DropFieldEdit(s_quickCreateComposer.inputId);
+    RestoreQuickCreateDraft(d, false);
+    return true;
+}
+
 void LaunchContextPrefill(AppController& app, UiDrawSession& d, bool quiet = false);
 
+// Longer than the window is wide: wrapped, and Clear goes below it, or both would end out of sight.
+void DrawWarningText(const char* text) {
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s", text);
+    ImGui::PopTextWrapPos();
+}
+
 // The "restored" line with its Clear button, above the fields. Clear empties both and gathers the context
-// description again, as a fresh open does; the next sync erases the kept entry.
+// description again, as a fresh open does.
 void DrawQuickCreateDraftNotice(AppController& app, UiDrawSession& d) {
     if (!s_quickCreateDraftRestored || d.quickCreateInFlight) {
         // Hidden while a create runs: Clear would empty the text being sent, and its result settles the entry.
         return;
     }
-    smatchet::drafts::DraftEntry maybeCreated;
-    if (smatchet::drafts::Get(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope, maybeCreated)) {
-        ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().WarningText, "%s",
-                           SmatchetLocalization::T("quickcreate.draft_restored_maybe_created",
-                                                   "Restored your unsaved issue. Its last Create may have gone "
-                                                   "through: check the tracker before creating it again."));
-    } else {
+    smatchet::drafts::DraftEntry note;
+    const bool maybeCreated = smatchet::drafts::Get(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope, note);
+    if (maybeCreated) {
+        DrawWarningText(SmatchetLocalization::T("quickcreate.draft_restored_maybe_created",
+                                                "Restored your unsaved issue. Its last Create may have gone "
+                                                "through: check the tracker before creating it again."));
+    }
+    if (s_quickCreateShowsCommandDraft) {
+        DrawWarningText(SmatchetLocalization::T("quickcreate.draft_saved_by_command",
+                                                "A command saved this issue, for example from a script or a "
+                                                "connected program. Read all of it before you create it."));
+    }
+    if (!maybeCreated && !s_quickCreateShowsCommandDraft) {
         ImGui::TextDisabled("%s",
                             SmatchetLocalization::T("quickcreate.draft_restored", "Restored your unsaved issue."));
+        ImGui::SameLine();
     }
-    ImGui::SameLine();
     if (ImGui::SmallButton(SmatchetLocalization::T("quickcreate.draft_clear", "Clear"))) {
         AssignBuf(d.quickCreateSummaryBuf, kSummaryBufCap, std::string());
         AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, std::string());
         d.quickCreateDescUserEdited = false;
         s_quickCreateDraftRestored = false;
-        smatchet::drafts::Erase(kQuickCreateMaybeCreatedSurface, kQuickCreateDraftScope);
+        EraseShownQuickCreateEntries();
         LaunchContextPrefill(app, d);
     }
 }
@@ -453,7 +529,7 @@ void SeedOnOpen(AppController& app, UiDrawSession& d) {
     AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, d.quickCreateArgDescription);
     // A description passed via args is caller content — the context prefill must not replace it.
     d.quickCreateDescUserEdited = !d.quickCreateArgDescription.empty();
-    RestoreQuickCreateDraft(app, d, !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
+    RestoreQuickCreateDraft(d, !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
     ClearOpenArgs(d);
     d.quickCreateError.clear();
     if (s_quickCreateDraftRestored) {
@@ -474,10 +550,10 @@ bool QuickCreateHasUserContent(const UiDrawSession& d) {
            (d.quickCreateDescUserEdited && !TrimCopy(BufText(d.quickCreateDescBuf)).empty());
 }
 
-// A popup (a dropdown or the discard question) was open over the quick-create window at the end
-// of the last frame. ImGui's keyboard-nav cancel closes that popup in NewFrame and gives the
-// keyboard back to the window before it draws, so the same Esc would otherwise also reach the
-// window and close it, or open the discard question again.
+// A popup was open over the quick-create window at the end of the last frame. ImGui's keyboard-nav cancel
+// closes a dropdown in NewFrame and gives the keyboard back to the window before it draws, so the same Esc would
+// otherwise also reach the window and close it, or open the discard question. (That question counts as a popup here
+// too, but it is a modal and takes its own Esc.)
 bool s_quickCreatePopupOpenLastFrame = false;
 
 // Is a popup open that the window being drawn opened, directly or through another popup? A popup of some
@@ -499,10 +575,12 @@ bool PopupOpenOverCurrentWindow() {
 
 // Keys for the popup, read before its fields draw so a field keeps its text: an InputText that
 // is still active when a key reaches it acts on it itself. Only while the popup itself has the
-// keyboard, and never for the Esc that just closed a dropdown or the discard question.
+// keyboard, and never for the Esc that just closed a dropdown.
 struct QuickCreateKeys {
     bool Submit = false;
     bool Escape = false;
+    /// The fields were filled in this frame: a press or click was made before the text was on screen.
+    bool TextJustAppeared = false;
 };
 
 QuickCreateKeys ReadQuickCreateKeys() {
@@ -604,6 +682,8 @@ void FinishSentQuickCreate(AppController& app, UiDrawSession& d) {
     }
     if (!summaryCleared || !descriptionCleared) {
         TakeOverQuickCreateDraft(); // typed while the create ran: the user's text, kept from now on
+    } else {
+        s_quickCreateSyncSuspended = false; // the caller's text is gone: a draft kept from before comes up
     }
     SyncQuickCreateDraft(d); // here: a closed or collapsed window does not, and a waiting open seeds the fields first
     if (!d.showQuickCreateIssue) {
@@ -771,18 +851,24 @@ void DrawIssueTypeRow(AppController& app, UiDrawSession& d) {
     ImGui::EndCombo();
 }
 
+// Why the last create failed, above the buttons.
+void DrawQuickCreateError(const UiDrawSession& d) {
+    if (d.quickCreateError.empty()) {
+        return;
+    }
+    ImGui::PushTextWrapPos(0.0f);
+    ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "%s", d.quickCreateError.c_str());
+    ImGui::PopTextWrapPos();
+    if (d.quickCreateQueueOffered) {
+        ImGui::TextDisabled(
+            "%s", SmatchetLocalization::T("quickcreate.full_flow_hint",
+                                          "Fields beyond this popup are required — use \"+ New issue\" in the grid."));
+    }
+}
+
 // Error banner + Create/Cancel + refresh-context, with Ctrl+Enter submit / Esc cancel.
 void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& keys, bool summaryEnter) {
-    if (!d.quickCreateError.empty()) {
-        ImGui::PushTextWrapPos(0.0f);
-        ImGui::TextColored(ImVec4(0.95f, 0.35f, 0.35f, 1.0f), "%s", d.quickCreateError.c_str());
-        ImGui::PopTextWrapPos();
-        if (d.quickCreateQueueOffered) {
-            ImGui::TextDisabled("%s", SmatchetLocalization::T(
-                                          "quickcreate.full_flow_hint",
-                                          "Fields beyond this popup are required — use \"+ New issue\" in the grid."));
-        }
-    }
+    DrawQuickCreateError(d);
     ImGui::Separator();
 
     const bool canSubmit = !d.quickCreateInFlight && !BufText(d.quickCreateSummaryBuf).empty() &&
@@ -829,7 +915,7 @@ void DrawActions(AppController& app, UiDrawSession& d, const QuickCreateKeys& ke
 
     // Create button, Ctrl+Enter anywhere in the popup, or Enter in Summary: one submit path. A
     // key press that cannot create yet says why, the way the disabled Create button would.
-    if (submitClicked || (canSubmit && (keys.Submit || summaryEnter))) {
+    if ((submitClicked && !keys.TextJustAppeared) || (canSubmit && (keys.Submit || summaryEnter))) {
         OnSubmit(app, d);
     } else if (!d.quickCreateInFlight && (keys.Submit || summaryEnter)) {
         d.quickCreateError = QuickCreateMissingReason(app, d);
@@ -933,11 +1019,15 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     SmatchetWindowExpand::DrawToggle(d);
     // First: the composer reads its keys (Ctrl+P, the people popup's) before this window's own.
     smatchet::ui::composer::BeginFrame(s_quickCreateComposer);
-    const QuickCreateKeys keys = ReadQuickCreateKeys();
+    QuickCreateKeys keys = ReadQuickCreateKeys();
 
     AdoptFirstSite(app);
     ResolveQuickCreateType(app, d);
-    FollowHostContext(app, d);
+    if (ShowDraftSavedWhileOpen(d) || d.quickCreateOpenLatch) {
+        keys = QuickCreateKeys{}; // a kept text must not be sent unseen
+        keys.TextJustAppeared = true;
+    }
+    FollowHostContext(app, d); // after the kept text: it never replaces that
     DrawQuickCreateDraftNotice(app, d);
     if (!d.quickCreateInFlight && OtherTrackerFocused(app)) {
         DrawOtherTrackerNotice(app, d);
@@ -965,7 +1055,8 @@ void SmatchetQuickCreateIssueUi_Draw(AppController& app, UiDrawSession& d) {
     }
     s_focusSummaryForNextIssue = !d.quickCreateOpenLatch && caret == NextIssueCaret::Wait;
     const bool summaryEnter = ImGui::InputText("##quickcreate_summary", d.quickCreateSummaryBuf.data(),
-                                               d.quickCreateSummaryBuf.size(), ImGuiInputTextFlags_EnterReturnsTrue);
+                                               d.quickCreateSummaryBuf.size(), ImGuiInputTextFlags_EnterReturnsTrue) &&
+                              !keys.TextJustAppeared;
     s_summaryInputId = ImGui::GetItemID();
     if (ImGui::IsItemEdited() && !d.quickCreateInFlight) {
         // The user's text now. Not while a create runs: its result settles the entry as it was when sent.

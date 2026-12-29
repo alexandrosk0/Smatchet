@@ -4,6 +4,8 @@
 
 #include <doctest/doctest.h>
 
+#include <chrono>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -275,4 +277,134 @@ TEST_CASE("LocalRefreshGate overlay: a re-saved row is the newest record, so the
     CHECK(has("ID-0") == "v2");
     CHECK(has("ID-1") == "<absent>");
     CHECK(has("EXTRA") == "s");
+}
+
+TEST_CASE("LocalRefreshGate: an edit stays known while a read that began before it holds its mark") {
+    LocalRefreshGate gate;
+    std::shared_ptr<const std::uint64_t> older = gate.HoldEdits();
+    gate.RecordEditedRow(1, "K", Row("A-1", "T"));
+    std::shared_ptr<const std::uint64_t> newer = gate.HoldEdits();
+    CHECK(gate.EditedSince("A-1", *older));
+    CHECK_FALSE(gate.EditedSince("A-1", *newer));
+
+    gate.ForgetEditsBefore(gate.Begin()); // what two change probes in a row do
+    CHECK(gate.EditedSince("A-1", *older));
+
+    const std::uint64_t mark = *older;
+    older.reset(); // the read is over; the newer one began after the edit
+    gate.ForgetEditsBefore(gate.Begin());
+    CHECK_FALSE(gate.EditedSince("A-1", mark));
+}
+
+TEST_CASE("LocalRefreshGate: a fetched row of the version from before a recent edit keeps the edited fields") {
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::time_point() + std::chrono::hours(1);
+    const auto ticket = [](const char* status, const char* updated) {
+        CachedTicket t;
+        t.id = "A-1";
+        t.fieldValues["status"] = status;
+        t.fieldValues["updated"] = updated;
+        return t;
+    };
+    const char* const kOld = "2026-01-02T03:04:05.000+0000";
+    const char* const kNew = "2026-01-02T03:09:05.000+0000";
+    smatchet::sync::LocalRefreshGate gate;
+    CachedTicket before = ticket("To Do", kOld);
+    before.fieldRichValues["status"] = "rich";
+    const CachedTicket shown = ticket("Done", kOld);
+    gate.NoteSavedEdit(before, shown, t0);
+
+    CachedTicket lagging = before;
+    lagging.fieldValues["updated"] = "2026-01-02T03:04:05.000Z"; // the same instant, written another way
+    lagging.fieldValues["labels"] = "a column the pane did not have";
+    CHECK(gate.KeepRecentEdit(shown, lagging, t0 + std::chrono::seconds(30)));
+    CHECK(lagging.GetFieldValue("status") == "Done");
+    CHECK(lagging.fieldRichValues.count("status") == 0); // the edit removed it
+    CHECK(lagging.GetFieldValue("labels") == "a column the pane did not have");
+
+    CachedTicket caughtUp = ticket("In Review", kNew);
+    CHECK_FALSE(gate.KeepRecentEdit(shown, caughtUp, t0));
+    CHECK(caughtUp.GetFieldValue("status") == "In Review");
+
+    CachedTicket late = before;
+    CHECK_FALSE(gate.KeepRecentEdit(
+        shown, late, t0 + smatchet::sync::LocalRefreshGate::SearchLagWindow() + std::chrono::seconds(1)));
+    CHECK(late.GetFieldValue("status") == "To Do");
+
+    // The pane went back to the tracker's value (it was read again): the edit does not return.
+    CachedTicket again = before;
+    (void)gate.KeepRecentEdit(before, again, t0);
+    CHECK(again.GetFieldValue("status") == "To Do");
+
+    CachedTicket moved = before; // the pane shows a newer version by now: an older answer gets nothing from it
+    CHECK_FALSE(gate.KeepRecentEdit(ticket("Done", kNew), moved, t0));
+
+    gate.ClearSavedRows();
+    CachedTicket cleared = before;
+    CHECK_FALSE(gate.KeepRecentEdit(shown, cleared, t0));
+    gate.NoteSavedEdit(ticket("To Do", ""), ticket("Done", ""), t0); // no version: nothing to compare with
+    CachedTicket noStamp = ticket("To Do", "");
+    CHECK_FALSE(gate.KeepRecentEdit(ticket("Done", ""), noStamp, t0));
+}
+
+TEST_CASE("LocalRefreshGate: edits of one version add up, those of an earlier version are forgotten") {
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::time_point() + std::chrono::hours(1);
+    const auto ticket = [](const char* status, const char* summary, const char* updated) {
+        CachedTicket t;
+        t.id = "A-1";
+        t.fieldValues["status"] = status;
+        t.fieldValues["summary"] = summary;
+        t.fieldValues["updated"] = updated;
+        return t;
+    };
+    const char* const kOld = "2026-01-02T03:04:05.000+0000";
+    const char* const kNew = "2026-01-02T03:09:05.000+0000";
+    smatchet::sync::LocalRefreshGate gate;
+    gate.NoteSavedEdit(ticket("To Do", "one", kOld), ticket("Done", "one", kOld), t0);
+    gate.NoteSavedEdit(ticket("Done", "one", kOld), ticket("Done", "two", kOld), t0);
+    CachedTicket both = ticket("To Do", "one", kOld);
+    CHECK(gate.KeepRecentEdit(ticket("Done", "two", kOld), both, t0));
+    CHECK(both.GetFieldValue("status") == "Done");
+    CHECK(both.GetFieldValue("summary") == "two");
+
+    gate.NoteSavedEdit(ticket("Done", "two", kNew), ticket("Done", "three", kNew), t0);
+    CachedTicket second = ticket("Reopened", "two", kNew);
+    CHECK(gate.KeepRecentEdit(ticket("Done", "three", kNew), second, t0));
+    CHECK(second.GetFieldValue("summary") == "three");
+    CHECK(second.GetFieldValue("status") == "Reopened"); // edited on the version before this one
+}
+
+TEST_CASE("LocalRefreshGate: a queued edit is not kept until it is sent") {
+    const std::chrono::steady_clock::time_point t0 = std::chrono::steady_clock::time_point() + std::chrono::hours(1);
+    const auto ticket = [](const char* status, const char* summary) {
+        CachedTicket t;
+        t.id = "A-1";
+        t.fieldValues["status"] = status;
+        t.fieldValues["summary"] = summary;
+        t.fieldValues["updated"] = "2026-01-02T03:04:05.000+0000";
+        return t;
+    };
+    smatchet::sync::LocalRefreshGate gate;
+    gate.NoteSavedEdit(ticket("To Do", "one"), ticket("Done", "two"), t0);
+    gate.NoteQueuedEdit(ticket("Done", "two"), ticket("Closed", "two")); // over a saved edit of the same field
+    const std::vector<CachedTicket> roster = {ticket("Closed", "two")};
+    std::vector<CachedTicket> fetched = {ticket("To Do", "one")};
+    CHECK(gate.KeepRecentEdits(roster, fetched, t0) == 1);
+    CHECK(fetched[0].GetFieldValue("status") == "To Do");
+    CHECK(fetched[0].GetFieldValue("summary") == "two");
+
+    gate.NoteSentField(roster[0], "status", t0);
+    CHECK(gate.KeepRecentEdits(roster, fetched, t0) == 1);
+    CHECK(fetched[0].GetFieldValue("status") == "Closed");
+    CHECK(gate.KeepRecentEdits({}, fetched, t0) == 0); // not shown
+
+    smatchet::sync::LocalRefreshGate other; // a pane where the edit was not made
+    other.NoteSentField(ticket("To Do", "one"), "status", t0);
+    std::vector<CachedTicket> newer = {ticket("Closed", "one")};
+    CHECK(other.KeepRecentEdits({ticket("To Do", "one")}, newer, t0) == 0);
+
+    smatchet::sync::LocalRefreshGate replaced; // a read replaced the queued value before it was sent
+    replaced.NoteQueuedEdit(ticket("To Do", "one"), ticket("Closed", "one"));
+    replaced.NoteSentField(ticket("To Do", "one"), "status", t0);
+    CHECK(replaced.KeepRecentEdits({ticket("To Do", "one")}, newer, t0) == 0);
+    CHECK(newer[0].GetFieldValue("status") == "Closed");
 }

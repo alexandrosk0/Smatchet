@@ -602,6 +602,9 @@ bool Setup(ImGuiTestContext* ctx, Env* env) {
     }
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
     g_ui.bulkEditPopupRequest = BulkEditPopupRequest();
+    // The fake tracker accepts an edit but keeps answering with the fixture's rows, so the change check (first after
+    // two minutes, which a slow run reaches) would put the old values back in the middle of a test.
+    g_ui.cfg.TicketChangeMonitorEnabled = false;
     const bool ready = PrepareGrid(ctx, env->App);
     IM_CHECK_NO_RET(ready);
     return ready;
@@ -793,6 +796,71 @@ static void RegisterPickSavesEveryRow(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(IdsAtRows(sel.Rows) == selectedIds);
         IM_CHECK_NO_RET(sel.SortSignature == CurrentSortSignature());
         SelectRows({});
+    };
+}
+
+// BulkFieldEdit/Over10Rows_ConfirmOfAClearOpensOnCancel (#3302): <clear> over twelve rows asks first, and Enter
+// straight away in that confirm empties nothing. The confirm of a value opens on Apply.
+static void RegisterConfirmOfClear(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "BulkFieldEdit", "Over10Rows_ConfirmOfAClearOpensOnCancel");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        Env env;
+        if (!Setup(ctx, &env)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SelectRows(FirstRows(kFixtureRows));
+        const std::size_t callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+        const std::uint64_t jobId = g_ui.nextBulkJobId;
+        const BulkEditPopupRequest& req = g_ui.bulkEditPopupRequest;
+
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Priority", kFixtureRows, 2));
+        ctx->KeyPress(ImGuiKey_UpArrow); // the clear row is above the options
+        ctx->Yield(2);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(10);
+        BULK_REQUIRE(req.Active && req.CurrentStage == BulkEditPopupRequest::Stage::Confirm);
+        BULK_REQUIRE(req.PendingValues.empty());
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(20);
+        IM_CHECK_NO_RET(!req.Active);
+        IM_CHECK_NO_RET(FindJob(jobId) == nullptr);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+
+        // Remove empties a row that holds nothing but the removed label.
+        std::string onlyLabel;
+        for (const std::string& id : IdsAtRows(FirstRows(kFixtureRows))) {
+            const std::set<std::string> labels = LabelsOf(*env.App, id);
+            if (labels.size() == 1 && id != "SMAT-12") {
+                onlyLabel = *labels.begin();
+            }
+        }
+        BULK_REQUIRE(!onlyLabel.empty());
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Labels", kFixtureRows, 2, kLabelsKey));
+        ctx->ItemClick(RemoveModeRef().c_str());
+        ctx->Yield(2);
+        PickByTyping(ctx, onlyLabel.c_str());
+        BULK_REQUIRE(PopupItemExists(ctx, PickApplyRef()));
+        ctx->ItemClick(PickApplyRef().c_str());
+        ctx->Yield(10);
+        BULK_REQUIRE(req.Active && req.CurrentStage == BulkEditPopupRequest::Stage::Confirm);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(20);
+        IM_CHECK_NO_RET(!req.Active);
+        IM_CHECK_NO_RET(FindJob(jobId) == nullptr);
+        IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore);
+
+        BULK_REQUIRE(OpenBulkPopup(ctx, "Priority", kFixtureRows, 2));
+        PickByTyping(ctx, "High");
+        ctx->Yield(10);
+        BULK_REQUIRE(req.Active && req.CurrentStage == BulkEditPopupRequest::Stage::Confirm);
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        BULK_REQUIRE(FindJob(jobId) != nullptr);
+        BULK_REQUIRE(WaitJobDone(ctx, jobId));
+        SelectRows({});
+        SmatchetToastManager::Instance().DismissAllLive();
     };
 }
 
@@ -3116,6 +3184,39 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
         IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "1h 30m")); // the canonical spelling
 
+        // A number with no unit follows the user's setting, typed for several rows or pasted into one cell.
+        {
+            struct RestoreSetting {
+                bool Saved = g_ui.cfg.BareDurationIsHours;
+                ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+            } restore;
+            g_ui.cfg.BareDurationIsHours = true;
+            SelectRows(rows);
+            BULK_REQUIRE(OpenBulkPopup(ctx, "Original Estimate", 4, 2, kEstimateKey));
+            ctx->KeyChars("2");
+            ctx->Yield(2);
+            callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+            jobId = g_ui.nextBulkJobId;
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            BULK_REQUIRE(FindJob(jobId) != nullptr);
+            BULK_REQUIRE(WaitJobDone(ctx, jobId));
+            IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+            IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "2h"));
+
+            SelectRows({});
+            callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+            ImGui::SetClipboardText("3");
+            BULK_REQUIRE(RightClickCell(ctx, kEstimateKey, *rows.begin()));
+            ctx->ItemClick(
+                (std::string("//$FOCUSED/") + SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)"))
+                    .c_str());
+            BULK_REQUIRE(
+                StepUntil(ctx, 900, [&] { return env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1; }));
+            IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "3h"));
+            ctx->Yield(10);
+        }
+
         // Date-time: the full picker; the time it shows goes to every row.
         SelectRows(rows);
         BULK_REQUIRE(OpenBulkPopup(ctx, "Start time", 4, 2, kStartKey));
@@ -4096,6 +4197,7 @@ extern "C" void SmatchetRegisterBulkFieldEditTests(ImGuiTestEngine* engine) {
     RegisterKeyCellWatchCommitRow(engine);
     RegisterPickSavesEveryRow(engine);
     RegisterConfirmStep(engine);
+    RegisterConfirmOfClear(engine);
     // After the cases that save the first rows: it leaves SMAT-12 read-only for the rest of the run.
     RegisterCellEditableAsksOwnTracker(engine);
 #if defined(SMATCHET_WITH_LUA_AUTOMATION)

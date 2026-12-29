@@ -157,7 +157,7 @@ bool NewIssueRowClosesWithView(const AppController& app, const UiDrawSession& d,
 /// tracker, or in another pane, than the focused one: says so in a toast and returns true.
 bool TellNewIssueRowIsBusy(const AppController& app, const UiDrawSession& d);
 /// Folds a finished "+ New Issue" create into the draft row, its kept draft and the grid banners; nothing while none is
-/// ready. The row calls it every frame; whoever replaces the row's draft calls it first.
+/// ready. The focused pane calls it every frame; whoever replaces the row's draft calls it first.
 void PollNewIssueCreateResult(UiDrawSession& d);
 /// True when the new-issue draft row holds user-entered work worth guarding: a
 /// non-whitespace summary or description, or staged attachments (P2-H4). Inherited
@@ -199,17 +199,15 @@ bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d);
 /// Esc pressed around typed text. The line is plain text with no item id, so a UI test cannot find it by label.
 bool SmatchetOfflineConflictUnsavedHintShownForTest();
 
-/// `readOnly`: the grid takes no edits now. An open row is then drawn locked, with its Cancel, and no "+ New Issue".
 void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vector<TicketGridColumn>& columns,
-                            const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket, bool readOnly = false);
+                            const TrackerConfig& cfg, const CachedTicket* lastVisibleTicket);
 
 /// embedded (dual-ui): the mobile Grid page draws this toolbar too, but mobile is
 /// single-pane and never applies pane-add requests — the "+" / "▾" pane controls
 /// are suppressed there.
 void DrawGridHeaderToolbar(AppController& app, UiDrawSession& d, ViewDefinition*& activeViewForGrid,
                            const std::vector<TicketGridColumn>& columns, const std::vector<CachedTicket>& tickets,
-                           bool readOnlyMode, Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner,
-                           bool embedded);
+                           Views& viewState, const TrackerConnectivityBannerForUi& trackerBanner, bool embedded);
 
 /// What the facet chip row reads from the app for one pane. The toolbar (SmatchetGridHeaderUi.cpp) adapts
 /// AppController to it, so the chip row's TU does not include AppController.h.

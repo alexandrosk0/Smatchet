@@ -19,6 +19,7 @@
 #include <vector>
 
 #include "CachedTicketTypes.h"
+#include "PaneSyncKickPolicy.h" // PaneSyncFailure, PaneSyncRequestMark
 #include "Sync/ChangeMonitorPaneState.h"
 #include "Sync/LocalRefreshGatePure.h"
 #include "TrackerFieldSchema.h"
@@ -120,12 +121,40 @@ struct GridContextFieldCatalog {
 /// field catalog). Mutex-guarded like GridContextFieldCatalog and per-context for the same
 /// reason: rosters are backend-scoped, so two live different-backend panes must not share
 /// one copy. Filled lazily by the AppController group delegators; never persisted.
-struct GridContextGroupRoster {
-    /// Guards both members below.
+class GridContextGroupRoster {
+  public:
+    /// The members held for `groupName` of the site `siteKey` names; false when none are. Any thread.
+    bool TryGet(const std::string& siteKey, const std::string& groupName, std::vector<TrackerUser>& out) const {
+        std::lock_guard<std::mutex> lock(rosterMutex_);
+        if (siteKey != siteKey_) {
+            return false;
+        }
+        const std::unordered_map<std::string, std::vector<TrackerUser>>::const_iterator hit =
+            membersByGroup_.find(groupName);
+        if (hit == membersByGroup_.end()) {
+            return false;
+        }
+        out = hit->second;
+        return true;
+    }
+
+    /// Keeps `members` for `groupName`. The groups of another site than `siteKey` are dropped first: a group with the
+    /// same name there has other people in it (#2990). Any thread.
+    void Store(const std::string& siteKey, const std::string& groupName, const std::vector<TrackerUser>& members) {
+        std::lock_guard<std::mutex> lock(rosterMutex_);
+        if (siteKey != siteKey_) {
+            membersByGroup_.clear();
+            siteKey_ = siteKey;
+        }
+        membersByGroup_[groupName] = members;
+    }
+
+  private:
+    /// Guards the members below.
     mutable std::mutex rosterMutex_;
+    std::string siteKey_; ///< the cache key of the site the members came from
     /// FetchGroupMembers results keyed by group name (active users, deduped by AccountId).
-    std::unordered_map<std::string, std::vector<TrackerUser>> MembersByGroup;
-    std::string LastGroupRosterError;
+    std::unordered_map<std::string, std::vector<TrackerUser>> membersByGroup_;
 };
 
 /// Next backend-generation seed — one disjoint 2^32-wide band per context, so no two live contexts
@@ -229,7 +258,8 @@ struct GridLiveContext {
     // the ADR-0012 graveyard) — EXCEPT the default pane's context, which is permanent
     // (offlineQueue_ holds a reference chain through its deps adapter).
     std::chrono::steady_clock::time_point lastVisibleAt{};
-    bool everVisible = false;
+    /// Written on the UI thread; a worker reads it to tell a default context no tab shows (CollectTicketIdsShown_).
+    std::atomic<bool> everVisible{false};
     /// Monotonic LRU recency stamp (multi-grid Slice 5a, plan item 21): assigned from
     /// AppController::paneVisibilityClock_ each frame the pane is visible (UI thread only, in
     /// EnsurePaneContextLive). Smaller == less recently visible == evicted first by the
@@ -250,13 +280,26 @@ struct GridLiveContext {
     /// retries instead of suppressing the re-sync forever (review MEDIUM-1).
     bool initialSyncKicked = false;
     /// Failure backoff for the initial-sync kick (issue #1081 sync-storm fix). Set to
-    /// now + 30 s by GridContextDepsAdapter::OnStreamingSyncSessionFinished(fetchOk=false)
+    /// now + 30 s by GridContextDepsAdapter::OnStreamingSyncSessionFinished for a failure that may pass
+    /// (kRefusedSyncRetry for a refusal)
     /// alongside the latch re-arm above; AppController::EnsurePaneLiveSyncStarted bails while
     /// now < syncRetryAfter (see PaneSyncKickPolicy.h). Without it a fast-failing backend
     /// re-kicked a full sync EVERY FRAME (re-arm each failed session + per-frame kick site).
     /// UI thread only — same single-thread discipline as initialSyncKicked. Same 30 s as the
     /// lookup backoff (smatchet::offline::kLookupRetryAfterSeconds).
     std::chrono::steady_clock::time_point syncRetryAfter{};
+    /// How the last finished session failed, and what the last request asked (UI thread only, same discipline). A
+    /// refused pane waits kRefusedSyncRetry unless its request changes (RefusedSyncRequestChanged, #3008).
+    smatchet::PaneSyncFailure lastSyncFailure = smatchet::PaneSyncFailure::None;
+    smatchet::PaneSyncRequestMark lastSyncRequest;
+    /// Makes the next visible frame kick the pane's sync, whatever the last one ended with (UI thread). lastSyncedJql
+    /// is cleared with the latch: a stale one would suppress the re-kick for a changed query.
+    void RearmFirstSync() {
+        initialSyncKicked = false;
+        lastSyncedJql.clear();
+        syncRetryAfter = std::chrono::steady_clock::time_point();
+        lastSyncFailure = smatchet::PaneSyncFailure::None;
+    }
     /// Sync-kick epoch (UI thread only, same discipline as initialSyncKicked). Advanced by
     /// AppController::ResyncPanesOffActiveJiraSite; EnsurePaneLiveSyncStarted captures it and the kick's
     /// main-thread apply drops a kick whose epoch was superseded (PaneSyncKickEpochCurrent), so a kick prepared for

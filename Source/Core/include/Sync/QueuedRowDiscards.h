@@ -15,8 +15,8 @@
 // - If the app dies inside the window the rows are found in the failed list with the reason `discarded`: not sent,
 //   not lost. An edit with a merge conflict is still among the conflicts instead.
 //
-// Any thread, except that the callbacks are delivered through `PostToUi`. Lifetime: the owner outlives every task it
-// launched, and calls Flush before the cache closes.
+// Any thread. The callbacks are delivered through `PostToUi`, except Commit's `onDeleted`. Lifetime: the owner outlives
+// every task it launched, and calls Flush before the cache closes.
 
 #include "ISyncCache.h"
 #include "SerialTaskQueue.h"
@@ -78,7 +78,11 @@ class QueuedRowDiscards {
     void Undo(std::uint64_t batch, std::function<void(const QueuedRowUndoResult&)> onDone);
     /// The Undo is over: delete the batch for good. `onStillQueued` is posted with the number of conflicted edits the
     /// database would not delete, if any: they are shown again. (Any other row that fails turns up in the failed list.)
-    void Commit(std::uint64_t batch, std::function<void(std::size_t)> onStillQueued);
+    /// `onDeleted` runs when every row of the batch was deleted: none was sent, failed or stayed queued. It runs on the
+    /// background queue, before the batch stops being held, so what it writes is also done when the app is closing and
+    /// nothing posted to the UI runs any more.
+    void Commit(std::uint64_t batch, std::function<void(std::size_t)> onStillQueued,
+                std::function<void()> onDeleted = nullptr);
 
     /// True while queue row `id` is held.
     bool IsHeld(SyncQueue queue, std::int64_t id) const;
@@ -124,7 +128,8 @@ class QueuedRowDiscards {
 
     void RunDiscard_(std::uint64_t id, const std::function<void(std::size_t)>& onNotDiscarded);
     void RunUndo_(std::uint64_t id, const std::function<void(const QueuedRowUndoResult&)>& onDone);
-    void RunCommit_(std::uint64_t id, const std::function<void(std::size_t)>& onStillQueued);
+    void RunCommit_(std::uint64_t id, const std::function<void(std::size_t)>& onStillQueued,
+                    const std::function<void()>& onDeleted);
 
     Deps deps_;
     mutable std::mutex mutex_;

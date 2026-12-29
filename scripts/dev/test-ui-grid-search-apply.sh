@@ -26,9 +26,12 @@ EXE="${SMATCHET_EXE:-build/ninja-ui-test-msvc/Smatchet.exe}"
 PY="${PYTHON:-python}"
 TEST_PORT="${SMATCHET_TEST_PORT:-58772}"
 # imgui_test_engine filter: the GridSearch group (tests/ui/grid_search_apply.test.cpp) and the GridFacetChips group
-# (tests/ui/grid_facet_chips.test.cpp), which has no driver of its own and skips without this fixture. So does the
-# ViewsQueryTab group (tests/ui/views_editor_header.test.cpp).
-FILTER="${UI_TEST_FILTER:-GridSearch,GridFacetChips,ViewsQueryTab}"
+# (tests/ui/grid_facet_chips.test.cpp), which has no driver of its own and skips without this fixture. So do the
+# ViewsQueryTab (tests/ui/views_editor_header.test.cpp), FuncSizeGrid (tests/ui/funcsize_grid_render.test.cpp) and
+# GridParentHierarchy (tests/ui/grid_parent_hierarchy.test.cpp) groups. The last one's deep-chain case needs another
+# fixture and has a CI step of its own. MobileDesktopLayout (tests/ui/mobile_desktop_layout_roundtrip.test.cpp) needs
+# the docked windows of a fresh start, which are gone by its turn in the `--all` lane.
+FILTER="${UI_TEST_FILTER:-GridSearch,GridFacetChips,ViewsQueryTab,FuncSizeGrid,GridParentHierarchy,MobileDesktopLayout}"
 FIXTURE_DIR="${SMATCHET_FIXTURE_DIR:-tests/fixtures/jira_backend}"
 FIXTURE="${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-$FIXTURE_DIR/basic-grid.json}"
 

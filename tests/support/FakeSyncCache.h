@@ -90,20 +90,31 @@ class FakeSyncCache : public ISyncCache {
         std::lock_guard<std::mutex> lk(m_);
         return getAllTicketsCalls_;
     }
-    /// Batch deletes seen (tests assert the stale sweep is ONE transaction, not one delete per row).
+    /// The ids reported as seen by the tracker in this namespace so far, sorted.
+    std::vector<std::string> SeenIds(const std::string& backendKey) const {
+        std::lock_guard<std::mutex> lk(m_);
+        const auto it = seen_.find(backendKey);
+        return it == seen_.end() ? std::vector<std::string>()
+                                 : std::vector<std::string>(it->second.begin(), it->second.end());
+    }
+    void MarkTicketsSeen(const std::string& backendKey, const std::vector<std::string>& ids, std::int64_t) override {
+        std::lock_guard<std::mutex> lk(m_);
+        seen_[backendKey].insert(ids.begin(), ids.end());
+    }
+    /// Batch deletes seen (tests assert that a sync deletes nothing).
     int DeleteTicketsCallCount() const {
         std::lock_guard<std::mutex> lk(m_);
         return deleteTicketsCalls_;
-    }
-    /// Test switch: the next batch delete throws something that is not a std::exception.
-    void ThrowNonStdOnDelete(bool on) {
-        std::lock_guard<std::mutex> lk(m_);
-        throwNonStdOnDelete_ = on;
     }
     /// Test switch: the Nth SaveTicketsWithSyncMeta call from now throws std::runtime_error (0 = never).
     void FailSaveWithMetaOnCall(int nthFromNow) {
         std::lock_guard<std::mutex> lk(m_);
         failSaveCountdown_ = nthFromNow;
+    }
+    /// Test switch: run `fn` once on the saving thread, right before the next SaveTicketsWithSyncMeta writes.
+    void RunBeforeNextSaveWithMeta(std::function<void()> fn) {
+        std::lock_guard<std::mutex> lk(m_);
+        beforeNextSaveWithMeta_ = std::move(fn);
     }
     /// Test switch: GetTicketSyncMeta throws std::runtime_error("scripted meta read failure").
     void FailGetSyncMeta(bool on) {
@@ -114,9 +125,6 @@ class FakeSyncCache : public ISyncCache {
         {
             std::lock_guard<std::mutex> lk(m_);
             ++deleteTicketsCalls_;
-            if (throwNonStdOnDelete_) {
-                throw 42;
-            }
         }
         for (const std::string& id : ids) {
             DeleteTicket(backendKey, id);
@@ -140,6 +148,14 @@ class FakeSyncCache : public ISyncCache {
     }
     void SaveTicketsWithSyncMeta(const std::string& backendKey, const std::vector<CachedTicket>& batch,
                                  const std::vector<TicketSyncMeta>& metas, bool overwriteOlder = false) override {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            hook.swap(beforeNextSaveWithMeta_);
+        }
+        if (hook) {
+            hook(); // unlocked: it may use this cache
+        }
         std::lock_guard<std::mutex> lk(m_);
         if (failSaveCountdown_ > 0 && --failSaveCountdown_ == 0) {
             throw std::runtime_error("scripted save failure");
@@ -206,6 +222,15 @@ class FakeSyncCache : public ISyncCache {
         row.CreatedAtEpochSec = NowEpochSec();
         creates_.push_back(row);
         return row.Id;
+    }
+    /// What a repair of the cache file does: the queued creates of `other` with their ids.
+    void CopyPendingCreatesFrom(FakeSyncCache& other) {
+        std::vector<PendingCreate> rows = other.LoadPendingCreates();
+        std::lock_guard<std::mutex> lk(m_);
+        for (const PendingCreate& row : rows) {
+            nextCreateId_ = std::max(nextCreateId_, row.Id + 1);
+        }
+        creates_ = std::move(rows);
     }
     std::vector<PendingCreate> LoadPendingCreates() override {
         std::lock_guard<std::mutex> lk(m_);
@@ -913,7 +938,7 @@ class FakeSyncCache : public ISyncCache {
     std::map<std::string, std::map<std::string, TicketSyncMeta>> meta_;
     int deleteTicketsCalls_ = 0;
     int getAllTicketsCalls_ = 0;
-    bool throwNonStdOnDelete_ = false;
+    std::map<std::string, std::set<std::string>> seen_;
     int failSaveCountdown_ = 0;
     bool failGetSyncMeta_ = false;
     std::vector<PendingCreate> creates_;
@@ -931,6 +956,7 @@ class FakeSyncCache : public ISyncCache {
     std::vector<DeadPendingAction> deadActions_;
     std::vector<std::pair<std::int64_t, std::string>> stateHistory_;
     std::function<void()> afterNextLoadPendingActions_;
+    std::function<void()> beforeNextSaveWithMeta_;
     std::int64_t nextActionId_ = 1;
     std::int64_t nextDeadActionId_ = 1;
 };

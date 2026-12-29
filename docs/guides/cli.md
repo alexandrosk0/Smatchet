@@ -137,7 +137,7 @@ Dry-run responses add `"dryRun": true` and a `"wouldDo"` payload:
 
 **Stderr** is for errors, `--tokens` estimates, and diagnostics only. Stdout is always parseable JSON.
 
-**Pagination**: list commands accept `--limit` (default 50, max 500) and `--offset` (default 0). Every list response includes `{items, total, limit, offset, hasMore}`.
+**Pagination**: list commands accept `--limit` (default 50, max 500) and `--offset` (default 0). They refuse a value outside the signed 32-bit range (-2147483648 to 2147483647) with `validation-error`. Every list response includes `{items, total, limit, offset, hasMore}`.
 
 ---
 
@@ -212,7 +212,7 @@ derived from it (same order, ids only) and kept for existing consumers.
 | `view.update` | `name?`, `jql?`, `fields?` *(JSON array)*, `columns?` *(JSON array, see below)* | Edit the currently active view in place. Same limits on `name` and `jql` as `view.create`. Omitted keys preserve current value. `columns` takes precedence over `fields` when both are given; `fields` alone keeps each surviving field's position/width and appends new ones. Dry-run supported. |
 | `view.set_column_order` | `order` *(required, JSON array of keys)*, `id?` | Reorder columns without touching which exist or their widths. A key not naming an existing column is reported in `ignored`, not dropped; a column omitted from `order` keeps its position, appended after the ordered ones. Defaults to the active view. Dry-run supported. |
 | `view.set_column_width` | `key` *(required)*, `width` *(required, number, `<=0` resets to default)*, `id?` | Set one column's width. Defaults to the active view. Dry-run supported. |
-| `left_view.list` | `limit?` *(integer; omitted, negative or non-integer returns every row, `0` returns none)* | Issues that left a view, newest first: `{rows: [{id, issueKey, summary, kind (left_view/deleted), reasonKind, reason, author, viewId, viewName, domain, browseUrl, leftAtUnixSec, listedAtUnixSec}]}`. Read-only; no tracker request. |
+| `left_view.list` | `limit?` *(integer; omitted, negative, non-integer or above 2147483647 returns every row, `0` returns none)* | Issues that left a view, newest first: `{rows: [{id, issueKey, summary, kind (left_view/deleted), reasonKind, reason, author, viewId, viewName, domain, browseUrl, leftAtUnixSec, listedAtUnixSec}]}`. Read-only; no tracker request. |
 | `view.delete` | `id` *(required)* | Destructive (`--yes`). Refuses to delete the last remaining view. Dry-run supported. |
 | `view.toggle.<id>` | `action?` | Toggle a side-bar / panel window. `action` is `show`, `hide`, or `toggle` (default), for any `<id>`. `<id>` is one of `views_dashboard`, `source_annotate`, `log`, `notifications`, `left_view_history`, `backend_audit`, `performance`, `bulk_import`, `bulk_export`, `preferences`, `mcp_server`, `scripts`. Returns `{open: bool}`. |
 | `view.toggle.notifications` | `action` | Open / toggle the Notification Center (the newest-first log of every toast the app has raised). `action` is `show`, `hide`, or `toggle` (default). Returns `{open: bool}`. The bare name `notifications` survives as an alias. |
@@ -383,6 +383,15 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 ---
 
+### draft
+
+| Command | Params | Notes |
+|---|---|---|
+| `draft.save` | `summary?`, `description?` *(at least one)* | Keep an unsent issue for the Create issue window, which shows it at once or when next opened, and says that a command saved it. Nothing is sent. Fails when the window already keeps a draft or the app keeps as many as it can: no draft this app keeps is replaced or dropped. A second running Smatchet has its own list: when both keep a draft for the same window, the file ends up with the later text of each field, so the two can mix. |
+| `draft.list` | `limit?`, `offset?` | Which unsent texts the app keeps: `surface`, `scope`, `textBytes`, `updatedUnixMs`. Never the texts. Some entries are notes about another one, such as `quickcreate.saved_by_command`. |
+
+---
+
 ### config
 
 | Command | Params | Notes |
@@ -492,6 +501,7 @@ Keys that require a plugin or app restart to take effect are noted.
 | `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once. Turning it on is [local-user-only](#local-user-only-commands-and-settings) and needs `--yes`; turning it off needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
 | `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`), like `app.set_readonly`; turning it off is [local-user-only](#local-user-only-commands-and-settings) |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
+| `bareDurationIsHours` | bool | `false` | A duration typed or pasted without a unit is hours instead of minutes (Preferences > Editing > Time estimates). Applies to the open window at once |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
 | `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |

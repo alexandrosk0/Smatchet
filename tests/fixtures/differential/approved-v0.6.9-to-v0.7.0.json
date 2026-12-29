@@ -1,0 +1,1840 @@
+{
+  "baseline": "v0.6.9",
+  "entries": [
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "asyncCompletes": false,
+        "category": "debug",
+        "destructive": false,
+        "dryRunSupported": true,
+        "idempotent": false,
+        "params": []
+      },
+      "where": [
+        "surface",
+        "commands",
+        "debug.dump_self"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "asyncCompletes": false,
+        "category": "debug",
+        "destructive": false,
+        "dryRunSupported": false,
+        "idempotent": true,
+        "params": [
+          {
+            "default": 100,
+            "name": "lines",
+            "required": false,
+            "type": "int"
+          },
+          {
+            "default": "trace",
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "name": "minLevel",
+            "required": false,
+            "type": "string"
+          },
+          {
+            "name": "contains",
+            "required": false,
+            "type": "string"
+          }
+        ]
+      },
+      "where": [
+        "surface",
+        "commands",
+        "debug.log_tail"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "properties": {},
+        "type": "object"
+      },
+      "where": [
+        "surface",
+        "tools",
+        "debug.dump_self"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": {
+        "properties": {
+          "contains": {
+            "type": "string"
+          },
+          "lines": {
+            "default": 100,
+            "type": "integer"
+          },
+          "minLevel": {
+            "default": "trace",
+            "enum": [
+              "trace",
+              "debug",
+              "info",
+              "warn",
+              "error"
+            ],
+            "type": "string"
+          }
+        },
+        "type": "object"
+      },
+      "where": [
+        "surface",
+        "tools",
+        "debug.log_tail"
+      ],
+      "why": "New debug commands for live-process evidence, listed as commands and as tools."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": false,
+      "where": [
+        "answers",
+        "reads",
+        "app.version#1",
+        "data",
+        "build",
+        "agentDebug"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2035",
+      "to": "<bool>",
+      "where": [
+        "answers",
+        "reads",
+        "debug.thread_dump#1",
+        "data",
+        "selfDumpAvailable"
+      ],
+      "why": "debug.thread_dump says whether the new debug.dump_self is available."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": false,
+      "where": [
+        "answers",
+        "reads",
+        "rpc call app.version#1",
+        "result",
+        "content",
+        "0",
+        "text",
+        "data",
+        "build",
+        "agentDebug"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": false,
+      "where": [
+        "answers",
+        "cli",
+        "cli version",
+        "stdout",
+        "data",
+        "build",
+        "agentDebug"
+      ],
+      "why": "app.version reports whether the build was compiled with SMATCHET_AGENT_DEBUG."
+    },
+    {
+      "from": "{\n  \"command\": <text>,\n  \"data\": {\n    \"build\": {\n      \"buildTag\": <text>,\n      \"cmakeVersion\": <text>,\n      \"compilerId\": <text>,\n      \"compilerVersion\": <text>,\n      \"config\": <text>,\n      \"dateTime\": <text>,\n      \"imguiVersion\": <text>,\n      \"targetArch\": <text>\n    },\n    \"deps\": [\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      }\n    ],\n    \"git\": {\n      \"branch\": <text>,\n      \"dirty\": <flag>,\n      \"sha\": <text>,\n      \"shaShort\": <text>,\n      \"shallow\": <flag>\n    },\n    \"releaseRepo\": <text>,\n    \"repoUrl\": <text>,\n    \"runtime\": {\n      \"arch\": <text>,\n      \"configPath\": <text>,\n      \"emulated\": <flag>,\n      \"nativeArch\": <text>,\n      \"os\": <text>,\n      \"tracker\": <text>,\n      \"userDataDir\": <text>\n    },\n    \"version\": <text>\n  },\n  \"ok\": <flag>\n}\n",
+      "kind": "intended",
+      "ref": "#2081",
+      "to": "{\n  \"command\": <text>,\n  \"data\": {\n    \"build\": {\n      \"agentDebug\": <flag>,\n      \"buildTag\": <text>,\n      \"cmakeVersion\": <text>,\n      \"compilerId\": <text>,\n      \"compilerVersion\": <text>,\n      \"config\": <text>,\n      \"dateTime\": <text>,\n      \"imguiVersion\": <text>,\n      \"targetArch\": <text>\n    },\n    \"deps\": [\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      },\n      {\n        \"license\": <text>,\n        \"name\": <text>,\n        \"url\": <text>,\n        \"version\": <text>\n      }\n    ],\n    \"git\": {\n      \"branch\": <text>,\n      \"dirty\": <flag>,\n      \"sha\": <text>,\n      \"shaShort\": <text>,\n      \"shallow\": <flag>\n    },\n    \"releaseRepo\": <text>,\n    \"repoUrl\": <text>,\n    \"runtime\": {\n      \"arch\": <text>,\n      \"configPath\": <text>,\n      \"emulated\": <flag>,\n      \"nativeArch\": <text>,\n      \"os\": <text>,\n      \"tracker\": <text>,\n      \"userDataDir\": <text>\n    },\n    \"version\": <text>\n  },\n  \"ok\": <flag>\n}\n",
+      "where": [
+        "answers",
+        "cli",
+        "cli pretty",
+        "stdout"
+      ],
+      "why": "The pretty-printed version answer has one more line, `agentDebug` (whether the build has the agent debug commands). Compared by layout: the values are in the one-line form's entries."
+    },
+    {
+      "also_in": [
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0xBC881222",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Docking][Data]",
+        "DockNode      ID #2"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom dock node's selected tab is Scripting where it was Preferences. The GitHub sessions start from a profile of their own, and the tab is the selected one there from the second session on."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+B"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "0",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Alt+B"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "1",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+J"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "2",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+A"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "3",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+F"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "4",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+D"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "5",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+I"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "6",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+X"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "7",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+K"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "8",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+L"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "9",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+,"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "10",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Alt+D"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "11",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "F11"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "12",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+P"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "13",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+B"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "14",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+=",
+        "Ctrl+Shift+=",
+        "Ctrl+NumAdd"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "15",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+-",
+        "Ctrl+NumSubtract"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "16",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+0",
+        "Ctrl+Num0"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "17",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+V"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "18",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+G"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "19",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+O"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "20",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+E"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "21",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+U"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "22",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+M"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "23",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+N"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "24",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+Y"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "25",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": [
+        "Ctrl+Shift+T"
+      ],
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "keybindings",
+        "bindings",
+        "26",
+        "hotkeys"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#2013",
+      "to": true,
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "migrated_multi_hotkey_zoom_v1"
+      ],
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the same migration runs there at the first start."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#1941",
+      "to": "",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "preferences_collapsed_sections"
+      ],
+      "why": "The re-segmented Preferences window remembers which sections are collapsed. The GitHub sessions start from a profile of their own, and the setting is saved there too, empty, as no section was collapsed."
+    },
+    {
+      "from": "0x0000000A,7",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "0x0000000A,8",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][AnnotateAnalysisModal]",
+        "DockId"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "<absent>",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "0x0000000A,4",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][MCP Server]",
+        "DockId"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "584,144",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "0,248",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][MCP Server]",
+        "Pos"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "420,440",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "1028,477",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][MCP Server]",
+        "Size"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,4",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "0x0000000A,5",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][Performance]",
+        "DockId"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,5",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "0x0000000A,6",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][Plan Docs]",
+        "DockId"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,6",
+      "kind": "intended",
+      "ref": "#1984",
+      "to": "0x0000000A,7",
+      "where": [
+        "files",
+        "interface",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "DockId"
+      ],
+      "why": "The MCP Server window is no longer given a forced position together with a forced dock (the position write cancelled the dock), so it stays docked: the saved layout docks it and the tabs after it move by one."
+    },
+    {
+      "from": "0x0000000A,3",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "0x0000000A,1",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "DockId"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session. The GitHub sessions start from a profile of their own, and the window opens there in the first session, so its place is saved from that one on.",
+      "also_in": [
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ]
+    },
+    {
+      "from": "0,559",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "0,219",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "Pos"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session. The GitHub sessions start from a profile of their own, and the window opens there in the first session, so its place is saved from that one on.",
+      "also_in": [
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ]
+    },
+    {
+      "from": "1920,450",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "1028,477",
+      "where": [
+        "files",
+        "setup",
+        "ini",
+        "imgui.ini",
+        "[Window][Scripting]",
+        "Size"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session. The GitHub sessions start from a profile of their own, and the window opens there in the first session, so its place is saved from that one on.",
+      "also_in": [
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ]
+    },
+    {
+      "kind": "regression",
+      "pixels": 75057,
+      "ref": "#3350",
+      "region": [
+        16,
+        126,
+        1007,
+        704
+      ],
+      "where": [
+        "images",
+        "code-syntax-coloring",
+        "pixels"
+      ],
+      "why": "Two causes; a third is not found. (1) Up to v0.6.9 a --spawn run ticks the scenario twice in one drawn frame (#1952 removed the second tick), so each code sample is drawn twice, one copy below the other, or once when the last frame got a single tick. Seen on Linux: v0.6.9 draws the second copies, v0.7.0 does not. The two measurements fit a frame with the copies (they start at 16, 126) and, in `other_draws`, one without; the lane's pictures were not opened. (2) v0.6.9 leaves the notification toast in the picture, bottom right (its own tests/golden picture shows it), and #1952 dismisses it. (3) Most of the 69935 pixels are not explained: one toast is at most about 29000. Linux screen grabs of both builds differ only by the second copies. The published v0.7.0 packages contain no Lua scripts, which opens the Scripting window, so the entry stays a regression until someone opens the difference picture of a run; nobody has.",
+      "other_draws": [
+        {
+          "region": [
+            140,
+            206,
+            1007,
+            704
+          ],
+          "pixels": 69935
+        }
+      ]
+    },
+    {
+      "kind": "regression",
+      "pixels": 205397,
+      "ref": "#3350",
+      "region": [
+        4,
+        1,
+        1026,
+        723
+      ],
+      "where": [
+        "images",
+        "command-palette-fuzzy",
+        "pixels"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is part of what is drawn behind the palette. The palette capture itself was reworked (#1952) and the Preferences redesign (#1941) changes the same area; the causes cannot be told apart in one picture, so the whole difference is held as a regression until someone looks. v0.6.9 draws this scenario in more than one way from run to run, so both measurements are listed. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which differ from the v0.6.9 ones by a similar amount; the difference picture of the run itself was not opened.",
+      "other_draws": [
+        {
+          "region": [
+            4,
+            170,
+            1026,
+            723
+          ],
+          "pixels": 183719
+        }
+      ]
+    },
+    {
+      "kind": "regression",
+      "pixels": 270919,
+      "ref": "#3350",
+      "region": [
+        0,
+        248,
+        1027,
+        723
+      ],
+      "where": [
+        "images",
+        "dock-gap-sentinel",
+        "pixels"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom panel shows the Scripting window with a red Lua Errors list where v0.6.9 shows Preferences. The Preferences redesign (#1941) changes the same panel and cannot be told apart in one picture. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
+    },
+    {
+      "kind": "regression",
+      "pixels": 3697,
+      "ref": "#3350",
+      "region": [
+        125,
+        248,
+        997,
+        270
+      ],
+      "where": [
+        "images",
+        "user-info-desktop-separate",
+        "pixels"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario in another way in some runs, as it does the three other user-info scenarios; that larger measurement is listed as the other draw.",
+      "other_draws": [
+        {
+          "region": [
+            0,
+            95,
+            1027,
+            673
+          ],
+          "pixels": 205709
+        }
+      ]
+    },
+    {
+      "kind": "regression",
+      "pixels": 155112,
+      "ref": "#3350",
+      "region": [
+        0,
+        95,
+        1027,
+        584
+      ],
+      "where": [
+        "images",
+        "user-info-desktop-unified",
+        "pixels"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (the 3697-pixel measurement). v0.6.9 draws this scenario in more than one way from run to run (a wrong docked tab selected, fixed by #1962), and the larger measurement is against that other draw. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened.",
+      "other_draws": [
+        {
+          "region": [
+            125,
+            248,
+            997,
+            270
+          ],
+          "pixels": 3697
+        }
+      ]
+    },
+    {
+      "kind": "regression",
+      "pixels": 3697,
+      "ref": "#3350",
+      "region": [
+        125,
+        248,
+        449,
+        270
+      ],
+      "where": [
+        "images",
+        "user-info-narrow-separate",
+        "pixels"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario with another docked tab selected in some runs (fixed by #1962); that larger measurement is listed as the other draw.",
+      "other_draws": [
+        {
+          "region": [
+            0,
+            95,
+            479,
+            673
+          ],
+          "pixels": 102685
+        }
+      ]
+    },
+    {
+      "kind": "regression",
+      "pixels": 3697,
+      "ref": "#3350",
+      "region": [
+        125,
+        248,
+        449,
+        270
+      ],
+      "where": [
+        "images",
+        "user-info-narrow-unified",
+        "pixels"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario with another docked tab selected in some runs (fixed by #1962); that larger measurement is listed as the other draw.",
+      "other_draws": [
+        {
+          "region": [
+            0,
+            95,
+            479,
+            584
+          ],
+          "pixels": 78940
+        }
+      ]
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/Automation.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/LuaRecorderFuzz.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/RunLua.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": true,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "surface",
+        "installed",
+        "Scripts/SmatchetHooks.lua"
+      ],
+      "why": "The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": {
+        "id": "history",
+        "name": "History",
+        "type": ""
+      },
+      "kind": "regression",
+      "ref": "#3482",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "history"
+      ],
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": "<absent>",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": {
+        "id": "history",
+        "name": "History",
+        "type": ""
+      },
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "history"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": {
+        "id": "comments",
+        "name": "Comments",
+        "type": "number"
+      },
+      "kind": "regression",
+      "ref": "#3482",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "comments"
+      ],
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": "<absent>",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": {
+        "id": "comments",
+        "name": "Comments",
+        "type": "number"
+      },
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "comments"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": 7,
+      "kind": "regression",
+      "ref": "#3482",
+      "to": 5,
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "total"
+      ],
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": 5,
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": 7,
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "total"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua",
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "approved",
+        "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "from": 4,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": 0,
+      "where": [
+        "answers",
+        "reads",
+        "lua.list-script-approvals#1",
+        "data",
+        "count"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
+        "sha256": "a059a13eac2901721212c205774d0c8d9e5e2f06740d335912d1817c0fa1b720"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "0"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua",
+        "sha256": "77bbce42ad9ef8c62845efa8a2009bce9777e0e4502bbe2757437588bceec77e"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "1"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua",
+        "sha256": "52089cc07de879699bab618b729e92f976009f8e99c49624b5fe3693d88edb0b"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "2"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
+    },
+    {
+      "also_in": [
+        "reads",
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": {
+        "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua",
+        "sha256": "9a714efdf9bc2b51a8e3a58f6b7ad5b61f5379926bd1c69541284b8183d0c338"
+      },
+      "kind": "regression",
+      "ref": "#3350",
+      "to": "<absent>",
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "approved_lua_scripts",
+        "3"
+      ],
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
+    },
+    {
+      "also_in": [
+        "writes",
+        "queue",
+        "replay",
+        "cli",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ],
+      "from": false,
+      "kind": "regression",
+      "ref": "#3350",
+      "to": true,
+      "where": [
+        "files",
+        "setup",
+        "json",
+        "smatchet_config.json",
+        "show_lua_automation_window"
+      ],
+      "why": "The Scripting window is open in v0.7.0 after a session that runs Lua. A consequence of the missing scripts (a script that cannot be loaded is an error, and an error opens that window), shown by a run: v0.7.0 built from its tag on Linux leaves the window closed with the Scripts folder beside it and opens it in the first session without. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the window opens there in the first session."
+    }
+  ]
+}

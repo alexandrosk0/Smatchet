@@ -210,6 +210,7 @@ struct BulkEditPopupRequest {
     smatchet::grid::bulk::BulkMode Mode = smatchet::grid::bulk::BulkMode::Replace;
     std::vector<std::string> Picked;        ///< multi-value fields: the ticked option ids
     std::vector<std::string> PendingValues; ///< the values waiting for the confirm step
+    bool EmptiesCells = false;              ///< the write waiting for the confirm step empties a cell (EmptiesAnyCell)
     bool Clear = false;                     ///< the pending apply clears the field
     bool RequiredOnRows = false;            ///< a row's issue type requires the field, so it cannot be cleared
     std::string FreeText;                   ///< date / text / number / duration fields: the typed value ("" clears)
@@ -248,6 +249,7 @@ struct PendingBulkConfirm {
     int ToWrite = 0;     ///< cells that will be written, as of the request
     int Skipped = 0;     ///< cells that will be left alone, as of the request
     int NotUndoable = 0; ///< cells whose old value Ctrl+Z could not write back
+    bool Clears = false; ///< a cell is emptied (EmptiesAnyCell), as of the request
     smatchet::ui::DialogScopeState Scope;
 };
 
@@ -1388,7 +1390,8 @@ struct UiDrawSession {
 
     /// Installer-download worker state for `DrawAppUpdateModal` (Pillar 2 — finding #4).
     /// `installerDownloadInFlight` gates re-issue while the worker is running; `installerDownloadCancel`
-    /// is checked by the cpr write callback so closing the modal aborts the download.
+    /// is checked while the transfer runs and again before the installer is launched, so closing the modal or
+    /// quitting the app aborts the update.
     bool installerDownloadInFlight = false;
     std::shared_ptr<std::atomic<bool>> installerDownloadCancel;
 

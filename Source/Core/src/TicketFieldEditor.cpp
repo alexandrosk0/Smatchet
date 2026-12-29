@@ -177,6 +177,16 @@ void QueueEdit(const std::string& issueId, const TrackerField& field, const std:
     pendingEdits.push_back(MakeEdit(issueId, field, values, originalValue));
 }
 
+void QueueOpenedEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+                     std::vector<PendingFieldEdit>& pendingEdits, const SpreadsheetState& state,
+                     const std::string& liveValue) {
+    QueueEdit(issueId, field, values, pendingEdits, state.EditInitialValue);
+    if (liveValue != state.EditInitialValue) {
+        pendingEdits.back().ReplacedValue = liveValue;
+        pendingEdits.back().HasReplacedValue = true;
+    }
+}
+
 namespace {
 
 // A tick in a cell's open tick-box dropdown: collected until it closes (GridListEdit.h). The pane is latched here,
@@ -956,7 +966,7 @@ bool TicketFieldEditor::DispatchEditorByPlan(
         TrackerDateTimeFieldEditor::RenderDateTimeFieldEditor(
             ticket, *field, currentValue, state,
             [&](const std::string& issueId, const TrackerField& fld, const std::vector<std::string>& values) {
-                QueueEdit(issueId, fld, values, pendingEdits, currentValue);
+                QueueOpenedEdit(issueId, fld, values, pendingEdits, state, currentValue);
             },
             dateFormatOption, thresholdDays, singleClickToEdit);
         return true;

@@ -27,12 +27,7 @@ struct TrackerConfig;
 namespace smatchet {
 namespace ui_detail {
 
-// Triggers a one-shot async app-update check via std::async. Called from the
-// startup branch in SmatchetUI::Draw and from the Help > "Check for Updates..."
-// menu item in SmatchetUI::drawMainMenuBar.
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
-
-// Takes the finished check, if any, and opens the dialog or a toast for it. Once per frame.
+// Takes the finished check, if any, and asks for the dialog or raises a toast for it. Once per frame.
 void DrainAppUpdateCheck(UiDrawSession& d);
 
 // The "Update Available" dialog, while it is open.

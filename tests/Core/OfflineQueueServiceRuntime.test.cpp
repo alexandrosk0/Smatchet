@@ -26,6 +26,7 @@
 #include "OfflineQueueService.h"
 #include "StringUtil.h"
 #include "Sync/PendingActionQueueService.h"
+#include "Sync/PendingCreateHold.h"
 #include "Tracker/TrackerFieldPayloadPure.h"
 
 #include <doctest/doctest.h>
@@ -307,6 +308,98 @@ TEST_CASE("OfflineQueueServiceRuntime: queued writes wait while the stored token
     CHECK(svc.GetPendingCreateCount() == 0u);
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
     CHECK(deps.CacheImpl->LoadPendingActions().empty());
+}
+
+// #2977: an outage longer than the replay hold used to run the passes against the unreachable tracker, so each row
+// used up its attempts and was set aside; nothing went out when the tracker came back.
+TEST_CASE("OfflineQueueServiceRuntime: a long outage uses up no attempt, and recovery sends everything (#2977)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnableCollaboration(true);
+    OfflineQueueService svc(deps);
+    PendingActionQueueService actions(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                      std::string()) > 0);
+    REQUIRE(deps.CacheImpl->EnqueuePendingAction("Jira", PendingActionKindWire(PendingActionKind::CommentAdd), "PROJ-1",
+                                                 smatchet::pendingaction::BuildCommentActionPayload("hi", 1700000000),
+                                                 PendingActionState::kPending) > 0);
+    const auto tickAll = [&]() {
+        const auto now = std::chrono::steady_clock::now();
+        svc.RestartReplayTimersNow(now); // the hold ran out between two probes
+        svc.TickOfflineCreates();
+        svc.TickOfflineFieldEdits();
+        actions.RestartReplayTimersNow(now);
+        actions.RequestSnapshotRefresh();
+        actions.Tick();
+    };
+    deps.TrackerKnownDownImpl = true;
+    for (int pass = 0; pass < 8; ++pass) { // more passes than a row has attempts
+        tickAll();
+    }
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    CHECK(deps.BackendImpl->AddCommentCalls().empty());
+    CHECK(svc.GetPendingCreateCount() == 1u);
+    CHECK(svc.GetDeadPendingCreateCount() == 0u);
+    const std::vector<PendingFieldEditRecord> edits = deps.CacheImpl->LoadPendingFieldEdits();
+    REQUIRE(edits.size() == 1u);
+    CHECK(edits[0].Attempts == 0);
+
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    deps.TrackerKnownDownImpl = false;
+    tickAll();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.BackendImpl->AddCommentCalls().size() == 1u);
+    CHECK(svc.GetPendingCreateCount() == 0u);
+    CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
+    CHECK(deps.CacheImpl->LoadPendingActions().empty());
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a replay that cannot reach the tracker asks for a probe at once (#2977)" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnableCollaboration(true);
+    std::string err;
+    SUBCASE("a create") {
+        OfflineQueueService svc(deps);
+        deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorTransport("connect timeout"));
+        REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft()) > 0);
+        svc.TickOfflineCreates();
+    }
+    SUBCASE("a field edit") {
+        OfflineQueueService svc(deps);
+        deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connect timeout"));
+        REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                          std::string()) > 0);
+        svc.TickOfflineFieldEdits();
+    }
+    SUBCASE("a field edit that is first checked against the tracker") {
+        OfflineQueueService svc(deps);
+        deps.BackendImpl->SetFetchIssuesForKeysError(TrackerErrorTransport("connect timeout"));
+        REQUIRE(svc.QueueFieldEditOffline("PROJ-1", "summary", nlohmann::json{{"summary", "v"}}.dump(), err,
+                                          std::string(), "old", /*hasOriginalValue=*/true) > 0);
+        svc.TickOfflineFieldEdits();
+        CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 0u);
+    }
+    SUBCASE("a comment") {
+        PendingActionQueueService actions(deps);
+        deps.BackendImpl->EnqueueAddCommentResult(TrackerErrorTransport("connect timeout"));
+        REQUIRE(
+            deps.CacheImpl->EnqueuePendingAction("Jira", PendingActionKindWire(PendingActionKind::CommentAdd), "PROJ-1",
+                                                 smatchet::pendingaction::BuildCommentActionPayload("hi", 1700000000),
+                                                 PendingActionState::kPending) > 0);
+        actions.RequestSnapshotRefresh();
+        actions.Tick();
+    }
+    CHECK(deps.ProbeRequests == 1);
 }
 
 // ---------------------------------------------------------------------------
@@ -759,6 +852,25 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar unchanged replays (no conflict)") 
 
     CHECK(svc.GetPendingFieldEdits().empty());
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.SentFieldEdits == std::vector<std::string>{deps.CacheBackendKey() + "|PROJ-51|priority"});
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a sent edit is announced only when no other edit of its cell waits") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-51", "priority", R"({"priority":"High"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-51", "priority", R"({"priority":"Low"})", err, std::string()) > 0);
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connection reset"));
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1);
+    CHECK(deps.SentFieldEdits.empty()); // the grid shows the second value, which the tracker does not have
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in another form is no conflict") {
@@ -1129,7 +1241,7 @@ TEST_CASE("OfflineQueueServiceRuntime: null Mutations early-return resets in-fli
 // backend returns `{ fieldId : { "id": value } }` (the JiraClient::BuildFieldPayload shape),
 // so the resolved payload must keep that object shape, not the flattened label.
 //
-// "Use Theirs"/"Save" direction — adopt the chosen value: the rebuilt payload is `{"id":...}`.
+// "Save" of a typed value — adopt the chosen value: the rebuilt payload is `{"id":...}`.
 // ---------------------------------------------------------------------------
 TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field rebuilds object payload (theirs)" *
           doctest::test_suite("[high-risk]")) {
@@ -1145,7 +1257,7 @@ TEST_CASE("OfflineQueueServiceRuntime: #854 scalar resolve on structured field r
     REQUIRE(err.empty());
     REQUIRE(id > 0);
 
-    // Resolve to "High" (the server's display label / "Use Theirs"). The service feeds the
+    // Resolve to "High" (typed: the same label the server shows). The service feeds the
     // display label into the production builder, which yields `{"id":"High"}` — NOT a bare
     // string.
     svc.ResolveFieldEditConflict(id, "High", std::string(), "scalar");
@@ -2014,7 +2126,7 @@ TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict k
         return nlohmann::json();
     };
 
-    CHECK(svc.ResolveFieldEditConflict(sprintId, "Sprint 43", std::string(), "scalar")); // "Use Theirs"
+    CHECK(svc.ResolveFieldEditConflict(sprintId, "Sprint 43", std::string(), "scalar")); // the server's value, typed
     CHECK(payloadOf(sprintId) == nlohmann::json{{"sprint_add", "43"}});
 
     CHECK_FALSE(svc.ResolveFieldEditConflict(sprintId, "Sprint 99", std::string(), "scalar"));
@@ -2028,7 +2140,7 @@ TEST_CASE("OfflineQueueServiceRuntime: resolving a sprint or estimate conflict k
     CHECK_FALSE(svc.ResolveFieldEditConflict(999999, "x", std::string(), "scalar"));    // no such row
 }
 
-// Resolves the one suspended edit to `text` (typed, or the server's value on Use Theirs) and returns the payload the
+// Resolves the one suspended edit to `text` (typed, possibly equal to the server's value) and returns the payload the
 // row then holds. `accepted` says whether the resolution was taken; a refused one leaves the row suspended.
 static nlohmann::json PayloadAfterResolve(OfflineQueueService& svc, const std::string& text, bool accepted) {
     REQUIRE(svc.GetPendingFieldEdits().size() == 1u);
@@ -2055,7 +2167,7 @@ TEST_CASE("OfflineQueueServiceRuntime: a multi-value scalar resolution sends one
     const nlohmann::json queued = {{"customfield_10100", {{{"id", "3"}}}}};
     const nlohmann::json ctx = RecordScalarConflict(deps, svc, "customfield_10100", queued, "Red", "Red, Blue");
 
-    SUBCASE("Use Theirs") {
+    SUBCASE("a typed value equal to the server's") {
         CHECK(PayloadAfterResolve(svc, ctx["theirs"].get<std::string>(), true) ==
               nlohmann::json{{"customfield_10100", {{{"id", "1"}}, {{"id", "2"}}}}});
     }
@@ -2438,6 +2550,7 @@ class LockedCreateCache : public smatchet_tests::FakeSyncCache {
     bool BrokenOutcome = false; ///< delete, release and archive
     bool BrokenClaim = false;
     bool BrokenFieldEdit = false;
+    bool BrokenLoad = false;
     bool OtherRunClaimsFirst = false;
     std::function<void()> OnClaim;
     std::int64_t AddPendingFieldEdit(const PendingFieldEditRecord& edit) override {
@@ -2448,6 +2561,10 @@ class LockedCreateCache : public smatchet_tests::FakeSyncCache {
         for (const PendingCreate& row : LoadPendingCreates()) {
             FakeSyncCache::DeletePendingCreate(row.Id);
         }
+    }
+    std::vector<PendingCreate> LoadPendingCreates() override {
+        ThrowIf(BrokenLoad);
+        return FakeSyncCache::LoadPendingCreates();
     }
     bool DeletePendingCreate(std::int64_t id) override {
         ThrowIf(BrokenOutcome);
@@ -3628,6 +3745,261 @@ TEST_CASE("OfflineQueueServiceRuntime: a live create with files is refused once 
     CHECK_FALSE(IsOfflineQueueableFailure(result)); // the user creates it again; it is not queued for the old site
     CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
     CHECK(deps.RemovedStagedIds.empty());
+}
+
+// A queued create opened as a draft (#3256): the row waits while the draft is open, and is replaced by it or replayed.
+TEST_CASE("OfflineQueueServiceRuntime: a queued create open as a draft is not replayed, and is again once it closes") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+    OfflineQueueService svc(deps);
+    const std::int64_t id = svc.QueueCreateOffline(MakeBasicCreateDraft());
+    REQUIRE(id > 0);
+    const PendingCreate row = svc.GetPendingCreates().at(0);
+    IssueDraft opened = MakeBasicCreateDraft("Corrected");
+    opened.ReplacesPending = svc.HoldPendingCreate(row);
+    REQUIRE(opened.ReplacesPending);
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(svc.GetPendingCreateCount() == 1u);
+
+    opened = IssueDraft(); // closed without creating anything
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u);
+    CHECK(svc.GetPendingCreateCount() == 0u);
+    CHECK_FALSE(svc.HoldPendingCreate(row)); // sent: a list that still shows it cannot open it as a second issue
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a create left to its open draft is looked at again soon, not in 5 minutes") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft("First")) > 0);
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> draft;
+    std::function<void()> pass;
+    deps.BackgroundTaskRunner = [&pass](std::function<void()> task) { pass = std::move(task); };
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineCreates(); // the pass is on its way when the user opens the row
+    REQUIRE(pass);
+    deps.BackgroundTaskRunner = nullptr;
+    draft = svc.HoldPendingCreate(svc.GetPendingCreates().at(0));
+    REQUIRE(draft);
+    pass();
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+    CHECK(svc.NextCreateReplayAtForTest() <= std::chrono::steady_clock::now() + std::chrono::seconds(30));
+}
+
+// The draft would file an issue that exists already, or that another Smatchet is creating (#3256, #2892).
+TEST_CASE("OfflineQueueServiceRuntime: a queued create that was sent, or is being sent, cannot be opened as a draft" *
+          doctest::test_suite("[high-risk]")) {
+    LockedCreateRig rig;
+    const PendingCreate shown = rig.Svc->GetPendingCreates().at(0); // what an open list still shows
+    SUBCASE("sent, but the database is locked and its outcome is not stored") {
+        rig.Deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        rig.Cache->BrokenOutcome = true;
+        ReplayCreatesAgain(*rig.Svc);
+        REQUIRE(rig.Sends() == 1u);
+        CHECK_FALSE(rig.Svc->HoldPendingCreate(shown));
+        rig.Cache->BrokenOutcome = false;
+        ReplayCreatesAgain(*rig.Svc);
+        CHECK(rig.Sends() == 1u);
+        CHECK(rig.Cache->LoadPendingCreates().empty());
+    }
+    SUBCASE("claimed by a run that is still sending it, or was cut off") {
+        REQUIRE(rig.Cache->ClaimPendingCreate(shown.Id));
+        OfflineQueueService nextStart(rig.Deps);
+        nextStart.TickOfflineFieldEdits();               // loads the queue view, and has no edit to send
+        CHECK_FALSE(nextStart.HoldPendingCreate(shown)); // the panel's copy of the row has no claim in it
+    }
+    SUBCASE("opened as a draft that must not be filed now") {
+        IssueDraft opened = MakeBasicCreateDraft("Corrected");
+        opened.ReplacesPending = rig.Svc->HoldPendingCreate(shown);
+        REQUIRE(opened.ReplacesPending);
+        SUBCASE("another Smatchet claimed the row meanwhile") { REQUIRE(rig.Cache->ClaimPendingCreate(shown.Id)); }
+        SUBCASE("the queue cannot be read") { rig.Cache->BrokenLoad = true; }
+        const IssueCreateResult refused =
+            rig.Svc->RunLiveCreate(*rig.Deps.BackendImpl, rig.Cache, rig.Deps.CacheBackendKeyImpl, opened,
+                                   RequiredFieldSet(), std::vector<TrackerField>());
+        CHECK_FALSE(refused.Ok);
+        CHECK_FALSE(IsOfflineQueueableFailure(refused));
+        CHECK(rig.Sends() == 0u);
+        rig.Cache->BrokenLoad = false;
+        CHECK(rig.Cache->LoadPendingCreates().size() == 1u);
+    }
+    SUBCASE("refused without a trace on the tracker: it can be opened again") {
+        rig.Deps.BackendImpl->EnqueueCreateIssueFailure("Field 'x' is required.");
+        ReplayCreatesAgain(*rig.Svc);
+        REQUIRE(rig.Sends() == 1u);
+        CHECK(rig.Svc->HoldPendingCreate(shown));
+    }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: the draft of a queued create replaces the row when it is filed") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    OfflineQueueService svc(deps);
+    const std::int64_t id = svc.QueueCreateOffline(MakeBasicCreateDraft("First text"));
+    REQUIRE(id > 0);
+    const std::string key = deps.CacheBackendKeyImpl;
+    const PendingCreate row = svc.GetPendingCreates().at(0);
+    IssueDraft opened = MakeBasicCreateDraft("Corrected");
+    opened.ReplacesPending = svc.HoldPendingCreate(row);
+    REQUIRE(opened.ReplacesPending);
+    const auto create = [&](const std::string& backendKey) {
+        return svc.RunLiveCreate(*deps.BackendImpl, deps.CacheImpl.get(), backendKey, opened, RequiredFieldSet(),
+                                 std::vector<TrackerField>());
+    };
+
+    SUBCASE("created") {
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        CHECK(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+    }
+    SUBCASE("queued: the corrected text is the one that waits") {
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        CHECK(queued > id);
+        const std::vector<PendingCreate> rows = svc.GetPendingCreates();
+        REQUIRE(rows.size() == 1u);
+        CHECK(rows[0].Id == queued);
+        CHECK(rows[0].Payload.find("Corrected") != std::string::npos);
+    }
+    SUBCASE("created after the cache was repaired while the draft was open") {
+        auto repaired = std::make_unique<smatchet_tests::FakeSyncCache>();
+        repaired->CopyPendingCreatesFrom(*deps.CacheImpl);
+        deps.CacheImpl = std::move(repaired);
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        CHECK(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+    }
+    SUBCASE("while the cache is withdrawn for a repair: nothing is sent, so the row cannot become a second issue") {
+        const IssueCreateResult refused =
+            svc.RunLiveCreate(*deps.BackendImpl, nullptr, key, opened, RequiredFieldSet(), std::vector<TrackerField>());
+        CHECK_FALSE(refused.Ok);
+        CHECK_FALSE(IsOfflineQueueableFailure(refused)); // the user creates it again from the open draft
+        CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+    }
+    SUBCASE("created on another site: the row stays queued for its own") {
+        deps.BackendImpl->EnqueueCreateIssueSuccess("OTHER-1");
+        CHECK(create("Jira@another-site.example").Ok);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+    }
+    SUBCASE("created with another account that shares the cache key: the row stays queued for its own") {
+        std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+        REQUIRE(rows.size() == 1u);
+        deps.CacheImpl->DeletePendingCreate(rows[0].Id);
+        IssueDraft marked = MakeBasicCreateDraft("First text");
+        marked.QueuedAccount = "aaaaaaaaaaaa";
+        REQUIRE(svc.QueueCreateOffline(marked) > 0);
+        opened.ReplacesPending = svc.HoldPendingCreate(svc.GetPendingCreates().at(0));
+        REQUIRE(opened.ReplacesPending);
+        opened.QueuedAccount = "bbbbbbbbbbbb";
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        CHECK(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+        deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorServer("HTTP 500: internal error", 500));
+        CHECK_FALSE(create(key).Ok); // the response was lost
+        CHECK(svc.GetPendingCreateCount() == 1u);
+        CHECK(svc.GetDeadPendingCreateCount() == 0u);
+        const std::int64_t other = svc.QueueCreateOffline(opened);
+        CHECK(svc.GetPendingCreateCount() == 2u);
+        deps.CacheImpl->DeletePendingCreate(other);
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-43");
+        opened.QueuedAccount = "aaaaaaaaaaaa";
+        CHECK(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+    }
+    SUBCASE("refused: the row stays") {
+        deps.BackendImpl->EnqueueCreateIssueFailure("Field 'x' is required.");
+        CHECK_FALSE(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 1u);
+    }
+    SUBCASE("the response was lost: the row is not sent as well, it waits in the failed list") {
+        deps.BackendImpl->EnqueueCreateIssueFailure(TrackerErrorServer("HTTP 500: internal error", 500));
+        CHECK_FALSE(create(key).Ok);
+        CHECK(svc.GetPendingCreateCount() == 0u);
+        CHECK(svc.GetDeadPendingCreateCount() == 1u);
+    }
+}
+
+// "Queue offline" is a click: reading the queue and deleting the replaced row belongs on a worker (#3256).
+TEST_CASE("OfflineQueueServiceRuntime: queueing the draft of a queued create deletes the old row on a worker") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    OfflineQueueService svc(deps);
+    REQUIRE(svc.QueueCreateOffline(MakeBasicCreateDraft("First text")) > 0);
+    IssueDraft opened = MakeBasicCreateDraft("Corrected");
+    opened.ReplacesPending = svc.HoldPendingCreate(svc.GetPendingCreates().at(0));
+    REQUIRE(opened.ReplacesPending);
+    const auto queuedRows = [&deps]() { return deps.CacheImpl->LoadPendingCreates(); };
+
+    // Keeps the first task, the delete; the others (the queue views' reread) run at once.
+    std::vector<std::function<void()>> tasks;
+    deps.BackgroundTaskRunner = [&tasks](std::function<void()> task) {
+        if (tasks.empty()) {
+            tasks.push_back(std::move(task));
+        } else {
+            task();
+        }
+    };
+
+    SUBCASE("the row waits for the worker, held although the draft is closed") {
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        REQUIRE(queued > 0);
+        opened = IssueDraft();
+        CHECK(queuedRows().size() == 2u); // nothing was deleted on the calling thread
+
+        deps.BackendImpl->EnqueueCreateIssueSuccess("PROJ-42");
+        svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+        svc.TickOfflineCreates();
+        CHECK(deps.BackendImpl->CreateIssueCallCount() == 1u); // the corrected one only
+        REQUIRE(queuedRows().size() == 1u);
+        CHECK(queuedRows()[0].Payload.find("First text") != std::string::npos);
+
+        tasks.front()();
+        CHECK(queuedRows().empty());
+    }
+    SUBCASE("a task the shutdown skips still deletes the row") {
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        CHECK(queuedRows().size() == 2u);
+        tasks.clear(); // destroyed without having run
+        REQUIRE(queuedRows().size() == 1u);
+        CHECK(queuedRows()[0].Id == queued);
+    }
+    SUBCASE("no worker could be started") {
+        deps.BackgroundTaskRunner = [](std::function<void()>) { throw std::runtime_error("no thread"); };
+        const std::int64_t queued = svc.QueueCreateOffline(opened);
+        REQUIRE(queuedRows().size() == 1u);
+        CHECK(queuedRows()[0].Id == queued);
+    }
+}
+
+TEST_CASE("PendingCreateHolds (#3256): a pass never takes a row whose draft went after the pass began") {
+    const auto holds = std::make_shared<smatchet::sync::PendingCreateHolds>();
+    PendingCreate row;
+    row.Id = 7;
+    row.CreatedAtEpochSec = 1000;
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> draft = holds->TryHold(row);
+    REQUIRE(draft);
+    CHECK(draft->IsRow(row));
+    row.CreatedAtEpochSec = 2000; // a recreated cache gave the id to a new row
+    CHECK_FALSE(draft->IsRow(row));
+    holds->BeginPass(); // the pass loads the queue now, with row 7 still in it
+    draft.reset();      // the draft was filed, its row deleted, and the draft closed
+    CHECK_FALSE(holds->TryTake(7));
+    holds->BeginPass(); // the next load tells whether the row is still there
+    CHECK(holds->TryTake(7));
+
+    holds->HoldForGood(8); // filed, but the row could not be deleted
+    holds->BeginPass();
+    CHECK_FALSE(holds->TryTake(8));
 }
 
 // #2979 — an option id belongs to one site: a queued edit is resolved with the options of the tracker in its own

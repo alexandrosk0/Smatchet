@@ -84,7 +84,8 @@ void SmatchetAttachmentViewerCallback(const char* LocalPathUtf8, const char*, co
 }
 
 /** Streaming sync + offline replay normally run inside ImGui Draw; when the overlay is hidden, Unreal skips DrawUI
- * entirely, so drain work here (throttled — many Slate windows can present per frame). */
+ * entirely, so drain work here (throttled — many Slate windows can present per frame). Call it only from a lambda in
+ * the RHI command stream, where the draw runs too. */
 void TickSmatchetApplicationIfHostReadyAndUiHidden(SmatchetImGuiHostHandle InHost) {
     if (!InHost || SmatchetHost_IsUiVisible(InHost) != 0) {
         return;
@@ -92,7 +93,7 @@ void TickSmatchetApplicationIfHostReadyAndUiHidden(SmatchetImGuiHostHandle InHos
     if (SmatchetHost_IsInitialized(InHost) == 0) {
         return;
     }
-    static thread_local double s_lastSeconds = 0.0;
+    static double s_lastSeconds = 0.0;
     const double now = FPlatformTime::Seconds();
     if ((now - s_lastSeconds) < (1.0 / 60.0)) {
         return;
@@ -346,7 +347,12 @@ class FSmatchetImGuiPluginModule : public IModuleInterface {
             return;
         }
         if (SmatchetHost_IsUiVisible(Host) == 0) {
-            TickSmatchetApplicationIfHostReadyAndUiHidden(Host);
+            // Enqueued like the draw below, not called here: a draw enqueued before the overlay was hidden can still be
+            // running on the RHI thread, and the app work may run on one thread at a time only (#3488). The tick itself
+            // does nothing if the overlay is visible again by then.
+            FRHICommandListExecutor::GetImmediateCommandList().EnqueueLambda(
+                TEXT("SmatchetImGuiHiddenOverlayTick"),
+                [this](FRHICommandListImmediate&) { TickSmatchetApplicationIfHostReadyAndUiHidden(Host); });
             return;
         }
         // Unreal fires this hook for every Slate window it presents, including tooltips, menus,

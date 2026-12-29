@@ -1,5 +1,6 @@
 #include "McpJsonRpcPure.h"
 
+#include "Commands/Command.h"
 #include "SmatchetDefaults.h"
 #include "StringUtil.h"
 #include "UrlAuthorityPure.h"
@@ -377,6 +378,18 @@ nlohmann::json BuildRunLuaToolEntry() {
                 {"script", {{"type", "string"}}},
                 {"args", {{"type", "object"}}}}},
               {"required", {"mode"}}}}};
+}
+
+void AppendRegistryToolEntries(const std::vector<smatchet::cmd::Command>& commands, bool localCommandLine,
+                               bool mcpLuaAllowed, nlohmann::json& out) {
+    for (const smatchet::cmd::Command& c : commands) {
+        if ((c.LocalUserOnly && !localCommandLine) ||
+            smatchet::cmd::RefusesLuaOverMcp(smatchet::cmd::CommandSource::Mcp, c.EvaluatesLua, mcpLuaAllowed)) {
+            continue;
+        }
+        out.push_back(
+            nlohmann::json{{"name", c.Name}, {"description", c.Summary}, {"inputSchema", c.BuildJsonSchema()}});
+    }
 }
 
 std::string BuildRunLuaSummary(const nlohmann::json& arguments) {

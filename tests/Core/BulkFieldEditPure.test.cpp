@@ -725,3 +725,26 @@ TEST_CASE("Grid edits name the account they are made with, and an undo keeps its
     CHECK(edits[3].Target.QueuedAccount.empty());
     CHECK(asked == 2); // once per tracker, not once per row
 }
+
+TEST_CASE("ClearsField / EmptiesAnyCell: a bulk write that empties a cell (#3302)") {
+    CHECK(ClearsField({}));
+    CHECK(ClearsField({""}));
+    CHECK(ClearsField({" \t", ""}));
+    CHECK_FALSE(ClearsField({"High"}));
+    CHECK_FALSE(ClearsField({"", "High"}));
+
+    BulkFieldEditJob job;
+    job.Rows.resize(2);
+    job.Rows[0].BeforeValue = "Low";
+    job.Rows[1].BeforeValue = "x";
+    CHECK_FALSE(EmptiesAnyCell(job, {{"High"}, {"High"}}));
+    CHECK(EmptiesAnyCell(job, {{"High"}, {}}));
+    CHECK(EmptiesAnyCell(job, {{"High"}, {""}}));
+    CHECK_FALSE(EmptiesAnyCell(job, {{"High"}})); // no values for the second row
+
+    job.Rows[1].State = BulkRowState::Skipped; // not written
+    CHECK_FALSE(EmptiesAnyCell(job, {{"High"}, {}}));
+    job.Rows[1].State = BulkRowState::Pending;
+    job.Rows[1].BeforeValue.clear(); // nothing to lose
+    CHECK_FALSE(EmptiesAnyCell(job, {{"High"}, {}}));
+}

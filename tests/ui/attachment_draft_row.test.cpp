@@ -1947,13 +1947,18 @@ void RegisterCreateAnotherClosedEarly(ImGuiTestEngine* engine) {
         ClearRow(row.App());
         if (OpenRow(ctx, "Refused issue")) {
             ctx->Yield(2);
-            std::promise<IssueCreateResult> running;
-            g_ui.newIssueCreateFuture = running.get_future();
-            g_ui.newIssueCreateInFlight = true;
+            std::promise<void> release;
+            const std::shared_future<void> released = release.get_future().share();
+            row.Fake().OnCreateIssue = [released]() { released.wait(); };
+            row.Fake().EnqueueCreateIssueFailure("refused");
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter); // a real send, so only the project differs from it
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.newIssueCreateInFlight; }, 60));
             g_ui.newIssueDraft.ProjectKey = "PICKED";
             CancelUnfinishedNewIssueForGridChange(g_ui);
-            running.set_value(refused);
-            ctx->Yield(3);
+            release.set_value();
+            IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+            row.Fake().OnCreateIssue = nullptr;
+            ctx->Yield(2);
             const std::string kept = KeptRowText(row);
             IM_CHECK_NO_RET(Holds(kept, "Refused issue"));
             IM_CHECK_NO_RET(Holds(kept, "PICKED"));
@@ -2069,6 +2074,11 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             g_ui.newIssueDraft.IssueTypeName = "Task";
             g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
             g_ui.newIssueDraft.FieldValues["summary"] = "From the queue";
+            PendingCreate queued;
+            queued.Id = 987654;
+            g_ui.newIssueDraft.ReplacesPending = row.App().HoldPendingCreate(queued);
+            g_ui.newIssueDraft.QueuedAccount = "0123456789ab";
+            IM_CHECK_NO_RET(g_ui.newIssueDraft.ReplacesPending != nullptr);
             g_ui.newIssueDraftActive = true; // as "Open as draft" does: no caret request
             ctx->Yield(3);
             ctx->SetRef(kRowHost);
@@ -2081,6 +2091,8 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
             ctx->Yield(3);
             IM_CHECK_STR_EQ_NO_RET(SentText(row, "summary").c_str(), "From the queue!");
+            IM_CHECK_NO_RET(g_ui.newIssueDraft.ReplacesPending == nullptr); // or the next issue would delete that row
+            IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.QueuedAccount.c_str(), "");
             ctx->KeyChars("Next one");
             ctx->Yield(2);
             if (otherWaits) {
@@ -2089,6 +2101,39 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(Holds(KeptRowText(row), "Next one"));
             }
         }
+
+        // Refused, and closed by a view change meanwhile: the queued entry is sent again, so only the new text is kept.
+        ClearRow(row.App());
+        s_drawRowHost = true;
+        ctx->Yield(2);
+        PendingCreate queued;
+        queued.Id = 987655;
+        g_ui.newIssueDraft.ProjectKey = "OFF";
+        g_ui.newIssueDraft.IssueTypeName = "Task";
+        g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
+        g_ui.newIssueDraft.FieldValues["summary"] = "From the queue";
+        g_ui.newIssueDraft.ReplacesPending = row.App().HoldPendingCreate(queued);
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(3);
+        ctx->SetRef(kRowHost);
+        ctx->ItemClick("**/summary/##input");
+        std::promise<void> release;
+        const std::shared_future<void> released = release.get_future().share();
+        row.Fake().OnCreateIssue = [released]() { released.wait(); };
+        row.Fake().EnqueueCreateIssueFailure("refused");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.newIssueCreateInFlight; }, 60));
+        ctx->ItemClick("**/environment/##input");
+        ctx->KeyChars("Typed since");
+        ctx->Yield(2);
+        CancelUnfinishedNewIssueForGridChange(g_ui);
+        release.set_value();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
+        row.Fake().OnCreateIssue = nullptr;
+        ctx->Yield(2);
+        ctx->LogInfo("kept: %s", KeptRowText(row).c_str());
+        IM_CHECK_NO_RET(Holds(KeptRowText(row), "Typed since"));
+        IM_CHECK_NO_RET(!Holds(KeptRowText(row), "From the queue"));
         CloseRow(ctx, row.App());
     };
 }
@@ -2284,6 +2329,19 @@ void RegisterQuickCreateAnotherTypedEarly(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "From the caller too");
         IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "From the caller too");
 
+        ImGui::ClearActiveID();
+        g_ui.showQuickCreateIssue = false;
+        ctx->Yield(2);
+        // Sent as it was given: the user's own kept draft comes up in the emptied window instead of being lost to the
+        // next text typed there.
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Mine");
+        OpenQuickCreateForTest(ctx, "From the caller");
+        ctx->KeyPress(ImGuiKey_Enter);
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateInFlight; }, 600));
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Mine");
+        IM_CHECK_STR_EQ_NO_RET(KeptText("quickcreate.summary", "popup").c_str(), "Mine");
         ImGui::ClearActiveID();
         g_ui.showQuickCreateIssue = false;
         ctx->Yield(2);
