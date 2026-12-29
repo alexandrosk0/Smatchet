@@ -183,6 +183,14 @@ _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4
     [[ "$output" == *"found 0"* ]]
 }
 
+@test "promote: a later attempt that lists the publish job again is still one publication" {
+    # The later record is newer than the files: only the first one says when the release was made public.
+    _edit '.jobs["500"] += [(.jobs["500"][] | select(.name == "Make the release public") | .completed_at = "2099-01-01T00:00:00Z")]'
+    _promote --apply
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"Promoted:"* ]]
+}
+
 @test "promote: a release nobody's release run made public is refused" {
     _edit '.jobs["500"][0].conclusion = "failure"'
     _promote --apply

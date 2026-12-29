@@ -1218,4 +1218,14 @@ PY
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *"scripts/publish/tidy.sh: deletes a release"* ]]
+    # The argument list of a Python call, and the repository named after `release`.
+    for line in 'subprocess.run(["gh", "release", "delete", tag, "--yes"])' \
+        'gh_api(["-X", "DELETE", "repos/o/r/releases/1"])' 'gh_api(["--method=DELETE", "repos/o/r/releases/assets/1"])' \
+        'os.system("gh release -R o/r delete-asset v1 a.exe")'; do
+        rm -f "$T/scripts/publish/tidy.sh"
+        printf '%s\n' 'import os, subprocess' "$line" > "$T/scripts/publish/tidy.py"
+        _lint
+        [ "$status" -eq 1 ] || { echo "$line: $output"; false; }
+        [[ "$output" == *"scripts/publish/tidy.py: deletes a release"* ]]
+    done
 }
