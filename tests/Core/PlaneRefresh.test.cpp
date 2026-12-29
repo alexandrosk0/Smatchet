@@ -668,6 +668,37 @@ TEST_CASE("Plane refresh: only a project that may not be read is left out of a r
     }
 }
 
+TEST_CASE("Plane refresh: a read by key of nothing but projects that may not be read is an error") {
+    PlaneSite plane;
+    plane.AddSecondProject();
+    const std::string other = kProjects + "22222222-aaaa-bbbb-cccc-000000000002/work-items/";
+    plane.Fixture.ScriptStatus(kItems, 403);
+    plane.Fixture.ScriptStatus(other, 403);
+    const std::string byKey = "/api/v1/workspaces/ws/work-items/";
+    for (const char* key : {"SMT-1", "SMT-2", "OPS-7"}) {
+        plane.Fixture.ScriptStatus(byKey + key + "/", 403);
+    }
+    std::vector<std::string> keys;
+    SUBCASE("one key") { keys = {"SMT-1"}; }
+    SUBCASE("two of one project") { keys = {"SMT-1", "SMT-2"}; }
+    SUBCASE("two projects") { keys = {"SMT-1", "OPS-7"}; }
+    const auto rows = plane.Client.FetchIssuesForKeys(plane.Config, keys, plane.Views);
+    REQUIRE_FALSE(rows.has_value());
+    CHECK(rows.error().Kind == TrackerErrorKind::Auth);
+}
+
+TEST_CASE("Plane refresh: a list of keys, or a place, does not narrow a view") {
+    PlaneSite plane;
+    plane.Fill(3);
+    const std::string project = std::string(R"("project_id":")") + kProject + "\"";
+    SUBCASE("a list") { plane.Config.JqlQuery = R"({"key":["SMT-1"],)" + project + "}"; }
+    SUBCASE("a place") { plane.Config.JqlQuery = R"({"place":"app.plane.so/ws",)" + project + "}"; }
+    CHECK(plane.Load().Rows.size() == 3);
+    const auto keys = plane.Client.FetchIssueKeysForView(plane.Config, plane.Views);
+    REQUIRE(keys.has_value());
+    CHECK(keys.value().size() == 3);
+}
+
 TEST_CASE("Plane refresh: an older list of projects names some parents, but a gap in it keeps the cached issues") {
     int answers = 1000; // how often the projects can still be listed; before what the server's thread uses
     PlaneSite plane;

@@ -223,7 +223,7 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 
 ## Open questions
 
-- User, at sign-off: bare keys stay Jira only (specification, Q2).
+- None. The user signed off on 2026-12-29.
 
 ## Out of scope (flagged, not designed)
 

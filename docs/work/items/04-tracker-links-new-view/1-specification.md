@@ -1,7 +1,6 @@
 # 04 · Open GitHub, Linear and Plane links in a new view — Specification
 
-> Nothing is built. The user decided the scope (Q1) on 2026-12-28 and signs off the specification, design and plan
-> together at the pre-implementation review.
+> Signed off by the user on 2026-12-29, after three review rounds and a security review. Issue #3518.
 
 Step S12 of [tracker-parity](../../../plans/active/tracker-parity.md). Follow-up of
 [02-jira-link-drop-paste-view](../../closed/02-jira-link-drop-paste-view.md), which built this for Jira, and
@@ -136,7 +135,7 @@ the new addresses.
 ## Decisions by the user
 
 - **Q1, scope (2026-12-28):** "Yes, only what is already set up" (B2).
-- **Q2, bare keys:** proposed as Jira only (B3.4). To be confirmed or changed at sign-off.
+- **Q2, bare keys:** Jira only (B3.4), confirmed at sign-off.
 
 ## Open questions handed to design
 

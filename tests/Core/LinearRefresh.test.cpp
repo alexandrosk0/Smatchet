@@ -112,6 +112,23 @@ TEST_CASE("Linear refresh: the changed issues and the keys of the view come from
     CHECK(sent[1]["variables"]["after"] == "c1");
 }
 
+TEST_CASE("Linear refresh: a view with a list of keys is the whole team") {
+    MonitoredLinear linear;
+    linear.Config.JqlQuery = "key in (\"ENG-1\")";
+    linear.Answer = [](const nlohmann::json&) {
+        return IssueList(nlohmann::json::array({Issue("ENG-1"), Issue("ENG-2")}));
+    };
+    const auto rows = linear.Changed();
+    REQUIRE(rows.has_value());
+    CHECK(rows.value().size() == 2);
+    const auto keys = linear.KeysOfView();
+    REQUIRE(keys.has_value());
+    CHECK(keys.value().size() == 2);
+    const std::vector<nlohmann::json> sent = linear.Sent();
+    REQUIRE(sent.size() == 2);
+    CHECK(sent[1]["variables"]["filter"] == nlohmann::json::parse(R"({"team":{"key":{"eq":"ENG"}}})"));
+}
+
 TEST_CASE("Linear refresh: a list that may be incomplete is an error") {
     MonitoredLinear linear;
     SUBCASE("no cursor to the next page") {

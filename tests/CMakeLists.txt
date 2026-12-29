@@ -210,6 +210,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearQueryFromJql.cpp"
         # The clause editor behind the grid's facet chips (input UX Wave 3). It runs both subset
         # translators, so the GitHub one rides along; GitHubClientHelpers.cpp is linked below.
+        Core/KeyListQueriesPure.test.cpp
         Core/QueryFacetClausesPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
@@ -1656,6 +1657,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
     # The clause editor behind the grid's facet chips (input UX Wave 3); both translators and
     # TrackerQuerySuggestCommon.cpp are linked in this rig.
+    Core/KeyListQueriesPure.test.cpp
     Core/QueryFacetClausesPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
     # PR4 follow-up — pure helper ComputeGitHubFetchPlan deciding repo-scoped vs
