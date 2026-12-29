@@ -320,7 +320,7 @@ echo "dump args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
 case "${STUB_DUMP:-refused}" in
     ok) echo MDMP > "${*: -1}"; exit 0 ;;
     slow) sleep 30 ;;
-    *) echo "write-minidump: OpenProcess failed for pid 520 (Win32 error 5: Access is denied.)" >&2
+    *) echo "write-minidump: OpenProcess failed for pid 520 (error 0x00000005: Access is denied.)" >&2
        echo '{"ok":true} ui-monkey: completed 0 steps'; exit 1 ;;
 esac
 SH
@@ -344,6 +344,7 @@ SH
 }
 
 @test "write-minidump.py: off Windows it exits 1 with the reason and leaves no file; bad arguments exit 2" {
+    if command -v cygpath >/dev/null 2>&1; then skip "this case pins the answer off Windows"; fi
     run python3 "$REPO_ROOT/scripts/ci/write-minidump.py" --pid 520 --out "$BATS_TEST_TMPDIR/x.dmp"
     [ "$status" -eq 1 ]
     [[ "$output" == *"write-minidump: a minidump of another process needs Windows"* ]]
@@ -368,7 +369,7 @@ SH
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "hung" ]
     [ -z "$(_out dump)" ]
-    [[ "$(_out dump_note)" == "no dump of pid 520 (exit 1: write-minidump: OpenProcess failed for pid 520 (Win32 error 5: Access is denied.)"* ]]
+    [[ "$(_out dump_note)" == "no dump of pid 520 (exit 1: write-minidump: OpenProcess failed for pid 520 (error 0x00000005: Access is denied.)"* ]]
     : > "$GITHUB_OUTPUT"; rm -f "$BATS_TEST_TMPDIR/ps.count"
     UI_MONKEY_DUMP_SECS=1 STUB_DUMP=slow STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
     [ "$status" -eq 1 ]

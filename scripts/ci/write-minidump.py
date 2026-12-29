@@ -79,9 +79,11 @@ def write_minidump(pid: int, out_path: str) -> None:
     dbghelp.MiniDumpWriteDump.restype = wintypes.BOOL
 
     def win_error(what: str) -> DumpError:
+        # MiniDumpWriteDump reports an HRESULT here, the other calls a Win32 code: hex reads for both.
         code = ctypes.get_last_error()
         return DumpError(
-            f"{what} failed for pid {pid} (Win32 error {code}: {ctypes.FormatError(code).strip()})"
+            f"{what} failed for pid {pid} "
+            f"(error 0x{code & 0xFFFFFFFF:08X}: {ctypes.FormatError(code).strip()})"
         )
 
     process = kernel32.OpenProcess(
