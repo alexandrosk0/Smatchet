@@ -62,6 +62,10 @@ The script does not build. It fails if a binary writes fewer files than it owns,
 
 `SMATCHET_COMMANDS_TESTS_BIN` and `SMATCHET_LUA_TESTS_BIN` point the script at binaries elsewhere. The first four surfaces are generated from the `posix-core-check` build only: `SmatchetCommandsTests` is the one test binary that links every command and the real tracker clients, and it is built on Linux.
 
+## When a pull request turns red without a push
+
+The status `Contract snapshots are current` goes red on an open pull request when `develop` has changed a snapshot, or the code behind one, since its tests ran, in a way that both could be green and `develop` red after the merge. Merge `develop`, run `update-contract-snapshots.sh` (with `--only app` when a `*-app.snap` file is involved), read the difference and push once. The rule and its limits are in the header of [`scripts/ci/stale-contract-snapshots.py`](../../scripts/ci/stale-contract-snapshots.py).
+
 ## The rule for a change
 
 1. Read every changed line of the diff the script prints. A removed or changed line is something a script, an MCP client, a saved config file or a tracker server relied on.

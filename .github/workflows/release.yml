@@ -121,6 +121,11 @@ on:
         type: string
         required: false
         default: ""
+      allow_open_findings:
+        description: "Release although an issue filed by a scheduled lane (sanitizers, monkeys, fuzzers, TSan, perf, fresh-clone configure) is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters saying why the open finding does not concern this release (a bare true or yes fails the run). Waives only this check, not the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
+        type: string
+        required: false
+        default: ""
       notes:
         description: "Release notes body. Leave empty to auto-generate from commits since the previous release — but note that the FIRST release has no previous release to diff against, so auto-generation spans the whole history and GitHub rejects it with 'body is too long (maximum is 125000 characters)'. Supply a short body for a bootstrap release."
         required: false
@@ -153,6 +158,8 @@ jobs:
       actions: write
       checks: read
       statuses: read
+      # R7: the gate lists the open issues the scheduled lanes filed.
+      issues: read
     outputs:
       tag: ${{ steps.params.outputs.tag }}
       sha: ${{ steps.commit.outputs.sha }}
@@ -330,6 +337,9 @@ jobs:
           # Free text typed by the person starting the run: read only through
           # the environment, never spliced into the script.
           PARAM_UNPROVEN_REASON: ${{ github.event.inputs.allow_unproven_commit }}
+          # R7: the written reason for releasing with a lane's finding still open.
+          # Empty on every tag push (no inputs there), which keeps the check on.
+          PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}
         run: |
           set -euo pipefail
           gate_args=(run --repo "$GITHUB_REPOSITORY" --sha "$PARAM_SHA" --ref "$PARAM_TAG"
@@ -347,6 +357,9 @@ jobs:
             # publishing run would decide, start nothing, block nothing.
             gate_args+=(--mode report)
           fi
+          # R7: an empty reason keeps the open-findings check; release-gate.py
+          # refuses one that is not a sentence.
+          gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
           python3 scripts/publish/release-gate.py "${gate_args[@]}"
 
   release:

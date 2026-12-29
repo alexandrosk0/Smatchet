@@ -142,7 +142,7 @@ void SmatchetUserInfoUi::drawActivitySection(AppController& app, UiDrawSession& 
     if (!ImGui::CollapsingHeader("Tracker activity", ImGuiTreeNodeFlags_DefaultOpen)) {
         return;
     }
-    ImGui::BeginDisabled(activityLoading_);
+    ImGui::BeginDisabled(activityLoading_ || !onSite_);
     if (SmatchetIconButton(ICON_FA_ARROWS_ROTATE, activityLoaded_ ? "Reload" : "Load",
                            activityLoaded_ ? "Reload activity" : "Load activity")) {
         launchActivityFetch(app);
@@ -228,11 +228,13 @@ void SmatchetUserInfoUi::drawGroupsSection(AppController& app, UiDrawSession& d)
     } else if (!groups_.Error.empty()) {
         ImGui::TextColored(kSectionErrorColor, "%s", groups_.Error.c_str());
         ImGui::PushID("groups_retry");
+        ImGui::BeginDisabled(!onSite_);
         if (ImGui::SmallButton(SmatchetLocalization::T("user_info.retry", "Retry"))) {
             groups_.Error.clear();
             groupsLoaded_ = false;
             launchGroupsFetch(app);
         }
+        ImGui::EndDisabled();
         ImGui::PopID();
         if (groups_.Names.empty()) {
             return;
@@ -270,20 +272,34 @@ void SmatchetUserInfoUi::drawGroupMembers(AppController& app, const std::string&
     if (hit != membersCache_.end()) {
         if (hit->second.empty()) {
             ImGui::TextDisabled("(no members)");
-            return;
         }
         for (size_t i = 0; i < hit->second.size(); ++i) {
             const TrackerUser& member = hit->second[i];
             ImGui::BulletText("%s", member.DisplayName.empty() ? member.AccountId.c_str() : member.DisplayName.c_str());
         }
-        return;
     }
     const std::map<std::string, std::string>::const_iterator errHit = membersErrors_.find(groupName);
     if (errHit != membersErrors_.end()) {
-        ImGui::TextColored(kSectionErrorColor, "%s", errHit->second.c_str());
+        ImGui::TextColored(kSectionErrorColor, "%s", errHit->second.c_str()); // under the names of the last answer
         // The caller's PushID(i) keeps this button's id apart from the other groups'.
+        ImGui::BeginDisabled(!onSite_);
         if (ImGui::SmallButton(SmatchetLocalization::T("user_info.retry", "Retry"))) {
             membersErrors_.erase(errHit); // the next frame launches the fetch again
+            membersReload_.Ask(groupName);
+        }
+        ImGui::EndDisabled();
+        return;
+    }
+    if (!onSite_) {
+        if (hit == membersCache_.end()) {
+            ImGui::TextDisabled("%s", SmatchetLocalization::T("user_info.not_loaded", "(not loaded)"));
+        }
+        return;
+    }
+    if (hit != membersCache_.end() && !membersReload_.IsAsked(groupName) &&
+        !(membersLoading_ && membersFetchGroup_ == groupName)) {
+        if (ImGui::SmallButton(SmatchetLocalization::T("user_info.reload_members", "Reload"))) {
+            membersReload_.Ask(groupName); // the next frame launches the fetch; the names stay until it answers
         }
         return;
     }
@@ -304,12 +320,13 @@ void SmatchetUserInfoUi::drawIssueKeyContextMenu(AppController& app, UiDrawSessi
     }
     ImGui::TextDisabled("%s", issueKey.c_str());
     ImGui::Separator();
-    if (ImGui::MenuItem("Add to view query")) {
+    // The key belongs to the user's site: not to the query, nor to the address, of another one.
+    if (ImGui::MenuItem("Add to view query", nullptr, false, onSite_)) {
         if (d.onUserInfoAddToQuery) {
             d.onUserInfoAddToQuery(paneId_, issueKey);
         }
     }
-    if (ImGui::MenuItem("Open in browser")) {
+    if (ImGui::MenuItem("Open in browser", nullptr, false, onSite_ || !issueUrl.empty())) {
         app.OpenUrl(!issueUrl.empty() ? issueUrl : app.BuildIssueBrowseUrl(d.cfg, issueKey));
     }
     if (ImGui::MenuItem("Copy key")) {

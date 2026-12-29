@@ -1608,6 +1608,9 @@ class AppController : public IAppThreading,
     // backend (gridContexts_ lookup, falling back to the focused context for an unknown /
     // retired pane id) and null-checks its Activity() role — the FetchUserGroupNames guard
     // pattern, per-pane. The fetches block on HTTP — worker thread only (Pillar 2).
+    // A fetch is refused when the settings name another site than the pane shows, and, with a `siteKey`
+    // (PaneCacheBackendKey), when the pane or its fallback does not show that site: account ids and group names of
+    // one site mean nothing, or someone else, on another (#2990).
 
     /// Whether `paneId`'s backend exposes the activity role (UI gates the window on this).
     bool PaneSupportsActivity(const std::string& paneId) const;
@@ -1616,14 +1619,14 @@ class AppController : public IAppThreading,
     /// header for the dayFrom/dayTo/projectScope and `progress` contracts).
     Result<std::vector<TrackerActivityEntry>>
     FetchPaneUserActivity(const std::string& paneId, const std::string& accountId, const std::string& dayFrom,
-                          const std::string& dayTo, const std::string& projectScope,
-                          TrackerActivityProgress& progress) const;
+                          const std::string& dayTo, const std::string& projectScope, TrackerActivityProgress& progress,
+                          const std::string& siteKey = std::string()) const;
 
     /// Group names for `accountId` via the pane's ITrackerActivity: the account belongs to that pane's tracker,
     /// whatever pane has the focus by now (#3280),
     /// unless the pane has been closed: then the fallback above applies.
-    Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId,
-                                                             const std::string& accountId) const;
+    Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId, const std::string& accountId,
+                                                             const std::string& siteKey = std::string()) const;
 
     /// Cancel the pane's in-flight FetchPaneUserActivity (safe from any thread; no-op
     /// when the pane has no activity role).
@@ -1631,8 +1634,11 @@ class AppController : public IAppThreading,
 
     /// Group-member lookup through the pane context's lazy GridContextGroupRoster cache
     /// (hit = no HTTP; miss = ITrackerActivity::FetchGroupMembers, then cached). `error()`
-    /// carries the user-facing message on no backend / no activity support / backend error.
-    Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName);
+    /// carries the user-facing message on no backend / no activity support / backend error. `forceReload` asks the
+    /// tracker again and replaces the cached answer.
+    Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName,
+                                                           bool forceReload = false,
+                                                           const std::string& siteKey = std::string());
 
   private:
     // DR6: shared_ptr (not unique_ptr) so off-UI-thread workers (Lua automation / MCP pool,
@@ -1764,8 +1770,9 @@ class AppController : public IAppThreading,
     /// OUTERMOST then a per-context mutex; the worker snapshots the raw pointer under this mutex and
     /// releases it BEFORE taking the per-context mutex, so it never holds both at once.
     mutable std::mutex gridContextsMutex_;
-    /// The live context of `paneId`, or null. The pointer outlives the lock only on the UI thread, which retires panes.
-    const GridLiveContext* FindPaneContext_(const std::string& paneId) const;
+    /// `paneId`'s own live context, or null; any thread. The lock is released before the return, so no caller holds it
+    /// with a per-context mutex. Off the UI thread the pane can be retired by then: its context stays alive (ADR-0012).
+    GridLiveContext* FindPaneContext_(const std::string& paneId) const;
 
     /// The context global actions target (permanent focused-pane semantics, ADR-0018).
     /// Cached raw pointer (focused-pane lookups sit under per-frame delegators — keep O(1));
@@ -1778,10 +1785,10 @@ class AppController : public IAppThreading,
     /// (unknown id / retired mid-flight). Never null — the default context is permanent.
     GridLiveContext& paneContextOrFocused_(const std::string& paneId);
     const GridLiveContext& paneContextOrFocused_(const std::string& paneId) const;
-    /// `paneId`'s backend for a worker thread (Issue #1457): resolved as paneContextOrFocused_ does, but under
-    /// gridContextsMutex_ and latched there. The latch (ADR-0012) is all the caller carries across its blocking
-    /// call. May be null.
-    std::shared_ptr<ITrackerBackend> latchPaneBackendOffUi_(const std::string& paneId) const;
+    /// `paneId`'s backend for a worker thread (Issue #1457): found as paneContextOrFocused_ does, but under
+    /// gridContextsMutex_, and latched after that is released. The latch (ADR-0012) is all the caller carries across
+    /// its blocking call. Its client may be null.
+    LatchedBackend latchPaneBackendOffUi_(const std::string& paneId) const;
     /// Ticket ids held by every live context OTHER than `self` that shares `self`'s cache
     /// backend key. Keeps the row of an issue one
     /// pane learned is deleted while a sibling pane still displays it (the SQLite
@@ -2553,7 +2560,8 @@ class AppController : public IAppThreading,
     /// Any thread, before a read: marks the edits of every pane on `cacheBackendKey` for DropRowsEditedSince_.
     std::vector<HeldEditMark> HoldEditsOfSite_(const std::string& cacheBackendKey);
     /// Drops the rows edited since `marks` were taken, in a marked pane or in one that came to the site later: the
-    /// tracker may have answered before the edit. An edit is not known any more once its pane was closed.
+    /// tracker may have answered before the edit. An edit is not known any more once its pane was closed or given a new
+    /// backend. A dropped row is not read again here: the next sync brings it.
     void DropRowsEditedSince_(const std::string& cacheBackendKey, const std::vector<HeldEditMark>& marks,
                               std::vector<CachedTicket>& rows);
     /// Worker (`ticketSaves_`): stores the prefetched `tickets` that were not edited since `editMarks`, then shows
