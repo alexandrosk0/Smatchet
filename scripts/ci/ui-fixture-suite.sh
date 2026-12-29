@@ -8,8 +8,9 @@
 #
 # A driver passes when it exits 0, neither the apps it started nor the CLI printed a sanitizer
 # report, and every app ended by itself. A failed driver is tried once more, for the same reason
-# as in that job (software GL can lose its first frame). A report, a crash and an app that does
-# not exit are never tried again, because a clean second run would hide them.
+# as in that job (software GL can lose its first frame). A report, a crash and an app that hangs
+# in a test or does not exit are never tried again, because a clean second run would hide them.
+# An app that did not come up in time is: a slow runner does that too.
 #
 # Usage: bash scripts/ci/ui-fixture-suite.sh --exe <path/to/Smatchet.exe>
 # Env:   UI_FIXTURE_DRIVER_DIR (tests only: where the drivers are; default scripts/dev)
@@ -81,6 +82,8 @@ to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else 
 work="$(mktemp -d)" || { echo "ui-fixture-suite: mktemp -d failed" >&2; exit 1; }
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
 SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
+# What the CLI (CliDispatch.cpp) says when an app that had come up gives no result.
+NO_RESULT='scenario did not finish within expected time|no answer within [0-9]+ s|command dispatch failed after launch'
 
 # run_driver <attempt dir> <driver> <fixture> <filter>
 # The app writes its log to the temp folder, so each attempt gets one of its own.
@@ -137,6 +140,14 @@ for entry in "${DRIVERS[@]}"; do
         if grep -aq '^\[ui-test\] the app had not exited' "$dir/cli.out"; then
             echo "::error::ui-fixture: $name: $(grep -a '^\[ui-test\] the app had not exited' "$dir/cli.out" | head -n 1)" >&2
             status=hung
+            break
+        fi
+        # The app came up and then did not answer or finish, or the outer limit ended the CLI.
+        if grep -aqE "$NO_RESULT" "$dir/cli.out" \
+            || grep -aqE 'WARN: hard timeout — .* was killed' "$dir/driver.out"; then
+            echo "::error::ui-fixture: $name: a run gave no result; the end of the app's log:" >&2
+            tail -q -n 40 "${logs[@]}" >&2 || true
+            status="timeout"
             break
         fi
         if [ ! -f "${logs[0]}" ] || [ "${#logs[@]}" -ne "$launches" ]; then
