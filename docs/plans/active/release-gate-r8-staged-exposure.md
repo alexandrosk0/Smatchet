@@ -174,6 +174,34 @@ The diff touches `Source/Core/src/AttachmentAppUpdateService.cpp` and its header
 
 ## Implementation log
 
+- `dceabaa` the plan. The plan was then attacked by a separate reviewer; what changed is under § Deviations.
+- `441f28f` characterization tests, tests only, before any product change: the failed update check and the download guards (`tests/Core/AppUpdateCheck.test.cpp`, `tests/support/ScopedEnvVar.h`).
+- `4baa2e0` the release procedure: `release-gate.py exposure` and `promote`, `staged_exposure` in `release-gate.json`, the `exposure` step in `prove-commit` and again in `publish`, `release-promote.yml`, the workflow lint (whole pins for `publish` and the promotion workflow, the never-delete and never-replace rules), the draft-only `--clobber` guard in `release-github.sh`, the fixtures cases.
+- `03b46a3` the updater split into named steps behind `Source/Core/src/AppUpdateInternal.h`, with `tests/Core/AppUpdateListing.test.cpp` and `scripts/dev/test-updater-seam.sh`. No behaviour change.
+- `4ac222b` the fix for wrong-typed listing fields (F83), proven by the cases that replaced the pinned throw.
+- The rollback row of `upgrade-matrix.py`, its stub faults and bats cases, and the docs.
+
 ## Deviations from plan
 
+- **One pull request, not a seam refactor first.** The repository's rule is that a seam refactor ships on its own before the tests that use it. The task asked for one pull request, so the refactor is its own commit inside it, preceded by the characterization commit.
+- **The seam is stricter than planned.** The plan put the test-facing functions in the public header and made the final-address check a parameter. Built: a private header beside the source, namespace `internal`, and the check that a download ends on GitHub's hosts is not a parameter. The Windows download tests therefore prove every failure and the refusal of a non-GitHub host, and cannot prove a successful download.
+- **Promotion checks more than build provenance.** An attestation says who built a file, not that it was published by a gated run or unchanged since. Added: exactly one publishing run of the release workflow for the tag's commit, and no file added or changed after that run finished.
+- **A published tag is never published again, and a superseded prerelease is never promoted** (`exposure --repo`, `promote`).
+- **No allowance for Issue #3454 in the rollback row.** The planned per-tag allowance would have hidden the defect it was written to find. The row fails if an old build sends a delivered create again.
+- **The regression rule needs no label**, does not exclude `duplicate` or `wontfix`, and a waiver must name each issue as `#N`.
+- **A listing with unreadable flags is a failed check**, not "up to date" (review of the fix).
+- **F83 is fixed here**, as a few lines proven by a test in the same pull request; the plan had it as "pin, then fix".
+- **`store-fixtures` is unchanged.** A prerelease gets its set like any release, and a withdrawn one keeps it; only tests and docs were added.
+- **Not built:** the in-app end to end (dialog, download from a stand-in feed, installer wizard). Backlog: `docs/self-improvement/categories/test/2026-12-29-updater-in-app-end-to-end.md`.
+
 ## Verification (actual)
+
+Local, Linux container (no Windows build here):
+
+- `python3 scripts/publish/release-workflow-lint.py`: OK (46 workflows).
+- `tests/bats/release_promote.bats` 49, `release_gate.bats` 84, `release_workflow_shape.bats` 109, `release_fixtures.bats` 43: all pass. Fifteen checks of `promote` and `exposure` were removed one at a time; each removal failed at least one case.
+- `SmatchetCommandsTests -tc="update *,installer *"`: 26 cases, 268 assertions pass. The three cases of the fix fail on the unfixed source with `type_error.302`.
+- `scripts/dev/test-updater-seam.sh`: 8 checks pass, six of them deliberate openings of the seam.
+- `tests/bats/release_upgrade_matrix.bats` against the stub, rollback row included.
+
+Not run here, and what proves it: the `_WIN32` cases of `AppUpdateListing.test.cpp` and the whole of `SmatchetTests` (CI, `Windows + MSVC`); the rollback row with real installers (the "Release upgrade matrix" workflow with published builds, the installer lane with a built candidate); `release.yml` and `release-promote.yml` themselves (never run by this work; first real release, dry run first).
