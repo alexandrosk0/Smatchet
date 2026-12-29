@@ -195,7 +195,10 @@
         "writes",
         "queue",
         "replay",
-        "cli"
+        "cli",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "0x0000000A Parent=0x08BD597D SizeRef=1920,477 Selected=0x6A4695A4",
       "kind": "regression",
@@ -209,7 +212,7 @@
         "[Docking][Data]",
         "DockNode      ID #2"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom dock node's selected tab is Scripting where it was Preferences."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom dock node's selected tab is Scripting where it was Preferences. The GitHub sessions start from a profile of their own, and the tab is the selected one there from the second session on."
     },
     {
       "also_in": [
@@ -218,7 +221,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -236,7 +243,7 @@
         "0",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -245,7 +252,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -263,7 +274,7 @@
         "1",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -272,7 +283,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -290,7 +305,7 @@
         "2",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -299,7 +314,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -317,7 +336,7 @@
         "3",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -326,7 +345,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -344,7 +367,7 @@
         "4",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -353,7 +376,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -371,7 +398,7 @@
         "5",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -380,7 +407,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -398,7 +429,7 @@
         "6",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -407,7 +438,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -425,7 +460,7 @@
         "7",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -434,7 +469,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -452,7 +491,7 @@
         "8",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -461,7 +500,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -479,7 +522,7 @@
         "9",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -488,7 +531,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -506,7 +553,7 @@
         "10",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -515,7 +562,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -533,7 +584,7 @@
         "11",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -542,7 +593,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -560,7 +615,7 @@
         "12",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -569,7 +624,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -587,7 +646,7 @@
         "13",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -596,7 +655,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -614,7 +677,7 @@
         "14",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -623,7 +686,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -643,7 +710,7 @@
         "15",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -652,7 +719,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -671,7 +742,7 @@
         "16",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -680,7 +751,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -699,7 +774,7 @@
         "17",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -708,7 +783,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -726,7 +805,7 @@
         "18",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -735,7 +814,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -753,7 +836,7 @@
         "19",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -762,7 +845,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -780,7 +867,7 @@
         "20",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -789,7 +876,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -807,7 +898,7 @@
         "21",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -816,7 +907,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -834,7 +929,7 @@
         "22",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -843,7 +938,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -861,7 +960,7 @@
         "23",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -870,7 +969,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -888,7 +991,7 @@
         "24",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -897,7 +1000,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -915,7 +1022,7 @@
         "25",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -924,7 +1031,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -942,7 +1053,7 @@
         "26",
         "hotkeys"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
     },
     {
       "also_in": [
@@ -951,7 +1062,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -964,7 +1079,7 @@
         "smatchet_config.json",
         "migrated_multi_hotkey_zoom_v1"
       ],
-      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
+      "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the same migration runs there at the first start."
     },
     {
       "also_in": [
@@ -973,7 +1088,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": "<absent>",
       "kind": "intended",
@@ -986,7 +1105,7 @@
         "smatchet_config.json",
         "preferences_collapsed_sections"
       ],
-      "why": "The re-segmented Preferences window remembers which sections are collapsed."
+      "why": "The re-segmented Preferences window remembers which sections are collapsed. The GitHub sessions start from a profile of their own, and the setting is saved there too, empty, as no section was collapsed."
     },
     {
       "from": "0x0000000A,7",
@@ -1106,7 +1225,13 @@
         "[Window][Scripting]",
         "DockId"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session. The GitHub sessions start from a profile of their own, and the window opens there in the first session, so its place is saved from that one on.",
+      "also_in": [
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ]
     },
     {
       "from": "0,559",
@@ -1121,7 +1246,13 @@
         "[Window][Scripting]",
         "Pos"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session. The GitHub sessions start from a profile of their own, and the window opens there in the first session, so its place is saved from that one on.",
+      "also_in": [
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ]
     },
     {
       "from": "1920,450",
@@ -1136,7 +1267,13 @@
         "[Window][Scripting]",
         "Size"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is docked and sized in the saved layout already after the first session. The GitHub sessions start from a profile of their own, and the window opens there in the first session, so its place is saved from that one on.",
+      "also_in": [
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
+      ]
     },
     {
       "kind": "regression",
@@ -1153,7 +1290,18 @@
         "code-syntax-coloring",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: cause not separated: the scenario's capture was reworked (#1952) and the Scripting window may be part of the picture. Held as a regression until someone looks at the difference picture of the run; nobody has."
+      "why": "Two causes; a third is not found. (1) Up to v0.6.9 a --spawn run ticks the scenario twice in one drawn frame (#1952 removed the second tick), so each code sample is drawn twice, one copy below the other, or once when the last frame got a single tick. Seen on Linux: v0.6.9 draws the second copies, v0.7.0 does not. The two measurements fit a frame with the copies (they start at 16, 126) and, in `other_draws`, one without; the lane's pictures were not opened. (2) v0.6.9 leaves the notification toast in the picture, bottom right (its own tests/golden picture shows it), and #1952 dismisses it. (3) Most of the 69935 pixels are not explained: one toast is at most about 29000. Linux screen grabs of both builds differ only by the second copies. The published v0.7.0 packages contain no Lua scripts, which opens the Scripting window, so the entry stays a regression until someone opens the difference picture of a run; nobody has.",
+      "other_draws": [
+        {
+          "region": [
+            140,
+            206,
+            1007,
+            704
+          ],
+          "pixels": 69935
+        }
+      ]
     },
     {
       "kind": "regression",
@@ -1215,7 +1363,18 @@
         "user-info-desktop-separate",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario in another way in some runs, as it does the three other user-info scenarios; that larger measurement is listed as the other draw.",
+      "other_draws": [
+        {
+          "region": [
+            0,
+            95,
+            1027,
+            673
+          ],
+          "pixels": 205709
+        }
+      ]
     },
     {
       "kind": "regression",
@@ -1540,7 +1699,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",
@@ -1557,7 +1720,7 @@
         "approved_lua_scripts",
         "0"
       ],
-      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
     },
     {
       "also_in": [
@@ -1566,7 +1729,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/LuaRecorderFuzz.lua",
@@ -1583,7 +1750,7 @@
         "approved_lua_scripts",
         "1"
       ],
-      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
     },
     {
       "also_in": [
@@ -1592,7 +1759,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/RunLua.lua",
@@ -1609,7 +1780,7 @@
         "approved_lua_scripts",
         "2"
       ],
-      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
     },
     {
       "also_in": [
@@ -1618,7 +1789,11 @@
         "queue",
         "replay",
         "cli",
-        "interface"
+        "interface",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": {
         "path": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/SmatchetHooks.lua",
@@ -1635,14 +1810,18 @@
         "approved_lua_scripts",
         "3"
       ],
-      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+      "why": "Follows from the scripts not being shipped: nothing to approve on first start. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the first start approves the shipped scripts there too, in v0.6.9 only."
     },
     {
       "also_in": [
         "writes",
         "queue",
         "replay",
-        "cli"
+        "cli",
+        "github-reads",
+        "github-writes",
+        "github-queue",
+        "github-replay"
       ],
       "from": false,
       "kind": "regression",
@@ -1655,7 +1834,7 @@
         "smatchet_config.json",
         "show_lua_automation_window"
       ],
-      "why": "The Scripting window is open in v0.7.0 after a session that runs Lua. Most likely a consequence of the missing scripts (a script that cannot be loaded is an error, and an error opens that window); the link was read from the source, not shown by a run. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package)."
+      "why": "The Scripting window is open in v0.7.0 after a session that runs Lua. A consequence of the missing scripts (a script that cannot be loaded is an error, and an error opens that window), shown by a run: v0.7.0 built from its tag on Linux leaves the window closed with the Scripts folder beside it and opens it in the first session without. The published v0.7.0 packages contain no Lua scripts: its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there. Fixed on develop (find -H, and a content check of the package). The GitHub sessions start from a profile of their own, and the window opens there in the first session."
     }
   ]
 }

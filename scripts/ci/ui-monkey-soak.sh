@@ -17,7 +17,7 @@
 #   incomplete  the test ran and passed but the walk did not: no completion line, or 0 steps
 #   quit        the instance ended with exit code 0 before the result was written: the walk
 #               made the app quit (or the app has an exit path that is not a crash)
-#   hung        the walk passed, the app was asked to quit and was still running (or could not
+#   hung        the walk passed, the app was asked to quit or stopped and was still running (or could not
 #               be shown to have exited) after the wait. A minidump of it is taken before it
 #               is killed (see capture_hang_dump); a walk that also failed keeps its own kind
 #   crash       everything else that is not clean: a failed test, an error or timeout
@@ -38,13 +38,16 @@
 #   UI_MONKEY_DUMP_DIR   where a minidump of an app that did not exit is kept (default
 #                        ui-monkey-dumps beside the log)
 #   UI_MONKEY_DUMP_SECS  how long writing that dump may take, per process      (default 45)
+#   UI_MONKEY_CDB        the debugger that prints the dump's stacks           (default: cdb.exe on
+#                        PATH, else the one of the Windows SDK)
 #   UI_MONKEY_PYTHON     the Python that runs write-minidump.py                (default python)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
 # Outputs: finding (0|1), kind (none|harness|incomplete|quit|hung|crash), seed (the failing walk's seed,
 #          else the last one), seeds (every seed run, comma-separated), walks (walks that
 #          passed), steps (steps those walks completed), held_quits (app-quit requests the
-#          walks held back: input the monkey reached but did not let happen), tested, rc.
+#          walks held back: input the monkey reached but did not let happen), refused_quits (walks
+#          whose app refused the CLI's quit request and was stopped by it), tested, rc.
 #          With GITHUB_STEP_SUMMARY set, one line with the same counts goes to the job summary,
 #          so a jump in held quits is visible without opening the log.
 # Exit: 0 every walk passed · 1 a finding · 2 bad usage
@@ -121,6 +124,29 @@ DUMP_DIR="${UI_MONKEY_DUMP_DIR:-$(dirname "$LOG")/ui-monkey-dumps}"
 dump_note=""
 dump_file=""
 
+# print_stacks <dump>: every thread's stack, named from the PDB beside the exe, into the log, so the
+# diagnosis does not need the dump's download. Needs cdb.exe (Windows SDK); says so when it is missing.
+# Changes no verdict. No symbol server: only the build's own folder is searched.
+print_stacks() {
+    local exe_dir cdb="${UI_MONKEY_CDB:-}" sdk="/c/Program Files (x86)/Windows Kits/10/Debuggers/x64/cdb.exe"
+    if [ -z "$cdb" ]; then
+        cdb="$(command -v cdb.exe || true)"
+        [ -n "$cdb" ] || [ ! -f "$sdk" ] || cdb="$sdk"
+    fi
+    if [ -z "$cdb" ]; then
+        echo "ui-monkey-soak: no stacks: cdb.exe (Windows SDK debugger) is not on this machine; the dump itself is kept."
+        return 0
+    fi
+    exe_dir="$(cygpath -w "$(dirname "$EXE")")"
+    # -i: the dump holds no unwind data, so the stacks need the system DLLs it was taken with.
+    echo "===== stacks of the app that did not exit ====="
+    env -u _NT_SYMBOL_PATH -u _NT_ALT_SYMBOL_PATH MSYS_NO_PATHCONV=1 timeout -k 5 120 "$cdb" \
+        -z "$(cygpath -w "$1")" -y "$exe_dir" -i "$exe_dir;C:\Windows\System32" -c '~*kc 40; q' 2>&1 < /dev/null \
+        | awk 'NR <= 900 { print substr($0, 1, 240) }' \
+        || echo "ui-monkey-soak: cdb did not finish; the dump itself is kept."
+    return 0
+}
+
 # capture_hang_dump <process ids, space separated>
 # The app outlived its quit wait and is about to be killed. Take a minidump of it first, from
 # outside (write-minidump.py: every thread's stack and the module list, no heap). The app's
@@ -164,6 +190,7 @@ capture_hang_dump() {
         timeout -k 5 60 bash "$triage" "$dump_file" 2>&1 | awk 'NR <= 80 { print substr($0, 1, 300) }' \
             || echo "ui-monkey-soak: dump triage did not finish; the dump itself is kept."
     fi
+    [ -z "$dump_file" ] || print_stacks "$dump_file"
     return 0
 }
 walk_out="$(mktemp)" || { echo "ui-monkey-soak: mktemp failed" >&2; exit 2; }
@@ -183,6 +210,7 @@ kind=none
 passed_walks=0
 total_steps=0
 held_quits=0
+refused_quits=0
 seeds=""
 seed=""
 tested=0
@@ -205,6 +233,7 @@ while [ "$walk" -lt "$WALKS" ]; do
     before="$(pids_started_from "$EXE")"
     SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED="$seed" SMATCHET_UI_MONKEY_STEPS="$STEPS" \
     SMATCHET_USER_DATA="$home_native" SMATCHET_DB_PATH="$home_native/Smatchet_LocalCache.sqlite" \
+    SMATCHET_DEBUG_LOG="$home_native/ui-monkey-app.log" \
         timeout -k 30 "$WALK_SECS" "$EXE" cmd ui_test.run --name='UiMonkey' \
         --frames=8000 --timeout="$SPAWN_TIMEOUT_MS" --spawn --yes > "$walk_out" 2>&1 < /dev/null || rc=$?
     # `timeout` has returned, so the parent is gone; what this walk started from this exe and
@@ -216,7 +245,13 @@ while [ "$walk" -lt "$WALKS" ]; do
     # quit and still answers ok; an app that is slow to exit may be writing a sanitizer
     # report, and killing it now would delete the evidence. One that never exits is a finding.
     exit_hung=0
-    if grep -a -q 'still shutting down after' "$walk_out"; then
+    # An app that refused the request was ended by the CLI, so its own way out was not checked: the walk
+    # is counted (refused_quits), and one that is still there is a finding like any other.
+    if grep -a -q '\[spawn\] WARN: app.quit was refused' "$walk_out"; then
+        refused_quits=$((refused_quits + 1))
+        echo "ui-monkey-soak: the app refused app.quit in walk $walk and was stopped; how it exits by itself was not checked."
+    fi
+    if grep -a -q -E 'still shutting down after|\[spawn\] WARN: (app.quit was refused|could not stop the ephemeral instance)' "$walk_out"; then
         waited=0
         while :; do
             now="$(pids_started_from "$EXE")"
@@ -265,6 +300,12 @@ while [ "$walk" -lt "$WALKS" ]; do
     if [ -n "$childlog" ] && [ -f "$childlog" ]; then
         { echo "===== ui-monkey spawned-child log (walk $walk) ====="; cat "$childlog"; } >> "$walk_out"
     fi
+    # How far the app got when it was asked to quit (#3479), and what the renderer said about its waits for
+    # the GPU; the app log goes with the profile.
+    if [ -f "$home/ui-monkey-app.log" ]; then
+        { echo "===== quit and renderer lines of the app log (walk $walk) ====="
+          grep -a -E 'Standalone( DX12)?: |Standalone DX12 |MCP: auth denied|MCP server (started|stopped)' "$home/ui-monkey-app.log" | tail -n 40 | cut -c1-300 || true; } >> "$walk_out"
+    fi
     tee -a "$LOG" < "$walk_out"
 
     tested="$(last_number '"tested"[ :]+[0-9]+' "$walk_out")"; tested="${tested:-0}"
@@ -310,12 +351,12 @@ while [ "$walk" -lt "$WALKS" ]; do
     rm -rf "$home"
 done
 
-echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps held_quits=$held_quits finding=$finding kind=$kind seed=$seed"
+echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps held_quits=$held_quits refused_quits=$refused_quits finding=$finding kind=$kind seed=$seed"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$dump_note" ]; then
     echo "UI monkey, app that did not exit: $dump_note" >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
-    echo "UI monkey: $passed_walks of $WALKS walk(s) passed, $total_steps steps, $held_quits app-quit request(s) held, finding=$finding (kind=$kind), seeds $seeds" \
+    echo "UI monkey: $passed_walks of $WALKS walk(s) passed, $total_steps steps, $held_quits app-quit request(s) held, $refused_quits app(s) refused to quit and were stopped, finding=$finding (kind=$kind), seeds $seeds" \
         >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
 fi
 if [ -n "${GITHUB_OUTPUT:-}" ]; then
@@ -327,6 +368,7 @@ if [ -n "${GITHUB_OUTPUT:-}" ]; then
         echo "walks=$passed_walks"
         echo "steps=$total_steps"
         echo "held_quits=$held_quits"
+        echo "refused_quits=$refused_quits"
         echo "dump=$dump_file"
         echo "dump_note=$dump_note"
         echo "tested=$tested"

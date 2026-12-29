@@ -83,7 +83,7 @@ TEST_CASE("LocalCacheManager AI chat: Load cap returns the most-recent N in chro
     CHECK(out[2].Content == "msg-9");
 }
 
-TEST_CASE("LocalCacheManager AI chat: a pinned message older than the newest N is not loaded (today, #3068)") {
+TEST_CASE("LocalCacheManager AI chat: a pinned message older than the newest N is still loaded (#3068)") {
     SqliteMemFixture fix;
     fix.Ref().AppendChatMessage(MakeMsg("user", "pinned long ago", 1000, /*pinned=*/true));
     for (int i = 0; i < 4; ++i) {
@@ -92,9 +92,10 @@ TEST_CASE("LocalCacheManager AI chat: a pinned message older than the newest N i
     std::vector<AiMessage> out;
     std::vector<std::int64_t> ids;
     fix.Ref().LoadChatMessages(2, out, ids);
-    REQUIRE(out.size() == 2u);
-    CHECK(out[0].Content == "msg-2");
-    CHECK(out[1].Content == "msg-3");
+    REQUIRE(out.size() == 3u);
+    CHECK(out[0].Content == "pinned long ago");
+    CHECK(out[1].Content == "msg-2");
+    CHECK(out[2].Content == "msg-3");
 }
 
 TEST_CASE("LocalCacheManager AI chat: UpdatePin flips the pinned flag and round-trips through Load") {

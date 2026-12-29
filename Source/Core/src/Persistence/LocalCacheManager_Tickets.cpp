@@ -514,19 +514,26 @@ void LocalCacheManager::SaveTicketsWithSyncMeta(const std::string& backendKey, c
 void LocalCacheManager::SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket,
                                                   bool keepOtherVersion) {
     RunTxn_("SaveTicketKeepingSyncMeta", [&](const ConnGuard& guard, SQLite::Database&) {
-        TicketSyncMeta stored;
-        const bool otherVersion =
-            readSyncMeta_(guard, backendKey, ticket.id, stored) &&
-            !smatchet::sync::IsSameRemoteVersion(stored.RemoteUpdated, ticket.GetFieldValueRef("updated"));
-        if (otherVersion && keepOtherVersion) {
+        TicketSyncMeta storedMeta;
+        if (!readSyncMeta_(guard, backendKey, ticket.id, storedMeta)) {
+            writeTicketRows_(guard, backendKey, ticket);
             return;
         }
-        writeTicketRows_(guard, backendKey, ticket);
-        if (otherVersion) {
-            // A sync stored another tracker version since this copy was read: vouching for that one would keep what
-            // changed in it hidden from every delta sync.
-            deleteSyncMeta_(guard, backendKey, ticket.id);
+        TicketSyncMeta savedMeta;
+        savedMeta.RemoteUpdated = ticket.GetFieldValueRef("updated");
+        const bool sameVersion = smatchet::sync::IsSameVersion(storedMeta, savedMeta);
+        if (!sameVersion && keepOtherVersion) {
+            return;
         }
+        CachedTicket storedRow;
+        if (sameVersion && readTicketRows_(guard, backendKey, ticket.id, storedRow)) {
+            // The caller's copy holds one pane's columns; the meta vouches for every pane's.
+            writeTicketRows_(guard, backendKey, smatchet::sync::MergeEditedRow(storedRow, ticket));
+            return;
+        }
+        // Another tracker version: the meta would vouch for a row it does not describe, so the next sync refetches.
+        writeTicketRows_(guard, backendKey, ticket);
+        deleteSyncMeta_(guard, backendKey, ticket.id);
     });
 }
 

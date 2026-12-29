@@ -551,12 +551,13 @@ jobs:
   # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: the UI tests and the UI monkey never ran
   # under a sanitizer, although this preset existed. The whole UI suite runs unmasked (the
   # runner release.yml uses: it passes only when tests ran and none failed, and retries only a
-  # run in which no test ran at all), then two random-input walks. Both runners fail on a
-  # sanitizer report anywhere in the app's output, whatever the test counts say.
+  # run in which no test ran at all), then the tests that need a fixture, then two random-input
+  # walks. All three runners fail on a sanitizer report anywhere in the app's output, whatever
+  # the test counts say.
   sanitizer-nightly-ui-clang:
     name: Sanitizer nightly (Clang ASan+UBSan, UI tests + UI monkey)
     runs-on: windows-2022
-    timeout-minutes: 170
+    timeout-minutes: 240
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -598,6 +599,7 @@ jobs:
           fi
 
       - name: Install Mesa software GL
+        id: mesa
         uses: ./.github/actions/install-mesa-gl
         with:
           target-dir: build/ninja-ui-test-asan-clang
@@ -620,7 +622,22 @@ jobs:
           set -o pipefail
           bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-ui-test-asan-clang/Smatchet.exe 2>&1 | tee ui-suite-ninja-ui-test-asan-clang.log
 
+      # The tests that need a fixture skip in the step above, and a skip counts as passed.
+      - name: Run the fixture UI tests under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          set -o pipefail
+          bash scripts/ci/ui-fixture-suite.sh --exe build/ninja-ui-test-asan-clang/Smatchet.exe 2>&1 | tee ui-fixture-ninja-ui-test-asan-clang.log
+
       - name: Run the UI monkey under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
         shell: bash
         timeout-minutes: 35
         env:
@@ -654,10 +671,10 @@ jobs:
           {
             echo "## Sanitizer nightly failure (Clang ASan+UBSan, UI tests + UI monkey)"
             echo '```'
-            for log in ui-suite-ninja-ui-test-asan-clang.log ui-monkey-ninja-ui-test-asan-clang.log; do
+            for log in ui-suite-ninja-ui-test-asan-clang.log ui-fixture-ninja-ui-test-asan-clang.log ui-monkey-ninja-ui-test-asan-clang.log; do
               [ -f "$log" ] || continue
               grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' "$log" | head -120 || true
-              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-monkey-soak: walks passed' "$log" | tail -5 || true
+              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of|.*status=(fail|sanitizer|crash|hung|timeout|nolog))|ui-monkey-soak: walks passed' "$log" | tail -25 || true
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -681,7 +698,7 @@ jobs:
           else
             title="Sanitizer nightly failed (Clang ASan+UBSan, UI tests + UI monkey)"
             label="bug"
-            body="The nightly UI suite or UI monkey on \`develop\` (job \`sanitizer-nightly-ui-clang\`, preset \`ninja-ui-test-asan-clang\`) failed under the sanitizer.
+            body="The nightly UI suite, fixture UI tests or UI monkey on \`develop\` (job \`sanitizer-nightly-ui-clang\`, preset \`ninja-ui-test-asan-clang\`) failed under the sanitizer.
 
           Run: ${RUN_URL}
 
@@ -692,12 +709,13 @@ jobs:
   # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: the UI tests and the UI monkey never ran
   # under a sanitizer, although this preset existed. The whole UI suite runs unmasked (the
   # runner release.yml uses: it passes only when tests ran and none failed, and retries only a
-  # run in which no test ran at all), then two random-input walks. Both runners fail on a
-  # sanitizer report anywhere in the app's output, whatever the test counts say.
+  # run in which no test ran at all), then the tests that need a fixture, then two random-input
+  # walks. All three runners fail on a sanitizer report anywhere in the app's output, whatever
+  # the test counts say.
   sanitizer-nightly-ui-msvc:
     name: Sanitizer nightly (MSVC ASan, UI tests + UI monkey)
     runs-on: windows-2022
-    timeout-minutes: 170
+    timeout-minutes: 240
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -736,6 +754,7 @@ jobs:
           fi
 
       - name: Install Mesa software GL
+        id: mesa
         uses: ./.github/actions/install-mesa-gl
         with:
           target-dir: build/ninja-ui-test-asan-msvc
@@ -757,7 +776,21 @@ jobs:
           set -o pipefail
           bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-ui-test-asan-msvc/Smatchet.exe 2>&1 | tee ui-suite-ninja-ui-test-asan-msvc.log
 
+      # The tests that need a fixture skip in the step above, and a skip counts as passed.
+      - name: Run the fixture UI tests under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+        run: |
+          set -o pipefail
+          bash scripts/ci/ui-fixture-suite.sh --exe build/ninja-ui-test-asan-msvc/Smatchet.exe 2>&1 | tee ui-fixture-ninja-ui-test-asan-msvc.log
+
       - name: Run the UI monkey under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
         shell: bash
         timeout-minutes: 35
         env:
@@ -790,10 +823,10 @@ jobs:
           {
             echo "## Sanitizer nightly failure (MSVC ASan, UI tests + UI monkey)"
             echo '```'
-            for log in ui-suite-ninja-ui-test-asan-msvc.log ui-monkey-ninja-ui-test-asan-msvc.log; do
+            for log in ui-suite-ninja-ui-test-asan-msvc.log ui-fixture-ninja-ui-test-asan-msvc.log ui-monkey-ninja-ui-test-asan-msvc.log; do
               [ -f "$log" ] || continue
               grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' "$log" | head -120 || true
-              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-monkey-soak: walks passed' "$log" | tail -5 || true
+              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of|.*status=(fail|sanitizer|crash|hung|timeout|nolog))|ui-monkey-soak: walks passed' "$log" | tail -25 || true
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -817,7 +850,7 @@ jobs:
           else
             title="Sanitizer nightly failed (MSVC ASan, UI tests + UI monkey)"
             label="bug"
-            body="The nightly UI suite or UI monkey on \`develop\` (job \`sanitizer-nightly-ui-msvc\`, preset \`ninja-ui-test-asan-msvc\`) failed under the sanitizer.
+            body="The nightly UI suite, fixture UI tests or UI monkey on \`develop\` (job \`sanitizer-nightly-ui-msvc\`, preset \`ninja-ui-test-asan-msvc\`) failed under the sanitizer.
 
           Run: ${RUN_URL}
 
