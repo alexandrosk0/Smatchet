@@ -461,7 +461,7 @@ PY
     # The release run: the same code, stamped with its tag.
     local stamped='import json
 d = r["steps"][0]["answer"]["data"]; d["git"]["branch"] = "v1.0.0"
-d["build"] = {"compilerVersion": "19.44.35231.0", "cmakeVersion": "3.31.9"}  # the runner image moved by a patch
+d["build"] = {"compilerVersion": "19.44.35231.0", "cmakeVersion": "3.31.9-msvc1"}  # the runner image moved by a patch
 r["steps"][-2]["answer"]["stdout"] = {"data": dict(d)}
 r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": d}, indent=INDENT, sort_keys=True) + END'
     _edit new "INDENT, END = 2, chr(10); $stamped"
@@ -481,7 +481,7 @@ r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": dict(r["steps"][0]["ans
     _edit new "INDENT, END = 2, str(); $stamped"
     _compare
     _fails "NOT APPROVED  answers / cli / cli on lines / stdout"
-    [[ "$output" == *'built with: the old build {"cmakeVersion": "3.31.6", "compilerVersion": "19.44.35222.0"}, the candidate {"cmakeVersion": "3.31.9", "compilerVersion": "19.44.35231.0"}'* ]] || { echo "$output"; false; }
+    [[ "$output" == *'built with: the old build {"cmakeVersion": "3.31.6", "compilerVersion": "19.44.35222.0"}, the candidate {"cmakeVersion": "3.31.9-msvc1", "compilerVersion": "19.44.35231.0"}'* ]] || { echo "$output"; false; }
     # A new minor version of the compiler is a difference; so is the same member anywhere but under `build`.
     _edit new 'd = r["steps"][0]["answer"]["data"]; d["build"]["compilerVersion"] = "19.45.1.0"; d["compilerVersion"] = "1.2.3"
 r["steps"][-2]["answer"]["stdout"] = {"data": dict(d)}'
@@ -930,9 +930,27 @@ json.dump({"baseline": "v0.7.0", "entries": [
 PY
     _compare
     _passes
-    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "FOUR"'
+    # The value inside the element is compared: an entry for another new value is stale, and so is one for a
+    # member the element does not have; one that says the member is gone is not.
+    "$PY" - "$W/approved.json" <<'PY'
+import copy, json, sys
+document = json.load(open(sys.argv[1]))
+first = document["entries"][0]
+for name, change in (("four", {"to": "FOUR"}), ("other", {"where": first["where"][:-1] + ["colour"]}),
+                     ("gone", {"where": first["where"][:-1] + ["colour"], "from": "red", "to": "<absent>"})):
+    variant = copy.deepcopy(document)
+    variant["entries"][0].update(change)
+    json.dump(variant, open(sys.argv[1] + "." + name, "w"))
+PY
+    cp "$W/approved.json.four" "$W/approved.json"
     _compare
-    _fails "NOT APPROVED"
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference"
+    cp "$W/approved.json.other" "$W/approved.json"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / colour, #77) matches no difference"
+    cp "$W/approved.json.gone" "$W/approved.json"
+    _compare
+    _passes
     _records
     _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "THREE"'
     _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "tw"'

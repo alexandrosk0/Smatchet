@@ -124,7 +124,8 @@ one entry for each intended difference:
   build misbehaves in some runs and the candidate does not; it must carry `sometimes`. Every run
   prints each such entry with `matched` or `matched nothing`, and the job summary counts them.
   An ordinary entry at the same place and with the same `to` (or inside an element the
-  `sometimes` entry's `to` holds whole, with the same value there) is not stale in a run where the
+  `sometimes` entry's `to` holds whole, with the same value there; a list inside that element
+  is not followed, and the entry's `from` is not checked in such a run) is not stale in a run where the
   `sometimes` entry matched instead (an intended change on top of such a defect shows as one of
   two differences). A publishing run must be given the version, the commit and the ref.
   They belong to one pair of releases: when the next release becomes the old build, each is

@@ -266,7 +266,7 @@ def _version_answers(record):
 # are compared; the rest is printed.
 TOOLCHAIN_PARENT = "build"
 TOOLCHAIN_KEYS = ("compilerVersion", "cmakeVersion")
-_TOOLCHAIN = re.compile(r"^(\d+\.\d+)\.[0-9.]+$")
+_TOOLCHAIN = re.compile(r"^(\d+\.\d+)\.\d[0-9A-Za-z.-]*$")  # also `3.31.6-msvc6`, the CMake that ships with Visual Studio
 
 
 def toolchain(record):
@@ -1319,9 +1319,12 @@ def _stands_in(entry, entries, counts):
         if other["where"] != entry["where"][:len(other["where"])] or "to" not in entry or "to" not in other:
             return False
         value = other["to"]
-        for segment in rest:
-            if not isinstance(value, dict) or segment not in value:
-                return False
+        for position, segment in enumerate(rest):
+            if not isinstance(value, dict):
+                return False  # a list inside is not walked: such an entry is stale in that run (declared)
+            if segment not in value:
+                # A member the candidate no longer has: right only for an entry that says so, at its own place.
+                return position == len(rest) - 1 and same(entry["to"], ABSENT)
             value = value[segment]
         return same(value, entry["to"])
 
