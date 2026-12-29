@@ -23,7 +23,7 @@ check_tree() {
         echo "updater-seam: $header or $owner is missing under $root" >&2
         return 1
     fi
-    if find "$root/Source" -path '*/include/*' -name 'AppUpdateInternal.h' | grep -q .; then
+    if [ -n "$(find "$root/Source" -path '*/include/*' -name 'AppUpdateInternal.h')" ]; then
         echo "updater-seam: AppUpdateInternal.h is under an include directory; it must stay beside its source file" >&2
         failed=1
     fi
@@ -31,14 +31,14 @@ check_tree() {
         | sed "s|^$root/||" | grep -vxF "$owner" || true)"
     if [ -n "$hits" ]; then
         echo "updater-seam: only $owner may include AppUpdateInternal.h; also included by:" >&2
-        printf '  %s\n' $hits >&2
+        printf '%s\n' "$hits" | sed 's/^/  /' >&2
         failed=1
     fi
     hits="$(grep -rlE 'CheckForAppUpdateAt|SelectUpdateFromReleaseListing|InstallerLauncher|app_update::internal|\b(DownloadInstallerFile|VerifyAndLaunchInstaller)\b' "$root/Source" \
         | sed "s|^$root/||" | grep -vxF "$owner" | grep -vxF "$header" || true)"
     if [ -n "$hits" ]; then
         echo "updater-seam: the updater's internal steps are named outside $owner:" >&2
-        printf '  %s\n' $hits >&2
+        printf '%s\n' "$hits" | sed 's/^/  /' >&2
         failed=1
     fi
     return "$failed"
