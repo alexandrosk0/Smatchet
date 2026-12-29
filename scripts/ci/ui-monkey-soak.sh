@@ -231,9 +231,14 @@ while [ "$walk" -lt "$WALKS" ]; do
     # the parent's stdout, and a reader would wait for it past the `timeout` below.
     rc=0
     before="$(pids_started_from "$EXE")"
+    # KEEP_REFUSING_APP: a walk that times out may leave an app that hangs and refuses app.quit too (the monkey
+    # changed the MCP token). The CLI would stop it, and its stacks with it; it is dumped and ended below instead,
+    # where that can be done: without the process list nothing below would end it, so the CLI still does.
+    keep_refusing=0
+    if command -v cygpath >/dev/null 2>&1 && [ "$before" != "unknown" ]; then keep_refusing=1; fi
     SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED="$seed" SMATCHET_UI_MONKEY_STEPS="$STEPS" \
     SMATCHET_USER_DATA="$home_native" SMATCHET_DB_PATH="$home_native/Smatchet_LocalCache.sqlite" \
-    SMATCHET_DEBUG_LOG="$home_native/ui-monkey-app.log" \
+    SMATCHET_DEBUG_LOG="$home_native/ui-monkey-app.log" SMATCHET_SPAWN_KEEP_REFUSING_APP="$keep_refusing" \
         timeout -k 30 "$WALK_SECS" "$EXE" cmd ui_test.run --name='UiMonkey' \
         --frames=8000 --timeout="$SPAWN_TIMEOUT_MS" --spawn --yes > "$walk_out" 2>&1 < /dev/null || rc=$?
     # `timeout` has returned, so the parent is gone; what this walk started from this exe and

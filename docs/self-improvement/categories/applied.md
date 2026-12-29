@@ -2847,3 +2847,69 @@ Queued comments and transitions have the same limit. A queued field edit may be 
 ## Resolution
 
 `draft.save` keeps an unsent issue where the Create issue window keeps its own, and never replaces a kept draft. `draft.list` says which drafts are kept (box, subject, size, time) and never returns a text. The upgrade matrix saves a draft with a build that has the commands and compares the listed sizes and the texts in `smatchet_drafts.json` after the upgrade, the downgrade, each quit and the uninstall. A build with a `draft.*` command the matrix does not use still fails its row. Until the next release is published only the downgrade row carries a draft, because v0.6.9 and v0.7.0 cannot make one.
+
+# No test covers the kept frame-latency signal in `Dx12Bootstrap::BeginFrame`
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+After a failed `Present` the renderer keeps the latency signal and must not wait for a new one. Removing the `!HoldsPacingSignal` condition fails no test; drawing could then stop again after repeated `Present` failures.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Add `grep -q '!CheckDeviceLost() && !HoldsPacingSignal' <<<"$all"` to `tests/bats/dx12_bounded_waits.bats`, or move the condition into `DecideFrame` and test it there.
+
+## Resolution
+
+2026-12-29: `tests/bats/dx12_bounded_waits.bats` ("a failed Present keeps its frame-latency signal") now also checks the condition in front of the wait. A text check, as for the rest of that file: it compiles only on Windows.
+
+# The UI monkey soak gets no dump of an app that changed its MCP token and then hung
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+When a walk times out, the CLI asks the app to quit. An app whose token changed refuses, and the CLI stops it before `scripts/ci/ui-monkey-soak.sh` can take the dump. The run still fails and keeps its seed, but the stacks are lost.
+
+Found in the review of #3504.
+
+## Proposed change
+
+An environment switch, set only by the soak script, that makes the CLI leave a refusing app alone after a timeout; the script then takes the dump and ends the app, as it does for other hangs.
+
+## Resolution
+
+2026-12-29: `SMATCHET_SPAWN_KEEP_REFUSING_APP=1`, set by `scripts/ci/ui-monkey-soak.sh`, makes the CLI leave an app that refuses `app.quit` after a timeout running and print its process id; the script then dumps and ends it. Tested in `tests/bats/monkey_soak.bats` with stand-ins and in `scripts/dev/test-spawn-outcome.sh` with the real app.
+
+# Three paths of `QuitSpawnedChild` have no test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`scripts/dev/test-spawn-outcome.sh` covers a refused `app.quit` after a good run and after a timeout. The retry after `rate-limited`, the poll that keeps the exit code of a child that ended by itself, and the calls from the two `catch` blocks in `CliDispatch.cpp` were checked by reading only.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Put the decision (refusal, child state → retry, leave or stop) in a pure function in `Source/Standalone/CliSpawnExit.cpp` and test it in `tests/Core/CliSpawnExit.test.cpp`.
+
+## Resolution
+
+2026-12-29: The decision is `AskChildToQuit` in `Source/Standalone/CliSpawnExit.cpp`; `tests/Core/CliSpawnExit.test.cpp` covers the second request after `rate-limited`, the child that ended by itself, and one whose state is unknown. The two calls from the `catch` blocks in `CliDispatch.cpp` stay untested: they pass nothing but the connection to the same function.
