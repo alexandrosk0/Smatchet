@@ -7,8 +7,8 @@
 # hook has to start the tick through EnqueueLambda too.
 #
 # Build-free: a text check over one function, because no CI lane compiles this file (it needs
-# Unreal). It catches a tick that is called straight from the hook again. It does not prove that
-# the tick and the draw never overlap.
+# Unreal). It catches app work that is called straight from the hook again. It does not prove that
+# the tick and the draw never overlap, and it cannot see a call that `#if 0` removes.
 
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -16,8 +16,9 @@ setup() {
 }
 
 # hook_ticks <file>
-# Prints `direct=<n> enqueued=<n>`: tick calls in OnBackBufferReadyToPresent outside and inside the
-# arguments of an EnqueueLambda call. Exit 2 when the function, its end or any tick call is missing.
+# Prints `direct=<n> enqueued=<n>`: calls in OnBackBufferReadyToPresent that can run the tick, outside
+# and inside the arguments of an EnqueueLambda call. Exit 2 when the function, its end or every such
+# call is missing.
 hook_ticks() {
     awk '
         /^    void OnBackBufferReadyToPresent\(/ { in_hook = 1; found = 1 }
@@ -28,11 +29,17 @@ hook_ticks() {
             if ($0 ~ /^    }$/) { in_hook = 0; closed = 1 }
         }
         END {
-            tick = "TickSmatchetApplicationIfHostReadyAndUiHidden("
+            while ((from = index(body, "/*")) > 0) {
+                len = index(substr(body, from + 2), "*/")
+                body = substr(body, 1, from - 1) (len > 0 ? substr(body, from + len + 3) : "")
+            }
+            count = split("TickSmatchetApplicationIfHostReadyAndUiHidden( SmatchetHost_TickApplicationWork( " \
+                          "TryRenderToSlateBackBuffer(", ticks, " ")
             enqueue = "EnqueueLambda("
             lambda_depth = -1
             for (i = 1; i <= length(body); ++i) {
-                if (substr(body, i, length(tick)) == tick) {
+                for (t = 1; t <= count; ++t) {
+                    if (substr(body, i, length(ticks[t])) != ticks[t]) continue
                     if (lambda_depth >= 0) ++enqueued; else ++direct
                 }
                 if (lambda_depth < 0 && substr(body, i, length(enqueue)) == enqueue) lambda_depth = depth
@@ -62,7 +69,7 @@ write_hook() {
     run hook_ticks "$MODULE"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$output" = "direct=1 enqueued=1" ]
+    [[ "$output" == "direct=1 enqueued="[1-9]* ]]
 }
 
 @test "checker: a tick after a finished EnqueueLambda call is direct" {
@@ -80,6 +87,16 @@ write_hook() {
     run hook_ticks "${BATS_TEST_TMPDIR}/hook.cpp"
     [ "$status" -eq 0 ]
     [ "$output" = "direct=0 enqueued=1" ]
+}
+
+@test "checker: every function that runs the tick counts, and a block comment does not" {
+    write_hook '        SmatchetHost_TickApplicationWork(Host);' \
+        '        TryRenderToSlateBackBuffer(Texture, &List, false);' \
+        '        /* List.EnqueueLambda(TEXT("Tick"),' \
+        '            [this](FList&) { TickSmatchetApplicationIfHostReadyAndUiHidden(Host); }); */'
+    run hook_ticks "${BATS_TEST_TMPDIR}/hook.cpp"
+    [ "$status" -eq 0 ]
+    [ "$output" = "direct=2 enqueued=0" ]
 }
 
 @test "checker: a hook without a tick, or no hook, is parse rot" {
