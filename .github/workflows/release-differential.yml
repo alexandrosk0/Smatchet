@@ -6,7 +6,7 @@ name: Release differential
 # scripts/publish/differential-run.py installs the previous release and a candidate,
 # one after the other, sends both the same steps (every command, the JSON-RPC
 # envelope, the Lua bindings, the command-line client, the screenshot scenarios)
-# against a recording Jira stand-in, and compares what they answer, what they send,
+# against recording Jira and GitHub stand-ins, and compares what they answer, what they send,
 # what they store and what they draw. Every difference must be named by an entry of
 # an approved-changes file. Its real runs are the `verify-differential` job of
 # release.yml (the candidate is the installer about to be published) and, as a
@@ -22,7 +22,7 @@ name: Release differential
 # difference, or no longer finds a listed one, fails: the script changed what it
 # sees. It says nothing about the code of the pull request itself.
 #
-# Tracker: Jira only. No stand-in exists for GitHub, Linear or Plane.
+# Trackers: Jira and GitHub. No stand-in exists for Linear or Plane.
 #
 # On a pull request that touches the paths below this run counts like any other
 # check: all-checks-green.yml lists this workflow by name. It depends on
@@ -38,6 +38,7 @@ on:
       - 'scripts/publish/lib/differential.py'
       - 'scripts/publish/lib/differential_script.py'
       - 'scripts/publish/lib/differential_jira.py'
+      - 'scripts/publish/lib/differential_github.py'
       - 'scripts/publish/lib/recording_jira.py'
       - 'scripts/publish/upgrade-matrix.py'
       - 'scripts/publish/capture-release-fixtures.py'

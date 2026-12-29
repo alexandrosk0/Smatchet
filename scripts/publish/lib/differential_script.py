@@ -39,7 +39,13 @@ VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT
 QUEUED_SUMMARIES = ("Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
 NO_SUCH_SCRIPT = "differential-no-such-script.lua"
 
+GITHUB_PROJECT = "fixture/differential"
+GITHUB_FIRST, GITHUB_SECOND = GITHUB_PROJECT + "#1", GITHUB_PROJECT + "#2"
+
 SESSIONS = ("setup", "reads", "writes", "queue", "replay", "interface")
+# The second set, against lib/differential_github.py, on a profile of its own. Only what goes through the tracker
+# client: the interface, the endpoint, the command line and the pictures do not depend on it.
+GITHUB_SESSIONS = ("github-reads", "github-writes", "github-queue", "github-replay")
 
 
 def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=(),
@@ -363,6 +369,71 @@ SEQUENCES = {
         step("config.get"),
     ],
 }
+
+_GITHUB_BULK = {"ids": [GITHUB_FIRST, GITHUB_SECOND], "field": "summary", "value": "Differential bulk edit"}
+
+SEQUENCES.update({
+    "github-reads": [
+        step("config.get"),
+        step("sync.tracker_status"),
+        step("tickets.list_active", {"limit": 200}),
+        step("tickets.get", {"id": GITHUB_FIRST}),
+        step("tickets.exists", {"id": GITHUB_FIRST}),
+        step("fields.refresh_catalog", settle=True),
+        step("fields.list_available"),
+        # users.search is not sent here: v0.7.0 has no people search for GitHub, and later builds do. A step has one
+        # expected outcome, and v0.7.0 is the candidate of the pull-request lane.
+        step("users.votes", {"ticketId": GITHUB_FIRST}, expect="backend-error", note="GitHub has no votes"),
+        step("users.watchers", {"ticketId": GITHUB_FIRST}, expect="backend-error", note="GitHub does not list them"),
+        step("view.current"),
+        step("sync.incremental", settle=True),
+        # The default view asks for issues only: a view of its own brings the pull request in, and is removed.
+        step("view.create", {"name": VIEW_NAME, "jql": "repo:%s is:pr" % GITHUB_PROJECT, "triggerSync": True},
+             settle=True),
+        step("tickets.list_active", {"limit": 200}),
+        step("view.activate", {"id": _from("view.current", "id")}, settle=True),
+        step("view.delete", {"id": _from("view.create", "id")}, confirm=True),
+        step("sync.fetch_active_view", settle=True),
+        step("view.refresh_active", settle=True),
+        step("ticket.create", {"projectKey": GITHUB_PROJECT, "summary": "Differential dry run"}, cls="dry-run"),
+        step("ticket.transition", {"id": GITHUB_FIRST, "toStatus": "closed"}, cls="dry-run"),
+        lua("return tracker.get_type()"),
+    ],
+    "github-writes": [
+        step("ticket.create", {"projectKey": GITHUB_PROJECT, "summary": "Differential create"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": GITHUB_FIRST, "field": "summary", "value": "Differential edit"}, confirm=True, settle=True),
+        step("ticket.set_fields", {"id": GITHUB_SECOND, "fields": {"summary": "Differential edit two", "labels": "bug"}},
+             confirm=True, settle=True),
+        step("ticket.set_field", {"id": GITHUB_FIRST, "field": "labels", "value": "enhancement"}, confirm=True, settle=True),
+        step("ticket.set_field", {"id": GITHUB_SECOND, "field": "assignee", "value": "fixture-user"}, confirm=True, settle=True),
+        step("ticket.set_field_bulk", _GITHUB_BULK, confirm=True, settle=True),
+        step("ticket.revert_bulk", {"jobId": _from("ticket.set_field_bulk", "jobId")}, confirm=True, settle=True),
+        step("ticket.add_comment", {"id": GITHUB_FIRST, "body": "Differential comment"}, confirm=True, settle=True),
+        step("ticket.transition", {"id": GITHUB_FIRST, "toStatus": "closed"}, confirm=True, settle=True),
+        # Labels and assignee are given: what a create from Lua is not told it takes from the last row of the view,
+        # and whether the issue made above is that row yet is a race.
+        lua("local key, err = tracker.create_issue({project = '%s', summary = 'Differential Lua tracker create', "
+            "labels = 'bug', assignee = 'fixture-user'}) return tostring(key) .. '|' .. tostring(err)" % GITHUB_PROJECT),
+        step("sync.incremental", settle=True),
+        step("tickets.get", {"id": GITHUB_FIRST}),
+        step("tickets.list_active", {"limit": 200}),
+        step("offline.list_pending", {"limit": 200}),
+    ],
+    "github-queue": [
+        step("ticket.create", {"projectKey": GITHUB_PROJECT, "summary": QUEUED_SUMMARIES[0], "offline": True}, confirm=True),
+        step("ticket.create", {"projectKey": GITHUB_PROJECT, "summary": QUEUED_SUMMARIES[1], "offline": True}, confirm=True),
+        step("offline.list_pending", {"limit": 200}),
+        step("sync.tracker_status"),
+    ],
+    "github-replay": [
+        # The sync at start drops the two issues just made from the view when it began before them and ended after
+        # them. A second sync brings them back; `sync.fetch_active_view` would not, it only returns what it fetched.
+        step("sync.incremental", settle=True),
+        step("fields.refresh_catalog", settle=True),  # see one_session in differential-run.py
+        step("offline.list_pending", {"limit": 200}),
+        step("tickets.list_active", {"limit": 200}),
+    ],
+})
 
 # The driver sends these itself around the steps above; they count as driven.
 DRIVER_COMMANDS = ("app.quit", "commands.list", "tickets.list_active", "offline.list_pending", "scenario.list")

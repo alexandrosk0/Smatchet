@@ -53,11 +53,11 @@ name: Release
 #   R5, job verify-differential: the newest published release and the installer
 #   built by this run are installed one after the other and sent the same
 #   steps (every command, the JSON-RPC envelope, the Lua bindings, the
-#   command-line client, the screenshot scenarios) against a Jira stand-in.
+#   command-line client, the screenshot scenarios) against Jira and GitHub stand-ins.
 #   What they answer, send, store and draw is compared, and every difference
 #   must be named by one entry of scripts/publish/differential-approved.json,
 #   which is reviewed with the release. An entry that names nothing fails too
-#   (scripts/publish/differential-run.py). Jira is the only tracker compared.
+#   (scripts/publish/differential-run.py). Linear and Plane are not compared.
 #
 #   Only the job publish makes the draft public, and only when every job
 #   before it succeeded. store-fixtures runs after it and pushes the captured

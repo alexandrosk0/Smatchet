@@ -1,16 +1,16 @@
-# The differential run compares the Jira client only, and three more declared limits
+# The differential run does not compare the Linear and Plane clients, and four more declared limits
 
 - **Category**: test
 - **Priority**: P2
 - **Date**: 2026-12-28
 - **Status**: open
-- **Last-reviewed**: 2026-12-28
+- **Last-reviewed**: 2026-12-29 (GitHub is compared since then: `scripts/publish/lib/differential_github.py` and the `github-*` sessions)
 
 ## What happened
 
 Release gate R5 ([plan](../../../plans/shipped/release-gate-r5-differential.md)) drives the previous release and the candidate with one script and compares what they answer, send, store and draw. It says in its report, its workflow header and `scripts/publish/INSTALLER_SMOKE_TEST.md` what it leaves out. Each item below is a regression the gate cannot see today:
 
-1. **GitHub, Linear and Plane.** The tracker is `scripts/publish/lib/differential_jira.py`, a recording stand-in for Jira. All four clients accept a loopback base URL per source in 0.6.9, 0.7.0 and the current tree, but no stand-in exists for the other three, so a change in what those clients send or store is not compared.
+1. **Linear and Plane.** The trackers are `scripts/publish/lib/differential_jira.py` and `differential_github.py`, recording stand-ins. The two other clients accept a loopback base URL per source in 0.6.9, 0.7.0 and the current tree, but no stand-in exists for them, so a change in what they send or store is not compared.
 2. **Read requests are compared as a set.** A read sent twice and not once is counted in the report and does not fail; only a read that one build alone sends, or one sent at least three times and five requests more often, does.
 3. **Answers that are timings are compared by shape** (keys and JSON types), and the prose that describes a command is not compared.
 4. **Not driven at all:** the scenarios that write no image (listed and compared by name), the `imgui.*` draw calls and `ai.*` bindings of the Lua API, the commands `differential-run.py coverage` lists as excluded (update check, attachment preview, speech, AI provider), and every guard for a local user (the builds run with `--ephemeral`).
@@ -18,4 +18,6 @@ Release gate R5 ([plan](../../../plans/shipped/release-gate-r5-differential.md))
 
 ## Proposed change
 
-A recording stand-in for one more tracker at a time, GitHub first (its REST shapes are already frozen in `tests/contracts/`), each added to the script as a second set of sessions. A `SMATCHET_FAKE_NOW` test hook in the product would retire the `run-clock` rule; that is a product change and needs its own plan.
+A recording stand-in for one more tracker at a time (their requests are already frozen in `tests/contracts/`), each a subclass of `RecordingTracker` with a set of sessions like `GITHUB_SESSIONS`. A `SMATCHET_FAKE_NOW` test hook in the product would retire the `run-clock` rule; that is a product change and needs its own plan.
+
+**Compare one build with itself (added 2026-12-29).** Driving the GitHub sessions of one Linux build 21 times showed three races in the sessions and two in what is compared, none of which the stub-driven tests can show. Nothing in the repository repeats that: a `--self` mode that drives the candidate twice and requires zero differences would catch the next one before it reads as a regression. It should also hold back the first search answer of a replay session, because a race of about one run in ten passes a dozen plain runs. The Jira `replay` session lists tickets right after the queued creates too, with no sync in between; whether it has the same race was not measured. Until then a step's expected outcome is also held against the real previous release only in the Windows lane.

@@ -11,7 +11,7 @@ an image difference carries "region" and "count" in place of the two values. `wh
 the stream. A segment that is a row key or a list position is "keyed": those, and only
 those, may be written as "*" in an approved-changes entry.
 
-Nothing here hides a difference unless a NORMALISATION RULE below says so. There are eight,
+Nothing here hides a difference unless a NORMALISATION RULE below says so. There are ten,
 each a function with its own tests, including a case it must not hide:
 
   run-clock          a date-time or epoch number inside the record's own run window -> <now ...>
@@ -38,6 +38,13 @@ each a function with its own tests, including a case it must not hide:
                      build wrote, a key of the Lua surface): Smatchet-<pid>.log,
                      perf-snapshot-<time>.json, sol.gc@<address>; how many there were stays
                      in the name (`x15`)
+  audit-writers      the lines of smatchet_backend_audit.jsonl are compared one `source` after the
+                     other: two threads write it, and which was first is timing; the order of one
+                     source's lines, and every line, stay; a change in order between two sources is
+                     not seen, for any tracker
+  prefetch-row       the saved-permissions rows of GitHub (lookup_cache, no project in the key:
+                     `|task`) are not compared, contents included: the build makes one if it draws
+                     an issue it has just created before the next sync; every other tracker's stay
 
 Four limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
@@ -98,6 +105,20 @@ class RecordError(Exception):
 
 
 # --------------------------------------------------------------------------- reading
+
+
+_GRAPHQL_READ = re.compile(r"^\s*(query\b|\{)")
+
+
+def is_read(request):
+    """Whether a recorded request can change nothing: by its method, or a GraphQL document that holds a query and
+    no mutation. Any other POST counts as a write."""
+    if request.get("method") in READ_METHODS:
+        return True
+    body = request.get("body")
+    document = body.get("query") if isinstance(body, dict) else None
+    return (request.get("method") == "POST" and str(request.get("path")).endswith("/graphql") and isinstance(document, str)
+            and _GRAPHQL_READ.match(document) is not None and re.search(r"\bmutation\b", document) is None)
 
 
 def read_bounded(path, limit):
@@ -693,15 +714,16 @@ def floor_problems(record, scenarios, captures):
     for name in drawn:
         if len((record.get("images") or {}).get(name) or []) != captures:
             problems.append("%s: scenario %s was not drawn %d times" % (tag, name, captures))
-    database = (record.get("database") or {}).get("reads")
-    tables = database.get("tables") if isinstance(database, dict) else None
-    if not isinstance(tables, dict) or not any(isinstance(table, dict) and table.get("rows")
-                                               for name, table in tables.items() if name.startswith("tickets")):
-        problems.append("%s: no cache database with stored tickets was found after the session `reads`" % tag)
-    for session in ("writes", "replay"):
+    for session in ("reads", "github-reads"):
+        database = (record.get("database") or {}).get(session)
+        tables = database.get("tables") if isinstance(database, dict) else None
+        if not isinstance(tables, dict) or not any(isinstance(table, dict) and table.get("rows")
+                                                   for name, table in tables.items() if name.startswith("tickets")):
+            problems.append("%s: no cache database with stored tickets was found after the session `%s`" % (tag, session))
+    for session in ("writes", "replay", "github-writes", "github-replay"):
         requests = (record.get("requests") or {}).get(session)
         if not isinstance(requests, list) or not any(
-                isinstance(request, dict) and request.get("method") not in READ_METHODS for request in requests):
+                isinstance(request, dict) and not is_read(request) for request in requests):
             problems.append("%s sent the tracker no write in the session `%s`" % (tag, session))
     version = [step for step in record["steps"] if step.get("session") == "cli" and step.get("id") == "cli version"]
     answer = version[0].get("answer") if version else None
@@ -763,10 +785,10 @@ def _compare_requests(old, new, contexts, out, notes):
             if not isinstance(entries, list):
                 raise RecordError("requests of session %r are not a list" % session)
             requests = [_request(entry, context) for entry in entries]
-            writes = [request for request in requests if request["method"] not in READ_METHODS]
+            writes = [request for request in requests if not is_read(request)]
             reads = {}
             for request in requests:
-                if request["method"] in READ_METHODS:
+                if is_read(request):
                     reads.setdefault(canonical(request), 0)
                     reads[canonical(request)] += 1
             sides.append((writes, reads))
@@ -801,15 +823,21 @@ def _cell(value):
     return value
 
 
+def _is_prefetch_row(table, row):
+    return (table == "lookup_cache" and row.get("kind") == "editmeta_project_type"
+            and str(row.get("backend_key")).startswith("GitHub") and str(row.get("cache_key")).startswith("|"))
+
+
 def _rows(table, description, context):
     if not isinstance(description, dict) or not isinstance(description.get("rows"), list):
         raise RecordError("table %r of a record has no row list" % table)
     if not all(isinstance(row, dict) for row in description["rows"]):
         raise RecordError("a row of table %r is not an object" % table)
+    kept = [row for row in description["rows"] if not _is_prefetch_row(table, row)]
     full_key = [column for column in description.get("key") or [] if isinstance(column, str)]
 
     def keys_by(columns):
-        return ["|".join(str(row.get(column)) for column in columns) for row in description["rows"]]
+        return ["|".join(str(row.get(column)) for column in columns) for row in kept]
 
     # row-identity. Without backend_key two rows of one build may become the same row (a ticket filed
     # under two keys, a table keyed by backend_key alone): then the whole key is used, and a re-keyed
@@ -818,9 +846,9 @@ def _rows(table, description, context):
     if not full_key or len(set(keys)) != len(keys) or keys[:1] == [""]:
         keys = keys_by(full_key) if full_key else []
     if not full_key or len(set(keys)) != len(keys):
-        keys = [canonical(row) for row in description["rows"]]
+        keys = [canonical(row) for row in kept]
     rows, seen = {}, {}
-    for key, row in zip(keys, description["rows"]):
+    for key, row in zip(keys, kept):
         seen[key] = seen.get(key, 0) + 1
         if seen[key] > 1:
             key = "%s#%d" % (key, seen[key])
@@ -867,11 +895,25 @@ def _compare_database(old, new, contexts, out):
                 diff_values(left, right, path, flags, out)
 
 
+AUDIT_LOG = "smatchet_backend_audit.jsonl"
+
+
+def _by_writer(lines):
+    """The audit log, one writer after the other. The user's actions and the tracker client write to it from two
+    threads, so which of two lines came first says nothing; the order of one writer's own lines does."""
+    if not isinstance(lines, list) or not all(isinstance(line, dict) for line in lines):
+        return lines
+    return sorted(lines, key=lambda line: str(line.get("source")))  # stable
+
+
 def _files(record, context):
     files = normalise(secret_settings(record["files"]), context)
     for session, parts in files.items():
         if isinstance(parts, dict) and "names" in parts:
             files[session] = dict(parts, names=run_identity_names(parts["names"], FILE_NAME_PATTERNS))
+        read = parts.get("json") if isinstance(parts, dict) else None
+        if isinstance(read, dict) and AUDIT_LOG in read:
+            files[session]["json"] = dict(read, **{AUDIT_LOG: _by_writer(read[AUDIT_LOG])})
     return files
 
 

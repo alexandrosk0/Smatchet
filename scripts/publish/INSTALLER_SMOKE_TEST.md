@@ -66,9 +66,12 @@ Six streams are compared, each difference at the smallest unit that can be named
 | `files` | the settings and layout files after each session, and the names of every file in the user data |
 | `images` | seven screenshot scenarios, each drawn twice by each build |
 
-Eight rules make two runs comparable, and nothing else is left out: times that fall inside the run
+Ten rules make two runs comparable, and nothing else is left out: times that fall inside the run
 itself, the build's own version, the value of a credential setting (whether it is encrypted is
-kept), three columns of the queue tables that move with each replay tick, the tracker key a row
+kept), three columns of the queue tables that move with each replay tick, the order in which two
+threads wrote to the audit log (each thread's own order is compared, a change of order between
+the two is not seen), the permission rows the build saves for GitHub (it makes one only if it draws
+a new issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
 the commit, build time and branch that the build's own `app.version` reports (the branch only as
@@ -187,8 +190,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **A setting whose name ends in `token`, `pat`, `secret`, `password` or `api_key`** has its
   value replaced even when it is not a credential (a `next_page_token`); only whether it is
   empty is compared.
-- **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
-  GitHub, Linear and Plane clients are not compared.
+- **Jira and GitHub only.** The trackers are stand-ins on `127.0.0.1`; the Linear and Plane clients
+  are not compared. The GitHub sessions cover the tracker client (reads, writes, an offline queue and
+  its replay) on a profile of their own; the interface, the command line and the pictures run with Jira.
 - **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a
   1920x1009 window; on a smaller desktop both builds are clipped alike and what lies outside is
   not compared. The report prints the size drawn.
