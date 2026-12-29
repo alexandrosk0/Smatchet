@@ -852,6 +852,25 @@ TEST_CASE("OfflineQueueServiceRuntime: scalar unchanged replays (no conflict)") 
 
     CHECK(svc.GetPendingFieldEdits().empty());
     CHECK(deps.BackendImpl->UpdateIssueFieldsCallCount() == 1u);
+    CHECK(deps.SentFieldEdits == std::vector<std::string>{deps.CacheBackendKey() + "|PROJ-51|priority"});
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a sent edit is announced only when no other edit of its cell waits") {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    OfflineQueueService svc(deps);
+    std::string err;
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-51", "priority", R"({"priority":"High"})", err, std::string()) > 0);
+    REQUIRE(svc.QueueFieldEditOffline("PROJ-51", "priority", R"({"priority":"Low"})", err, std::string()) > 0);
+    deps.BackendImpl->EnqueueUpdateIssueFieldsSuccess();
+    deps.BackendImpl->EnqueueUpdateIssueFieldsError(TrackerErrorTransport("connection reset"));
+
+    svc.RestartReplayTimersNow(std::chrono::steady_clock::now());
+    svc.TickOfflineFieldEdits();
+
+    REQUIRE(deps.BackendImpl->UpdateIssueFieldsCallCount() == 2u);
+    REQUIRE(svc.GetPendingFieldEdits().size() == 1);
+    CHECK(deps.SentFieldEdits.empty()); // the grid shows the second value, which the tracker does not have
 }
 
 TEST_CASE("OfflineQueueServiceRuntime: a description the tracker keeps in another form is no conflict") {
