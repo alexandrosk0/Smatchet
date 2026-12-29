@@ -2826,3 +2826,69 @@ Queued comments and transitions have the same limit. A queued field edit may be 
 ## Resolution
 
 `draft.save` keeps an unsent issue where the Create issue window keeps its own, and never replaces a kept draft. `draft.list` says which drafts are kept (box, subject, size, time) and never returns a text. The upgrade matrix saves a draft with a build that has the commands and compares the listed sizes and the texts in `smatchet_drafts.json` after the upgrade, the downgrade, each quit and the uninstall. A build with a `draft.*` command the matrix does not use still fails its row. Until the next release is published only the downgrade row carries a draft, because v0.6.9 and v0.7.0 cannot make one.
+
+# A failed `ResizeBuffers` leaves the DX12 renderer without render targets
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`Dx12Bootstrap::Resize` (`Source/Standalone/Dx12Bootstrap.cpp`) releases the back buffers before `ResizeBuffers`. When that call fails, the render targets stay null and the next frame uses them.
+
+Found in the review of #3504.
+
+## Proposed change
+
+On failure recreate the targets of the old size, or skip frames until a later resize succeeds, and log the result once. Put the decision in `Dx12GpuWaitPure.h` and test it there.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): after a failed `ResizeBuffers` the renderer asks for the back buffers again, draws nothing when there are none, and retries on the next frame. A real failed call was not produced in a test.
+
+# No test covers the kept frame-latency signal in `Dx12Bootstrap::BeginFrame`
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+After a failed `Present` the renderer keeps the latency signal and must not wait for a new one. Removing the `!HoldsPacingSignal` condition fails no test; drawing could then stop again after repeated `Present` failures.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Add `grep -q '!CheckDeviceLost() && !HoldsPacingSignal' <<<"$all"` to `tests/bats/dx12_bounded_waits.bats`, or move the condition into `DecideFrame` and test it there.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): the check is in `tests/bats/dx12_bounded_waits.bats`.
+
+# Three paths of `QuitSpawnedChild` have no test
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`scripts/dev/test-spawn-outcome.sh` covers a refused `app.quit` after a good run and after a timeout. The retry after `rate-limited`, the poll that keeps the exit code of a child that ended by itself, and the calls from the two `catch` blocks in `CliDispatch.cpp` were checked by reading only.
+
+Found in the review of #3504.
+
+## Proposed change
+
+Put the decision (refusal, child state → retry, leave or stop) in a pure function in `Source/Standalone/CliSpawnExit.cpp` and test it in `tests/Core/CliSpawnExit.test.cpp`.
+
+## Outcome
+
+Done in the same PR as the random-walk change (refs #3508): `NextSpawnQuitStep`, with tests. That the two `catch` blocks call the helper is still checked by reading only.
