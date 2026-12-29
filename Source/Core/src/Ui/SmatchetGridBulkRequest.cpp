@@ -31,6 +31,7 @@ const char* const kConfirmId = "##grid_keyboard_bulk_confirm";
 struct WritePreview {
     int ToWrite = 0;
     int Skipped = 0;
+    bool Clears = false;
 };
 
 // The pre-flight of every column against the pane's tickets as they are now. Memory only.
@@ -43,6 +44,7 @@ WritePreview PreviewColumns(AppController& app, const std::string& paneId,
         const smatchet::grid::bulk::BulkSummary summary = smatchet::grid::bulk::Summarize(job);
         preview.ToWrite += summary.Remaining;
         preview.Skipped += summary.Skipped;
+        preview.Clears = preview.Clears || smatchet::grid::bulk::EmptiesAnyCell(job, rowValues);
     }
     return preview;
 }
@@ -127,6 +129,8 @@ void DrawGridBulkConfirm(AppController& app, UiDrawSession& d, const GridPane& p
     const std::string cancel = SmatchetLocalization::Label("grid.bulk.cancel", "Cancel", "kbd_bulk_cancel");
     spec.PrimaryLabel = apply.c_str();
     spec.CancelLabel = cancel.c_str();
+    // Enter straight away must not lose a value (docs/guides/keyboard-shortcuts.md, #3302).
+    spec.PrimaryDestructive = pending.Clears || pending.NotUndoable > 0;
     const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(pending.Scope, spec);
     if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         ImGui::CloseCurrentPopup();
@@ -165,6 +169,7 @@ void RequestBulkFieldEdit(AppController& app, UiDrawSession& d, const std::strin
         pending.Active = true;
         pending.OpenPending = true;
         pending.PaneId = paneId;
+        pending.Clears = preview.Clears;
         pending.Columns = std::move(columns);
         pending.ToWrite = preview.ToWrite;
         pending.Skipped = allSkipped;

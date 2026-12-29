@@ -505,6 +505,40 @@ for name in ("scripts/publish/differential-approved.json", "tests/fixtures/diffe
     baseline, entries = differential.load_approved(os.path.join(sys.argv[1], name))
     assert re.match(r"^v\d+\.\d+\.\d+$", baseline), (name, baseline)
     print(name, baseline, len(entries))
+# The field-list race of both published builds: three places, each in both directions, every one `sometimes`.
+race = sorted((entry["where"][-1], entry["kind"], differential.canonical(entry["from"]), differential.canonical(entry["to"]))
+              for entry in entries if entry["ref"] == "#3482")
+assert all("sometimes" in entry for entry in entries if entry["ref"] == "#3482")
+history = differential.canonical({"id": "history", "name": "History", "type": ""})
+comments = differential.canonical({"id": "comments", "name": "Comments", "type": "number"})
+assert race == sorted([("history", "regression", history, '"<absent>"'), ("history", "old-build-defect", '"<absent>"', history),
+                       ("comments", "regression", comments, '"<absent>"'), ("comments", "old-build-defect", '"<absent>"', comments),
+                       ("total", "regression", "7", "5"), ("total", "old-build-defect", "5", "7")]), race
+# The toolchain rule: the patch and what follows it, only in a version of three parts or more, only under `build`.
+context = differential.Context({"meta": {"window": [1000.0, 2000.0], "version": "9.9.9"}, "steps": []})
+versions = {"compilerVersion": "19.44.35228.0", "cmakeVersion": "3.31.6-msvc6"}
+assert differential.normalise({"build": dict(versions)}, context) == {"build": {"compilerVersion": "19.44.<patch>", "cmakeVersion": "3.31.<patch>"}}
+for kept in ("3.31", "19", "3.31.x", "v3.31.6", "3.31.6 (preview)", ""):
+    assert differential.normalise({"build": {"cmakeVersion": kept}}, context) == {"build": {"cmakeVersion": kept}}, kept
+assert differential.normalise({"other": dict(versions)}, context) == {"other": versions}
+assert differential.normalise({"build": {"version": "3.31.6"}}, context) == {"build": {"version": "3.31.6"}}
+# Where an unmatched old-build-defect entry is read in the candidate's answer: by the names a difference has.
+answers = {"s": {"step": {"rows": [{"id": "A", "v": 1}, {"id": "B", "v": 2}], "twice": ["x", "x", "y"], "*": 3, "1": [{"id": "1", "v": 9}, {"id": "0", "v": 8}]}}}
+at = lambda *path: differential.value_at(answers, ["s", "step"] + list(path))  # noqa: E731
+assert at("rows", "B", "v") == 2 and at("rows", "1", "v") == 2 and at("rows", "<order>") == ["A", "B"]
+assert at("twice", "1") == "x" and at("\\*") == 3 and at("*") == "<absent>"
+assert at("1", "1", "v") == 9 and at("1", "0", "v") == 8  # a key wins over a position
+assert at("rows", "C") == "<absent>" and at("rows", "C", "v") is differential.NO_PLACE
+assert differential.value_at(answers, ["s", "other", "rows"]) is differential.NO_PLACE and at("rows", "A", "v", "deeper") is differential.NO_PLACE
+entry = {"where": ["answers", "s", "step", "rows", "<order>"], "from": ["B", "A"], "to": ["A", "B"], "kind": "old-build-defect", "sometimes": "a race"}
+assert differential.unmatched_old_defect(entry, [entry], answers, False) == ("the candidate holds the entry's new value", None)
+assert differential.unmatched_old_defect(dict(entry, to=["B", "A"], **{"from": ["A", "B"]}), [], answers, False)[0] is None
+# One more element in the candidate is its own difference: the order entry names the elements both builds hold.
+wider = {"s": {"step": {"rows": answers["s"]["step"]["rows"] + [{"id": "C", "v": 3}]}}}
+assert differential.unmatched_old_defect(entry, [entry], wider, False)[1] is None
+position = {"where": ["answers", "s", "step", "twice", "2"], "from": "z", "to": "y", "kind": "old-build-defect", "sometimes": "a race"}
+assert differential.unmatched_old_defect(position, [position], answers, False)[1] is None
+assert differential.unmatched_old_defect(dict(position, to="q"), [], answers, False)[0] is None
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 76"* ]] || { echo "$output"; false; }
@@ -876,11 +910,67 @@ PY
     grep -q '\*\*matched\*\*' "$W/summary.md"
     # The run in which the old build behaves: the entry matches nothing, and that is not a stale entry.
     _records
+    _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "TWO"'
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "TWO"'
     _approve "[$entry]"
     _compare
     _passes
-    [[ "$output" == *"(old-build-defect, #77): matched nothing -- two fetches race"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"(old-build-defect, #77): matched nothing (the candidate holds the entry's new value) -- two fetches race"* ]] || { echo "$output"; false; }
     grep -q '\*\*matched nothing\*\*' "$W/summary.md"
+    # The run in which BOTH builds have the defect shows no difference either, and must not pass as that one.
+    _records
+    _approve "[$entry]"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two there and the entry says TWO: both builds have the defect, or the entry is stale"
+    # Nor an entry for a place the candidate does not answer at all: a missing parent, a missing step, and
+    # not even with a `to` that says "gone", which a missing place would otherwise satisfy.
+    _approve "[${entry/\"UPG-2\", \"summary\"/\"UPG-9\", \"summary\"}]"
+    _compare
+    _fails "matches no difference, and it names no place in the candidate's answers"
+    local gone="${entry/\"to\": \"TWO\"/\"to\": \"<absent>\"}"
+    _approve "[${gone/app.version#1/app.version#9}]"
+    _compare
+    _fails "it names no place in the candidate's answers"
+    _approve "[${gone/\"UPG-2\", \"summary\"/\"UPG-9\", \"summary\"}]"
+    _compare
+    _fails "it names no place in the candidate's answers"
+    _approve "[$gone]"
+    _compare
+    _fails "the candidate answers two there and the entry says <absent>"
+    # The reverse entry is what lets a published candidate show the defect: not without it, not at another
+    # place, not with other values, not as another kind.
+    local back="${entry/\"from\": \"two\", \"to\": \"TWO\", \"kind\": \"old-build-defect\"/\"from\": \"TWO\", \"to\": \"two\", \"kind\": \"regression\"}"
+    _approve "[$entry]"
+    _compare --candidate-is-published
+    _fails "both builds have the defect, or the entry is stale"
+    _approve "[$entry, ${back/\"UPG-2\", \"summary\"/\"UPG-1\", \"summary\"}]"
+    _compare --candidate-is-published
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two"
+    _approve "[$entry, ${back/\"from\": \"TWO\"/\"from\": \"Two\"}]"
+    _compare --candidate-is-published
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two"
+    _approve "[$entry, ${back/\"to\": \"two\"/\"to\": \"tw\"}]"
+    _compare --candidate-is-published
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two"
+    # Between two published releases the candidate may have the same defect: with the reverse entry recorded as
+    # a regression, the run in which both builds show it passes and says so.
+    local reverse="${entry/\"from\": \"two\", \"to\": \"TWO\", \"kind\": \"old-build-defect\"/\"from\": \"TWO\", \"to\": \"two\", \"kind\": \"regression\"}"
+    _approve "[$entry, $reverse]"
+    _compare --candidate-is-published
+    _passes
+    [[ "$output" == *"matched nothing (the candidate shows the defect the reverse entry records)"* ]] || { echo "$output"; false; }
+    # The reverse entry does not excuse a third value, and a release run takes neither.
+    _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "Two"'
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "Two"'
+    _compare --candidate-is-published
+    _fails "the candidate answers Two there and the entry says TWO"
+    _records
+    _compare
+    _fails "approves a regression (#77)" "both builds have the defect, or the entry is stale"
+    # It is checked against the candidate's answer, so it is accepted in the answers only.
+    _approve '[{"where": ["database", "reads", "tickets", "UPG-2", "summary"], "from": "two", "to": "TWO", "kind": "old-build-defect", "why": "the old build loses the capital letters in some runs", "ref": "#77", "sometimes": "two fetches race in the old build"}]'
+    _compare
+    _fails "is accepted in the answers only"
     # It lifts the stale check only: another value at the same place is not approved by it.
     _one_difference
     _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "Two"'
@@ -951,10 +1041,34 @@ PY
     cp "$W/approved.json.gone" "$W/approved.json"
     _compare
     _passes
+    # Only at the entry's own place: a member gone higher up is another change. A list inside the element is not
+    # followed, and a `*` entry is checked by its count in every run.
+    "$PY" - "$W/approved.json" <<'PY'
+import copy, json, sys
+document = json.load(open(sys.argv[1]))
+first = document["entries"][0]
+base = first["where"][:-1]
+for name, change in (("higher", {"where": base + ["colour", "shade"], "from": "red", "to": "<absent>"}),
+                     ("list", {"where": base + ["labels", "0"], "from": "a", "to": "b"}),
+                     ("star", {"where": base + ["*"], "from": "red", "to": "<absent>", "count": 1})):
+    variant = copy.deepcopy(document)
+    variant["entries"][0].update(change)
+    variant["entries"][1]["to"]["labels"] = ["b", "b"]
+    json.dump(variant, open(sys.argv[1] + "." + name, "w"))
+PY
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["labels"] = ["b", "b"]'
+    cp "$W/approved.json.higher" "$W/approved.json"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / colour / shade, #77) matches no difference"
+    cp "$W/approved.json.list" "$W/approved.json"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / labels / 0, #77) matches no difference"
+    cp "$W/approved.json.star" "$W/approved.json"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / *, #77) matches no difference"
     _records
     _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "THREE"'
     _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "tw"'
-    _approve "$entries"
     # It stands in only for the same place and the same new value.
     _approve "${entries/\"to\": \"THREE\", \"kind\": \"intended\"/\"to\": \"FOUR\", \"kind\": \"intended\"}"
     _compare

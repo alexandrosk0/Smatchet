@@ -1145,6 +1145,13 @@ const TranslationEntry kEntries[] = {
     {"user_info.offline", "Not available offline \xE2\x80\x94 the tracker is unreachable.",
      u8"Indisponible hors ligne — le tracker est injoignable."},
     {"user_info.retry", "Retry", u8"Réessayer"},
+    {"user_info.reload_members", "Reload", u8"Recharger"},
+    {"user_info.not_loaded", "(not loaded)", u8"(non chargé)"},
+    {"user_info.other_site",
+     "This user is from another tracker site than the grid in use now. What was loaded stays here; open a user "
+     "from the grid to look up someone on its site.",
+     u8"Cet utilisateur vient d'un autre site que la grille utilisée maintenant. Ce qui a été chargé reste ici ; "
+     u8"ouvrez un utilisateur depuis la grille pour consulter son site."},
 
     // issue-comments PR-A — backend-agnostic comments read/post modal + grid cell.
     {"comments.title", "Comments", u8"Commentaires"},

@@ -396,7 +396,7 @@ PendingActionTarget AppController::LatchPendingActionTarget() const {
     return LatchTargetFrom(focusedContext(), GetLastTrackerConnectivityState());
 }
 
-const GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
+GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
     std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
     const auto it = gridContexts_.find(paneId);
     return it != gridContexts_.end() ? it->second.get() : nullptr;

@@ -164,7 +164,7 @@ last two are gates: `publish` starts only when every one of them succeeded, and 
 
 | Job | What it does | It refuses when |
 |---|---|---|
-| `prove-commit` | Reads every workflow run on the tagged commit from the GitHub API. Re-runs a lane that was cancelled, dispatches a lane that never ran on this commit (a full `build-and-test` run with `full_run=true`, and the nightly lanes: sanitizers, monkey, UI monkey, perf, fresh-clone configure, TSan, Linear live smoke, fuzz), then waits up to 340 minutes. | an earlier published release has no fixture set in the tagged commit, any lane on the commit failed, is still missing or unfinished at the deadline, is one the gate has never been told about, or the API could not be read. A cancelled or skipped lane does not count as passed. |
+| `prove-commit` | Reads every workflow run on the tagged commit from the GitHub API. Re-runs a lane that was cancelled, dispatches a lane that never ran on this commit (a full `build-and-test` run with `full_run=true`, and the nightly lanes: sanitizers, monkey, UI monkey, perf, fresh-clone configure, TSan, Linear live smoke, fuzz), then waits up to 340 minutes. Four of the nightly lanes are dispatched as a release soak (`soak=release`: command monkey, UI monkey, fuzz, perf; sizes below). It also lists the open issues that the scheduled lanes filed. | an earlier published release has no fixture set in the tagged commit, any lane on the commit failed, is still missing or unfinished at the deadline, is one the gate has never been told about, or the API could not be read. A cancelled or skipped lane does not count as passed. A soak lane that ran only at nightly size, or whose soak ran short, does not count either. An open issue filed by a scheduled lane refuses the release. |
 | `release` | Builds, signs and uploads the draft, with checksums, SBOM and attestations, from the commit id `prove-commit` resolved. | as before (version mismatch, tag not on `develop`, signing errors), or the tag no longer points at that commit. |
 | `verify-shipped` | Tests the packages from the draft as they are, on DX12: checksums, each package's file list against the previous release, the portable and light apps start, install / reinstall / uninstall, the command-line probes, the PR-fast scenarios and the screenshot scenarios against the shipped exe. With `sign=true` every exe and the installer must carry a valid signature. | any of it fails, or a file list changed without an approved entry (below). |
 | `verify-release-tests` | Builds the presets `ninja-publish-test-msvc` and `ninja-publish-ui-test-msvc` (the release's Release + LTO + static-runtime settings, with the unit-test rigs and the UI test engine compiled in, which the shipped exe does not have) and runs `ctest` on the first and the whole UI suite on the second. | a test fails, or the UI suite never ran. |
@@ -183,9 +183,32 @@ Things to know before tagging:
 
 - **It takes hours, not minutes.** A commit whose own `build-and-test` run skipped a lane (a
   docs-only or version-bump commit does) gets a full run dispatched, and the nightly lanes are
-  dispatched against the tag. Expect two to four hours on a quiet queue. If `prove-commit` runs
+  dispatched against the tag, four of them at soak size (the longest, the fuzzers, runs
+  about two and a quarter hours). Expect three to four hours on a quiet queue. If `prove-commit` runs
   out of time it says which lanes are still running; start the release workflow again when they
   have finished and it picks them up, it does not start them a second time.
+- **The soak (gate R7).** Before a release the command monkey, the UI monkey, the fuzzers and
+  the perf suite run longer than they do nightly. The sizes are the `soak` entries in
+  `scripts/publish/release-gate.json`: `request` is what a lane is asked to run, `minimum` is
+  what it must have measured. Today: command monkey, 3 random seeds of 15 minutes pre-handler
+  and 5 minutes handler fuzzing each; UI monkey, 12 walks with a new seed each, every walk to
+  its 4-minute budget; fuzzers, a 2-hour step shared by all drivers (at least 3 minutes each);
+  perf, 3 passes of every scenario, gated on the median. A run counts as the soak only when
+  it was started with `soak=release` (its title ends with `[release soak]`) and its last job,
+  `Release soak proof (...)`, passed; that job fails when the lane measured less than the
+  minimum. The lane's newest run must be green as well, so a later nightly-size failure on the
+  same commit still refuses. The sanitizer lanes have no separate soak size: the release
+  dispatches `sanitizer-nightly.yml` whole (five jobs: the two feature-off doctest rigs, the
+  all-features rigs under MSVC ASan, and the UI suite and UI monkey under Clang ASan+UBSan
+  and under MSVC ASan).
+- **An open lane issue refuses the release.** When a scheduled lane fails on `develop` it opens
+  an issue (titles begin with one of `finding_issues.title_prefixes` in `release-gate.json`),
+  and nothing closes it when the lane passes again. While one is open, `prove-commit` refuses
+  and names it. Fix it and close the issue; if it is already fixed, closing it is the
+  statement that it is. To release with it open, start the run by hand with
+  `allow_open_findings` set to the reason (one sentence, 15 to 500 characters). That waives
+  this check only, not the proof of the commit; the run summary records who asked, the
+  reason and the issues.
 - **A red lane means a new commit.** Fix it on `develop`, tag the fixed commit. Re-running the
   red lane on the same commit is right only when it was a confirmed flake; the gate then reads the
   newest run.

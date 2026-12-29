@@ -1,9 +1,23 @@
 {
   "schema": 1,
-  "_doc": "What release gate R1 counts as proof for a commit. Read by scripts/publish/release-gate.py; every workflow file and every trigger event in .github/workflows/ must be classified here (tests/bats/release_workflow_shape.bats fails otherwise). Changing this file changes what a release must pass: review it as such.",
+  "_doc": "What the release gate counts as proof for a commit (R1), and at what size a soak lane must have run (R7, the \"soak\" entries). Read by scripts/publish/release-gate.py; every workflow file and every trigger event in .github/workflows/ must be classified here (tests/bats/release_workflow_shape.bats fails otherwise). Changing this file changes what a release must pass: review it as such.",
   "counted_events": ["push", "workflow_dispatch", "schedule", "pull_request", "merge_group"],
   "ignored_events": ["workflow_run", "check_run", "status", "issue_comment", "pull_request_review", "pull_request_review_comment"],
   "_ignored_events_doc": "Runs started by these events take the tip of the default branch as their commit whatever they are about (a pull request's review, another workflow finishing). They say nothing about that commit's content, and dozens attach to each develop commit.",
+  "finding_issues": {
+    "_doc": "Release gate R7: an open issue by this author whose title starts with one of these prefixes is a finding a scheduled lane filed and nobody has closed. prove-commit refuses while one is open (override: the allow_open_findings input, with a written reason). Every title a required workflow files an issue under must start with one of these (release-workflow-lint.py checks it).",
+    "author": "github-actions[bot]",
+    "title_prefixes": [
+      "Sanitizer nightly ",
+      "Monkey nightly ",
+      "UI monkey nightly ",
+      "Fuzz smoke nightly ",
+      "TSan Linux nightly ",
+      "Fresh-clone configure nightly ",
+      "perf-regression: ",
+      "perf-run-failure: "
+    ]
+  },
   "workflows": {
     "required": {
       "build-and-test.yml": {
@@ -41,20 +55,44 @@
         "dispatch": {"inputs": {}},
         "required_jobs": [
           "Sanitizer nightly (Clang ASan+UBSan, instrumented rig)",
-          "Sanitizer nightly (MSVC ASan, instrumented rig)"
+          "Sanitizer nightly (MSVC ASan, instrumented rig)",
+          "Sanitizer nightly (MSVC ASan, all features, both rigs)",
+          "Sanitizer nightly (Clang ASan+UBSan, UI tests + UI monkey)",
+          "Sanitizer nightly (MSVC ASan, UI tests + UI monkey)"
         ]
       },
       "monkey-nightly.yml": {
-        "dispatch": {"inputs": {}},
-        "required_jobs": ["Monkey nightly (Linux Clang ASan+UBSan)"]
+        "dispatch": {"inputs": {"soak": "release"}},
+        "required_jobs": ["Monkey nightly (Linux Clang ASan+UBSan)", "Release soak proof (command monkey)"],
+        "soak": {
+          "_doc": "Three random seeds, each 900 s of pre-handler dispatch and 300 s of handler dispatch: 60 minutes of driver time. The nightly run is 82 s (run 52307447045). The step caps are out of reach on purpose, so the time budget ends each walk.",
+          "marker": "[release soak]",
+          "proof_job": "Release soak proof (command monkey)",
+          "request": {"seeds": 3, "prehandler_seconds": 900, "prehandler_steps": 2000000000000, "handlers_seconds": 300, "handlers_steps": 2000000000000},
+          "minimum": {"seeds": 3, "prehandler_seconds": 2700, "handlers_seconds": 900}
+        }
       },
       "ui-monkey-nightly.yml": {
-        "dispatch": {"inputs": {}},
-        "required_jobs": ["UI monkey nightly (ImGui Test Engine, llvmpipe)"]
+        "dispatch": {"inputs": {"soak": "release"}},
+        "required_jobs": ["UI monkey nightly (ImGui Test Engine, llvmpipe)", "Release soak proof (UI monkey)"],
+        "soak": {
+          "_doc": "Twelve walks with different seeds, each run to the walk's own 240 s budget (tests/ui/ui_monkey.test.cpp): 48 minutes of input. Measured at this size on windows-2022 under llvmpipe (run 52320702345): 1,884 to 3,487 steps a walk, so 20,000 over the twelve walks is the floor.",
+          "marker": "[release soak]",
+          "proof_job": "Release soak proof (UI monkey)",
+          "request": {"walks": 12, "steps_per_walk": 999999},
+          "minimum": {"walks": 12, "steps": 20000}
+        }
       },
       "perf-full.yml": {
-        "dispatch": {"inputs": {}},
-        "required_jobs": ["Perf full-suite (windows-2022)"]
+        "dispatch": {"inputs": {"soak": "release"}},
+        "required_jobs": ["Perf full-suite (windows-2022)", "Release soak proof (perf)"],
+        "soak": {
+          "_doc": "Three passes of every scenario that has a committed baseline (6 today), gated on the median, so one fast pass cannot hide a regression. The nightly takes one pass and confirms only when it exceeds.",
+          "marker": "[release soak]",
+          "proof_job": "Release soak proof (perf)",
+          "request": {"passes": 3},
+          "minimum": {"passes": 3, "scenarios": 6}
+        }
       },
       "fresh-clone-configure-nightly.yml": {
         "dispatch": {"inputs": {}},
@@ -72,10 +110,17 @@
         "required_jobs": ["Linear live smoke (Linux clang, sandbox)"]
       },
       "fuzz-smoke.yml": {
-        "dispatch": {"inputs": {}},
+        "dispatch": {"inputs": {"soak": "release"}},
         "proof_events": ["workflow_dispatch", "schedule"],
         "proof_events_reason": "On pull_request the fuzz step may not fail the job (continue-on-error), so a crash leaves a green run. Such a run can sit on a default-branch commit after a merge commit or a rebase merge.",
-        "required_jobs": ["Fuzz smoke (Linux libFuzzer)"]
+        "required_jobs": ["Fuzz smoke (Linux libFuzzer)", "Release soak proof (fuzz)"],
+        "soak": {
+          "_doc": "7,200 s shared by the drivers (21 today, about 307 s each; the nightly gives each about 50 s, run 52305532045). A driver count below 21 means a parser stopped being fuzzed; a driver time below 180 s means drivers were added and the total has to grow with them.",
+          "marker": "[release soak]",
+          "proof_job": "Release soak proof (fuzz)",
+          "request": {"total_seconds": 7200},
+          "minimum": {"drivers": 21, "min_driver_seconds": 180}
+        }
       }
     },
     "checked": {
@@ -116,7 +161,8 @@
       "locks-render.yml": {"reason": "Renders the plan-lock table."},
       "plan-lock-gate.yml": {"reason": "Checks a pull request against plan locks; does not test the commit."},
       "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."},
-      "release-fixtures-capture.yml": {"reason": "Runs builds that are already published to record the data they write; does not test the commit."}
+      "release-fixtures-capture.yml": {"reason": "Runs builds that are already published to record the data they write; does not test the commit."},
+      "stale-contract-snapshots.yml": {"reason": "Judges open pull requests against develop; does not test the commit."}
     }
   }
 }

@@ -596,6 +596,163 @@ PY
     [[ "$output" == *"duplicate key"* ]]
 }
 
+# ---- R7: soak lanes and open findings ----
+
+MONKEY_WF() { echo "$T/.github/workflows/monkey-nightly.yml"; }
+
+@test "a soak lane without the soak input, or defaulting to release size, is refused (R7)" {
+    _swap "$(MONKEY_WF)" "        options: [nightly, release]
+        default: nightly" "        options: [nightly, release]
+        default: release"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'monkey-nightly.yml: a soak lane needs the dispatch input `soak`'* ]]
+}
+
+@test "a soak title that every run carries, or that is built from anything but the input, is refused (R7)" {
+    _swap "$(MONKEY_WF)" "run-name: \${{ inputs.soak == 'release' && 'Monkey nightly [release soak]' || 'Monkey nightly' }}" "run-name: Monkey nightly [release soak]"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'monkey-nightly.yml: `run-name` must be'* ]]
+}
+
+@test "a soak title whose other branch also carries the marker is refused (R7)" {
+    _swap "$(MONKEY_WF)" "|| 'Monkey nightly' }}" "|| 'Monkey nightly [release soak]' }}"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'monkey-nightly.yml: `run-name` must be'* ]]
+}
+
+@test "a soak lane that does not read its size from the manifest is refused (R7)" {
+    _swap "$(MONKEY_WF)" "python3 scripts/publish/soak-profile.py request --workflow monkey-nightly.yml | tee -a \"\$GITHUB_OUTPUT\"" "echo seeds=1 >> \"\$GITHUB_OUTPUT\""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'runs `soak-profile.py request --workflow monkey-nightly.yml`'* ]]
+}
+
+@test "a proof job that runs on every run, or without waiting for the lane, is refused (R7)" {
+    _swap "$(MONKEY_WF)" "    needs: monkey-nightly
+    if: inputs.soak == 'release'" "    needs: monkey-nightly
+    if: \${{ always() }}"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `Release soak proof (command monkey)` must have exactly `if: inputs.soak =='* ]]
+    cp "$REPO_ROOT/.github/workflows/monkey-nightly.yml" "$(MONKEY_WF)"
+    _swap "$(MONKEY_WF)" "    needs: monkey-nightly
+" ""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must need every other job (monkey-nightly)'* ]]
+}
+
+@test "a proof job that drops a measurement, takes it from elsewhere, or masks its exit code is refused (R7)" {
+    _swap "$(MONKEY_WF)" " \\
+            --measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" ""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must pass `--measured "handlers_seconds=${HANDLERS_SECONDS}"`'* ]]
+    cp "$REPO_ROOT/.github/workflows/monkey-nightly.yml" "$(MONKEY_WF)"
+    _swap "$(MONKEY_WF)" "          SEEDS: \${{ needs.monkey-nightly.outputs.seeds }}" "          SEEDS: \"3\""
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must pass `--measured "seeds=${SEEDS}"`'* ]]
+    cp "$REPO_ROOT/.github/workflows/monkey-nightly.yml" "$(MONKEY_WF)"
+    _swap "$(MONKEY_WF)" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\" || true"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'masks the exit code of its script'* ]]
+}
+
+@test "every soak lane in the manifest is held to the soak rules (R7)" {
+    for lane in ui-monkey-nightly.yml fuzz-smoke.yml perf-full.yml; do
+        cp "$REPO_ROOT/.github/workflows/$lane" "$T/.github/workflows/$lane"
+        _swap "$T/.github/workflows/$lane" "    if: inputs.soak == 'release'
+    runs-on: ubuntu-latest" "    runs-on: ubuntu-latest"
+        _lint
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"$lane: job \`Release soak proof ("* ]]
+        cp "$REPO_ROOT/.github/workflows/$lane" "$T/.github/workflows/$lane"
+    done
+}
+
+@test "a required lane that files an issue the gate would not look for is refused (R7)" {
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'title="TSan Linux nightly failed' 'title="Thread sanitizer failed'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'tsan-linux-nightly.yml: job'*'files an issue titled "Thread sanitizer failed'*'title_prefixes'* ]]
+}
+
+@test "a manifest that no longer says which issues are findings is refused (R7)" {
+    python3 - "$T/scripts/publish/release-gate.json" <<'PY'
+import json, sys
+manifest = json.load(open(sys.argv[1], encoding="utf-8"))
+manifest["finding_issues"]["title_prefixes"] = []
+json.dump(manifest, open(sys.argv[1], "w", encoding="utf-8"))
+PY
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'`finding_issues` must name the `author`'* ]]
+}
+
+@test "prove-commit without the open-findings argument, its input, or the right to list issues is refused (R7)" {
+    _swap "$RELEASE" '          gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
+' ''
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` no longer has the line `gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" 'PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}' 'PARAM_OPEN_FINDINGS_REASON: "the owner said it is fine to release"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'must set `PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}`'* ]]
+    cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
+    _swap "$RELEASE" '      issues: read
+    outputs:' '    outputs:'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'job `prove-commit` needs `issues: read`'* ]]
+}
+
+# ---- Issue #3461: the work-directory check compares whole path parts, without case ----
+
+@test "an upgrade matrix work directory under Installer in another letter case is refused (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/X64-Installer/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'gives upgrade-matrix.py the work directory `out/X64-Installer/upgrade-matrix`'* ]]
+    cp "$REPO_ROOT/.github/workflows/build-and-test.yml" "$T/.github/workflows/build-and-test.yml"
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/INSTALLER --releases"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'the work directory `out/INSTALLER`'* ]]
+}
+
+@test "an upgrade matrix work directory that only contains the word installer in a longer name is accepted (R3)" {
+    _swap "$T/.github/workflows/build-and-test.yml" "--work out/upgrade-matrix --releases" "--work out/installer-logs/reinstaller/upgrade-matrix --releases"
+    _lint
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"release-workflow-lint: OK"* ]]
+}
+
+@test "a proof job whose verify is followed by any fallback is refused (R7)" {
+    _swap "$(MONKEY_WF)" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\"" "--measured \"handlers_seconds=\${HANDLERS_SECONDS}\" || echo short"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'masks the exit code of its script'* ]]
+}
+
+@test "an issue title in single quotes, or passed straight to --title, is checked too (R7)" {
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'title="TSan Linux nightly failed (race, test or build break on develop)"' "title='Thread sanitizer failed'"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'files an issue titled "Thread sanitizer failed"'* ]]
+    cp "$REPO_ROOT/.github/workflows/tsan-linux-nightly.yml" "$T/.github/workflows/tsan-linux-nightly.yml"
+    _swap "$T/.github/workflows/tsan-linux-nightly.yml" 'gh issue create --title "$title"' 'gh issue create --title "Race found"'
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *'files an issue titled "Race found"'* ]]
+}
+
 @test "publish no longer waiting for the release's fixture set is refused (R4)" {
     _swap "$RELEASE" "verify-upgrade, capture-fixtures, verify-differential]" "verify-upgrade, verify-differential]"
     _lint

@@ -55,7 +55,8 @@ bool SmatchetHost_IsUiVisible(SmatchetImGuiHostHandle host);
 bool SmatchetHost_IsInitialized(SmatchetImGuiHostHandle host);
 bool SmatchetHost_IsFrameActive(SmatchetImGuiHostHandle host);
 
-/** Drain offline replay + streamed ticket batches when not building an ImGui frame (overlay hidden). */
+/** Drain offline replay + streamed ticket batches when not building an ImGui frame (overlay hidden).
+ * Never call it while a frame is being drawn: run it in the same serial stream as BeginFrame and DrawUI. */
 void SmatchetHost_TickApplicationWork(SmatchetImGuiHostHandle host);
 
 /**
