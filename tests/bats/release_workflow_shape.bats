@@ -1199,6 +1199,13 @@ PY
     done
 }
 
+@test "a publish script in Python that replaces release files is refused (R8)" {
+    printf '%s\n' 'run(["gh", "release", "upload", tag,' '     path, "--clobber"])' > "$T/scripts/publish/again.py"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/again.py: replaces release files"* ]]
+}
+
 @test "one more place that replaces release files is refused (R8)" {
     _swap "$RELEASE" '            "out/release/assets/SHA256SUMS.txt" \' '            "out/release/assets/SHA256SUMS.txt" --clobber \'
     _lint
@@ -1221,7 +1228,12 @@ PY
     # The argument list of a Python call, and the repository named after `release`.
     for line in 'subprocess.run(["gh", "release", "delete", tag, "--yes"])' \
         'gh_api(["-X", "DELETE", "repos/o/r/releases/1"])' 'gh_api(["--method=DELETE", "repos/o/r/releases/assets/1"])' \
-        'os.system("gh release -R o/r delete-asset v1 a.exe")'; do
+        'os.system("gh release -R o/r delete-asset v1 a.exe")' \
+        '_gh_plain(["release", "delete", tag, "--yes"], 60)' \
+        'gh_api(["-X", "DELETE",
+        "repos/o/r/releases/1"])' \
+        'gh_api(["repos/%s/releases/%d" % (repo, release_id),
+                 "--method", "DELETE"])'; do
         rm -f "$T/scripts/publish/tidy.sh"
         printf '%s\n' 'import os, subprocess' "$line" > "$T/scripts/publish/tidy.py"
         _lint

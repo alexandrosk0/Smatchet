@@ -86,6 +86,15 @@ _refused_unchanged() {
 _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4:-[]}" \
     '.issues += [{number: $n, title: $t, body: $b, labels: ($l | map({name: .})), user: {login: "someone"}}]'; }
 
+@test "promote: open issues created since publication that do not name the version are listed, and do not block" {
+    _edit '.issues += [{number: 77, title: "Window is blank after the update", body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"},
+                       {number: 78, title: "An old report", body: "", labels: [], user: {login: "u"}, created_at: "2001-01-01T00:00:00Z"}]'
+    _promote
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"the rule does not count (1; read them before promoting): #77 \"Window is blank after the update\""* ]]
+    [[ "$output" != *"#78"* ]]
+}
+
 # ---------------------------------------------------------------- promote: the way through
 
 @test "promote: a dry run checks everything and writes nothing" {

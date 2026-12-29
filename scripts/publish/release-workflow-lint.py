@@ -92,6 +92,15 @@ RELEASE_CHANGE = re.compile(
 RELEASE_DELETE = re.compile(
     r"%s(?:delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s"
     % (_GH_RELEASE, _DELETE_VERB, _DELETE_VERB), re.IGNORECASE)
+# A Python script builds a command as a list, over several lines, and may hand it to a helper that
+# adds `gh` itself. Its text is read as words (`_words`): `release ... delete` with or without `gh`,
+# and a DELETE near a path under `releases`. This is a tripwire for a reviewer, not a proof: a
+# command put together from variables is not seen.
+WORDS_DELETE = re.compile(
+    r"\brelease\s+(?:(?:-R|--repo)[\s=]+\S+\s+)?(?:delete|delete-asset)\b"
+    r"|(?:-X|--method|--request)[\s=]*DELETE\b(?:\s+\S+){0,12}?\s+\S*/releases\b"
+    r"|/releases\b\S*(?:\s+\S+){0,12}?\s+(?:-X|--method|--request)[\s=]*DELETE\b", re.IGNORECASE)
+WORDS_UPLOAD = re.compile(r"\brelease\s+(?:(?:-R|--repo)[\s=]+\S+\s+)?upload\b", re.IGNORECASE)
 # Each `--clobber` in release.yml, by job: replacing the files of a draft that a failed run left, and
 # adding the checksum list to the draft this run made. One more would be a new way to replace files.
 CLOBBER_USES = {"release": 2}
@@ -211,7 +220,7 @@ WHOLE_PINS = {
 
 # R8: digest_of() the whole promotion workflow, triggers and permissions included. It holds a write
 # token for releases and runs outside the `release` environment, so nothing in it changes unreviewed.
-PROMOTE_PIN = "c1bac018dfc149cef2fa0a2d93a80aa80c49fdcf45e9b5236f6f96426fc6c5e8"
+PROMOTE_PIN = "0e7d4ca267c21d838b41f0d4600ddf1af25922f69ed93f97e2a26e78855b42f2"
 
 # The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its
 # script that is not a comment. A matcher that only looks for the pinned lines accepts what is added around
@@ -361,6 +370,11 @@ def _code_lines(text):
     return re.sub(r"\\\n[ \t]*", " ", code)
 
 
+def _words(text):
+    """A script's code as words on one line: no quotes, commas, brackets or line breaks."""
+    return " ".join(re.sub(r"[\"',\[\]()]", " ", _code_lines(text)).split())
+
+
 def lint_promote(workflow, problems):
     """R8: the promotion workflow is the reviewed one, started by hand only, with one job."""
     found = digest_of(workflow)
@@ -440,12 +454,14 @@ def lint_release_writes(workflows, publish_dir, problems):
         if not name.endswith((".sh", ".py")) or name == os.path.basename(__file__) or not os.path.isfile(path):
             continue
         with open(path, "r", encoding="utf-8", errors="replace") as handle:
-            text = _code_lines(handle.read())
-        if RELEASE_DELETE.search(text):
+            raw = handle.read()
+        text = _code_lines(raw)
+        words = _words(raw)
+        if RELEASE_DELETE.search(text) or WORDS_DELETE.search(words):
             problems.append("scripts/publish/%s: deletes a release or one of its files. A published release and "
                             "its installer stay available (SIGNING.md, 'Staged exposure')" % name)
         if name != RELEASE_SCRIPT:
-            if "--clobber" in text and re.search(r"gh\s+release\s+upload", text):
+            if "--clobber" in text and WORDS_UPLOAD.search(words):
                 problems.append("scripts/publish/%s: replaces release files (`--clobber`); only %s may, and "
                                 "only for a draft" % (name, RELEASE_SCRIPT))
             continue
