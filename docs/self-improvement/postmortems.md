@@ -49,7 +49,7 @@ Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches t
 none — not agent-reviewable (a missing include is for the compiler to find; the diff does not show which jobs compile the file).
 
 ### Filed as
-The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md)
+The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/applied.md)
 
 ## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
 

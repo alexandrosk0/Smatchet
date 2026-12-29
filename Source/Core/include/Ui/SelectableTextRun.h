@@ -18,7 +18,8 @@
 //   SelectableText::End(ctx);       // services mouse + Ctrl+C, draws overlay.
 // MVP scope:
 //   - Mouse click + drag → contiguous range selection.
-//   - Ctrl+C → copies the doc-order selected text to the clipboard.
+//   - Ctrl+C → copies the doc-order selected text to the clipboard, while the run or its window has the keyboard.
+//   - A left press outside the run drops the selection.
 //   - Block-boundary newlines via EndBlock().
 //   - Hovered-href accessor for caller-driven link click routing.
 // Deferred (slice-4 follow-ups; see docs/plans/shipped/markdown-language-definition-for-textedit.md
