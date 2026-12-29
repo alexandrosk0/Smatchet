@@ -2903,6 +2903,11 @@ const TranslationEntry kEntries[] = {
      "through: check the tracker before creating it again.",
      u8"Votre ticket non enregistré a été restauré. Sa dernière création a peut-être abouti : vérifiez dans le suivi "
      u8"avant de le créer à nouveau."},
+    {"quickcreate.draft_saved_by_command",
+     "A command saved this issue, for example from a script or a connected program. Read all of it before you create "
+     "it.",
+     u8"Une commande a enregistré ce ticket, par exemple depuis un script ou un programme connecté. Lisez-le en "
+     u8"entier avant de le créer."},
     {"quickcreate.draft_restored", "Restored your unsaved issue.", u8"Votre ticket non enregistré a été restauré."},
     {"quickcreate.draft_clear", "Clear", u8"Effacer"},
     {"toast.undo", "Undo", u8"Annuler"},

@@ -644,6 +644,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/UserTextureDestroyPolicy.test.cpp
         # DX12 SRV heap budget vs the icon cache cap (Persistence/SrvHeapBudgetPure.h) — header-only, ImGui-free.
         Core/SrvHeapBudgetPure.test.cpp
+        # How long the standalone DX12 renderer waits for the GPU (Source/Standalone/Dx12GpuWaitPure.h) — header-only.
+        Core/Dx12GpuWaitPure.test.cpp
         # Binary atomic-write primitive + temp-sibling rule + streaming byte compare (FileIo.cpp, linked
         # above for ScopedFileLock). Real files in a private temp dir; the POSIX cases pin 0600 and the
         # exclusive no-follow temp.
@@ -776,6 +778,8 @@ add_executable(SmatchetTests
     Core/UserTextureDestroyPolicy.test.cpp
     # DX12 SRV heap budget (SrvHeapBudgetPure.h): header-only, also in the Linux subset.
     Core/SrvHeapBudgetPure.test.cpp
+    # DX12 GPU waits with a limit (Source/Standalone/Dx12GpuWaitPure.h): header-only, also in the Linux subset.
+    Core/Dx12GpuWaitPure.test.cpp
     # mobile P1.4 — pure area-average RGBA32 downscale behind the non-Windows attachment-thumbnail
     # decode arm (stb_image cannot decode-scale; WIC does on Windows). Header-only
     # (Source/Core/include/Ui/RgbaDownscalePure.h); no production .cpp to link.
@@ -2944,6 +2948,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/ConfigSetLiveUi.posix.test.cpp
         # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
         Commands/ScenarioPinnedConfig.posix.test.cpp
+        # draft.save / draft.list through the registry into the running draft store and its file.
+        Commands/DraftCommands.posix.test.cpp
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
