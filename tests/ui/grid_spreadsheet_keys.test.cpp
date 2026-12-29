@@ -49,6 +49,7 @@
 #include "CachedTicketTypes.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "GridPane.h"
+#include "Json/BoundedJsonParse.h"
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -1834,6 +1835,52 @@ static void RegisterBulkConfirm(ImGuiTestEngine* engine) {
     };
 }
 
+// Presses "Copy to clipboard" in the Bulk export window and returns how many tickets it wrote; -1 when the clipboard
+// holds no list. The window is closed and the grid is in front again afterwards.
+static int ExportedTickets(ImGuiTestContext* ctx) {
+    const int formatBefore = g_ui.bulkExportFormatSel;
+    g_ui.bulkExportFormatSel = 2; // JSON: one object per ticket, whatever the values hold
+    ImGui::SetClipboardText("");
+    g_ui.showBulkExport = true;
+    g_ui.requestBulkExportFocus = true;
+    ctx->Yield(4);
+    ctx->ItemClick("//Bulk export tickets/Copy to clipboard");
+    ctx->Yield(2);
+    g_ui.showBulkExport = false;
+    g_ui.bulkExportFormatSel = formatBefore;
+    g_ui.requestActiveProjectFocus = true;
+    ctx->Yield(4);
+    ctx->SetRef(kGridWindow);
+    const char* const text = ImGui::GetClipboardText();
+    std::string parseErr;
+    const nlohmann::json doc = smatchet::json_safe::ParseBounded(text != nullptr ? text : "", parseErr);
+    return doc.is_array() ? static_cast<int>(doc.size()) : -1;
+}
+
+// GridSpreadsheet/Export_WritesTheSelectedRowsOrAll: every row with nothing selected, else the rows of a cell range or
+// the whole-row picks.
+static void RegisterExportSelection(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Export_WritesTheSelectedRowsOrAll");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        SPREADSHEET_REQUIRE(!State().RectSel.HasAnySelection());
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), kFixtureRows);
+
+        SPREADSHEET_REQUIRE(SelectSummaryRange(ctx, 1, 3));
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), 3);
+
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 4));
+        ctx->KeyPress(ImGuiKey_Space | ImGuiMod_Shift);
+        ctx->Yield(2);
+        SPREADSHEET_REQUIRE(State().RectSel.Rows.size() == 1);
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), 1);
+        State().RectSel.Clear();
+    };
+}
+
 static std::size_t CountToasts(const std::string& title, const std::string& message, ToastType type) {
     std::size_t count = 0;
     for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
@@ -3062,6 +3109,7 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterPaste(engine);
     RegisterFillDown(engine);
     RegisterBulkConfirm(engine);
+    RegisterExportSelection(engine);
     RegisterBulkConfirmSingleCellSkip(engine);
     RegisterPasteOverUpwardRange(engine);
     RegisterApplyToHiddenCell(engine);
