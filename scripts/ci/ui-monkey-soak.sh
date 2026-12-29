@@ -158,7 +158,8 @@ capture_hang_dump() {
     triage="$SCRIPT_DIR/../../agent-layer/agents/scripts/core/dump-triage.sh"
     if [ -n "$dump_file" ] && [ -f "$triage" ]; then
         echo "===== dump triage (no symbols) ====="
-        timeout -k 5 60 bash "$triage" "$dump_file" 2>&1 | cut -c1-300 | head -80 \
+        # awk reads to the end of its input, so the triage is never cut off by a closed pipe.
+        timeout -k 5 60 bash "$triage" "$dump_file" 2>&1 | awk 'NR <= 80 { print substr($0, 1, 300) }' \
             || echo "ui-monkey-soak: dump triage did not finish; the dump itself is kept."
     fi
     return 0
