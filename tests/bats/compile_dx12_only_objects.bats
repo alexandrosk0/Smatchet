@@ -6,10 +6,8 @@
 setup() {
     ROOT="$(git -C "$BATS_TEST_DIRNAME" rev-parse --show-toplevel)"
     R="$BATS_TEST_TMPDIR/repo"
-    mkdir -p "$R/scripts/ci" "$R/Source/Core/src/Ui" "$R/build" "$BATS_TEST_TMPDIR/bin"
+    mkdir -p "$R/scripts/ci" "$R/build" "$BATS_TEST_TMPDIR/bin"
     cp "$ROOT/scripts/ci/compile-dx12-only-objects.sh" "$R/scripts/ci/"
-    echo '#if defined(SMATCHET_EMBEDDED_IN_UNREAL)' > "$R/Source/Core/src/Ui/Menu.cpp"
-    echo 'int x;' > "$R/Source/Core/src/Ui/Plain.cpp"
     touch "$R/build/build.ninja"
     export CALLS="$BATS_TEST_TMPDIR/calls" GRAPH="$BATS_TEST_TMPDIR/graph" BUILD_RC=0
     cat > "$BATS_TEST_TMPDIR/bin/cmake" <<'S'
@@ -23,7 +21,6 @@ S
     cat > "$GRAPH" <<'G'
 CMakeFiles/SmatchetStandalone.dir/Source/Core/src/Ui/Menu.cpp.obj: CXX_COMPILER__a
 CMakeFiles/SmatchetCore_DX12.dir/Source/Core/src/Ui/Menu.cpp.obj: CXX_COMPILER__b
-CMakeFiles/SmatchetCore_DX12.dir/Source/Core/src/Ui/Plain.cpp.obj: CXX_COMPILER__b
 CMakeFiles\SmatchetImGuiHost_DX12.dir\Source\Core\src\Ui\Host.cpp.obj: CXX_COMPILER__c
 CMakeFiles/SmatchetPlugin_LuaConsole_DX12.dir/Source/Plugins/LuaConsole/L.cpp.obj: CXX_COMPILER__d
 CMakeFiles/SmatchetPlugin_LuaConsole.dir/Source/Plugins/LuaConsole/L.cpp.obj: CXX_COMPILER__e
@@ -33,10 +30,10 @@ G
 
 go() { run bash "$R/scripts/ci/compile-dx12-only-objects.sh" "$R/build"; echo "$output"; }
 
-@test "compiles the host, the DX12 plugins and the core sources with Unreal code, nothing else" {
+@test "compiles the host and the DX12 plugins, nothing else" {
     go
     [ "$status" -eq 0 ]
-    [ "$(cat "$CALLS")" = "--build $R/build --target CMakeFiles/SmatchetImGuiHost_DX12.dir/Source/Core/src/Ui/Host.cpp.obj CMakeFiles/SmatchetPlugin_LuaConsole_DX12.dir/Source/Plugins/LuaConsole/L.cpp.obj CMakeFiles/SmatchetCore_DX12.dir/Source/Core/src/Ui/Menu.cpp.obj -- -k 0" ]
+    [ "$(cat "$CALLS")" = "--build $R/build --target CMakeFiles/SmatchetImGuiHost_DX12.dir/Source/Core/src/Ui/Host.cpp.obj CMakeFiles/SmatchetPlugin_LuaConsole_DX12.dir/Source/Plugins/LuaConsole/L.cpp.obj -- -k 0" ]
 }
 
 @test "a failed compile fails the script" {
@@ -47,17 +44,6 @@ go() { run bash "$R/scripts/ci/compile-dx12-only-objects.sh" "$R/build"; echo "$
 
 @test "fails when the graph has no host object" {
     sed -i '/ImGuiHost_DX12.dir/d' "$GRAPH"
-    go
-    [ "$status" -eq 1 ]
-    [ ! -e "$CALLS" ]
-}
-
-@test "fails when no source has Unreal code, or such a source is not in the core library" {
-    sed -i '/Core_DX12.*Menu/d' "$GRAPH"
-    go
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"Menu.cpp is not in SmatchetCore_DX12"* ]]
-    echo > "$R/Source/Core/src/Ui/Menu.cpp"
     go
     [ "$status" -eq 1 ]
     [ ! -e "$CALLS" ]

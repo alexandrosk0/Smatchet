@@ -37,19 +37,19 @@
 ## 2026-12-28 · PR #3443 · post-merge break: `develop` does not compile for the DX12 host
 
 ### What escaped
-Every pull-request build. #3443 made `SmatchetImGuiHost.cpp` read `g_ui` without including the header that declares it. The Windows installer and the Unreal package could not be built from `develop` (`5b0d5a862`, merged 22:42 UTC) until this fix. A manual run of the installer job on an unrelated branch found it four hours later.
+Every pull-request build. #3443 made `SmatchetImGuiHost.cpp` read `g_ui` without including the header that declares it. The Windows installer and the Unreal package could not be built from `develop` (`5b0d5a862`, merged 22:42 UTC) until this fix. The installer job on `develop` failed with this error at 02:06 UTC (run 52401404137), 02:28 and 02:53; it was noticed only when a manual run on an unrelated branch failed the same way at 02:55.
 
 ### Root cause
-Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches that target. The one pull-request job for it, `Packaging graph smoke`, was a Ninja dry run: it checks that the graph resolves and compiles nothing, and it was green. The job that does compile it, `Windows x64 installer smoke`, runs only after the merge, and the runs on `develop` since then were still waiting for a runner.
+Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches that target. The one pull-request job for it, `Packaging graph smoke`, was a Ninja dry run: it checks that the graph resolves and compiles nothing, and it was green. The job that does compile it, `Windows x64 installer smoke`, runs only after the merge. It waited two hours for a runner. When it failed, no alarm followed: the daily sweep for red checks on `develop` opens an Issue only after three red runs, had not run since, and had itself failed on the two days before.
 
 ### Preventing gate
-`Packaging graph smoke` now also compiles, without linking, what only the DX12/Unreal targets build: the host, the DX12 plugin libraries and the core sources with Unreal-only code (`scripts/ci/compile-dx12-only-objects.sh`). It takes the list from the build graph and fails if the list is empty. Without the include it fails with the same error.
+`Packaging graph smoke` now also compiles, without linking, what no other pull-request job compiles: the DX12 host and the DX12 plugin libraries (`scripts/ci/compile-dx12-only-objects.sh`). It takes the list from the build graph and fails if the host is not in it. Without the include it fails with the same error.
 
 ### Eval case
 none — not agent-reviewable (a missing include is for the compiler to find; the diff does not show which jobs compile the file).
 
 ### Filed as
-Fixed in the PR that adds this entry.
+The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md)
 
 ## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
 
