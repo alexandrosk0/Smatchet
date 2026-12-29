@@ -156,6 +156,8 @@ Two rules of that workflow to know before a release:
   release is never overwritten. A repeated run keeps the draft's title and notes; to change them,
   edit the draft on the releases page or delete it before running again. The pre-release flag
   always follows the run that publishes.
+- **The release becomes public as a prerelease.** Only users who turned on prerelease updates are
+  offered it. It becomes a full release later, by a separate step ("Staged exposure" below).
 
 ### What a release run checks
 
@@ -168,7 +170,7 @@ last two are gates: `publish` starts only when every one of them succeeded, and 
 | `release` | Builds, signs and uploads the draft, with checksums, SBOM and attestations, from the commit id `prove-commit` resolved. | as before (version mismatch, tag not on `develop`, signing errors), or the tag no longer points at that commit. |
 | `verify-shipped` | Tests the packages from the draft as they are, on DX12: checksums, each package's file list against the previous release, the portable and light apps start, install / reinstall / uninstall, the command-line probes, the PR-fast scenarios and the screenshot scenarios against the shipped exe. With `sign=true` every exe and the installer must carry a valid signature. | any of it fails, or a file list changed without an approved entry (below). |
 | `verify-release-tests` | Builds the presets `ninja-publish-test-msvc` and `ninja-publish-ui-test-msvc` (the release's Release + LTO + static-runtime settings, with the unit-test rigs and the UI test engine compiled in, which the shipped exe does not have) and runs `ctest` on the first and the whole UI suite on the second. | a test fails, or the UI suite never ran. |
-| `verify-upgrade` | Runs `scripts/publish/upgrade-matrix.py` on the installer from the draft. For each of the three newest published releases (all of them while fewer exist): installs that release, has that build create data through its command endpoint (settings, a saved view, a second pane in the layout, synced tickets, two ticket creations queued while the tracker is unreachable, and an edit to the Lua hooks script when that release shipped one), installs the new build over it and checks that every ticket and queued write is present and equal, that the queue is sent once and in order with the requests the old build would have sent, and that the layout and view load. Then it uninstalls and checks what was removed and kept. One more row installs the newest published release over the new build (a downgrade) and upgrades again. The tracker is a local stand-in on `127.0.0.1`; no real tracker or token is used. | a release cannot be downloaded or installed, an old build cannot create the data, anything is lost, changed, sent twice or sent differently, the layout falls back to the default, a build exits with an error, the uninstaller removes user data or leaves the program, a row did not run, or fewer published releases are found than the workflow's `--min-releases` says exist. Nothing skips a row. |
+| `verify-upgrade` | Runs `scripts/publish/upgrade-matrix.py` on the installer from the draft. For each of the three newest published releases (all of them while fewer exist): installs that release, has that build create data through its command endpoint (settings, a saved view, a second pane in the layout, synced tickets, two ticket creations queued while the tracker is unreachable, and an edit to the Lua hooks script when that release shipped one), installs the new build over it and checks that every ticket and queued write is present and equal, that the queue is sent once and in order with the requests the old build would have sent, and that the layout and view load. Then it uninstalls and checks what was removed and kept. One more row installs the newest published release over the new build (a downgrade) and upgrades again. A last row takes an update back (R8): the newest published release queues creates, the new build is installed over it and delivers them, the published release is installed over the new build and must run on the user's data, send none of the delivered creates again and still deliver one queued after the rollback, and the new build installed once more sends nothing again. The tracker is a local stand-in on `127.0.0.1`; no real tracker or token is used. | a release cannot be downloaded or installed, an old build cannot create the data, anything is lost, changed, sent twice or sent differently, the layout falls back to the default, a build exits with an error, the uninstaller removes user data or leaves the program, a row did not run, or fewer published releases are found than the workflow's `--min-releases` says exist. Nothing skips a row. |
 | `capture-fixtures` | Starts the app from the portable zip of the draft with a synthetic tracker, has it write a profile, and keeps the files as this release's [fixture set](../../tests/fixtures/releases/README.md). | a command of the capture fails, the build does not exit cleanly, or the files hold machine or credential data. |
 | `verify-differential` | Runs `scripts/publish/differential-run.py` on the installer from the draft. It installs the newest published release, then the new build, each on a clean profile, and sends both the same steps: every command the new build lists (for real, as a dry run, or without its confirmation), the JSON-RPC envelope, one call for each Lua binding, eight command-line runs and seven screenshot scenarios. It compares the command and tool lists, every answer, the requests sent to the tracker stand-in, the cache database and the settings files after each session, and the screenshots. The tracker is a local Jira stand-in on `127.0.0.1`; no real tracker or token is used, and GitHub, Linear and Plane are not compared. | any difference is not named by exactly one entry of `scripts/publish/differential-approved.json`, an entry names no difference, the file is for another release than the newest published one, an entry approves a regression, a build cannot be installed or started or does not exit with code 0, a step of the new build does not come to the outcome the script expects, the new build lists a command the script does not classify, or a screenshot is unstable. Nothing skips a step or a stream. The run is told the commit this workflow proved and, when publishing, the tag: a candidate that reports another commit or ref fails, and no entry can approve that. |
 | `publish` | Checks that the tag still points at the proven commit and that the draft holds exactly the tested files (same names, same SHA-256), then makes the release public. | either check fails. It does not run at all unless the seven jobs above succeeded. |
@@ -296,6 +298,126 @@ Things to know before tagging:
 - **A repository with no published release cannot publish through this workflow.** The package
   comparison needs a previous release and nothing waives it. A fork's first release has to be
   published by hand, once.
+
+### Staged exposure
+
+Release gate R8. A release reaches users in two steps, so that a defect the gates missed meets the
+users who asked for early builds before it meets everyone.
+
+**Step 1: publication, as a prerelease.** The `publish` job of `release.yml` sets the prerelease
+flag on every release it makes public. The in-app updater offers a prerelease only to a user who
+switched on "include prereleases". The `prerelease` input is no longer needed and changes nothing.
+
+A full release at once needs the input `allow_full_release` on a manual run: the reason, one
+sentence of 15 to 500 characters. It is recorded in the run summary with who asked. Empty keeps the
+prerelease. Anything that is not a sentence fails the run before the build starts, and a tag push
+has no inputs, so a tag push always makes a prerelease. Use it for a fix that every user needs now.
+
+Two more refusals at publication, both in `release-gate.py exposure`:
+
+- A tag that an earlier run of the release workflow already made public is not published again.
+  This holds also after the release was made a draft again or deleted (see "Withdrawing" below).
+- The version must be above every public release. The updater judges only the newest entry of the
+  list, so a lower version published later would hide the newer one or never be offered.
+
+**Step 2: promotion, by hand.** Start the workflow "Promote a prerelease" (`release-promote.yml`)
+from the default branch with the tag. It is a dry run unless `dry_run` is switched off: a dry run
+makes every check and changes nothing.
+
+```bash
+gh workflow run release-promote.yml --ref develop -f tag=v1.2.3                   # dry run
+gh workflow run release-promote.yml --ref develop -f tag=v1.2.3 -f dry_run=false  # promote
+```
+
+It builds nothing and uploads nothing. It changes the prerelease flag of the one release, selected
+by its id, and reads the release back; if anything else about it differs afterwards, the flag is
+set back and the run fails. Before the change it refuses unless all of this holds
+(`release-gate.py promote`):
+
+| Check | Why |
+|---|---|
+| One release exists for the tag, it is public and still a prerelease | A draft was never offered to anyone; a full release has nothing to promote |
+| No public release has the same or a higher version | A superseded prerelease is not the one to promote; promote the newest or publish a fix |
+| Exactly one run of the release workflow made it public, for the commit the tag points at now | A release published by hand passed no gate; a moved tag names other source |
+| No file was added or changed after that run finished | The files users get are the ones the gates tested |
+| The files are the ones `SHA256SUMS.txt` lists, by name and SHA-256 (the comparison of `assets-match`) | Same reason; the list itself is covered by the row above |
+| Each listed file carries build provenance from `release.yml` at that tag and commit | The file was built by the release workflow, from that source |
+| It has been public for `staged_exposure.minimum_days` (7) | Time for a regression to be met and reported |
+| No open issue names the version (next paragraph) | A reported regression stops the promotion |
+| No issue filed by a scheduled lane is open (the R7 check of `prove-commit`) | A known finding stops a release at both steps |
+| The release has notes | Builds up to 0.7.0 fail their update check on a release without notes |
+
+Three rows have a waiver each, an input that takes the reason (15 to 500 characters, recorded in
+the run summary): the minimum age (`allow_early_promotion`), the open issues that name the version
+(`allow_open_regressions`) and the open lane findings (`allow_open_findings`). The two about issues must name every issue they waive as `#N`; an issue
+opened after the reason was written is not covered by it. Nothing waives the other rows.
+
+**What counts as a regression report.** An open issue (not a pull request) whose title or body
+names the version as a whole word, with or without the `v` (`1.2.3`, `v1.2.3`, `1.2.3.0`; not
+`11.2.3`, not `1.2.30`), and that has none of the labels `enhancement`, `question`,
+`documentation`, `invalid`. No label is required: an issue a user files arrives without one. Both
+lists are in `scripts/publish/release-gate.json` (`staged_exposure`). Limits, stated plainly:
+
+- Comments are not read. A regression reported as a comment on an older issue does not stop the
+  promotion; give it an issue of its own or name the version in the issue's title.
+- A report that does not name the version is not seen. The check is a floor under the owner's own
+  reading of the issue list, not a replacement for it.
+- An issue that names the version for another reason (a question that quotes it) stops the
+  promotion until it is closed, labelled, or waived by number. That is the intended direction.
+
+**One prerelease at a time.** The updater reads the ten newest releases and judges the first one a
+user may see. Promote or withdraw a prerelease before publishing the next version; publication
+refuses a version that is not above every public release, and promotion refuses a prerelease that
+a higher public release has overtaken.
+
+**The previous installer stays available.** Nothing in the release procedure deletes or replaces
+a public release or one of its files, and `release-workflow-lint.py` fails the pull request that
+would add such a step (`gh release delete`, `delete-asset`, a `DELETE` on a release, one more
+`--clobber`, a release change outside the two release workflows). `release-github.sh --clobber`
+replaces files only on a draft. Promotion compares every other public release before and after
+its one change. A user whom an update failed installs the previous release's installer over it;
+the upgrade matrix's rollback row runs exactly that with real installers
+(`upgrade-matrix.py`, row "rollback to ...").
+
+**Withdrawing a bad prerelease, by hand.** No workflow does this.
+
+1. Make the release a draft again: `gh release edit v1.2.3 --draft` (or the releases page). Its
+   files and notes are kept, and it leaves the list the updater reads. Do not delete it and do not
+   delete the tag: the record of what was shipped stays.
+2. What users see. A user without prerelease updates never saw it. A user on the prerelease
+   channel who has not updated is no longer offered it. A user who already installed it stays on
+   it: the updater never offers a lower version, so nothing takes them back automatically. They
+   can install the previous release's installer by hand (see the row above and the limit below).
+3. The fix goes out as a higher version, through the whole procedure. The withdrawn tag cannot be
+   published again, and a re-tagged commit under the same version would not be offered to the
+   users who have the withdrawn build.
+4. Merge the branch `release-fixtures/<tag>` that the withdrawn release's run pushed, all the
+   same. Users installed that build, so its data format is on their disks; the stored set is what
+   keeps later releases reading it. A stored set is never removed, and a set whose release is no
+   longer listed blocks nothing.
+5. Do not set the differential baseline to a withdrawn release, and do not raise the upgrade
+   matrix's `--min-releases` for it: both count published releases, and a draft is not one.
+
+**Tags on older commits.** A tag push runs the workflow as it is at the tag. A commit from before
+this gate has the old `publish` job and would publish a full release. Tag only commits that
+contain this change; for an older line, branch from it and bring the release workflow forward
+first. `release-gate.py exposure` is also what a manual run from an old tag lacks, so such a run
+fails at `prove-commit`.
+
+**By hand.** `release-github.sh --publish` without `--draft` creates a public release directly,
+with no gate and no prerelease flag unless `--prerelease` is passed. The workflow always passes
+`--draft`. A release made that way cannot be promoted (no publishing run is found for it).
+
+**What this proves and what it does not.** Proven by tests against a stand-in for the GitHub API
+(`tests/bats/release_promote.bats`, `tests/fixtures/release-gate/fake-gh-promote.py`): each
+refusal above, each waiver, that a dry run changes nothing, that the one write is the flag of the
+one release, and that the workflows cannot lose these lines unnoticed
+(`tests/bats/release_workflow_shape.bats`). Not proven until the first real release goes through
+it: the two workflows on GitHub itself, `gh attestation verify` against a real attestation (the
+releases up to 0.7.0 have none), and the timestamps GitHub reports for a real asset. Run the
+promotion as a dry run first. Not covered at all: how many users are on the prerelease channel
+(with none, the waiting period observes nothing), and reports that reach the owner outside the
+issue list.
 
 ### Overriding the commit proof
 

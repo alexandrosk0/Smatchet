@@ -93,11 +93,12 @@ _fails_with() {
     [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
     [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
     [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (3 rows)"* ]]
+    [[ "$output" == *"PASS  rollback to v0.7.0"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (4 rows)"* ]]
     "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
-assert report["ok"] and len(report["rows"]) == 3, report
+assert report["ok"] and len(report["rows"]) == 4, report
 for row in report["rows"]:
     assert row["finished"] and len(row["checks"]) >= 30, (row["name"], len(row["checks"]))
 PY
@@ -114,7 +115,8 @@ PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
     [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    [[ "$output" == *"PASS  rollback to v0.6.9"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (3 rows)"* ]]
     # The old build sent both creates, and the candidate had nothing left to send.
     [ "$(grep -c '"path": "/rest/api/3/issue"' "$W/work/row-2-downgrade-to-v0.6.9/tracker-requests.jsonl")" -eq 3 ]
 }
@@ -254,9 +256,14 @@ PY
 @test "an uninstaller that leaves the Start Menu shortcut fails" {
     _fails_with uninstall-leaves-shortcut "the Start Menu shortcut is gone -- "
     [[ "$output" == *"the machine is clean before the row -- a previous install left: "*"Smatchet.lnk"* ]]
+    [ ! -e "$APPDATA/Microsoft/Windows/Start Menu/Programs/Smatchet.lnk" ]
     # The clean-up after the last row has no row to judge its uninstall: a shortcut it leaves is residue, and
-    # the run fails on it. It is then removed.
-    [[ "$output" == *"could not clean up after the last row: "*"Smatchet.lnk"* ]]
+    # the run fails on it. It is then removed. Shown with three rows, where the last one runs to its end and
+    # leaves the candidate installed (with four, the last row stops at the shortcut the row before it left).
+    rm -rf "$W/work"
+    STUB_FAULT=uninstall-leaves-shortcut _matrix --candidate-tag v0.7.0 --baseline-tag v0.6.9 --releases 1 --min-releases 1
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"could not clean up after the last row: "*"Smatchet.lnk"* ]] || { echo "$output"; false; }
     [ ! -e "$APPDATA/Microsoft/Windows/Start Menu/Programs/Smatchet.lnk" ]
 }
 
@@ -543,9 +550,10 @@ PY
 }
 
 @test "a candidate installer changed after its last install fails, though every row passed" {
-    # The candidate is installed four times (two upgrades, and twice in the downgrade row); it changes itself after the fourth.
+    # The candidate is installed six times (two upgrades, twice in the downgrade row, twice in the rollback row); it
+    # changes itself after the sixth.
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 4 ] || printf "# touched\\n" >> "$0"\n' \
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 6 ] || printf "# touched\\n" >> "$0"\n' \
         "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
     _matrix
     [ "$status" -eq 1 ] || { echo "$output"; false; }
@@ -598,7 +606,7 @@ PY
     _matrix --candidate-tag v0.7.0 --baseline-tag v0.6.9 --releases 1 --min-releases 1
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"upgrading from v0.6.9; downgrading to v0.6.9"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (3 rows)"* ]]
     [[ "$output" != *"upgrade from v0.7.0"* ]]
     # On the way back 0.6.9's installer replaces the edited hooks script; that is said, and fails nothing.
     [[ "$output" == *"note: v0.6.9 replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"* ]]
@@ -677,4 +685,36 @@ assert call("GET", "/rest/api/3/issue/UPG-4")[1]["fields"]["summary"] == "one"
 tracker.close()
 assert sum(1 for _ in open(sys.argv[2], encoding="utf-8")) == 10  # every request above but the refused one
 PY
+}
+
+# ---- R8: an update that is taken back (the rollback row) ---------------------------------------------
+
+@test "rollback: a delivered create that the old build's cache still lists is sent again, and that fails (#3454)" {
+    # The suspected defect of Issue #3454: the newer build delivers what it imported and leaves the old
+    # build's own cache file as it was, so the old build installed again sends the same creates.
+    _fails_with legacy-queue-left-pending "v0.7.0 -> candidate -> v0.7.0: the old build sends no create the candidate already delivered -- 2 create request(s) received, each a duplicate issue in the tracker"
+    [[ "$output" == *"FAIL  rollback to v0.7.0"* ]]
+    [[ "$output" == *"the tracker holds no issue it did not hold before the rollback"* ]]
+    # Only the rollback row sees it: this history is in no other row.
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+}
+
+@test "rollback: an old build that can no longer queue a create fails" {
+    _fails_with rollback-old-cannot-queue "v0.7.0 queue: ticket.create"
+    [[ "$output" == *"FAIL  rollback to v0.7.0"* ]]
+}
+
+@test "rollback: an old build that sends a create queued after the rollback twice fails" {
+    _fails_with rollback-old-sends-twice "v0.7.0 -> candidate -> v0.7.0: a create queued after the rollback is sent once"
+    [[ "$output" == *"FAIL  rollback to v0.7.0"* ]]
+}
+
+@test "rollback: a candidate that sends again what the old build delivered fails" {
+    _fails_with rollback-candidate-resends "v0.7.0 -> candidate -> v0.7.0 -> candidate: the candidate sends no create again -- 1 create request(s) received"
+    [[ "$output" == *"FAIL  rollback to v0.7.0"* ]]
+}
+
+@test "rollback: an old build that drops a view when a newer cache is present fails in the rollback row too" {
+    _fails_with old-drops-view "v0.7.0 -> candidate -> v0.7.0: every view is listed with the same name, query and fields"
 }

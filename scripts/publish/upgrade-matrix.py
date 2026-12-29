@@ -10,6 +10,10 @@ For each of the newest published releases the script runs one ROW on this machin
 One more row installs the newest published release over the candidate (a downgrade), checks
 that nothing is destroyed, then installs the candidate again and replays the queue.
 
+A last row is the update taken back (release gate R8): the old release, the candidate over it
+(which delivers the queued writes), the old release over the candidate, then the candidate once
+more. The old build must run on the user's data and send nothing the candidate delivered.
+
 The script never builds. The caller hands it the candidate installer; the old installers are
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
@@ -1372,6 +1376,144 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         _keep_evidence(row, machine)
 
 
+ROLLBACK_SUMMARY = "Upgrade matrix: queued after the rollback"
+
+
+def _online_session(row, machine, label, backend, renderer):
+    """One session with the tracker in reach, long enough for a replay. Returns (the creates the tracker
+    received during it, what the build listed before it quit)."""
+    backend.up()
+    mark = backend.mark()
+    with session(row, machine, label, renderer) as current:
+        wait_synced(current, backend, at_least=True)  # a wrong resend adds issues; it is counted, not waited for
+        time.sleep(12 * SETTLE)  # a replay, if this build does one, starts with its first frame
+        state = read_state(current)
+        current.quit()
+    time.sleep(SETTLE)  # the stand-in records a request on its own thread
+    _check_no_other_writes(row, label, backend.other_writes_since(mark))
+    return backend.creates_since(mark), state
+
+
+def rollback_row(row, machine, options, old_tag, old_installer):
+    """An update that is taken back (release gate R8). The old build creates the data and queues creates, the
+    candidate is installed over it and delivers them, then the old build is installed over the candidate: the
+    way back for a user whom the update failed. The old build must start, list the user's views, panes and
+    settings, send none of the delivered creates a second time (a duplicate issue in the user's tracker, which
+    no later install takes back: #3454), and still deliver a create queued after the rollback. The candidate
+    installed once more sends nothing again. The upgrade and downgrade rows cover what this one leaves out."""
+    old_version = old_tag.lstrip("v")
+    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    try:
+        left = machine.wipe()
+        row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
+        install_build(row, machine, old_installer, old_tag, old_version)
+        setup_session(row, machine, old_tag, backend, options.renderer, old_version)
+        before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        before_disk = snapshot_disk(row, machine, old_tag)
+
+        install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate" % old_tag
+        backend.up()
+        mark = backend.mark()
+        with session(row, machine, "candidate replay", options.renderer) as current:
+            wait_replayed(current, backend, mark, len(PENDING_SUMMARIES))
+            time.sleep(8 * SETTLE)  # a second, wrong replay would come with the next tick
+            wait_synced(current, backend)
+            delivered_state = read_state(current)
+            current.quit()
+        time.sleep(SETTLE)
+        _check_replayed_creates(row, label, backend.creates_since(mark), control, PENDING_SUMMARIES)
+        row.require("%s: the candidate delivered every queued create" % label,
+                    [recording_jira.summary_of(request) for request in backend.creates_since(mark)]
+                    == list(PENDING_SUMMARIES) and not delivered_state["pending_creates"],
+                    "the rollback below would prove nothing")
+        candidate_disk = snapshot_disk(row, machine, "the candidate")
+        candidate_db = queue_database(candidate_disk)
+        issues_before_rollback = len(backend.issue_keys())
+
+        # The way back: the old installer over the candidate, as a user would run it.
+        install_build(row, machine, old_installer, "%s over the candidate" % old_tag, old_version)
+        label = "%s -> candidate -> %s" % (old_tag, old_tag)
+        old_state, _ = offline_session(row, machine, old_tag + " again", backend, options.renderer, old_version,
+                                       len(before["tickets"]), known_exit_defect(options, old_tag, False))
+        row.equal("%s: every view is listed with the same name, query and fields" % label, before["views"],
+                  old_state["views"], what="the old build's, before the update")
+        row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], old_state["panes"],
+                  what="the old build's, before the update")
+        row.equal("%s: every setting keeps its value" % label, before["config"], old_state["config"],
+                  what="the old build's, before the update")
+        missing = sorted(set(before["tickets"]) - set(old_state["tickets"]))
+        row.check("%s: every ticket the old build listed before the update is listed again" % label, not missing,
+                  "no longer listed: %s" % missing)
+
+        sent_again, _ = _online_session(row, machine, old_tag + " online", backend, options.renderer)
+        again = [recording_jira.summary_of(request) for request in sent_again]
+        row.check("%s: the old build sends no create the candidate already delivered" % label, not again,
+                  "%d create request(s) received, each a duplicate issue in the tracker: %s" % (len(again), _short(again)))
+        row.check("%s: the tracker holds no issue it did not hold before the rollback" % label,
+                  len(backend.issue_keys()) == issues_before_rollback,
+                  "%d before, %d now" % (issues_before_rollback, len(backend.issue_keys())))
+
+        # The old build still works as a build: a create queued now is delivered, once, as it always sent one.
+        backend.down()
+        with session(row, machine, old_tag + " queue", options.renderer) as current:
+            queue_create(current, ROLLBACK_SUMMARY)
+            current.quit(known_exit_defect(options, old_tag, False))
+        backend.up()
+        mark = backend.mark()
+        with session(row, machine, old_tag + " replay", options.renderer) as current:
+            wait_replayed(current, backend, mark, 1)
+            time.sleep(8 * SETTLE)
+            current.quit()
+        time.sleep(SETTLE)
+        sent = backend.creates_since(mark)
+        row.check("%s: a create queued after the rollback is sent once" % label,
+                  [recording_jira.summary_of(request) for request in sent] == [ROLLBACK_SUMMARY],
+                  "sent: %s" % _short([recording_jira.summary_of(request) for request in sent]))
+        wanted = recording_jira.comparable(control)
+        different = [_short(recording_jira.comparable(request)) for request in sent
+                     if recording_jira.comparable(request) != wanted]
+        row.check("%s: that create is sent as the old build sent its creates before the update" % label, not different,
+                  "before: %s; now: %s" % (_short(wanted), "; ".join(different)))
+        _check_no_other_writes(row, label + ": the old build's replay", backend.other_writes_since(mark))
+
+        after_disk = snapshot_disk(row, machine, old_tag)
+        survivors = [database for database in after_disk["databases"] if database["path"] == candidate_db["path"]]
+        if candidate_db["path"] != queue_database(before_disk)["path"]:  # the two builds keep separate cache files
+            row.require("%s: the candidate's cache database is still there" % label, bool(survivors),
+                        "%s is gone" % candidate_db["path"])
+            row.equal("%s: the old build left the candidate's queue as it was" % label,
+                      pending_identity(candidate_db), pending_identity(survivors[0]), what="the candidate's")
+            row.check("%s: the old build gave up no row of the candidate's as dead" % label,
+                      dead_count(survivors[0]) == dead_count(candidate_db),
+                      "%d dead row(s) before, %d now" % (dead_count(candidate_db), dead_count(survivors[0])))
+        gone = sorted(set(candidate_disk["files"]) - set(after_disk["files"]))
+        row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
+
+        # The fix arrives as a higher version, installed over the old build like the first update.
+        install_build(row, machine, options.candidate_installer, "the candidate again", options.candidate_version,
+                      options.candidate_sha256)
+        label = "%s -> candidate -> %s -> candidate" % (old_tag, old_tag)
+        sent_last, last_state = _online_session(row, machine, "candidate again", backend, options.renderer)
+        row.check("%s: the candidate sends no create again" % label, not sent_last,
+                  "%d create request(s) received: %s"
+                  % (len(sent_last), _short([recording_jira.summary_of(request) for request in sent_last])))
+        row.check("%s: no create is queued" % label, not last_state["pending_creates"],
+                  "the build lists %s" % _short(last_state["pending_creates"]))
+        row.check("%s reports version %s" % (label, options.candidate_version or "(any)"),
+                  not options.candidate_version or last_state["version"].lstrip("v") == options.candidate_version,
+                  "it reports %r" % last_state["version"])
+        row.equal("%s: every view is listed with the same name, query and fields" % label, delivered_state["views"],
+                  last_state["views"], what="the candidate's, before the rollback")
+        row.equal("%s: every pane is listed with the same title and view" % label, delivered_state["panes"],
+                  last_state["panes"], what="the candidate's, before the rollback")
+        row.finished = True
+    finally:
+        backend.close()
+        _keep_evidence(row, machine)
+
+
 def _hooks_after_old_build(row, label, hooks, edited_hash, old_tag):
     """The user's edit to the candidate's hooks script, after the old installer and two sessions of the old
     build. Returns the hash the candidate's own installer must then leave alone, or None when the file is
@@ -1493,6 +1635,8 @@ def run(options):
 
     plan = [("upgrade from %s" % tag, upgrade_row, tag) for tag in tags]
     plan.append(("downgrade to %s" % tags[0], downgrade_row, tags[0]))
+    # R8: the update taken back. One row, from the newest published release: the build most users roll back to.
+    plan.append(("rollback to %s" % tags[0], rollback_row, tags[0]))
     rows = []
     for index, (name, body, tag) in enumerate(plan):
         row = Row(name, os.path.join(work, "row-%d-%s" % (index + 1, re.sub(r"[^A-Za-z0-9.]+", "-", name))))

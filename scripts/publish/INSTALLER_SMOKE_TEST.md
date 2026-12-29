@@ -28,7 +28,7 @@ public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs 
 Upgrading from a published release is a separate check: `scripts/publish/upgrade-matrix.py`
 installs each of the newest published releases, creates data with that build, installs the new
 installer over it and checks the data, the offline queue and the layout, then uninstalls, and does
-one downgrade. It installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on
+one downgrade and one rollback (old release, new build, old release again, new build again). It installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on
 a throwaway machine and refuses to start without `--disposable-machine`. The release workflow runs
 it as `verify-upgrade`, the installer lane runs it on every `develop` commit, and the workflow
 "Release upgrade matrix" runs it with the newest published installer as the candidate when the script changes

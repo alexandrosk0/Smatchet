@@ -42,6 +42,8 @@ FAULTS = (
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
     "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    # R8, the rollback row.
+    "legacy-queue-left-pending", "rollback-old-cannot-queue", "rollback-old-sends-twice", "rollback-candidate-resends",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -379,7 +381,8 @@ class App:
             if self.current and FAULT == "replay-differs":
                 body["fields"]["labels"] = ["added-by-the-new-build"]
             try:
-                for _ in range(2 if self.current and FAULT == "replay-twice" else 1):
+                twice = self.current and FAULT == "replay-twice" or self.rolled_back() and FAULT == "rollback-old-sends-twice"
+                for _ in range(2 if twice else 1):
                     self.http("POST", "/rest/api/3/issue", body)
                 self.last_sent = body
             except (OSError, ValueError) as error:
@@ -388,7 +391,19 @@ class App:
                 continue
             self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
             self.delivered = getattr(self, "delivered", []) + [payload]
+            self.settle_legacy(payload)
         self.db.commit()
+        marker = os.path.join(USER_DATA, "stub-rolled-back")
+        if FAULT == "rollback-candidate-resends":
+            if self.rolled_back() and rows and getattr(self, "last_sent", None):
+                write(marker, json.dumps(self.last_sent))
+            elif self.current and not rows and os.path.exists(marker):
+                again = read_json(marker, None)
+                os.remove(marker)
+                try:  # a newer build that sends again what the old build delivered after the rollback
+                    self.http("POST", "/rest/api/3/issue", again)
+                except (OSError, ValueError):
+                    pass
         downgraded = not self.current and os.path.exists(os.path.join(USER_DATA, DB))  # a newer build's cache is there
         if FAULT == "old-edits-online" and downgraded or \
                 self.current and (FAULT == "replay-also-edits" and rows or FAULT == "edit-at-second-start" and not rows):
@@ -396,6 +411,23 @@ class App:
                 self.http("PUT", "/rest/api/3/issue/UM-1", {"fields": {"summary": "changed by the new build"}})
             except (OSError, ValueError):
                 pass
+
+    def rolled_back(self):
+        """An old build running where a newer build's cache exists: the user went back to it."""
+        return not self.current and os.path.exists(os.path.join(USER_DATA, DB))
+
+    def settle_legacy(self, payload):
+        """A current build that delivered a row it imported takes the same row out of the old build's cache,
+        so an old build installed again does not send it a second time. STUB_FAULT=legacy-queue-left-pending
+        leaves it there: the old file then still lists a delivered create as queued."""
+        legacy = os.path.join(INSTALL_DIR, DB)
+        if not self.current or FAULT == "legacy-queue-left-pending" or not os.path.exists(legacy):
+            return
+        other = sqlite3.connect(legacy)
+        other.execute("DELETE FROM pending_creates WHERE id = (SELECT MIN(id) FROM pending_creates WHERE payload = ?)",
+                      (payload,))
+        other.commit()
+        other.close()
 
     def opened(self, looks=2):
         """Ends the opening window (see __init__) once it has been looked at often enough; True when it is over."""
@@ -478,7 +510,8 @@ class App:
         if name == "ticket.create":
             if args.get("__confirm") is not True:
                 raise ValueError("confirm-required")
-            if self.config["read_only_mode"] or FAULT == "no-queue":
+            if self.config["read_only_mode"] or FAULT == "no-queue" or \
+                    FAULT == "rollback-old-cannot-queue" and self.rolled_back():
                 raise ValueError("Failed to queue offline create.")
             payload = {"attachments": [], "fields": {"summary": args["summary"]}, "issueTypeId": "",
                        "issueTypeName": "Task", "parentKey": "", "projectKey": args["projectKey"]}
