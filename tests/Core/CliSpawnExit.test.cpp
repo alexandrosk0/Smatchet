@@ -131,3 +131,20 @@ TEST_CASE("MakeResultEnvelope wraps the data of a finished command") {
     CHECK(env.at("command") == "app.version");
     CHECK(env.at("data").at("version") == "1");
 }
+
+TEST_CASE("AppQuitRefusal: only an answer that says no is a refusal") {
+    using smatchet::cli::detail::AppQuitRefusal;
+    const nlohmann::json none;
+    // The command changed the MCP token, so the app answers the parent's one-time token with 401 (#3479).
+    CHECK(AppQuitRefusal(401, none) == "HTTP 401");
+    CHECK(AppQuitRefusal(429, none) == "HTTP 429");
+    CHECK(AppQuitRefusal(200, {{"ok", false}, {"error", {{"code", "rate-limited"}}}}) == "rate-limited");
+    CHECK(AppQuitRefusal(200, {{"ok", false}}) == "error");
+    CHECK(AppQuitRefusal(200, {{"ok", false}, {"error", "text"}}) == "error");
+
+    CHECK(AppQuitRefusal(200, {{"ok", true}}).empty());
+    // No answer is no refusal: a child that hangs while it is asked must still be reported as not exiting.
+    CHECK(AppQuitRefusal(0, none).empty());
+    CHECK(AppQuitRefusal(200, none).empty());
+    CHECK(AppQuitRefusal(200, {{"ok", "yes"}}).empty());
+}
