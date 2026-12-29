@@ -66,20 +66,23 @@ def free_port():
         return probe.getsockname()[1]
 
 
-class RecordingJira:
-    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token", port=None,
-                 record_headers=()):
-        """`port`: listen there and not on a free port (release gate R5 gives two builds the same address).
+class RecordingTracker:
+    """The server every stand-in shares: the switch, the request log, the credential check. A subclass holds the
+    issues and answers: _seed(), _answer(), issue_keys(), and create_path, the route of an issue create."""
+
+    create_path = ""
+
+    def __init__(self, log_path, authorization, port=None, record_headers=()):
+        """`authorization`: the header value a request must carry; any other gets 401.
+        `port`: listen there and not on a free port (release gate R5 gives two builds the same address).
         `record_headers`: lower-case names of request headers to keep with each recorded request; none by
         default, and never Authorization (see _serve)."""
         self._lock = threading.Lock()
         self._log_path = log_path
-        self._expected_auth = "Basic " + base64.b64encode(("%s:%s" % (email, token)).encode("utf-8")).decode("ascii")
-        self._email = email
+        self._expected_auth = authorization
         self._requests = []
         self._issues = []
-        for summary, status in SEED_ISSUES:
-            self._add_issue(summary, status)
+        self._seed()
         self._server = None
         self._thread = None
         # The port is picked once and kept: the builds save the address in their config.
@@ -131,7 +134,7 @@ class RecordingJira:
         """The create requests the stand-in accepted since `mark`, in the order they arrived."""
         with self._lock:
             return [request for request in self._requests[mark:]
-                    if request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201]
+                    if request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201]
 
     def other_writes_since(self, mark):
         """Every request since `mark` that could change the tracker and is not an accepted create: any method
@@ -139,30 +142,25 @@ class RecordingJira:
         with self._lock:
             return [request for request in self._requests[mark:]
                     if request["method"] not in READ_METHODS
-                    and not (request["method"] == "POST" and request["path"] == CREATE_PATH and request["status"] == 201)]
+                    and not (request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201)]
 
-    def issue_keys(self):
+    def requests_since(self, mark):
+        """Copies of everything recorded since `mark`, in the order it arrived."""
         with self._lock:
-            return sorted(issue["key"] for issue in self._issues)
+            return [dict(request) for request in self._requests[mark:]]
+
+    def request_count(self):
+        with self._lock:
+            return len(self._requests)
 
     # ----------------------------------------------------------------- internals
 
-    def _add_issue(self, summary, status="To Do"):
-        number = len(self._issues) + 1
-        issue = {
-            "id": str(10000 + number),
-            "key": "%s-%d" % (PROJECT_KEY, number),
-            "fields": {
-                "summary": summary,
-                "status": {"id": "1", "name": status},
-                "issuetype": {"id": "10001", "name": "Task"},
-                # A fixed row version: a build that syncs by "what changed" sees these rows as unchanged.
-                "created": "2026-01-01T00:00:00.000+0000",
-                "updated": "2026-01-01T00:00:00.000+0000",
-            },
-        }
-        self._issues.append(issue)
-        return issue
+    def _seed(self):
+        """Adds the issues the tracker starts with. Called before it listens."""
+
+    def _answer(self, method, path, query, body):
+        """Returns (status, JSON value)."""
+        raise NotImplementedError
 
     def _record(self, entry):
         with self._lock:
@@ -172,51 +170,6 @@ class RecordingJira:
                     handle.write(json.dumps(entry, ensure_ascii=False, sort_keys=True) + "\n")
             except OSError:
                 pass  # the log is evidence for a person; the checks read the list in memory
-
-    def _search(self, jql):
-        with self._lock:
-            issues = list(self._issues)
-        if PARENT_CLAUSE.search(jql):
-            return []  # "children of these rows": the seed issues have none
-        listed = KEY_LIST.search(jql)
-        if listed:
-            wanted = {part.strip().strip("\"'").upper() for part in listed.group(1).split(",")}
-            return [issue for issue in issues if issue["key"] in wanted]
-        single = KEY_EQUALS.search(jql)
-        if single:
-            return [issue for issue in issues if issue["key"] == single.group(1).upper()]
-        return issues
-
-    def _answer(self, method, path, query, body):
-        """Returns (status, JSON value)."""
-        if method == "GET":
-            if path == "/rest/api/3/myself":
-                return 200, {"accountId": "fixture-account", "displayName": "Fixture User", "emailAddress": self._email}
-            if path == SEARCH_PATH:
-                jql = (query.get("jql") or [""])[0]
-                return 200, {"issues": self._search(jql), "isLast": True}
-            if path in ("/rest/api/3/field", "/rest/api/3/users/search"):
-                return 200, []
-            if path == "/rest/api/3/issue/createmeta":
-                return 200, {"projects": []}
-            if path == "/rest/api/3/project/%s" % PROJECT_KEY:
-                return 200, {"id": "10000", "key": PROJECT_KEY, "name": "Upgrade matrix",
-                             "issueTypes": [{"id": "10001", "name": "Task"}]}
-            if path == "/rest/api/3/project/%s/component" % PROJECT_KEY:
-                return 200, {"values": [], "isLast": True}
-            if path.startswith(CREATE_PATH + "/"):
-                key = path[len(CREATE_PATH) + 1:].upper()
-                with self._lock:
-                    found = [issue for issue in self._issues if issue["key"] == key]
-                return (200, found[0]) if found else (404, {})
-        if method == "POST" and path == CREATE_PATH:
-            summary = summary_of({"body": body})
-            if not isinstance(summary, str) or not summary:
-                return 400, {"errorMessages": [], "errors": {"summary": "You must specify a summary of the issue."}}
-            with self._lock:
-                issue = self._add_issue(summary)
-            return 201, {"id": issue["id"], "key": issue["key"], "self": "%s%s/%s" % (self.url, CREATE_PATH, issue["id"])}
-        return 404, {}
 
     def _handler_class(self):
         owner = self
@@ -293,3 +246,83 @@ class RecordingJira:
                 raise AttributeError(name)
 
         return Handler
+
+
+class RecordingJira(RecordingTracker):
+    create_path = CREATE_PATH
+
+    def __init__(self, log_path, email="fixture@example.invalid", token="upgrade-matrix-fixture-token", port=None,
+                 record_headers=()):
+        self._email = email
+        credentials = base64.b64encode(("%s:%s" % (email, token)).encode("utf-8")).decode("ascii")
+        super().__init__(log_path, "Basic " + credentials, port, record_headers)
+
+    def _seed(self):
+        for summary, status in SEED_ISSUES:
+            self._add_issue(summary, status)
+
+    def issue_keys(self):
+        with self._lock:
+            return sorted(issue["key"] for issue in self._issues)
+
+    def _add_issue(self, summary, status="To Do"):
+        number = len(self._issues) + 1
+        issue = {
+            "id": str(10000 + number),
+            "key": "%s-%d" % (PROJECT_KEY, number),
+            "fields": {
+                "summary": summary,
+                "status": {"id": "1", "name": status},
+                "issuetype": {"id": "10001", "name": "Task"},
+                # A fixed row version: a build that syncs by "what changed" sees these rows as unchanged.
+                "created": "2026-01-01T00:00:00.000+0000",
+                "updated": "2026-01-01T00:00:00.000+0000",
+            },
+        }
+        self._issues.append(issue)
+        return issue
+
+    def _search(self, jql):
+        with self._lock:
+            issues = list(self._issues)
+        if PARENT_CLAUSE.search(jql):
+            return []  # "children of these rows": the seed issues have none
+        listed = KEY_LIST.search(jql)
+        if listed:
+            wanted = {part.strip().strip("\"'").upper() for part in listed.group(1).split(",")}
+            return [issue for issue in issues if issue["key"] in wanted]
+        single = KEY_EQUALS.search(jql)
+        if single:
+            return [issue for issue in issues if issue["key"] == single.group(1).upper()]
+        return issues
+
+    def _answer(self, method, path, query, body):
+        """Returns (status, JSON value)."""
+        if method == "GET":
+            if path == "/rest/api/3/myself":
+                return 200, {"accountId": "fixture-account", "displayName": "Fixture User", "emailAddress": self._email}
+            if path == SEARCH_PATH:
+                jql = (query.get("jql") or [""])[0]
+                return 200, {"issues": self._search(jql), "isLast": True}
+            if path in ("/rest/api/3/field", "/rest/api/3/users/search"):
+                return 200, []
+            if path == "/rest/api/3/issue/createmeta":
+                return 200, {"projects": []}
+            if path == "/rest/api/3/project/%s" % PROJECT_KEY:
+                return 200, {"id": "10000", "key": PROJECT_KEY, "name": "Upgrade matrix",
+                             "issueTypes": [{"id": "10001", "name": "Task"}]}
+            if path == "/rest/api/3/project/%s/component" % PROJECT_KEY:
+                return 200, {"values": [], "isLast": True}
+            if path.startswith(CREATE_PATH + "/"):
+                key = path[len(CREATE_PATH) + 1:].upper()
+                with self._lock:
+                    found = [issue for issue in self._issues if issue["key"] == key]
+                return (200, found[0]) if found else (404, {})
+        if method == "POST" and path == CREATE_PATH:
+            summary = summary_of({"body": body})
+            if not isinstance(summary, str) or not summary:
+                return 400, {"errorMessages": [], "errors": {"summary": "You must specify a summary of the issue."}}
+            with self._lock:
+                issue = self._add_issue(summary)
+            return 201, {"id": issue["id"], "key": issue["key"], "self": "%s%s/%s" % (self.url, CREATE_PATH, issue["id"])}
+        return 404, {}
