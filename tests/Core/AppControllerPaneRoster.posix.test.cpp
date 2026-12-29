@@ -31,6 +31,7 @@
 #include <cstdio>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -332,6 +333,18 @@ class StoringTracker : public smatchet_tests::FakeTrackerClient {
             *outFullSyncCompleted = true;
         }
         return answer;
+    }
+
+    Result<std::vector<CachedTicket>, TrackerError>
+    FetchIssuesForKeys(const TrackerConfig&, const std::vector<std::string>& keys, const ViewsStore&) override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        std::vector<CachedTicket> answer;
+        std::copy_if(rows_.begin(), rows_.end(), std::back_inserter(answer), [&keys](const CachedTicket& row) {
+            return std::find(keys.begin(), keys.end(), row.id) != keys.end();
+        });
+        answered_ = true;
+        released_.wait_for(lock, std::chrono::seconds(30), [this]() { return !hold_; });
+        return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(answer));
     }
 
   private:
@@ -800,6 +813,151 @@ TEST_CASE("group members: a failed lookup is reported and asked again") {
     client->Down = false;
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
     CHECK(client->Lookups == 2);
+}
+
+namespace {
+
+/// Keeps the ticket saves queued behind it from running until Release (or the end of the test).
+class HeldSaves {
+  public:
+    explicit HeldSaves(AppController& app) {
+        const std::shared_future<void> gate = go_.get_future().share();
+        app.QueueAmongTicketSavesForTest([gate]() { (void)gate.wait_for(std::chrono::seconds(30)); });
+    }
+    ~HeldSaves() { Release(); }
+    HeldSaves(const HeldSaves&) = delete;
+    HeldSaves& operator=(const HeldSaves&) = delete;
+    void Release() {
+        if (!released_) {
+            released_ = true;
+            go_.set_value();
+        }
+    }
+
+  private:
+    std::promise<void> go_;
+    bool released_ = false;
+};
+
+} // namespace
+
+TEST_CASE("pane roster: a ticket re-read the tracker answered before a save does not put the old value back (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    // The other ticket's change is how the test sees that the late answer has been applied.
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved));
+    rig.Tracker->HoldReads();
+    app.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+
+    SUBCASE("the save has landed before the answer arrives") {
+        rig.Save("A-1", "Done");
+        REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+        REQUIRE(rig.CachedStatusOf("A-1") == "Done");
+        rig.Tracker->ReleaseReads();
+    }
+    SUBCASE("the edit is made while the answer waits to be stored") {
+        HeldSaves saves(app);
+        rig.Tracker->ReleaseReads();
+        REQUIRE(WaitUntil([&]() { return app.PendingTicketSavesForTest() == 2; })); // the held one and the answer
+        rig.Save("A-1", "Done");
+        saves.Release();
+    }
+
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        CHECK(rig.StatusOf("A-1") == "Done"); // on no frame, not only at the end
+        return rig.StatusOf("A-2") == "Done";
+    }));
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+
+    // A later re-read takes the ticket as the tracker stored it.
+    app.PrefetchIssueTicketsForKeys({"A-1"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.FieldOf("A-1", "updated") == kStampSaved;
+    }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: the re-read after a dropped edit does not undo a newer edit of the ticket (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    rig.Tracker->HoldReads();
+    app.RefetchIssueOfSite(kKey, "A-1", "summary");
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.Tracker->ReadAnswered();
+    }));
+    rig.Save("A-1", "Done");
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    HeldSaves saves(app);
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() { return app.PendingTicketSavesForTest() == 2; })); // the held one and the answer
+    saves.Release();
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a ticket re-read keeps an edit saved meanwhile in another pane of the site (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    const auto openSide = [&]() {
+        GridLiveContext* const side = app.EnsurePaneContextLive("side", "Jira");
+        REQUIRE(side != nullptr);
+        (void)side->InstallBackend(std::make_shared<StoringTracker>(), kKey);
+    };
+    bool openedDuringRead = false;
+    SUBCASE("open before the read") {}
+    SUBCASE("opened during the read") { openedDuringRead = true; }
+    if (!openedDuringRead) {
+        openSide();
+    }
+    app.SetFocusedPane("main");
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved));
+    rig.Tracker->HoldReads();
+    app.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+
+    if (openedDuringRead) {
+        openSide();
+    }
+    app.SetFocusedPane("side");
+    rig.Save("A-1", "Done");
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    REQUIRE(rig.CachedStatusOf("A-1") == "Done");
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-2") == "Done"; })); // the answer is stored
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a pane gets the ticket it asked for although another pane edited it meanwhile (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    GridLiveContext* const side = app.EnsurePaneContextLive("side", "Jira");
+    REQUIRE(side != nullptr);
+    (void)side->InstallBackend(std::make_shared<StoringTracker>(), kKey);
+    app.SetFocusedPane("main");
+    rig.Tracker->Store(StatusRow("A-3", "To Do", kStampHeld)); // main does not show it
+    REQUIRE(rig.StatusOf("A-3").empty());
+    rig.Tracker->HoldReads();
+    app.PrefetchIssueTicketsForKeys({"A-3"});
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+
+    app.SetFocusedPane("side");
+    rig.Save("A-3", "Done");
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    app.SetFocusedPane("main");
+    REQUIRE(rig.StatusOf("A-3").empty());
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return !rig.StatusOf("A-3").empty();
+    }));
+    CHECK(rig.StatusOf("A-3") == "Done");
 }
 
 TEST_CASE("User Info: a member reload that the window's close cut short is asked for again") {
