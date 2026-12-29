@@ -52,28 +52,6 @@ runs:
         post() {
           # $1 state (success|failure|pending|error), $2 description
           local state="$1" desc="$2"
-          # A failure that already stands with the same text changes nothing if
-          # posted again, and every post is a new status event for whoever
-          # watches the PR. Skip it, after two looks 5 s apart. Only a failure
-          # is skipped: a pass must carry this run's target_url (the
-          # carry-forward reads it), and a pending or error is not a verdict.
-          # A read that fails posts as before. Nor is a failure skipped that
-          # takes back this run's own pass, one whose text sends the reader to
-          # this run's log, or one that another app wrote.
-          # This is the first look. The wait comes here, before the waiver is
-          # re-read, so that the waiver and the second look are both fresh
-          # when the skip is decided below.
-          local repeat=false standing_now=""
-          local same_q="[.[] | select(.context == \"${CONTEXT}\")][0] | select(. != null and .creator.login == \"github-actions[bot]\") | \"\(.state)\t\(.description // \"\")\""
-          if [ "$state" = failure ] && [ "${answers_reread:-}" != true ] \
-             && [[ "$desc" != *"see the run log"* ]]; then
-            standing_now=$(gh api "repos/${OWNER}/${REPO}/commits/${SHA}/statuses?per_page=100" \
-              --jq "$same_q" 2>/dev/null) || standing_now=""
-            if [ "$standing_now" = "failure"$'\t'"${desc:0:140}" ]; then
-              repeat=true
-              sleep 5
-            fi
-          fi
           # Statuses are last-write-wins and this workflow has no concurrency
           # group, so a run that was already polling when the waiver was applied
           # would overwrite the success the `labeled` run posted. Re-read the
@@ -108,17 +86,6 @@ runs:
           # GitHub truncates description at 140 chars.
           desc="${desc:0:140}"
           echo "CR finding gate -> ${state}: ${desc}"
-          # The second look, taken last, after the wait and the waiver re-read:
-          # a pass or an override that another run posted in between is seen
-          # here, and then this verdict is posted as it always was.
-          if [ "$repeat" = true ] && [ "$state" = failure ]; then
-            standing_now=$(gh api "repos/${OWNER}/${REPO}/commits/${SHA}/statuses?per_page=100" \
-              --jq "$same_q" 2>/dev/null) || standing_now=""
-            if [ "$standing_now" = "failure"$'\t'"${desc}" ]; then
-              echo "CR finding gate: the same failure already stands on ${SHA:0:12}; not posting it again"
-              return 0
-            fi
-          fi
           # target_url names this run. It also marks a verdict as posted by
           # SHA-bound code (decide() reads only reviews on SHA, and no rollup
           # of another head): the merge-only carry-forward accepts only such
