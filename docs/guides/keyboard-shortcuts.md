@@ -288,6 +288,9 @@ Typed text that has not been sent is saved as you type, off the UI thread, in
 Assistant message box and a typed merge resolution), so a restart or a crash does not
 lose it. Sending, saving or choosing **Discard** erases it.
 
+With several Smatchet windows open, each keeps its own unsent issue from the Create issue window. When a
+window has closed with one, another window that has none shows it in its empty Create issue window.
+
 Some actions can be taken back from their notification for a few seconds: clearing
 the Assistant conversation, deleting a view, discarding queued changes in the
 offline queue, resetting the window layout (**Reset Layout**, or moving the panel or the

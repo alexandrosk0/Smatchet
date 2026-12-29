@@ -17,6 +17,7 @@
 #include <vector>
 
 using namespace smatchet::drafts;
+using smatchet::persistence::FileLease;
 
 namespace {
 
@@ -63,6 +64,13 @@ struct StoreFile {
         }
         fs::remove(Path);
         Write(map);
+    }
+    /// What another running window holds: the first one's number is 1.
+    std::unique_ptr<FileLease> OtherWindow(int number) const {
+        std::unique_ptr<FileLease> lease;
+        REQUIRE(FileLease::TryAcquire(Path + ".window" + std::to_string(number) + ".lock", lease) ==
+                FileLease::Result::Held);
+        return lease;
     }
     std::vector<std::string> Aside() const {
         std::vector<std::string> names;
@@ -286,4 +294,236 @@ TEST_CASE("DraftStore: an erase of several drafts holds when the file was not re
     const DraftMap saved = file.Read();
     CHECK(saved.Size() == 1);
     CHECK(saved.Contains("comments", "OLD-1"));
+}
+
+namespace {
+
+const char* const kSummary = "quickcreate.summary";
+const char* const kDescription = "quickcreate.description";
+
+std::string TextOf(const DraftMap& map, const std::string& surface, const std::string& scope) {
+    DraftEntry entry;
+    return map.Get(surface, scope, entry) ? entry.Text : std::string();
+}
+
+/// What the Create issue window does while it is open and empty.
+bool WaitAndTake(std::chrono::seconds limit) {
+    const auto deadline = std::chrono::steady_clock::now() + limit;
+    while (std::chrono::steady_clock::now() < deadline) {
+        if (TakeLeftBehindNewIssue()) {
+            return true;
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    }
+    return false;
+}
+
+/// Long enough for a check of the worker: the first comes at once.
+bool WaitAndTakeShort() { return WaitAndTake(std::chrono::seconds(1)); }
+
+std::string KeptHere(const std::string& surface) {
+    DraftEntry entry;
+    return Get(surface, "popup", entry) ? entry.Text : std::string();
+}
+
+} // namespace
+
+TEST_CASE("DraftStore: two windows' unsent new issues are neither shown, mixed nor removed in the other (#3514)") {
+    StoreFile file;
+    const std::unique_ptr<FileLease> other = file.OtherWindow(1);
+    DraftMap theirs;
+    theirs.Put(kSummary, "popup", "typed in the first window", "", 100);
+    file.Write(theirs);
+    StartAndWait(file.Path);
+
+    CHECK(KeptHere(kSummary).empty());
+    CHECK_FALSE(WaitAndTakeShort()); // its window still runs
+    REQUIRE(Put(kDescription, "popup", "typed in the second window"));
+    Stop();
+    DraftMap saved = file.Read();
+    CHECK(saved.Size() == 2);
+    CHECK(TextOf(saved, kSummary, "popup") == "typed in the first window");
+    CHECK(TextOf(saved, kDescription, "popup.2") == "typed in the second window");
+
+    ResetForTests();         // or the texts would come from memory
+    StartAndWait(file.Path); // the second window again: its own draft is back, and Clear takes only that
+    CHECK(KeptHere(kDescription) == "typed in the second window");
+    CHECK(KeptHere(kSummary).empty());
+    EraseAll("popup", {kSummary, kDescription});
+    Stop();
+    saved = file.Read();
+    CHECK(saved.Size() == 1);
+    CHECK(TextOf(saved, kSummary, "popup") == "typed in the first window");
+}
+
+TEST_CASE("DraftStore: the new issue of a window that has ended comes up in the next one") {
+    StoreFile file;
+    DraftMap before;
+    before.Put(kSummary, "popup.2", "left behind", "", 100);
+    before.Put(kDescription, "popup.2", "its text", "", 100);
+    before.Put("quickcreate.maybe_created", "popup", "1", "", 50); // a note whose text is gone
+    file.Write(before);
+    StartAndWait(file.Path);
+
+    CHECK(KeptHere(kSummary).empty()); // nobody asked for it yet
+    REQUIRE(WaitAndTake(std::chrono::seconds(10)));
+    CHECK(KeptHere(kSummary) == "left behind");
+    CHECK(KeptHere(kDescription) == "its text");
+    CHECK(KeptHere("quickcreate.maybe_created").empty());
+    CHECK_FALSE(TakeLeftBehindNewIssue());
+    Stop();
+
+    const DraftMap saved = file.Read();
+    CHECK(saved.Size() == 2);
+    CHECK(TextOf(saved, kSummary, "popup") == "left behind");
+    CHECK(TextOf(saved, kDescription, "popup") == "its text");
+}
+
+TEST_CASE("DraftStore: a window's own new issue is not replaced by one that was left behind") {
+    StoreFile file;
+    DraftMap before;
+    before.Put(kSummary, "popup", "mine", "", 100);
+    before.Put(kSummary, "popup.2", "left behind", "", 200);
+    file.Write(before);
+    StartAndWait(file.Path);
+    CHECK_FALSE(WaitAndTakeShort());
+    CHECK(KeptHere(kSummary) == "mine");
+    Erase(kSummary, "popup");
+    CHECK(WaitAndTake(std::chrono::seconds(10))); // once it is sent or cleared, the other is still there
+    CHECK(KeptHere(kSummary) == "left behind");
+}
+
+TEST_CASE("DraftStore: a new issue comes up once its window ends, with what it saved last") {
+    StoreFile file;
+    std::unique_ptr<FileLease> other = file.OtherWindow(1);
+    StartAndWait(file.Path); // the other window has kept nothing so far, and this one saves nothing that would tell it
+    CHECK_FALSE(WaitAndTakeShort());
+
+    DraftMap theirs;
+    theirs.Put(kSummary, "popup", "typed later", "", 200);
+    file.Write(theirs);
+    other.reset();
+    REQUIRE(WaitAndTake(std::chrono::seconds(10)));
+    CHECK(KeptHere(kSummary) == "typed later");
+    Stop();
+    CHECK(file.Read().Size() == 1);
+}
+
+TEST_CASE("DraftStore: an ended window's number is free again once nobody waits for its new issue") {
+    StoreFile file;
+    std::unique_ptr<FileLease> other = file.OtherWindow(1);
+    DraftMap theirs;
+    theirs.Put(kSummary, "popup", "typed in the first window", "", 100);
+    file.Write(theirs);
+    StartAndWait(file.Path);
+    other.reset();
+    TakeLeftBehindNewIssue(); // Create issue opened, and closed again
+    const auto takes = [&file, &other] {
+        return FileLease::TryAcquire(file.Path + ".window1.lock", other) == FileLease::Result::Held;
+    };
+    bool heldForTheOffer = false;
+    for (int i = 0; i < 400 && !heldForTheOffer; ++i) {
+        heldForTheOffer = !takes();
+        other.reset();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(heldForTheOffer);
+    bool free = false;
+    for (int i = 0; i < 2000 && !free; ++i) { // the first window starts again: it has to get its number, and its draft
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        free = takes();
+    }
+    CHECK(free);
+    CHECK(KeptHere(kSummary).empty());
+    Stop();
+    CHECK(TextOf(file.Read(), kSummary, "popup") == "typed in the first window");
+}
+
+TEST_CASE("DraftStore: an issue its window sent before it ended does not hide the next one left behind") {
+    StoreFile file;
+    std::unique_ptr<FileLease> other = file.OtherWindow(1);
+    DraftMap theirs;
+    theirs.Put(kSummary, "popup", "sent later", "", 100);
+    file.Write(theirs);
+    StartAndWait(file.Path);
+    file.Replace(DraftMap()); // sent, and the window closes
+    other.reset();
+    CHECK_FALSE(WaitAndTakeShort());
+    DraftMap third;
+    third.Put(kSummary, "popup.3", "left behind", "", 200);
+    file.Replace(third);
+    REQUIRE(WaitAndTake(std::chrono::seconds(10)));
+    CHECK(KeptHere(kSummary) == "left behind");
+}
+
+TEST_CASE("DraftStore: a new issue is not offered while its last text cannot be read") {
+    StoreFile file;
+    std::unique_ptr<FileLease> other = file.OtherWindow(1);
+    DraftMap theirs;
+    theirs.Put(kSummary, "popup", "early", "", 100);
+    file.Write(theirs);
+    StartAndWait(file.Path);
+    theirs.Put(kSummary, "popup", "early and late", "", 200);
+    file.Replace(theirs);
+    std::unique_ptr<FileLease> saving; // a third window saves, longer than this one waits for it
+    REQUIRE(FileLease::TryAcquire(file.Path + ".lock", saving) == FileLease::Result::Held);
+    other.reset();
+    CHECK_FALSE(WaitAndTake(std::chrono::seconds(3)));
+    saving.reset();
+    REQUIRE(WaitAndTake(std::chrono::seconds(10)));
+    CHECK(KeptHere(kSummary) == "early and late");
+    Stop();
+    CHECK(file.Read().Size() == 1);
+}
+
+TEST_CASE("DraftStore: an ended window's number stays taken until its new issue was saved as this window's own") {
+    StoreFile file;
+    std::unique_ptr<FileLease> other = file.OtherWindow(1);
+    DraftMap theirs;
+    theirs.Put(kSummary, "popup", "left behind", "", 100);
+    file.Write(theirs);
+    StartAndWait(file.Path);
+    other.reset();
+    REQUIRE(WaitAndTake(std::chrono::seconds(10)));
+    std::unique_ptr<FileLease> saving; // so the save that follows cannot succeed yet
+    REQUIRE(FileLease::TryAcquire(file.Path + ".lock", saving) == FileLease::Result::Held);
+    const auto free = [&file, &other] {
+        const bool got = FileLease::TryAcquire(file.Path + ".window1.lock", other) == FileLease::Result::Held;
+        other.reset();
+        return got;
+    };
+    bool freeTooSoon = false; // a window that starts now would load the same draft as its own
+    const auto until = std::chrono::steady_clock::now() + std::chrono::seconds(4);
+    while (!freeTooSoon && std::chrono::steady_clock::now() < until) {
+        freeTooSoon = free();
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK_FALSE(freeTooSoon);
+    CHECK(TextOf(file.Read(), kSummary, "popup") == "left behind");
+
+    saving.reset();
+    bool freed = false;
+    for (int i = 0; i < 4000 && !freed; ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        freed = free();
+    }
+    CHECK(freed);
+    CHECK(TextOf(file.Read(), kSummary, "popup.2") == "left behind");
+    CHECK(TextOf(file.Read(), kSummary, "popup").empty());
+    Stop();
+}
+
+TEST_CASE("DraftStore: without window locks the unsent new issue is kept as before") {
+    StoreFile file;
+    fs::create_directories(file.Path + ".window1.lock"); // cannot be opened as a file
+    DraftMap before;
+    before.Put(kSummary, "popup", "mine", "", 100);
+    before.Put(kSummary, "popup.2", "perhaps another window's", "", 100);
+    file.Write(before);
+    StartAndWait(file.Path);
+    CHECK(KeptHere(kSummary) == "mine");
+    Erase(kSummary, "popup");
+    CHECK_FALSE(WaitAndTakeShort()); // nothing says whether its window has ended
+    Stop();
+    CHECK(TextOf(file.Read(), kSummary, "popup.2") == "perhaps another window's");
 }
