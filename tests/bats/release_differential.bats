@@ -226,6 +226,25 @@ r["requests"]["writes"][1]["headers"]["authorization"] = "<other>"'
     _fails "requests / writes / read-counts / " ": 2 -> 12"
 }
 
+@test "compare: a repeated GitHub catalog read is timing, the first session's and any other read is not" {
+    _records
+    local side read='{"method": "GET", "path": "/repos/o/r/labels", "query": {}, "headers": {}, "body": None, "status": 200}'
+    for side in old new; do
+        _edit "$side" 'r["requests"].update({"github-reads": [], "github-writes": []})'
+    done
+    _edit new "r[\"requests\"][\"github-writes\"].append($read)"
+    _compare
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _edit new "r[\"requests\"][\"github-reads\"].append($read)
+r[\"requests\"][\"github-writes\"].append(dict($read, path=\"/repos/o/r/issues/1\"))
+r[\"requests\"][\"github-writes\"].append(dict($read, method=\"DELETE\", path=\"/repos/o/r/labels\"))
+r[\"requests\"][\"github-writes\"].extend([dict($read, path=\"/repos/o/r/assignees\")] * 6)
+r[\"requests\"][\"writes\"].append(dict($read, path=\"/repos/o/r/milestones\"))"
+    _compare
+    _fails "requests / github-reads / reads / " "requests / github-writes / reads / " "/repos/o/r/issues/1" \
+        "/repos/o/r/assignees" "requests / github-writes / writes / " "requests / writes / reads / " "5 not approved"
+}
+
 @test "compare: database, a value changed, a row gone, a row added, the schema and the format number changed" {
     _records
     _edit new 't = r["database"]["writes"]
@@ -1293,6 +1312,20 @@ _dot() {
     [[ "$output" =~ commands\ in\ commands.snap:\ [0-9]+\;\ sent:\ [0-9]+\;\ excluded:\ [0-9]+ ]]
 }
 
+@test "coverage: a dry run is sent only to a command that has one" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" "$REPO_ROOT/tests/contracts/commands.snap" <<'PY'
+import re, sys
+sys.path.insert(0, sys.argv[1])
+import differential_script as script
+with open(sys.argv[2], encoding="utf-8") as snapshot:
+    flags = dict(re.findall(r"^command (\S+) => .*flags=\[([^\]]*)\]", snapshot.read(), re.M))
+sent = [entry for _, entry in script.all_steps() if entry["class"] == "dry-run" and entry["expect"] == "ok"]
+assert sent
+refused = sorted({entry["command"] for entry in sent if entry["command"] in flags and "dryRun" not in flags[entry["command"]].split(",")})
+assert not refused, refused
+PY
+}
+
 @test "coverage: a command or a Lua binding the script does not know fails" {
     cp "$REPO_ROOT/tests/contracts/commands.snap" "$W/commands.snap"
     grep -m1 '^command ' "$W/commands.snap" | sed -E 's/^command [^ ]+/command zz.brand_new/' >> "$W/commands.snap"
@@ -1621,7 +1654,12 @@ PY
 }
 
 @test "run fault: an error left on a queued row" {
-    _fault queue-error-set "database / queue / rows / pending_creates / 1 / last_error: <none> -> <an error>"
+    _fault queue-error-set "database / queue / rows / pending_creates / 2 / last_error: <none> -> <an error>"
+}
+
+@test "run fault: a queued create that is not tried while the session lasts" {
+    _fault queue-not-tried "session queue: the first queued create is tried once, not within" \
+        "database / queue / rows / pending_creates / 1 / last_error: <an error> -> <none>"
 }
 
 @test "run fault: a setting in the config file, and a file added to the user data" {

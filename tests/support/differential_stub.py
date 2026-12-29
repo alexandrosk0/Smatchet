@@ -39,8 +39,8 @@ import differential  # noqa: E402  (its PNG writer)
 FAULTS = (
     "answer-changed", "answer-key-added", "command-added", "command-removed", "command-unclassified", "param-added",
     "request-body-changed", "request-extra-write", "request-header-changed", "request-extra-read", "request-read-storm",
-    "db-value-changed", "db-row-lost", "db-schema-changed", "queue-error-set", "file-setting-changed", "file-added",
-    "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
+    "db-value-changed", "db-row-lost", "db-schema-changed", "queue-error-set", "queue-not-tried", "file-setting-changed",
+    "file-added", "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
     "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head", "nested-file-changed",
@@ -460,6 +460,10 @@ class App:
         self.db.execute("INSERT INTO pending_creates (payload, backend_key, last_error, claimed_at) VALUES (?, ?, ?, ?)",
                         (json.dumps(payload), "GitHub" if self.github else "Jira", error, now_text()))
         self.db.commit()
+        # The app looks at its queue at once when the first issue is put in it, and seconds later after that.
+        if (self.fault != "queue-not-tried"
+                and self.db.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0] == 1):
+            self.replay()
         return {"queued": True}
 
     def do_tickets_get(self, args):

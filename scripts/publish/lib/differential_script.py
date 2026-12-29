@@ -86,6 +86,8 @@ EXCLUDED = {
     "attach.download_preview": "downloads a URL and opens a preview window; the stand-in serves no attachment",
     "automation.run-script": "needs a selection in the grid, which no command makes; the Lua bindings are driven through debug.lua_eval",
     "debug.lua_log_test": "evaluates Lua only to write log lines; logs are not compared",
+    "fields.refresh_catalog": "v0.7.0 and older replace the field list while the window draws from it, and die of every "
+                              "third to fifth refresh (fixed by #2375); each build still reads the catalog at its start",
     "ai.probe": "contacts the configured AI provider",
     "ai.send-once": "contacts the configured AI provider",
     "whisper.download-model": "downloads a speech model from the network",
@@ -130,7 +132,6 @@ SWEEP = {
     "fields.get": _reads(step("fields.get", {"id": "summary"})),
     "fields.icon_for": _reads(step("fields.icon_for", {"field": "status", "value": "Done"})),
     "fields.list_available": _reads(step("fields.list_available")),
-    "fields.refresh_catalog": _reads(step("fields.refresh_catalog", settle=True)),
     "left_view.list": _reads(step("left_view.list")),
     "lua.list-script-approvals": _reads(step("lua.list-script-approvals")),
     "offline.prune_dead": _reads(step("offline.prune_dead", cls="unconfirmed"), step("offline.prune_dead", cls="dry-run")),
@@ -379,7 +380,6 @@ SEQUENCES.update({
         step("tickets.list_active", {"limit": 200}),
         step("tickets.get", {"id": GITHUB_FIRST}),
         step("tickets.exists", {"id": GITHUB_FIRST}),
-        step("fields.refresh_catalog", settle=True),
         step("fields.list_available"),
         # users.search is not sent here: v0.7.0 has no people search for GitHub, and later builds do. A step has one
         # expected outcome, and v0.7.0 is the candidate of the pull-request lane.
@@ -429,7 +429,6 @@ SEQUENCES.update({
         # The sync at start drops the two issues just made from the view when it began before them and ended after
         # them. A second sync brings them back; `sync.fetch_active_view` would not, it only returns what it fetched.
         step("sync.incremental", settle=True),
-        step("fields.refresh_catalog", settle=True),  # see one_session in differential-run.py
         step("offline.list_pending", {"limit": 200}),
         step("tickets.list_active", {"limit": 200}),
     ],

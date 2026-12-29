@@ -11,7 +11,7 @@ an image difference carries "region" and "count" in place of the two values. `wh
 the stream. A segment that is a row key or a list position is "keyed": those, and only
 those, may be written as "*" in an approved-changes entry.
 
-Nothing here hides a difference unless a NORMALISATION RULE below says so. There are ten,
+Nothing here hides a difference unless a NORMALISATION RULE below says so. There are eleven,
 each a function with its own tests, including a case it must not hide:
 
   run-clock          a date-time or epoch number inside the record's own run window -> <now ...>
@@ -45,6 +45,10 @@ each a function with its own tests, including a case it must not hide:
   prefetch-row       the saved-permissions rows of GitHub (lookup_cache, no project in the key:
                      `|task`) are not compared, contents included: the build makes one if it draws
                      an issue it has just created before the next sync; every other tracker's stay
+  catalog-read       the GitHub sessions after the first: whether the assignees, labels and milestones of
+                     the repository are read again is not compared (a build that finds them stored reads
+                     them at start or not), unless one build sends it more than READ_COUNT_MIN_EXTRA
+                     times; the first session's reads, and every other tracker's, stay
 
 Four limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
@@ -119,6 +123,17 @@ def is_read(request):
     document = body.get("query") if isinstance(body, dict) else None
     return (request.get("method") == "POST" and str(request.get("path")).endswith("/graphql") and isinstance(document, str)
             and _GRAPHQL_READ.match(document) is not None and re.search(r"\bmutation\b", document) is None)
+
+
+# The first GitHub session starts without a stored field catalog and always reads it.
+_GITHUB_CATALOG = re.compile(r"^/repos/[^/]+/[^/]+/(assignees|labels|milestones)$")
+
+
+def _is_repeated_catalog_read(session, request):
+    """A GitHub session that finds a stored field catalog reads it again at start or not: a race of the build with
+    itself. The first session is compared, so a build that stops reading the catalog, or reads another one, shows."""
+    return (session.startswith("github-") and session != "github-reads" and request.get("method") == "GET"
+            and _GITHUB_CATALOG.match(str(request.get("path"))) is not None)
 
 
 def read_bounded(path, limit):
@@ -791,7 +806,8 @@ def _compare_requests(old, new, contexts, out, notes):
                 if is_read(request):
                     reads.setdefault(canonical(request), 0)
                     reads[canonical(request)] += 1
-            sides.append((writes, reads))
+            sides.append((writes, reads, {canonical(request) for request in requests
+                                          if _is_repeated_catalog_read(session, request)}))
         if sides[0] is None or sides[1] is None:
             out.append({"where": ["requests", session], "keyed": [False, False],
                         "from": ABSENT if sides[0] is None else "<recorded>",
@@ -800,7 +816,10 @@ def _compare_requests(old, new, contexts, out, notes):
         diff_values(sides[0][0], sides[1][0], ["requests", session, "writes"], [False, False, False], out)
         for key in sorted(set(sides[0][1]) | set(sides[1][1])):
             in_old, in_new = key in sides[0][1], key in sides[1][1]
-            if in_old != in_new:
+            if in_old != in_new and key in sides[0][2] | sides[1][2] and (
+                    sides[0][1].get(key, 0) + sides[1][1].get(key, 0) <= READ_COUNT_MIN_EXTRA):
+                notes["read_requests_counted_differently"] += 1
+            elif in_old != in_new:
                 # Not keyed: `*` cannot stand for a request, so an entry always names the one it approves.
                 out.append({"where": ["requests", session, "reads", key], "keyed": [False, False, False, False],
                             "from": "<sent>" if in_old else ABSENT, "to": "<sent>" if in_new else ABSENT})

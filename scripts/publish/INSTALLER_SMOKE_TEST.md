@@ -66,12 +66,14 @@ Six streams are compared, each difference at the smallest unit that can be named
 | `files` | the settings and layout files after each session, and the names of every file in the user data |
 | `images` | seven screenshot scenarios, each drawn twice by each build |
 
-Ten rules make two runs comparable, and nothing else is left out: times that fall inside the run
+Eleven rules make two runs comparable, and nothing else is left out: times that fall inside the run
 itself, the build's own version, the value of a credential setting (whether it is encrypted is
 kept), three columns of the queue tables that move with each replay tick, the order in which two
-threads wrote to the audit log (each thread's own order is compared, a change of order between
-the two is not seen), the permission rows the build saves for GitHub (it makes one only if it draws
-a new issue before the next sync), the tracker key a row
+threads wrote to the audit log (each source's own order is compared, a change of order between
+the two is not seen), a second read of the GitHub field catalog (a build that has one stored reads
+it again at start or not; many repeats still show, and the first GitHub session, which has none,
+is compared), the permission rows the build saves for GitHub (it makes one only if it draws a new
+issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
 the commit, build time and branch that the build's own `app.version` reports (the branch only as

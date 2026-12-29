@@ -104,7 +104,10 @@ MAX_OUTPUT_BYTES = 1024 * 1024
 SEED_CONFIG = {"read_only_mode": False, "update_check_enabled": False, "mcp_allow_lua_execution": True,
                "ticket_change_monitor_enabled": False}
 # What the GitHub sessions start with instead of a `setup` session: `config.set` takes no GitHub key.
-SEED_GITHUB = {"tracker_type": "GitHub", "github_owner": differential_github.OWNER, "github_repo": differential_github.REPO}
+# The sidebar of the Views window has its smallest width: a wider one is cut to that, and saved, whenever a frame draws
+# the window narrow, which depends on the frame.
+SEED_GITHUB = {"tracker_type": "GitHub", "github_owner": differential_github.OWNER, "github_repo": differential_github.REPO,
+               "views_sidebar_width": 180.0}
 CONFIG_NAME = "smatchet_config.json"
 # Files whose presence is timing (a lock, the instance file, a rotated log, SQLite's journal): not named.
 VOLATILE_NAME = re.compile(r"(\.lock$|^instance\.json$|\.log\.\d+$|\.sqlite-(wal|shm)$)")
@@ -730,11 +733,9 @@ class Driver:
             self.read_surface()
         elif not name.endswith("replay"):
             self.wait_synced()
-        if name in script.GITHUB_SESSIONS and not name.endswith("replay"):
-            # The list comes from the cache, before the sync at start is through, and whether a build reads the
-            # field catalog again at start is a race of its own. So it is told to, and left to finish.
-            if self.data("fields.refresh_catalog") is None:
-                self.notes.append("session %s of %s: the field catalog was not read again at start" % (name, self.build.tag))
+        if name.endswith("queue") or (name in script.GITHUB_SESSIONS and not name.endswith("replay")):
+            # The list comes from the cache, before the sync at start is through. A sync cut off by the outage below
+            # also puts the queue off for longer than the session waits.
             self.settle()
         if name.endswith("queue"):
             self.tracker.down()
@@ -744,9 +745,15 @@ class Driver:
                             and not capture.items_of((self.data("offline.list_pending", {"limit": 200}) or {}).get("creates")),
                             240)
             self.settle()
+        queued = False
         for part in ("head", "sweep", "tail"):
             for spec in plan[name][part]:
                 self.send(spec)
+                if name.endswith("queue") and spec["command"] == "ticket.create" and not queued:
+                    # A pass over the queue starts at once and the next one seconds later. Whether the second create
+                    # is there in time for the first pass would be chance, so it is sent after that pass.
+                    queued = True
+                    self.wait_until("the first queued create is tried once", self.first_create_tried, 60)
                 if name == "interface" and part != "tail":
                     for observed in script.OBSERVE:
                         self.steps.append({"id": self.next_id("then " + observed), "session": name, "command": observed,
@@ -763,6 +770,10 @@ class Driver:
             self.creates_before_queue = len(self.tracker.creates_since(0))
         if name == "interface":
             time.sleep(2 * SETTLE)  # the window screenshot is written on a later frame; the files stream names it
+
+    def first_create_tried(self):
+        rows = capture.items_of((self.data("offline.list_pending", {"limit": 200}) or {}).get("creates"))
+        return any(isinstance(row, dict) and isinstance(row.get("attempts"), int) and row["attempts"] > 0 for row in rows)
 
     creates_before_queue = 0
     candidate_only = ()
