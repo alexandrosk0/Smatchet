@@ -47,7 +47,7 @@ It uses **no deployment environment**. The `release` environment accepts tag run
 
 The logic is `release-gate.py promote`, all through the script's existing `gh` wrapper (`RELEASE_GATE_GH`), so the stand-in `gh` proves it. In order; any failure refuses and changes nothing:
 
-1. **The release.** List `releases?per_page=100` (all pages). Exactly one entry has the tag. It is not a draft, has `published_at`, and has an integer id. If it is already a full release: say so and exit 0 without a PATCH. Everything after uses the id.
+1. **The release.** List `releases?per_page=100` (all pages). Exactly one entry has the tag. It is not a draft, has `published_at`, and has an integer id. If it is already a full release: say so and exit 0 without a PATCH (built: a refusal, exit 1; § Deviations). Everything after uses the id.
 2. **The tag.** Peel `git/ref/tags/<tag>` (at most 8 levels, as `publish` does) to a commit.
 3. **Same binaries.** Fetch the release by id. Download its `SHA256SUMS.txt` asset. Run the existing `assets-match` comparison (same function, its messages parametrised for the two callers) between that file and the `digest` GitHub reports for each asset: same names, same sha256, nothing extra, nothing missing. Then, for every file named in `SHA256SUMS.txt`: download the asset, hash it, and run `gh attestation verify <file> --repo <repo> --source-ref refs/tags/<tag> --source-digest <tag commit> --signer-workflow <repo>/.github/workflows/release.yml --deny-self-hosted-runners`. The attestation was written by the release run before publication and cannot be rewritten by editing the release, so it is the record of what was published; binding it to the tag's commit is the check that the tag still points at the commit that was released. `SHA256SUMS.txt` itself is not attested; every hash in it is.
 4. **Age.** `now - published_at >= staged_exposure.minimum_days` (manifest, 7). Waiver: `allow_early_promotion`.
@@ -112,7 +112,7 @@ What the lanes can prove without a person at the screen, and what they cannot:
 - `release.yml`: new input `allow_full_release`; `prerelease` output of `prove-commit` now defaults to true on a publishing run. **Behaviour change for the owner: a tag push publishes a prerelease.**
 - New workflow `release-promote.yml` (inputs above).
 - `release-gate.py`: new subcommands `exposure`, `promote`; `assets-match` keeps its arguments and exit codes.
-- `release-gate.json`: new key `staged_exposure` (`minimum_days`, `regression_issues.labels`, `regression_issues.version_in`); schema stays 1 (additive), the loader requires the key.
+- `release-gate.json`: new key `staged_exposure` (`minimum_days`, `regression_issues.labels` (built as `excluded_labels`), `regression_issues.version_in`); schema stays 1 (additive), the loader requires the key.
 - C++: three functions added to `smatchet::app_update` in `AttachmentAppUpdateService.h`. No command, MCP tool, Lua binding or config key is added or changed, so no contract snapshot changes.
 
 ## Files to modify
@@ -181,6 +181,7 @@ The diff touches `Source/Core/src/AttachmentAppUpdateService.cpp` and its header
 - `03b46a3` the updater split into named steps behind `Source/Core/src/AppUpdateInternal.h`, with `tests/Core/AppUpdateListing.test.cpp` and `scripts/dev/test-updater-seam.sh`. No behaviour change.
 - `4ac222b` the fix for wrong-typed listing fields (F83), proven by the cases that replaced the pinned throw.
 - The rollback row of `upgrade-matrix.py`, its stub faults and bats cases, and the docs.
+- **A second branch, `claude/release-gate-r8-staged-exposure-v2`, replaces the first** (pull request #3506). The first branch had merged the head of #3487 before #3487 was squash-merged, so that pull request's own commits stood between the merge-base and the head, and the test-first check rightly refused them. The second branch is cut from `develop` after #3487, #3476 and #3505 and holds this plan's commits in their order (the shas above are the first branch's; the messages are unchanged), one commit for the four doc corrections the first branch had made inside its merges, and one for what the review of the second branch found. `upgrade-matrix.py`, its stub, its bats file and `INSTALLER_SMOKE_TEST.md` are `develop`'s, unchanged.
 
 ## Deviations from plan
 
@@ -194,6 +195,8 @@ The diff touches `Source/Core/src/AttachmentAppUpdateService.cpp` and its header
 - **A listing with unreadable flags is a failed check**, not "up to date" (review of the fix).
 - **F83 is fixed here**, as a few lines proven by a test in the same pull request; the plan had it as "pin, then fix".
 - **`store-fixtures` is unchanged.** A prerelease gets its set like any release, and a withdrawn one keeps it; only tests and docs were added.
+- **An already-full release is a refusal (exit 1), not exit 0**, so a promotion that changes nothing is never read as one that did. The manifest key is `regression_issues.excluded_labels`, not `labels`: no label is required, some exclude.
+- **Review of the second branch** (code review and security review, separate runs): no Critical or High. Fixed: a sentence of SIGNING.md that promised a refusal for a manual run from an old tag, which does not exist; six checks of `promote` that no case held (two publishing runs, the jobs of an earlier attempt, the re-read by id, a publication time in the future, a tag moved during the write, and a file name listed twice), each now a case that fails when the check is removed, with the stand-in serving only the newest attempt's jobs unless all are asked for. Open, Low, not changed here because this branch changes no product behaviour: a listing entry whose `tag_name` is not a string is passed over without counting as unreadable, so a listing with only such entries reads "up to date" where the code before the fix reported a failed check; the header comment of `AppUpdateInternal.h` says no setting reaches its parameters, while the repository name comes from the saved setting as before; issue titles go unescaped into the promotion summary; the concurrency group shared with the release run.
 - **Not built:** the in-app end to end (dialog, download from a stand-in feed, installer wizard). Backlog: `docs/self-improvement/categories/test/2026-12-29-updater-in-app-end-to-end.md`.
 
 ## Verification (actual)
@@ -201,7 +204,7 @@ The diff touches `Source/Core/src/AttachmentAppUpdateService.cpp` and its header
 Local, Linux container, on the head merged with develop (#3487 included):
 
 - `python3 scripts/publish/release-workflow-lint.py`: OK (47 workflows).
-- `tests/bats/release_promote.bats` 53, `release_gate.bats` 84, `release_workflow_shape.bats` 112, `release_fixtures.bats` 43: all pass. Before the review fixes, fifteen checks of `promote` and `exposure` were removed one at a time; each removal failed at least one case.
+- `tests/bats/release_promote.bats` 53 (59 on the second branch), `release_gate.bats` 84, `release_workflow_shape.bats` 112, `release_fixtures.bats` 43: all pass. Before the review fixes, fifteen checks of `promote` and `exposure` were removed one at a time; each removal failed at least one case.
 - `SmatchetCommandsTests -tc="update *,installer *"`: 26 cases, 268 assertions pass. The three cases of the fix fail on the unfixed source with `type_error.302`.
 - `scripts/dev/test-updater-seam.sh`: 8 checks pass, six of them deliberate openings of the seam. Shell lint passes.
 - `tests/bats/release_upgrade_matrix.bats` (develop's file) against the stub.

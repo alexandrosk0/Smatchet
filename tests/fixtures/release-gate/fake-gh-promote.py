@@ -11,7 +11,8 @@ the one write it makes to that file, so a test can look at the world afterwards.
                     tag_objects  sha -> {"sha", "type"} (what git/tags answers for a nested tag)
                     issues       open issues (number, title, body, labels[], user, pull_request?)
                     runs         runs of release.yml (id, head_branch, head_sha)
-                    jobs         run id -> jobs (name, conclusion, completed_at)
+                    jobs         run id -> jobs (name, conclusion, completed_at, run_attempt?);
+                                 without `filter=all` only the newest attempt's jobs are served
                     asset_files  asset id -> path of the bytes that asset serves
                     attested     sha256 of a file -> {"ref", "commit", "workflow"}
   FAKE_GH_STATE   directory for the logs: `calls.log` (every argv), `patches.log` (every write).
@@ -137,6 +138,10 @@ def api(args, world, state):
         body = {"workflow_runs": paged(listed), "total_count": len(listed)}
     elif "/actions/runs/" in route and route.endswith("/jobs"):
         listed = world.get("jobs", {}).get(segments[-2], [])
+        if query.get("filter", ["latest"])[0] != "all" and listed:
+            # As GitHub does: without filter=all only the jobs of the newest attempt are listed.
+            newest = max(job.get("run_attempt", 1) for job in listed)
+            listed = [job for job in listed if job.get("run_attempt", 1) == newest]
         body = {"jobs": paged(listed), "total_count": len(listed)}
     elif "/git/ref/tags/" in route:
         target = world.get("tags", {}).get(segments[-1])

@@ -407,8 +407,16 @@ queue there, upgrade again").
 **Tags on older commits.** A tag push runs the workflow as it is at the tag. A commit from before
 this gate has the old `publish` job and would publish a full release. Tag only commits that
 contain this change; for an older line, branch from it and bring the release workflow forward
-first. `release-gate.py exposure` is also what a manual run from an old tag lacks, so such a run
-fails at `prove-commit`.
+first. A manual publishing run must be started from the tag, so it runs the tag's own copy of the
+workflow too and behaves like the tag push: nothing in this gate stops it. Only a run started from
+a newer ref fails at `prove-commit` (the old tag's tree has no `release-gate.py exposure`), and
+that ref is refused for publishing anyway.
+
+**A publication whose last step failed.** If the `publish` job fails after GitHub has already made
+the release public (the answer to its one change was lost), the release is public and no run
+counts as having published it. That version can then be neither published again (`exposure`
+refuses a version that is not above every public release) nor promoted (no publishing run is
+found). Withdraw it as above if it must not stay, and ship the next version.
 
 **By hand.** `release-github.sh --publish` without `--draft` creates a public release directly,
 with no gate and no prerelease flag unless `--prerelease` is passed. The workflow always passes

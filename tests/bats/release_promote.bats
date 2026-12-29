@@ -211,6 +211,53 @@ _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4
     _refused_unchanged
 }
 
+@test "promote: two runs that each made the tag public at this commit are refused" {
+    _edit '.runs += [{id: 501, head_branch: "v0.8.0", head_sha: .runs[0].head_sha}] | .jobs["501"] = .jobs["500"]'
+    _promote --apply
+    _refused_unchanged
+    [[ "$output" == *"expected exactly one run"*"found 2"* ]]
+}
+
+@test "promote: a publish job of an earlier attempt is found when a later attempt re-ran another job" {
+    # GitHub lists only the newest attempt's jobs unless all are asked for; the stand-in does the same.
+    _edit '.jobs["500"][0].run_attempt = 1
+           | .jobs["500"] += [{name: "Store the fixture set", conclusion: "success", completed_at: "2099-01-01T00:00:00Z", run_attempt: 2}]'
+    _promote --apply
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"Promoted:"* ]]
+    grep -q 'actions/runs/500/jobs?filter=all' "$W/state/calls.log"
+}
+
+@test "promote: a release that changed between the listing and the read by its id is refused" {
+    for change in '.releases[0].draft = true' '.releases[0].tag_name = "v0.8.1"' '.releases[0].prerelease = false'; do
+        _world 8 > "$W/world.json"
+        rm -f "$W/state/after-done"
+        jq "$change" "$W/world.json" > "$W/changed.json"
+        FAKE_GH_AFTER="/releases?::$W/changed.json" _promote --apply
+        [ "$status" -eq 1 ] || { echo "$change: status $status: $output"; false; }
+        [[ "$output" == *"is no longer the public prerelease for v0.8.0"* ]] || { echo "$change: $output"; false; }
+        [ -z "$(_patches)" ]
+    done
+}
+
+@test "promote: a publication time in the future is an error, and nothing is written" {
+    _edit '.releases[0].published_at = "2099-01-01T00:00:00Z"'
+    _promote --apply
+    [ "$status" -ne 0 ] && [ "$status" -ne 1 ] || { echo "status $status: $output"; false; }
+    [[ "$output" == *"published_at is in the future"* ]]
+    [ -z "$(_patches)" ]
+    [ "$(jq -r '.releases[0].prerelease' "$W/world.json")" = "true" ]
+}
+
+@test "promote: a tag that moved during the write puts the flag back" {
+    jq --arg other "$OTHER" '.releases[0].prerelease = false | .tags["v0.8.0"].sha = $other' "$W/world.json" > "$W/moved.json"
+    FAKE_GH_PATCH="damage=$W/moved.json" _promote --apply
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"did not end as intended; the release is a prerelease again"* ]]
+    [ "$(_patches | wc -l)" -eq 2 ]
+    [[ "$(_patches | sed -n 2p)" == *"prerelease=true repos/o/r/releases/2" ]]
+}
+
 @test "promote: a replaced, added or removed file is refused" {
     _edit '.releases[0].assets[0].digest = "sha256:" + ("b" * 64)'
     _promote --apply
@@ -226,6 +273,13 @@ _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4
     _promote --apply
     _refused_unchanged
     [[ "$output" == *"is not on the release"* ]]
+}
+
+@test "promote: a file name that is on the release twice is refused" {
+    _edit '.releases[0].assets += [.releases[0].assets[0] | .id = 99]'
+    _promote --apply
+    _refused_unchanged
+    [[ "$output" == *"is on the release twice"* ]]
 }
 
 @test "promote: a release without SHA256SUMS.txt is refused" {
