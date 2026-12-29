@@ -1020,6 +1020,28 @@ static void RegisterConnectSavesVerified(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
             IM_CHECK_NO_RET(!flipCommitted());
 
+            // The check comes back green while the close dialog asks what to do with the edits: nothing is saved
+            // under it, now or after "Keep editing".
+            const char* const closeGuard = "Unsaved changes###PrefsTrackerCloseGuard";
+            const auto guardUp = [closeGuard] {
+                const ImGuiWindow* w = ImGui::FindWindowByName(closeGuard);
+                return w != nullptr && w->WasActive;
+            };
+            g_ui.trackerPrefsTestVerifiedFingerprint = TrackerSetupPure::CredentialFingerprint(g_ui.cfg);
+            g_ui.showPreferences = false;
+            IM_CHECK_NO_RET(YieldUntil(ctx, guardUp, 30));
+            g_ui.trackerPrefsConnectSavePending = true;
+            ctx->Yield(3);
+            IM_CHECK_NO_RET(!g_ui.trackerPrefsConnectSavePending);
+            IM_CHECK_NO_RET(!flipCommitted());
+            if (guardUp()) {
+                ctx->SetRef(closeGuard);
+                ctx->ItemClick("Keep editing");
+                ctx->Yield(3);
+            }
+            IM_CHECK_NO_RET(!guardUp());
+            IM_CHECK_NO_RET(!flipCommitted());
+
             // The pin of the fields as they stand (the buffers load the app's own credentials): Connect
             // saves, which commits the staged edit with them.
             g_ui.trackerPrefsTestVerifiedFingerprint = TrackerSetupPure::CredentialFingerprint(g_ui.cfg);
@@ -1233,6 +1255,45 @@ static void CheckExtraJiraSiteRows(ImGuiTestContext* ctx) {
                         ImHashStr(SmatchetLocalization::T("prefs.tracker.jira_extras.remove", "Remove"), 0, rowId));
     ctx->Yield(2);
     IM_CHECK_NO_RET(g_ui.extraJiraRows.empty());
+    IM_CHECK_NO_RET(save(1));
+
+    // A board URL pasted into a site's Domain field is stored as its host, also when Save runs from the field.
+    typeSite("https://second.invalid/jira/software/projects/X/boards/1");
+    IM_CHECK_EQ(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
+    IM_CHECK_STR_EQ_NO_RET(g_ui.extraJiraRows[0].domain, "second.invalid");
+    std::snprintf(g_ui.extraJiraRows[0].domain, sizeof(g_ui.extraJiraRows[0].domain), "%s",
+                  "https://third.invalid/jira/software/projects/X/boards/1");
+    IM_CHECK_NO_RET(save(2));
+    const std::vector<JiraBackendInstance> pasted = ConfigManager::Load().JiraBackends;
+    IM_CHECK(pasted.size() == 2);
+    IM_CHECK_STR_EQ_NO_RET(pasted[1].Domain.c_str(), "third.invalid");
+
+    // A text that names another host than it seems to is no site: it is neither added nor saved, so the first
+    // site's token never goes there.
+    typeSite("https://second.invalid@evil.invalid/");
+    IM_CHECK_EQ_NO_RET(g_ui.extraJiraRows.size(), static_cast<std::size_t>(1));
+    std::snprintf(g_ui.extraJiraRows[0].domain, sizeof(g_ui.extraJiraRows[0].domain), "%s",
+                  "third.invalid@evil.invalid");
+    std::snprintf(g_ui.extraJiraRows[0].email, sizeof(g_ui.extraJiraRows[0].email), "%s", "new@evil.invalid");
+    IM_CHECK_NO_RET(save(2));
+    IM_CHECK_NO_RET(YieldUntil(
+        ctx, [] { return !g_ui.extraJiraRows.empty() && std::string(g_ui.extraJiraRows[0].domain) == "third.invalid"; },
+        600));
+    const std::vector<JiraBackendInstance> kept = ConfigManager::Load().JiraBackends;
+    IM_CHECK(kept.size() == 2);
+    IM_CHECK_STR_EQ_NO_RET(kept[1].Domain.c_str(), "third.invalid");
+    IM_CHECK_NO_RET(kept[1].Email.empty());
+
+    // One that is already in the settings file, stored before that check existed, goes with the next save.
+    IM_CHECK(g_ui.cfg.JiraBackends.size() == 2 && g_ui.extraJiraRows.size() == 1);
+    const std::string stored = "third.invalid@evil.invalid";
+    g_ui.cfg.JiraBackends[1].Domain = stored;
+    g_ui.extraJiraRows[0].originalDomain = stored;
+    std::snprintf(g_ui.extraJiraRows[0].domain, sizeof(g_ui.extraJiraRows[0].domain), "%s", stored.c_str());
+    std::snprintf(g_ui.extraJiraRows[0].email, sizeof(g_ui.extraJiraRows[0].email), "%s", "changed@third.invalid");
+    IM_CHECK_NO_RET(save(1));
+    IM_CHECK_NO_RET(YieldUntil(ctx, [] { return g_ui.extraJiraRows.empty(); }, 600));
+    g_ui.extraJiraRows.clear();
     IM_CHECK_NO_RET(save(1));
 }
 

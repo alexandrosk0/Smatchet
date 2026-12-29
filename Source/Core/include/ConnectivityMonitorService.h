@@ -19,6 +19,7 @@
 // TickTrackerConnectivityMonitor). No mutex — the std::future is the only cross-thread handle and
 // it stays owned by the single UI-thread FSM. The two std::atomic<bool> latches are read by UI
 // consumers on any frame. lastState_ is atomic because workers and the command/MCP threads read it.
+// probeAsked_ is atomic because any thread may ask for a probe; only the tick acts on it.
 // lastTicketSyncWarning_ has a second writer (TicketSyncService, via the adapter's re-pointed
 // SetLastTrackerTicketSyncWarning) but both writers run on the UI tick, so the string keeps a single
 // logical owner. The catalog-warning reads/clears go through the deps adapter UNLOCKED, preserving
@@ -26,11 +27,13 @@
 
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <future>
 #include <mutex>
 #include <string>
 
 #include "ITrackerConnectivity.h"    // TrackerReachabilityProbeResult / TrackerReachabilityProbeKind
+#include "StringUtil.h"              // TruncateUtf8WithEllipsis
 #include "Sync/SyncTypes.h"          // TrackerConnectivityBannerForUi
 #include "Types/ConnectivityTypes.h" // TrackerConnectivityState
 
@@ -64,13 +67,10 @@ class ConnectivityMonitorService {
         lastTicketSyncWarningTransient_ = false;
     }
 
-    /// UI thread only: probe on the next tick instead of waiting out the interval (a live request
+    /// Any thread: probe on the next tick instead of waiting out the interval (a live request
     /// just failed at the transport level, or a test brought the network back). Goes through even
     /// while the app is background-idle.
-    void RequestProbeNow() {
-        nextProbeAt_ = std::chrono::steady_clock::now();
-        probeRequested_ = true;
-    }
+    void RequestProbeNow() { probeAsked_ = true; }
 
     /// One consolidated banner for field-catalog error/warning, ticket-list cache warning, and an
     /// optional session note (e.g. Views dashboard users-fetch warning). Pure given the catalog /
@@ -79,9 +79,16 @@ class ConnectivityMonitorService {
 
     /// One-shot: true when reachability improved to authenticated-reachable (including from
     /// transport-down, service-unavailable, or auth/config errors, and cold-start when a catalog
-    /// offline banner is still set). Clears ticket sync + field-catalog warnings and nudges offline
-    /// replay timers. UI runs catalog refetch + SyncWithCurrentView on the same frame.
+    /// offline banner is still set). Clears the field-catalog warning, and the ticket-sync one when the recovery ended
+    /// a loss a probe had reported, and nudges offline replay timers. UI runs the catalog refetch on the same frame.
     bool ConsumeTrackerConnectivityRecovery();
+
+    /// About the last recovery: true when a probe had found the tracker away (or it was the first contact), false when
+    /// only a failed fetch had marked it so while every probe reached it. The second kind must not start a sync at
+    /// once: a query that keeps timing out would be sent again without a pause (#2992). UI thread.
+    bool RecoveryEndedProbedLoss() const { return recoveryEndedProbedLoss_; }
+    /// Drops the ticket-sync warning of an outage that is over; a refusal's stays. UI thread.
+    void ForgetTransientTicketSyncWarning();
 
     /// One-shot: true after a successful live SyncWithBackend issue fetch cleared a stale offline
     /// field-catalog banner. UI sets triggerCatalogRefetch (same as connectivity recovery).
@@ -98,9 +105,10 @@ class ConnectivityMonitorService {
     /// connectivity state through these (N per-pane adapters → this one global service).
     /// `transient` travels with the message from the fetch seam that classified it (N12 slice 1)
     /// so the degraded-probe-interval check never re-classifies the composed text.
+    /// Kept short: the text can quote a tracker's answer of any size, and the banner redacts it again on every frame.
     void SetLastTicketSyncWarning(const std::string& message, bool transient) {
         std::lock_guard<std::mutex> lock(ticketSyncWarningMutex_);
-        lastTicketSyncWarning_ = message;
+        lastTicketSyncWarning_ = TruncateUtf8WithEllipsis(message, kMaxTicketSyncWarningBytes);
         lastTicketSyncWarningTransient_ = transient && !message.empty();
     }
     void SetLastState(TrackerConnectivityState state) { lastState_.store(state); }
@@ -151,10 +159,16 @@ class ConnectivityMonitorService {
     bool pausedForIdle_ = false;
     /// An explicit probe request pending; bypasses the background-idle gate once.
     bool probeRequested_ = false;
+    /// RequestProbeNow was called; the next tick with no probe in flight turns it into probeRequested_.
+    std::atomic<bool> probeAsked_{false};
     std::future<TrackerReachabilityProbeResult> probeFuture_;
     std::atomic<TrackerConnectivityState> lastState_{TrackerConnectivityState::Unknown};
     std::string lastDiagnostic_;
     bool recoveryPending_ = false;
+    /// A probe found the tracker away since it was last known to answer; what RecoveryEndedProbedLoss reports is
+    /// latched from it when the recovery is armed. UI thread only.
+    bool probeReportedLoss_ = false;
+    bool recoveryEndedProbedLoss_ = false;
     std::atomic<bool> fieldCatalogRefetchAfterLiveTicketSyncPending_{false};
     mutable std::atomic<bool> deferredLiveTrackerBackendSuccessNotify_{false};
     // Single owner of the live ticket-sync warning string (Phase 3 R2): moving it here makes any
@@ -163,6 +177,8 @@ class ConnectivityMonitorService {
     /// Guards the text and its transient flag: written on the UI tick, read from any thread.
     mutable std::mutex ticketSyncWarningMutex_;
     std::string lastTicketSyncWarning_;
+    /// Far above the 240 characters the redactor shows, so a token cut at the end is never visible.
+    static constexpr std::size_t kMaxTicketSyncWarningBytes = 4096;
     /// Whether lastTicketSyncWarning_ stems from a transport-shaped failure — set with the
     /// message (same single-writer UI-tick discipline as the string; see the class comment).
     bool lastTicketSyncWarningTransient_ = false;

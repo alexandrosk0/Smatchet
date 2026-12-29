@@ -10,7 +10,10 @@ setup() {
     SCRIPT="$REPO_ROOT/.github/scripts/mobile-emulator-smoke.sh"
     export STUB_STATE="$BATS_TEST_TMPDIR"
     export SMATCHET_APK_PATH="$BATS_TEST_TMPDIR/app.apk"
-    export SMATCHET_SMOKE_TIMEOUT_S=2 SMATCHET_ROTATE_TIMEOUT_S=1 SMATCHET_ROTATE_SETTLE_S=0 SMATCHET_PID_RETRY_S=0
+    # Long budgets: a case that expects a pass must not depend on how fast this machine
+    # is. The script counts whole seconds, so a budget of 1 s can end after a few
+    # milliseconds. The cases that expect a timeout set a short one.
+    export SMATCHET_SMOKE_TIMEOUT_S=60 SMATCHET_ROTATE_TIMEOUT_S=60 SMATCHET_ROTATE_SETTLE_S=0 SMATCHET_PID_RETRY_S=0
     export STUB_MARKER="ImGui ready" STUB_CRASH_ON="" STUB_RESTART_ON="" STUB_IGNORE_ROTATION="" STUB_PID_FAILS=""
     export STUB_AUTO_ROTATE_AT="" # the turns (1 2 3) right after which the system turns auto-rotate on
     echo 1 > "$STUB_STATE/rotation" # the device starts in landscape
@@ -93,14 +96,14 @@ STUB
 
 @test "a turn the app never receives fails instead of passing untested" {
     echo 0 > "$STUB_STATE/rotation"
-    STUB_IGNORE_ROTATION=1 run bash "$SCRIPT"
+    SMATCHET_ROTATE_TIMEOUT_S=1 STUB_IGNORE_ROTATION=1 run bash "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"never got the land orientation"* ]]
     [[ "$output" == *"CurrentConfiguration"* ]]
 }
 
 @test "no first frame still fails, before any turn" {
-    STUB_MARKER="nothing yet" run bash "$SCRIPT"
+    SMATCHET_SMOKE_TIMEOUT_S=2 STUB_MARKER="nothing yet" run bash "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"timed out after 2s"* ]]
     ! grep -q user_rotation "$STUB_STATE/calls"
@@ -108,7 +111,7 @@ STUB
 
 @test "failed pid reads during a turn that never came do not make it pass" {
     echo 0 > "$STUB_STATE/rotation"
-    STUB_IGNORE_ROTATION=1 STUB_PID_FAILS="3 4 5" run bash "$SCRIPT"
+    SMATCHET_ROTATE_TIMEOUT_S=1 STUB_IGNORE_ROTATION=1 STUB_PID_FAILS="3 4 5" run bash "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"turning the screen to land"* ]] # reads 1 and 2 belong to the start and the reset
     [[ "$output" != *"PASS"* ]]
@@ -136,8 +139,8 @@ STUB
 }
 
 @test "a lock that never holds fails at the deadline and shows the rotation settings" {
-    # 3 s leaves room for several new locks: none of them may move the deadline.
-    SMATCHET_ROTATE_TIMEOUT_S=3 STUB_AUTO_ROTATE_AT=all run timeout 20 bash "$SCRIPT"
+    # 6 s leaves room for several new locks, on a slow machine too: none of them may move the deadline.
+    SMATCHET_ROTATE_TIMEOUT_S=6 STUB_AUTO_ROTATE_AT=all run timeout 60 bash "$SCRIPT"
     [ "$status" -eq 1 ]
     [ "$(grep -c "locking the rotation again" <<<"$output")" -ge 2 ]
     [[ "$output" == *"never got the land orientation"* ]]
@@ -147,7 +150,7 @@ STUB
 
 @test "an app that ignores the turn fails even though the rotation stays locked" {
     echo 0 > "$STUB_STATE/rotation"
-    STUB_IGNORE_ROTATION=1 run bash "$SCRIPT"
+    SMATCHET_ROTATE_TIMEOUT_S=1 STUB_IGNORE_ROTATION=1 run bash "$SCRIPT"
     [ "$status" -eq 1 ]
     [[ "$output" == *"accelerometer_rotation=0"* ]]
     [[ "$output" != *"locking the rotation again"* ]]

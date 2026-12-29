@@ -1,7 +1,7 @@
 #pragma once
 
 // ITicketSyncDeps — interface bundle exposing every AppController-side dependency that
-// TicketSyncService reaches into during streaming-sync, batch apply, and stale-deletion.
+// TicketSyncService reaches into during streaming-sync, and batch apply.
 // Background: TicketSyncService was extracted from AppController via `friend` access during
 // the item 11 migration (see TicketSyncService.h header comment). This interface removes the
 // `friend` seam: AppController constructs `GridContextDepsAdapter` (which implements this
@@ -27,6 +27,7 @@
 #include "CachedTicketTypes.h"     // for CachedTicket (in vector & shared_ptr returns)
 #include "Sync/SyncSessionStats.h" // TrackerTrafficSample (per-session request/byte accounting)
 #include "TimeNowPure.h"           // NowUnixSeconds (the default clock)
+#include "TrackerError.h"          // TrackerErrorKind (how a session failed)
 
 class ISyncCache;
 struct TrackerConfig;
@@ -100,27 +101,10 @@ class ITicketSyncDeps {
     /// Stamp the namespace of a context whose backend stays (`SwapBackendIfTrackerChanged`); a swap passes its key to
     /// `SetBackend` instead. The value MUST be `TrackerCacheBackendKey` output (Config/CacheBackendKeyPure.h).
     virtual void SetCacheBackendKey(const std::string& key) = 0;
-    /// Ticket ids currently held by the OTHER live grid panes sharing this cache namespace.
-    /// A full sync marks every cache row its OWN query did not return as stale, which is only
-    /// correct when that query covers the whole namespace. It does not: the SQLite cache is
-    /// backend-scoped and shared (ADR-0018 decision 4) while each pane syncs its own JQL, so
-    /// without this subtraction two differently-scoped panes delete each other's rows every
-    /// cycle and both grids end up empty. Stale-deletion subtracts these ids before deleting.
-    /// UI thread only, once per completed full-sync session — see the lock-order note at the
-    /// call site. Defaulted empty so single-context deps implementations (the test fakes) keep
-    /// the previous behaviour without a stub.
-    virtual std::vector<std::string> TicketIdsRetainedByOtherContexts() const { return {}; }
-    /// False while the owned id sets saved before the last restart have not been restored yet
-    /// (cache-hardening RP-4): until then `TicketIdsRetainedByOtherContexts` is missing the rows a
-    /// pane that has not synced this session still owns, so a full sync defers its stale delete to
-    /// a later full sync instead of deleting them. Any thread. Defaulted true so the test fakes and
-    /// single-context deps keep deleting as before.
-    virtual bool StaleDeleteRetentionReady() const { return true; }
     /// Record the ticket ids THIS pane's own sync just kept, in roster order (the next cache read lists the rows in
-    /// it), so a sibling's stale-deletion sweep can subtract them (see `TicketIdsRetainedByOtherContexts` above for why
-    /// that subtraction exists). Published once per completed full-sync session on the UI thread. Distinct from the
-    /// context's in-memory `ActiveTickets` because that vector is swapped away when the hidden-pane
-    /// LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
+    /// it): the clean-up of old cached rows counts them as in use. Published once per completed full-sync session on
+    /// the UI thread. Distinct from the context's in-memory `ActiveTickets` because that vector is swapped away when
+    /// the hidden-pane LRU evicts a pane whose cache rows survive — the recorded set outlives the eviction and is
     /// dropped only on 30 s retirement. Defaulted no-op so the test fakes need no stub.
     virtual void PublishOwnedTicketIds(const std::vector<std::string>& /*ids*/) {}
     /// A sync session starts: forget the ids the last one applied (`NoteSyncAppliedIds`). UI thread, called without
@@ -134,6 +118,10 @@ class ITicketSyncDeps {
     /// parents and children the hierarchy walk added). The change monitor uses it to tell a row that left the
     /// view from one the walk owns. UI thread, once per completed session. Defaulted no-op for the test fakes.
     virtual void PublishViewListedIds(const std::vector<std::string>& /*ids*/) {}
+    /// A backend swap has just emptied the roster and stamped the new site's key: show that site's saved rows while the
+    /// first fetch runs, since offline that fetch brings none (Pillar 6). UI thread, no lock held, before the session
+    /// starts; an implementation reads the cache on a worker. Defaulted no-op for the test fakes.
+    virtual void OnRosterClearedByBackendSwap() {}
     /// A complete, non-empty reload of this pane finished: the history of issues that left a view diffs its listing
     /// against the view's saved one. UI thread, once per such session, after PublishViewListedIds. Defaulted no-op for
     /// the test fakes.
@@ -146,7 +134,7 @@ class ITicketSyncDeps {
 
     /// Run `task` on a background worker (the production adapter forwards to `AppController::LaunchBackgroundTask`,
     /// which tracks the worker so `StartRecreateLocalCacheDatabase` can join it before swapping the cache). The sync
-    /// service uses it for SQLite work that must not run on the UI thread (the stale-row delete). Defaulted to
+    /// service uses it for SQLite work that must not run on the UI thread (none does today). Defaulted to
     /// running inline so single-threaded test fakes need no stub.
     virtual void LaunchBackgroundTask(std::function<void()> task) {
         if (task) {
@@ -185,12 +173,12 @@ class ITicketSyncDeps {
                                   int durationMs) = 0;
     /// Session-end notification (UI thread — fired once per streaming session from
     /// `FinalizeStreamingSessionIfDone`, after the error/warning classification).
-    /// `fetchOk` is false when the session ended with a non-empty fetch error.
+    /// `errorKind` is None for a session that succeeded, else the kind of its fetch error (never None then).
     /// GridContextDepsAdapter uses a failed end to re-arm the context's initial-sync
     /// latch + drop its recorded JQL so the next pane focus switch retries instead of
     /// adopting the failed result forever (review MEDIUM-1). Defaulted no-op so test
     /// fixtures and future deps implementers without per-pane latches need no stub.
-    virtual void OnStreamingSyncSessionFinished(bool fetchOk) { (void)fetchOk; }
+    virtual void OnStreamingSyncSessionFinished(TrackerErrorKind /*errorKind*/) {}
 
     /// The wall clock, in unix seconds, that a delta session ages cached rows and remembered refusals against. Any
     /// thread. A seam so a test moves time forward instead of sleeping; production keeps the system clock.
@@ -208,12 +196,25 @@ class ITicketSyncDeps {
     /// drain keeps its id -> index map across frames and trusts it only while this value is the one it recorded.
     virtual std::uint64_t ActiveTicketsRevisionNow() const = 0;
 
+    // ---- Local edits made while a session runs -----------------------------------------
+    /// A number that is lower than that of every local edit made from here on. Taken when a session starts: the tracker
+    /// may answer it before such an edit was saved there. UI thread. Defaulted, like the two below, for the test fakes.
+    virtual std::uint64_t MarkLocalEdits() { return 0; }
+    /// Whether ticket `id` was edited in this pane after `mark` was taken, so a row the session fetched may be the one
+    /// from before the edit. Any thread; the caller holds `ActiveTicketsMutex`.
+    virtual bool LocallyEditedSince(const std::string& /*id*/, std::uint64_t /*mark*/) const { return false; }
+    /// Saves the pane's shown copies of `ids` to the cache again, after the local edits already queued there: the
+    /// session may have stored an older copy over an edit. The rows lose their stored tracker version, so the next
+    /// delta session reads them again. Any thread, called without `ActiveTicketsMutex` held; the write runs on a
+    /// worker.
+    virtual void ResaveShownRows(const std::vector<std::string>& /*ids*/) {}
+
     // ---- Edit-meta + Lua glue ---------------------------------------------------------
     virtual void PruneEditMetaCacheToActiveTickets() = 0;
     virtual void WarmIssueTypeEditMetaAtStartAsync(TrackerConfig cfg) = 0;
     virtual void NotifyLuaTicketDataChanged() = 0;
     /// Set / read the coalesced fetch-session window-dirty flag. TicketSyncService flips this
-    /// across many ApplyIssueFetchPack + stale-deletion + streaming-batch scopes, then fires
+    /// across many ApplyIssueFetchPack + streaming-batch scopes, then fires
     /// `NotifyLuaTicketDataChanged` once at session end.
     virtual bool GetPendingLuaWindowBump() const = 0;
     virtual void SetPendingLuaWindowBump(bool value) = 0;

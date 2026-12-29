@@ -50,9 +50,9 @@ FAILED=0
 ui_test_capture_or_fail "${UI_TEST_TIMEOUT:-240}" "$EXE" cmd ai.validate-prefs --spawn || exit 1
 OUT="$UI_TEST_OUTPUT"
 
-if echo "$OUT" | grep -q '"command".*"ai.validate-prefs"' \
-   && echo "$OUT" | grep -q '"errors"' \
-   && echo "$OUT" | grep -q '"warnings"' ; then
+if grep -q '"command".*"ai.validate-prefs"' <<<"$OUT" \
+   && grep -q '"errors"' <<<"$OUT" \
+   && grep -q '"warnings"' <<<"$OUT" ; then
     echo "  ok: ai.validate-prefs emitted a coherent JSON envelope"
     PASSED=$((PASSED + 1))
 else

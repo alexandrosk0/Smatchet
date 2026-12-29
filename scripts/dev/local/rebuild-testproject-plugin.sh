@@ -93,7 +93,7 @@ resolve_engine_root() {
         "HKLM\\SOFTWARE\\EpicGames\\Unreal Engine\\$association" \
         "HKLM\\SOFTWARE\\WOW6432Node\\EpicGames\\Unreal Engine\\$association"; do
         value="$(reg.exe query "$key" /v InstalledDirectory 2>/dev/null \
-            | sed -n 's/.*InstalledDirectory[[:space:]]*REG_SZ[[:space:]]*//p' | head -1 | tr -d '\r')"
+            | sed -n 's/.*InstalledDirectory[[:space:]]*REG_SZ[[:space:]]*//p' | head -1 | tr -d '\r' || true)"
         if [ -n "$value" ] && [ -d "$value" ]; then
             printf '%s' "$value"
             return 0

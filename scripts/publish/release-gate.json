@@ -137,6 +137,7 @@
       "mobile-security.yml": {},
       "perf-pr-fast.yml": {},
       "pillar2-scan.yml": {},
+      "release-differential.yml": {},
       "release-upgrade-matrix.yml": {},
       "scorecard.yml": {},
       "shell-lint.yml": {}

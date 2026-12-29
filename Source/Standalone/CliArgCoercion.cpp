@@ -1,5 +1,8 @@
 #include "CliArgCoercion.h"
 
+#include <algorithm>
+#include <cmath>
+
 namespace smatchet {
 namespace cli {
 
@@ -100,11 +103,21 @@ int ClampScenarioFrames(long long frames) {
 }
 
 int ScenarioFramesFromJson(const nlohmann::json& framesValue, int defaultFrames) {
+    // Bounded before the conversion: a value beyond long long wraps as an unsigned integer and is undefined
+    // behaviour as a float. The bounds are wider than any frame count ClampScenarioFrames keeps.
+    if (framesValue.is_number_unsigned()) {
+        return ClampScenarioFrames(
+            static_cast<long long>((std::min)(framesValue.get<unsigned long long>(), 1000000000ULL)));
+    }
     if (framesValue.is_number_integer()) {
         return ClampScenarioFrames(framesValue.get<long long>());
     }
     if (framesValue.is_number_float()) {
-        return ClampScenarioFrames(static_cast<long long>(framesValue.get<double>()));
+        const double frames = framesValue.get<double>();
+        if (std::isnan(frames)) {
+            return defaultFrames;
+        }
+        return ClampScenarioFrames(static_cast<long long>((std::max)(-1.0, (std::min)(frames, 1.0e9))));
     }
     if (framesValue.is_string()) {
         try {
@@ -116,9 +129,7 @@ int ScenarioFramesFromJson(const nlohmann::json& framesValue, int defaultFrames)
     return defaultFrames;
 }
 
-int ScenarioWaitMs(int timeoutMs, int frames) {
-    return (timeoutMs > 0) ? timeoutMs : ((frames / 60 + 30) * 1000);
-}
+int ScenarioWaitMs(int timeoutMs, int frames) { return (timeoutMs > 0) ? timeoutMs : ((frames / 60 + 30) * 1000); }
 
 int ResolveCliTimeoutBudgetMs(int flagMs, int envMs) {
     if (flagMs >= 0) {

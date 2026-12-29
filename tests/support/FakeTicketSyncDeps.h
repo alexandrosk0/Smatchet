@@ -29,6 +29,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -97,14 +98,6 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     /// Default matches the Jira FakeTrackerClient so SwapBackendIfTrackerChanged's re-stamp
     /// (NormalizeViewsBackendKey) is a no-op for single-backend tests.
     std::string CacheBackendKeyImpl{"Jira"};
-    /// Ticket ids a sibling grid pane is displaying out of the SAME cache namespace. Empty by
-    /// default (single-context tests behave exactly as before); a multi-pane test sets it to
-    /// assert stale-deletion never removes a row another live pane still holds.
-    std::vector<std::string> RetainedByOtherContextsImpl;
-    /// What StaleDeleteRetentionReady answers (true = the saved owned id sets are restored). A test
-    /// sets it false to pin that a full sync defers its stale delete meanwhile.
-    bool StaleDeleteRetentionReadyImpl = true;
-
     /// Each SampleTrackerTraffic call reports 5 more requests than the previous one, so a session's
     /// request delta (start sample vs end sample) is a known 5 and the stats record can be asserted.
     mutable int TrafficSampleCalls = 0;
@@ -219,8 +212,6 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
     ITrackerBackendFactory* BackendFactory() override { return Factory.get(); }
     std::string CacheBackendKey() const override { return CacheBackendKeyImpl; }
     void SetCacheBackendKey(const std::string& key) override { CacheBackendKeyImpl = key; }
-    std::vector<std::string> TicketIdsRetainedByOtherContexts() const override { return RetainedByOtherContextsImpl; }
-    bool StaleDeleteRetentionReady() const override { return StaleDeleteRetentionReadyImpl; }
 
     void SetLastTrackerTicketSyncWarning(const std::string& message, bool transient) override {
         LastTrackerTicketSyncWarning = message;
@@ -260,11 +251,41 @@ class FakeTicketSyncDeps : public ITicketSyncDeps {
         return static_cast<std::uint64_t>(ActiveTicketsRevisionImpl);
     }
 
+    /// The rows ResaveShownRows was asked for, in call order. Written on the sync worker, under ActiveTicketsMutexImpl.
+    std::vector<std::string> ResavedIds;
+    /// What a local edit does to the pane: the row shows `row` from now on. Any thread.
+    void EditShownRow(const CachedTicket& row) {
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        lastEdit_[row.id] = ++editNumber_;
+        for (CachedTicket& shown : ActiveTicketsImpl) {
+            if (shown.id == row.id) {
+                shown = row;
+            }
+        }
+        ++ActiveTicketsRevisionImpl;
+    }
+    std::uint64_t MarkLocalEdits() override {
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        return ++editNumber_;
+    }
+    bool LocallyEditedSince(const std::string& id, std::uint64_t mark) const override {
+        const auto it = lastEdit_.find(id);
+        return it != lastEdit_.end() && it->second > mark;
+    }
+    void ResaveShownRows(const std::vector<std::string>& ids) override {
+        std::lock_guard<std::mutex> lock(ActiveTicketsMutexImpl);
+        ResavedIds.insert(ResavedIds.end(), ids.begin(), ids.end());
+    }
+
     void PruneEditMetaCacheToActiveTickets() override { ++PruneEditMetaCalls; }
     void WarmIssueTypeEditMetaAtStartAsync(TrackerConfig /*cfg*/) override { ++WarmIssueTypeEditMetaCalls; }
     void NotifyLuaTicketDataChanged() override { ++NotifyLuaCalls; }
     bool GetPendingLuaWindowBump() const override { return PendingLuaWindowBumpImpl; }
     void SetPendingLuaWindowBump(bool value) override { PendingLuaWindowBumpImpl = value; }
+
+  private:
+    std::uint64_t editNumber_ = 0;                            // guarded by ActiveTicketsMutexImpl
+    std::unordered_map<std::string, std::uint64_t> lastEdit_; // same guard
 };
 
 } // namespace smatchet_tests

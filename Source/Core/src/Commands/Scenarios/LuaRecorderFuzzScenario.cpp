@@ -10,6 +10,7 @@
 // Default frames = 600 (10 s at 60 fps). For a CI smoke job, raise to 3600.
 
 #include "Commands/Scenarios/IScenario.h"
+#include "Commands/Scenarios/ScenarioFrameMathPure.h"
 #include "Ui/UiPerfRowsJson.h"
 
 #include "Interfaces/IAppScenarioHost.h"
@@ -44,7 +45,7 @@ class LuaRecorderFuzzScenario : public IScenario {
     }
 
     void OnFrame(IAppScenarioHost& app, int /*frameIndex*/) override {
-        scrollY_ += pixPerFrame_;
+        scrollY_ = SaturatingAdd(scrollY_, pixPerFrame_);
         // Drop every cell cache entry so the next paint re-records via the fuzz provider.
         // Without this the cache hit-rate becomes 100% after first paint and the recorder
         // path itself is no longer exercised — defeating the point of fuzzing.

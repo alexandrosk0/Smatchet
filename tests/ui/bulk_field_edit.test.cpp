@@ -602,6 +602,9 @@ bool Setup(ImGuiTestContext* ctx, Env* env) {
     }
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
     g_ui.bulkEditPopupRequest = BulkEditPopupRequest();
+    // The fake tracker accepts an edit but keeps answering with the fixture's rows, so the change check (first after
+    // two minutes, which a slow run reaches) would put the old values back in the middle of a test.
+    g_ui.cfg.TicketChangeMonitorEnabled = false;
     const bool ready = PrepareGrid(ctx, env->App);
     IM_CHECK_NO_RET(ready);
     return ready;
@@ -3115,6 +3118,39 @@ static void RegisterTypedDurationAndDateTime(ImGuiTestEngine* engine) {
         BULK_REQUIRE(WaitJobDone(ctx, jobId));
         IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
         IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "1h 30m")); // the canonical spelling
+
+        // A number with no unit follows the user's setting, typed for several rows or pasted into one cell.
+        {
+            struct RestoreSetting {
+                bool Saved = g_ui.cfg.BareDurationIsHours;
+                ~RestoreSetting() { g_ui.cfg.BareDurationIsHours = Saved; }
+            } restore;
+            g_ui.cfg.BareDurationIsHours = true;
+            SelectRows(rows);
+            BULK_REQUIRE(OpenBulkPopup(ctx, "Original Estimate", 4, 2, kEstimateKey));
+            ctx->KeyChars("2");
+            ctx->Yield(2);
+            callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+            jobId = g_ui.nextBulkJobId;
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(3);
+            BULK_REQUIRE(FindJob(jobId) != nullptr);
+            BULK_REQUIRE(WaitJobDone(ctx, jobId));
+            IM_CHECK_NO_RET(env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 4);
+            IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "2h"));
+
+            SelectRows({});
+            callsBefore = env.Fake->UpdateIssueFieldsCallCount();
+            ImGui::SetClipboardText("3");
+            BULK_REQUIRE(RightClickCell(ctx, kEstimateKey, *rows.begin()));
+            ctx->ItemClick(
+                (std::string("//$FOCUSED/") + SmatchetLocalization::T("grid.paste.menu_paste", "Paste (Ctrl+V)"))
+                    .c_str());
+            BULK_REQUIRE(
+                StepUntil(ctx, 900, [&] { return env.Fake->UpdateIssueFieldsCallCount() == callsBefore + 1; }));
+            IM_CHECK_NO_RET(SawUpdateWith(*env.Fake, callsBefore, "3h"));
+            ctx->Yield(10);
+        }
 
         // Date-time: the full picker; the time it shows goes to every row.
         SelectRows(rows);

@@ -39,8 +39,7 @@
 #include <string>
 
 extern "C" void SmatchetUiTestCountBugReportSubmits(bool on); // Ui/SmatchetBugReportUi.cpp, UI-test builds only
-extern "C" void SmatchetUiTestHoldAppQuit(bool on);           // AppController_HostIntegration.cpp, UI-test builds only
-extern "C" int SmatchetUiTestHeldAppQuits();
+extern "C" int SmatchetUiTestHoldQuitRequests(bool on);       // AppController_HostIntegration.cpp, UI-test builds only
 
 namespace {
 
@@ -91,8 +90,11 @@ std::string EnvOr(const char* name, const std::string& def) {
 // sends during the walk (its --timeout ran out) is dropped too: --timeout must outlast the walk.
 class AppQuitHold {
   public:
-    AppQuitHold() { SmatchetUiTestHoldAppQuit(true); }
-    ~AppQuitHold() { SmatchetUiTestHoldAppQuit(false); }
+    AppQuitHold() { SmatchetUiTestHoldQuitRequests(true); }
+    ~AppQuitHold() { Release(); }
+    // Ends the hold and returns how many quit requests it held. Safe to call twice: the
+    // second call finds no hold and returns 0.
+    int Release() { return SmatchetUiTestHoldQuitRequests(false); }
     AppQuitHold(const AppQuitHold&) = delete;
     AppQuitHold& operator=(const AppQuitHold&) = delete;
 };
@@ -165,7 +167,7 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
         // 1098884878 under MSVC ASan, where the instance exited 0 mid-walk and the run had no
         // result. A quit is not a crash and tells nothing about the rest of the walk, so it is
         // held and counted, and the walk goes on.
-        const AppQuitHold quitHold;
+        AppQuitHold quitHold;
 
         std::mt19937 rng(seed);
         const auto walkStart = std::chrono::steady_clock::now();
@@ -219,7 +221,7 @@ void RegisterRandomWalk(ImGuiTestEngine* engine) {
             ctx->LogWarning("ui-monkey: the engine stopped the test at step %d of %d; no completion", step, steps);
             return;
         }
-        const int heldQuits = SmatchetUiTestHeldAppQuits();
+        const int heldQuits = quitHold.Release(); // the walk is over; nothing after this sends input
         if (heldQuits > 0) {
             ctx->LogInfo("ui-monkey: %d app-quit request(s) were held during the walk", heldQuits);
         }

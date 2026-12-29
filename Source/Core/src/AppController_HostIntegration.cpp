@@ -27,27 +27,6 @@
 #include <utility>
 #include <vector>
 
-#if defined(SMATCHET_BUILD_UI_TESTS)
-namespace {
-// UI-test builds only. While the hold is on, a request to quit is counted and dropped. The
-// random-input UI monkey needs it: its input can reach an action that quits the app ("Restart
-// Smatchet now" in Preferences, the updater's install path), the instance then exits 0 in the
-// middle of the walk, and the run has no verdict. Atomics: a command
-// handler may ask from the command thread while the test coroutine flips the hold.
-std::atomic<bool> s_holdAppQuit{false};
-std::atomic<int> s_heldAppQuits{0};
-} // namespace
-
-extern "C" void SmatchetUiTestHoldAppQuit(bool on) {
-    if (on) {
-        s_heldAppQuits.store(0);
-    }
-    s_holdAppQuit.store(on);
-}
-extern "C" int SmatchetUiTestHeldAppQuits() { return s_heldAppQuits.load(); }
-extern "C" bool SmatchetUiTestAppQuitHeld() { return s_holdAppQuit.load(); }
-#endif
-
 void AppController::SetOpenUrlHandler(std::function<void(const std::string&)> handler) {
 
     hostCallbacks_.OpenUrl = std::move(handler);
@@ -70,10 +49,27 @@ void AppController::SetRequestAppQuitHandler(std::function<void()> handler) {
     hostCallbacks_.RequestAppQuit = std::move(handler);
 }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+namespace {
+// Quit requests counted while a UI test holds them; negative when none does.
+std::atomic<int> s_heldQuitRequests{-1};
+} // namespace
+
+// While on, a quit request is counted and the app the test runs in goes on. Returns the count so far.
+extern "C" int SmatchetUiTestHoldQuitRequests(bool on) {
+    const int before = s_heldQuitRequests.exchange(on ? 0 : -1);
+    return before < 0 ? 0 : before;
+}
+
+// True while a UI test holds quit requests. For a caller that would do something else before
+// it asks to quit (the Preferences restart button starts a second instance first).
+extern "C" bool SmatchetUiTestQuitRequestsHeld() { return s_heldQuitRequests.load() >= 0; }
+#endif
+
 void AppController::RequestAppQuit() const {
 #if defined(SMATCHET_BUILD_UI_TESTS)
-    if (s_holdAppQuit.load()) {
-        s_heldAppQuits.fetch_add(1);
+    if (s_heldQuitRequests.load() >= 0) {
+        ++s_heldQuitRequests;
         return;
     }
 #endif

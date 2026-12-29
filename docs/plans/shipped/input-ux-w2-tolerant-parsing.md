@@ -4,7 +4,7 @@
 
 > **Slug**: `input-ux-w2-tolerant-parsing` (matches this file's basename without `.md`).
 >
-> **Status**: `shipped` — Wave 2 piece 4.5, PR #2441 (squash `3d1ff166f`). Leftovers: `docs/self-improvement/categories/debt/2026-11-22-tolerant-parsing-deferred.md`.
+> **Status**: `shipped` — Wave 2 piece 4.5, PR #2441 (squash `3d1ff166f`). Leftovers: `docs/self-improvement/categories/applied.md`.
 
 ## Context
 

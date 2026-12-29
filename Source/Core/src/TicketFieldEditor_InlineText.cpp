@@ -295,7 +295,7 @@ bool ResolveTypedDuration(const TrackerField& field, SpreadsheetState& state, co
         return false;
     }
     const TrackerParseExplain::DurationParse typed =
-        TrackerParseExplain::ParseDurationInput(state.EditText, TrackerParseExplain::BareNumberUnit::Minutes);
+        TrackerParseExplain::ParseDurationInput(state.EditText, TypedDurationBareUnit());
     const bool unreadable = !typed.Ok && !typed.Empty;
     if (unreadable && !in.ListShown) {
         smatchet::ui::DrawInlineParseErrorBelowRect(typed.Message, in.RectMin, in.RectMax);

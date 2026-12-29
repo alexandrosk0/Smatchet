@@ -279,8 +279,8 @@ build_checkout() {
     git -C "$CHECKOUT_DIR" -c core.hooksPath=/dev/null -c advice.detachedHead=false checkout -q --detach "$REF" ||
         die "could not check out $REF"
     # git reports a file whose contents it cannot read and still exits 0.
-    p="$(git -C "$CHECKOUT_DIR" ls-files --deleted | head -n 3)"
-    [ -z "$p" ] || die "could not check out all of $REF; missing: $p"
+    p="$(git -C "$CHECKOUT_DIR" ls-files --deleted)" || die "could not list the files of $REF"
+    [ -z "$p" ] || die "could not check out all of $REF; missing: $(head -n 3 <<<"$p")"
     # Drop repoRef's own copies first, so a doc the era deleted does not linger.
     (cd "$CHECKOUT_DIR" && xargs -0 rm -f -- < "$WORKDIR/ref-paths") || die "could not clear the old docs"
     while IFS= read -r -d '' p; do era_paths+=("$p"); done < "$WORKDIR/era-paths"

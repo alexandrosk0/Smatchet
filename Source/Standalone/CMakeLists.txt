@@ -218,6 +218,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
             # expand the same template surface, so give them the identical -mcmodel=large + no-PCH
             # treatment under BFD ld to avoid the R_X86_64_32S relocation-overflow at link.
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Ui.cpp"
+            "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Ai.cpp"
             "${CMAKE_CURRENT_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_Tickets.cpp"
             PROPERTIES
