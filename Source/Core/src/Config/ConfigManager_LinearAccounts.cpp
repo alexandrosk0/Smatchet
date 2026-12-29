@@ -5,6 +5,7 @@
 #include "ConfigManager_Internal.h"
 
 #include "CacheBackendKeyPure.h"
+#include "JsonParseUtil.h"
 #include "LinearAccount.h"
 #include "Logger.h"
 
@@ -61,13 +62,8 @@ std::atomic<bool>& AnyThisRunRef() {
     return any;
 }
 
-std::string TextOf(const nlohmann::json& entry, const char* key) {
-    const nlohmann::json::const_iterator it = entry.find(key);
-    return it != entry.end() && it->is_string() ? it->get<std::string>() : std::string();
-}
-
 std::string ShortTextOf(const nlohmann::json& entry, const char* key) {
-    std::string text = TextOf(entry, key);
+    std::string text = JsonStringFieldOr(entry, key);
     return text.size() <= kMaxTextBytes ? text : std::string();
 }
 
@@ -95,7 +91,7 @@ std::vector<LinearAccount> AccountsFromJson(const nlohmann::json& j) {
         }
         LinearAccount account;
         for (const Field& field : kFields) {
-            account.*field.Member = field.IsShown ? ShortTextOf(entry, field.Key) : TextOf(entry, field.Key);
+            account.*field.Member = field.IsShown ? ShortTextOf(entry, field.Key) : JsonStringFieldOr(entry, field.Key);
         }
         const nlohmann::json::const_iterator olderRows = entry.find(kReadOlderRowsKey);
         account.ReadOlderRows = olderRows != entry.end() && olderRows->is_boolean() && olderRows->get<bool>();
@@ -160,7 +156,7 @@ std::vector<LinearAccount> ReadAccounts(const nlohmann::json& j) {
         } catch (const nlohmann::json::exception& ex) { // a secret of the wrong type; the load ignores it too
             LOG_WARN("ConfigManager: the stored keys could not be read for the Linear account list: %s", ex.what());
         }
-        const std::string baseUrl = TextOf(j, "linear_base_url");
+        const std::string baseUrl = JsonStringFieldOr(j, "linear_base_url");
         if (!baseUrl.empty()) {
             file.LinearBaseUrl = baseUrl;
         }
