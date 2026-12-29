@@ -1796,6 +1796,12 @@ for wrong in ("a", "a=", "=function", "a=Function", "a b=function", "a%2=functio
     except ValueError:
         continue
     raise AssertionError("read as a listing: %r" % wrong)
+# A column is named by its key; the two commands that need a typed, unsaved query are driven to their refusal.
+steps = {entry["command"]: entry for _, entry in script.all_steps()}
+for command in ("grid.column.move_left", "grid.column.move_right", "grid.column.narrow", "grid.column.widen"):
+    assert re.match(r"^(id|field:[a-z]+)$", steps[command]["arguments"]["column"]) and steps[command]["expect"] == "ok", steps[command]
+for command in ("view.save_active", "view.save_as_new"):
+    assert steps[command]["expect"] == "handler-error" and steps[command]["note"], steps[command]
 PY
 }
 

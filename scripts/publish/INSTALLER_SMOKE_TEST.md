@@ -232,6 +232,8 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
   The report prints how long after the queue was empty the last request came; rows that are
   complete only then were incomplete until then. A build that is not quiet within 60 seconds
   fails the run.
+- **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
+  act on a query typed into the grid and not saved yet, and no command types one.
 - **Commands that are never sent** (they leave the machine, need a microphone or an AI provider)
   are listed with their reason by `differential-run.py coverage`.
 
