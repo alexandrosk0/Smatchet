@@ -98,7 +98,7 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
         echo "release-ui: the app refused app.quit in attempt $attempt and was stopped; how it exits by itself was not checked."
     fi
     exit_hung=""
-    if printf '%s\n' "$out" | grep -a -q '^\[spawn\] WARN: '; then
+    if grep -a -q '^\[spawn\] WARN: ' <<<"$out"; then
         # The CLI left the app running. Let it finish before the kill below.
         left="$(wait_started_from_gone "$EXE" "$before" "$EXIT_SECS")" || exit_hung="$left"
     fi
