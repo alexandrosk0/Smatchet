@@ -110,9 +110,9 @@ jobs:
           # Source/Plugins, tests, the CMake build descriptors, this workflow, and
           # the coverage script) MINUS markdown — a .md-only edit under those trees
           # never affects compiled coverage. grep -E over the changed-file list.
-          if printf '%s\n' "$changed" \
+          if [ -n "$(printf '%s\n' "$changed" \
             | grep -vE '\.md$' \
-            | grep -qE '^(Source/Core/|Source/Plugins/|tests/|CMakeLists\.txt$|CMakePresets\.json$|\.github/workflows/coverage\.yml$|scripts/dev/coverage\.sh$|scripts/dev/coverage-perfile-gate\.sh$|scripts/dev/coverage-changed-lines\.sh$|scripts/dev/install-opencppcoverage\.sh$|tests/bats/coverage_perfile_gate\.bats$)'; then
+            | grep -E '^(Source/Core/|Source/Plugins/|tests/|CMakeLists\.txt$|CMakePresets\.json$|\.github/workflows/coverage\.yml$|scripts/dev/coverage\.sh$|scripts/dev/coverage-perfile-gate\.sh$|scripts/dev/coverage-changed-lines\.sh$|scripts/dev/install-opencppcoverage\.sh$|tests/bats/coverage_perfile_gate\.bats$)')" ]; then
             echo "run=true" >> "$GITHUB_OUTPUT"
             echo "coverage-relevant changes detected — running full coverage gate."
           else

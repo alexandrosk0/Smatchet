@@ -125,7 +125,7 @@ jobs:
           # Post at most one guard comment (idempotent via a hidden marker).
           marker='<!-- automated-pr-guard:escalation -->'
           existing=$(gh api "repos/${REPO}/issues/${PR}/comments" --jq '.[].body' 2>/dev/null || true)
-          if printf '%s' "$existing" | grep -qF "$marker"; then
+          if grep -qF "$marker" <<<"$existing"; then
             echo "Escalation comment already present on #${PR} — not duplicating."
             exit 0
           fi

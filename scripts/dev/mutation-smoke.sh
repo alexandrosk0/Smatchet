@@ -102,7 +102,7 @@ fi
 assert_clean() {
     if ! git diff --quiet --ignore-submodules -- . 2>/dev/null; then
         echo "mutation-smoke: FATAL — working tree not clean (a mutant may be un-reverted)" >&2
-        git status --porcelain -- . | head >&2
+        git status --porcelain -- . | head >&2 || true
         exit 3
     fi
 }

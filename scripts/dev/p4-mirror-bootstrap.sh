@@ -54,7 +54,7 @@ server_side() {
         || die "cannot reach p4d at $P4PORT as $P4ADMIN_USER — server down / not logged in? See MIRROR.md § Prerequisites."
     ok "p4d reachable at $P4PORT"
 
-    if p4a depots -t graph 2>/dev/null | grep -q "^Depot $MIRROR_DEPOT "; then
+    if grep -q "^Depot $MIRROR_DEPOT " <<<"$(p4a depots -t graph 2>/dev/null)"; then
         ok "graph depot //$MIRROR_DEPOT exists"
     else
         printf 'Depot:\t%s\nOwner:\t%s\nType:\tgraph\nMap:\t%s/...\n' \
@@ -63,7 +63,7 @@ server_side() {
         did "graph depot //$MIRROR_DEPOT"
     fi
 
-    if p4a repos 2>/dev/null | grep -q "^Repo //$MIRROR_REPO_PATH "; then
+    if grep -q "^Repo //$MIRROR_REPO_PATH " <<<"$(p4a repos 2>/dev/null)"; then
         ok "repo spec //$MIRROR_REPO_PATH exists"
     else
         printf 'Repo:\t//%s\nOwner:\t%s\n' "$MIRROR_REPO_PATH" "$GCONN_USER" | p4a repo -i >/dev/null \
@@ -71,7 +71,7 @@ server_side() {
         did "repo spec //$MIRROR_REPO_PATH (Owner: $GCONN_USER)"
     fi
 
-    if p4a users -a 2>/dev/null | awk '{print $1}' | grep -qx "$GCONN_USER"; then
+    if grep -qx "$GCONN_USER" <<<"$(p4a users -a 2>/dev/null | awk '{print $1}')"; then
         ok "service user $GCONN_USER exists"
     else
         printf 'User:\t%s\nEmail:\t%s@localhost\nFullName:\tGit Connector service\n' \
@@ -80,8 +80,8 @@ server_side() {
         did "service user $GCONN_USER"
     fi
 
-    if p4a show-permission -d "$MIRROR_DEPOT" 2>/dev/null \
-            | grep -q "user[[:space:]]*${GCONN_USER}[[:space:]]*admin"; then
+    if grep -q "user[[:space:]]*${GCONN_USER}[[:space:]]*admin" \
+            <<<"$(p4a show-permission -d "$MIRROR_DEPOT" 2>/dev/null)"; then
         ok "grant: $GCONN_USER admin on //$MIRROR_DEPOT/..."
     else
         p4a grant-permission -d "$MIRROR_DEPOT" -u "$GCONN_USER" -p admin >/dev/null \
