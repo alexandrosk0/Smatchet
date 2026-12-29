@@ -22,7 +22,8 @@
 #               is killed (see capture_hang_dump); a walk that also failed keeps its own kind
 #   crash       everything else that is not clean: a failed test, an error or timeout
 #               envelope, a hard-killed or hung parent, a sanitizer report anywhere in the
-#               output (whatever the counts say)
+#               output (whatever the counts say). An app still running after a walk that timed
+#               out leaves a minidump too
 # The first finding ends the script.
 #
 # Usage: bash scripts/ci/ui-monkey-soak.sh --exe <path/to/Smatchet.exe>
@@ -35,7 +36,7 @@
 #                        GITHUB_RUN_ID and GITHUB_RUN_ATTEMPT, else the clock)
 #   UI_MONKEY_WALK_SECS  hard bound on one walk's parent process              (default 600)
 #   UI_MONKEY_EXIT_SECS  how long the app may take to exit after the walk     (default 120)
-#   UI_MONKEY_DUMP_DIR   where a minidump of an app that did not exit is kept (default
+#   UI_MONKEY_DUMP_DIR   where a minidump of an app still running is kept     (default
 #                        ui-monkey-dumps beside the log)
 #   UI_MONKEY_DUMP_SECS  how long writing that dump may take, per process      (default 45)
 #   UI_MONKEY_CDB        the debugger that prints the dump's stacks           (default: cdb.exe on
@@ -79,8 +80,6 @@ LOG="${UI_MONKEY_LOG:-ui-monkey.log}"
 EXIT_SECS="${UI_MONKEY_EXIT_SECS:-120}"
 DUMP_SECS="${UI_MONKEY_DUMP_SECS:-45}"
 DUMP_PYTHON="${UI_MONKEY_PYTHON:-python}"
-# A sanitizer's report. UBSan's line is `file:line:col: runtime error: ...`.
-SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
 # The parent's wait for the spawned child: longer than the walk's 240 s budget plus boot,
 # shorter than WALK_SECS, so a slow walk ends as a timeout envelope and not as a kill.
 SPAWN_TIMEOUT_MS=420000
@@ -123,6 +122,7 @@ last_number() { grep -aoE "$1" "$2" | grep -oE '[0-9]+' | tail -1; }
 DUMP_DIR="${UI_MONKEY_DUMP_DIR:-$(dirname "$LOG")/ui-monkey-dumps}"
 dump_note=""
 dump_file=""
+NO_LIST_NOTE="no dump: the processes started from this exe could not be listed"
 
 # print_stacks <dump>: every thread's stack, named from the PDB beside the exe, into the log, so the
 # diagnosis does not need the dump's download. Needs cdb.exe (Windows SDK); says so when it is missing.
@@ -252,47 +252,34 @@ while [ "$walk" -lt "$WALKS" ]; do
         echo "ui-monkey-soak: the app refused app.quit in walk $walk and was stopped; how it exits by itself was not checked."
     fi
     if grep -a -q -E 'still shutting down after|\[spawn\] WARN: (app.quit was refused|could not stop the ephemeral instance)' "$walk_out"; then
-        waited=0
-        while :; do
-            now="$(pids_started_from "$EXE")"
-            if [ "$now" = unknown ] || [ "$before" = unknown ]; then
-                echo "ui-monkey-soak: the app was still shutting down and its processes could not be listed; treated as not exited."
-                exit_hung=1
-                break
-            fi
-            left=""
-            for id in $now; do
-                case " $before " in *" $id "*) ;; *) left="$left $id" ;; esac
-            done
-            [ -n "$left" ] || break
-            if [ "$waited" -ge "$EXIT_SECS" ]; then
-                echo "ui-monkey-soak: the app (pid$left) had not exited $EXIT_SECS s after the walk."
-                exit_hung=1
-                # Into its own file, shown after the verdict: the verdict is read from the
-                # walk's output, and nothing the capture prints may be mistaken for it.
-                capture_hang_dump "$left" > "$dump_out" 2>&1
-                echo "ui-monkey-soak: $dump_note" >> "$dump_out"
-                break
-            fi
-            sleep 5
-            waited=$((waited + 5))
-        done
+        listed=0
+        left="$(wait_started_from_gone "$EXE" "$before" "$EXIT_SECS")" || listed=$?
+        if [ "$listed" -eq 1 ]; then
+            echo "ui-monkey-soak: the app (pid $left) had not exited $EXIT_SECS s after the walk."
+            exit_hung=1
+            # Into its own file, shown after the verdict: the verdict is read from the
+            # walk's output, and nothing the capture prints may be mistaken for it.
+            capture_hang_dump "$left" > "$dump_out" 2>&1
+            echo "ui-monkey-soak: $dump_note" >> "$dump_out"
+        elif [ "$listed" -ne 0 ]; then
+            echo "ui-monkey-soak: the app was still shutting down and its processes could not be listed; treated as not exited."
+            exit_hung=1
+            dump_note="$NO_LIST_NOTE"
+        fi
     fi
     # A walk the CLI gave up on (its --timeout, or the hard kill above): the instance may still
     # be running with a UI thread that never came back, and its stacks are the diagnosis. The
     # verdict is already a finding; this only keeps the evidence before the kill below.
     if [ "$exit_hung" -eq 0 ] && { [ "$rc" -eq 124 ] || [ "$rc" -eq 137 ] || grep -a -q '"code":"timeout"' "$walk_out"; }; then
-        now="$(pids_started_from "$EXE")"
-        if [ "$now" != unknown ] && [ "$before" != unknown ]; then
-            left=""
-            for id in $now; do
-                case " $before " in *" $id "*) ;; *) left="$left $id" ;; esac
-            done
-            if [ -n "$left" ]; then
-                echo "ui-monkey-soak: the walk timed out and the app (pid$left) is still running." > "$dump_out"
-                capture_hang_dump "$left" >> "$dump_out" 2>&1
-                echo "ui-monkey-soak: $dump_note" >> "$dump_out"
-            fi
+        listed=0
+        left="$(wait_started_from_gone "$EXE" "$before" 0)" || listed=$?
+        if [ "$listed" -eq 1 ]; then
+            echo "ui-monkey-soak: the walk timed out and the app (pid $left) is still running." > "$dump_out"
+            capture_hang_dump "$left" >> "$dump_out" 2>&1
+            echo "ui-monkey-soak: $dump_note" >> "$dump_out"
+        elif [ "$listed" -ne 0 ]; then
+            dump_note="$NO_LIST_NOTE"
+            echo "ui-monkey-soak: the walk timed out; $dump_note" > "$dump_out"
         fi
     fi
     kill_started_from "$EXE" "$before"
@@ -321,7 +308,7 @@ while [ "$walk" -lt "$WALKS" ]; do
     held_quits=$((held_quits + ${walk_held:-0}))
     echo "ui-monkey-soak: walk $walk tested=$tested passed=$passed failed=$failed ok=${okflag:-none} rc=$rc steps=${done_steps:-none}"
 
-    if grep -a -E -q "$SANITIZER_REPORT" "$walk_out"; then
+    if grep -a -E -q "$(sanitizer_report_pattern)" "$walk_out"; then
         echo "ui-monkey-soak: a sanitizer report is in the walk's output; that is a finding whatever the counts say."
         finding=1; kind=crash
     elif [ "$okflag" = "true" ] && [ "$rc" -eq 0 ] && ! spawned_own_instance "$walk_out"; then
@@ -353,7 +340,7 @@ done
 
 echo "ui-monkey-soak: walks passed=$passed_walks of $WALKS steps=$total_steps held_quits=$held_quits refused_quits=$refused_quits finding=$finding kind=$kind seed=$seed"
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ] && [ -n "$dump_note" ]; then
-    echo "UI monkey, app that did not exit: $dump_note" >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
+    echo "UI monkey, app still running after the walk: $dump_note" >> "$GITHUB_STEP_SUMMARY" || echo "ui-monkey-soak: cannot write the job summary" >&2
 fi
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
     echo "UI monkey: $passed_walks of $WALKS walk(s) passed, $total_steps steps, $held_quits app-quit request(s) held, $refused_quits app(s) refused to quit and were stopped, finding=$finding (kind=$kind), seeds $seeds" \

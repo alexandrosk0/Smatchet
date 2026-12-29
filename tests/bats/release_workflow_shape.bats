@@ -559,6 +559,30 @@ PY
     [ "$status" -eq 1 ]
 }
 
+@test "the UI monkey's crash issue and its recurrence comment carry the dump note" {
+    _step_run ui-monkey-nightly.yml "Open or update bug issue on finding" > "$BATS_TEST_TMPDIR/step.sh"
+    mkdir -p "$BATS_TEST_TMPDIR/bin"
+    # `gh issue list` answers $FOUND; create and comment write down their arguments.
+    printf '%s\n' '#!/usr/bin/env bash' 'if [ "$2" = list ]; then echo "$FOUND"; else printf "%s\n" "$@" > "$GH_CALL"; fi' \
+        > "$BATS_TEST_TMPDIR/bin/gh"
+    chmod +x "$BATS_TEST_TMPDIR/bin/gh"
+    export PATH="$BATS_TEST_TMPDIR/bin:$PATH" GH_CALL="$BATS_TEST_TMPDIR/gh.txt" SEED=7 TESTED=0 RUN_URL=run-url
+    cd "$BATS_TEST_TMPDIR"
+    for kind in crash hung; do
+        FOUND="" KIND="$kind" DUMP_NOTE="minidump of pid 520: x.dmp" run bash step.sh
+        [ "$status" -eq 0 ]
+        grep -q '^create$' "$GH_CALL"
+        grep -q '^Dump: minidump of pid 520: x.dmp' "$GH_CALL"
+    done
+    FOUND="" KIND=crash DUMP_NOTE="" run bash step.sh
+    grep -q '^Dump: no minidump was taken' "$GH_CALL"
+    FOUND=12 KIND=crash DUMP_NOTE="no dump: why" run bash step.sh
+    grep -q '^comment$' "$GH_CALL"
+    grep -q '^Dump: no dump: why$' "$GH_CALL"
+    FOUND=12 KIND=crash DUMP_NOTE="" run bash step.sh
+    ! grep -q '^Dump:' "$GH_CALL"
+}
+
 @test "perf-full's last step fails the run on a regression, a scenario that did not run, and no report" {
     _step_run perf-full.yml "Fail the run on a regression or a scenario that did not run" > "$BATS_TEST_TMPDIR/step.sh"
     REGRESSIONS=0 RUN_FAILURES=0 run bash "$BATS_TEST_TMPDIR/step.sh"

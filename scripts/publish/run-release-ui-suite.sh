@@ -93,6 +93,10 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
     if ui_test_timed_out; then
         echo "release-ui: attempt $attempt hit the ${ATTEMPT_SECS}s bound; its process tree was killed."
     fi
+    # The CLI ended an app that refused the request, so its own way out was not checked. Said, not judged.
+    if printf '%s\n' "$out" | grep -a -q '^\[spawn\] WARN: app.quit was refused'; then
+        echo "release-ui: the app refused app.quit in attempt $attempt and was stopped; how it exits by itself was not checked."
+    fi
     exit_hung=""
     if printf '%s\n' "$out" | grep -a -q '^\[spawn\] WARN: '; then
         # The CLI left the app running. Let it finish before the kill below.
