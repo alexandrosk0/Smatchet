@@ -45,7 +45,7 @@ struct IssueDraft {
     /** The queued create this draft was opened from, null for any other draft. The queue leaves that row alone while a
      *  copy of the draft lives and deletes it once the draft is created or queued. Never written to JSON. */
     std::shared_ptr<const smatchet::sync::PendingCreateHold> ReplacesPending;
-    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedCreateAccountMark at submit
+    std::string QueuedAccount; // a create that may be queued: smatchet::cache_keys::QueuedAccountMark at submit
 };
 
 struct RequiredFieldSet {

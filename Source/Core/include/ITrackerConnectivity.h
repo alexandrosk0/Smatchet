@@ -16,9 +16,21 @@ enum class TrackerReachabilityProbeKind {
     ServiceUnavailable,
 };
 
+/// Whose API key a tracker answered to. Only Linear fills it in: its issue keys and team keys do not say which
+/// workspace they belong to. The ids are private: never log them, and store them only as hashes.
+struct TrackerAccountIdentity {
+    std::string WorkspaceId;
+    std::string WorkspaceName;
+    std::string WorkspaceUrlName; ///< the workspace's part of an issue's web address
+    std::string UserId;
+
+    bool IsKnown() const noexcept { return !WorkspaceId.empty() && !UserId.empty(); }
+};
+
 struct TrackerReachabilityProbeResult {
     TrackerReachabilityProbeKind Kind = TrackerReachabilityProbeKind::TransportDown;
-    std::string Diagnostic;
+    std::string Diagnostic; ///< shown and logged: the state, or the tracker's error text without credentials
+    TrackerAccountIdentity Account{};
 };
 
 /// ListProjectsTyped's result: the visible projects, or why listing them failed.

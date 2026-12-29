@@ -170,10 +170,26 @@ bool LocalCacheManager::DeleteLeftViewRow(std::int64_t id) {
     }
 }
 
-bool LocalCacheManager::ClearLeftViewRows() {
+bool LocalCacheManager::ClearLeftViewRows(
+    const std::function<bool(const std::string&, const std::string&)>& isCleared) {
     try {
         const ConnGuard guard(*this, "ClearLeftViewRows");
-        conn(guard).exec("DELETE FROM left_view_history");
+        SQLite::Transaction txn(conn(guard), SQLite::TransactionBehavior::IMMEDIATE); // reads, then writes
+        std::vector<std::int64_t> ids;
+        SQLite::Statement rows(conn(guard), "SELECT id, backend_key, browse_url FROM left_view_history");
+        while (rows.executeStep()) {
+            if (isCleared(rows.getColumn(1).getString(), rows.getColumn(2).getString())) {
+                ids.push_back(rows.getColumn(0).getInt64());
+            }
+        }
+        rows.reset(); // an open read would keep the commit waiting
+        SQLite::Statement clear(conn(guard), "DELETE FROM left_view_history WHERE id = ?");
+        for (const std::int64_t id : ids) {
+            clear.bind(1, id);
+            clear.exec();
+            clear.reset();
+        }
+        txn.commit();
         return true;
     } catch (const std::exception& ex) {
         LOG_WARN("LocalCacheManager::ClearLeftViewRows failed: %s", ex.what());

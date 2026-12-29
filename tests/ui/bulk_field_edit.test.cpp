@@ -1723,17 +1723,15 @@ static void RegisterHeldEditToast(ImGuiTestEngine* engine) {
         for (const bool site : {false, true}) {
             // An edit made with an earlier API key, then one made for a GitHub server the settings do not name.
             edit.Target.QueuedAccount = site ? "" : "uitest-earlier-key";
-            if (site) {
-                edit.Target.BackendKey = "GitHub@git.example.invalid/octo/one";
-            }
+            edit.Target.BackendKey = site ? "GitHub@git.example.invalid/octo/one" : "Linear:UITEST";
             edit.BulkJobId = 0;
             const std::string reason =
                 site ? SmatchetLocalization::T("offline.waits_for_site",
                                                "Not sent: the settings name another server than this issue's. It waits "
                                                "in the offline queue until those settings are back.")
                      : SmatchetLocalization::T("toast.field_edit_waits_for_key",
-                                               "Not sent: the API key was changed after this edit was made. It waits "
-                                               "in the offline queue.");
+                                               "Not sent: the account of the API key has changed or is not known yet. "
+                                               "It waits in the offline queue.");
             SmatchetToastManager::Instance().ClearHistory();
             sendAndTakeBack();
             const ToastHistoryEntry* one =

@@ -13,6 +13,7 @@
 #include "StringUtil.h"
 #include "TimeNowPure.h"
 #include "TrackerError.h"                        // TrackerError is only forward-declared by TicketSyncService.h
+#include "Sync/TrackerAccountService.h"          // whose Linear key it is, asked before its first sync
 #include "Sync/RemoteVersionPure.h"              // never persist a row older than the cached version
 #include "TicketSyncMeta.h"                      // BuildSyncMeta: the tracker version stored beside each saved row
 #include "Sync/RefusalIsolatingFetchPure.h"      // refusal-isolating key-batch download (shared with the monitor)
@@ -866,7 +867,7 @@ void TicketSyncService::SyncWithBackend(const TrackerConfig* configOverride, con
 }
 
 void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                                            smatchet::sync::SyncMode mode) {
+                                            smatchet::sync::SyncMode mode, bool accountAsked) {
     if (startsBlocked_.load()) {
         LOG_INFO("TicketSyncService::SyncWithBackend held back: the local cache is being recreated; it runs when the "
                  "recreate finishes.");
@@ -882,9 +883,11 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
     }
     LOG_INFO("TicketSyncService::SyncWithBackend started (asynchronous streaming refresh).");
 
-    if (configOverride == nullptr || viewsOverride == nullptr) {
-        // The config file and the views file are read on a worker (Pillar 2): a recreate's follow-up, sync.full and
-        // the view.* commands pass no config (or no views), and parsing them here would run on the frame.
+    if (configOverride == nullptr || viewsOverride == nullptr ||
+        (!accountAsked && smatchet::sync::NeedsAccountIdentification(*configOverride))) {
+        // A new Linear key is asked for its account before anything is read with it. The config file and the views file
+        // are read on a worker (Pillar 2): a recreate's follow-up, sync.full and the view.* commands pass no config (or
+        // no views), and parsing them here would run on the frame.
         SyncWithBackendLoadingViews_(configOverride, viewsOverride, mode);
         return;
     }
@@ -955,9 +958,17 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
     deps_.LaunchBackgroundTask([self, deps, alive, haveCfg, haveViews, cfgGiven, viewsGiven, mode, seq, counted]() {
         /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - config + views file read and parse, off the UI thread
         // A missing config file loads as the defaults, the same as sync.full.
-        const TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
+        TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
         ViewsStore views = haveViews ? viewsGiven : ConfigManager::LoadViewsOrBootstrap(cfg);
         if (alive->load()) { // a destroyed service has nothing to sync, and its deps may be gone
+            try {
+                // May wait for the network. Without an answer the sync goes ahead under the API key's own cache key.
+                (void)deps->IdentifyTrackerAccount(cfg);
+            } catch (const std::exception& ex) {
+                LOG_WARN("TicketSyncService: asking for the API key's account failed: %s", ex.what());
+            }
+        }
+        if (alive->load()) {
             deps->PostToMainThread([self, alive, cfg, views, mode, seq, counted]() {
                 if (!alive->load()) {
                     return; // the pane's service was destroyed while the files were read
@@ -969,7 +980,8 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
                     self->FoldDroppedRequest_(mode, seq);
                     return;
                 }
-                self->SyncWithBackendNow_(&cfg, &views, mode); // not a new request: it keeps its place
+                self->SyncWithBackendNow_(&cfg, &views, mode,
+                                          /*accountAsked=*/true); // not a new request: it keeps its place
             });
         }
     });
@@ -992,106 +1004,123 @@ void TicketSyncService::FoldDroppedRequest_(smatchet::sync::SyncMode mode, std::
     }
 }
 
-bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy) {
-    // Swap Backend type safely before starting the worker.
-    std::string newTracker = cfgCopy.TrackerType;
-    if (newTracker.empty())
-        newTracker = "Jira";
-    const std::string trackerLower = ToLowerAsciiCopy(newTracker);
-    const std::string currentType = deps_.BackendConnectivity() ? deps_.BackendConnectivity()->GetTrackerType() : "";
-    // Normalize currentType to lowercase too — JiraClient/PlaneClient report mixed case
-    // ("Jira" / "Plane") while GitHubClient reports lowercase ("github"). Compare in one
-    // case to avoid silent miss on a GitHub→Plane switch (etc.).
-    const std::string currentLower = ToLowerAsciiCopy(currentType);
-    const bool isCurrentlyJira = (currentLower == "jira");
-    const bool isCurrentlyPlane = (currentLower == "plane");
-    const bool isCurrentlyGitHub = (currentLower == "github");
-    const bool isCurrentlyLinear = (currentLower == "linear");
+std::string TicketSyncService::BackendKindToCreate_(const TrackerConfig& cfg, const std::string& cacheKey,
+                                                    bool& siteChange) {
+    siteChange = false;
+    // JiraClient / PlaneClient report mixed case ("Jira" / "Plane") while GitHubClient reports lowercase ("github").
+    // Compare in one case to avoid a silent miss on a GitHub -> Plane switch (etc.).
+    const std::string wanted = ToLowerAsciiCopy(cfg.TrackerType.empty() ? std::string("Jira") : cfg.TrackerType);
+    const ITrackerConnectivity* const live = deps_.BackendConnectivity();
+    const std::string current = live ? ToLowerAsciiCopy(live->GetTrackerType()) : std::string();
+    if (wanted != current) {
+        for (const char* kind : {"Plane", "Jira", "GitHub", "Linear"}) {
+            if (EqualsIgnoreCaseAscii(wanted, kind)) {
+                return kind;
+            }
+        }
+    }
+    std::string applied = lastAppliedCacheKey_;
+    if (applied.empty() && EqualsIgnoreCaseAscii(wanted, "Linear")) {
+        applied = deps_.CacheBackendKey(); // the startup client was built before anyone asked whose API key it is
+    }
+    if (applied.empty() || cacheKey == applied) {
+        return std::string();
+    }
+    // Build the client fresh (it may hold per-site state such as Plane's key-to-id map); the caller treats it as a
+    // backend switch.
+    siteChange = true;
+    return ConfigManager::NormalizeViewsBackendKey(wanted);
+}
 
+bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy) {
     // Issue #979: pass the live cfgCopy into every Create — the factory must build the
     // new client from the caller's in-memory config, not a disk re-read that races the
     // debounced prefs save.
     const std::string newCacheKey = smatchet::cache_keys::TrackerCacheBackendKey(cfgCopy);
-    // The kind to build, empty when the live backend already serves this tracker and site.
-    std::string createKind;
     bool siteChange = false; // same tracker kind, another site or account (#2268)
-    if (trackerLower == "plane" && !isCurrentlyPlane) {
-        createKind = "Plane";
-    } else if (trackerLower == "jira" && !isCurrentlyJira) {
-        createKind = "Jira";
-    } else if (trackerLower == "github" && !isCurrentlyGitHub) {
-        createKind = "GitHub";
-    } else if (trackerLower == "linear" && !isCurrentlyLinear) {
-        createKind = "Linear";
-    } else if (!lastAppliedCacheKey_.empty() && newCacheKey != lastAppliedCacheKey_) {
-        // Build the client fresh (it may hold per-site state such as Plane's key-to-id map) and treat it as a
-        // backend switch below.
-        createKind = ConfigManager::NormalizeViewsBackendKey(newTracker);
-        siteChange = true;
-    }
-    bool backendSwapped = false;
-    if (!createKind.empty()) {
-        ITrackerBackendFactory* const factory = deps_.BackendFactory();
-        if (!factory) {
-            // A controller that was never Initialize()d (a headless embedder, a test) has none. Do not run the session
-            // against the old tracker (its issues would be cached under the new one's key): say so where the status
-            // surface reads it, and leave the applied key alone so a later sync retries.
-            LOG_WARN("TicketSyncService: no backend factory; the sync is not started (it cannot switch to %s).",
-                     createKind.c_str());
-            deps_.SetLastTrackerTicketSyncWarning("Sync not started: no tracker backend can be created for " +
-                                                      createKind + " in this session.",
-                                                  /*transient=*/false);
-            return false;
-        }
-        // The client and the site's key go in as one value: a write latched on another thread meanwhile gets both
-        // from the old site or both from the new one (#2871).
-        deps_.SetBackend(factory->Create(createKind, cfgCopy), newCacheKey);
-        if (siteChange) {
-            LOG_INFO("TicketSyncService: Recreated %s client for site '%s'.", createKind.c_str(),
-                     smatchet::cache_keys::DescribeCacheBackendKey(newCacheKey).c_str());
-        } else {
-            LOG_INFO("TicketSyncService: Switched backend to %s.", createKind.c_str());
-        }
-        backendSwapped = true;
-    }
-    lastAppliedCacheKey_ = newCacheKey;
-
-    // The backend stays: stamp the namespace of the requested tracker site anyway (multi-grid Slice 1b, #2268).
-    // Idempotent; it covers a context whose key was never wired (e.g. a test fixture), so the first sync writes
-    // under the right namespace, not under "".
-    if (!backendSwapped) {
+    const std::string createKind = BackendKindToCreate_(cfgCopy, newCacheKey, siteChange);
+    if (createKind.empty()) {
+        lastAppliedCacheKey_ = newCacheKey;
+        // The backend stays: stamp the namespace of the requested tracker site anyway (multi-grid Slice 1b, #2268).
+        // Idempotent; it covers a context whose key was never wired (e.g. a test fixture), so the first sync writes
+        // under the right namespace, not under "".
         deps_.SetCacheBackendKey(newCacheKey);
+        return true;
     }
-
-    // Backend switch (another kind, or another site of the same kind): clear in-memory tickets
-    // so the old backend's items don't linger in the grid while the new backend's first fetch
-    // is in flight. Without this, switching Jira → GitHub (or site A → site B) leaves stale
-    // tickets visible and the per-row update path tries to mutate them against the new
-    // backend, which fails or silently writes to the wrong tracker. SQLite cache rows survive
-    // under their own key — switching back later re-populates ActiveTickets via the cache
-    // hydrate path.
-    if (backendSwapped) {
-        refusedKeys_.Clear(); // another tracker or site: what the old one refused says nothing about this one
-        {
-            // Clear + publish under ONE ActiveTicketsMutex scope (issue #1081). Publishing
-            // outside the lock raced worker-thread writers (offline-replay RefreshLocalData,
-            // UpdateTicket) and locked readers (GetActiveTicketsSnapshot) on the shared_ptr
-            // control block — C++14 UB, the primary std::terminate candidate of the crash.
-            // Contract: GridLiveContext.h — activeTicketsPublished_ is guarded by
-            // activeTicketsMutex_.
-            std::lock_guard<std::mutex> lk(deps_.ActiveTicketsMutex());
-            deps_.ActiveTickets().clear();
-            deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>());
-        }
+    ITrackerBackendFactory* const factory = deps_.BackendFactory();
+    if (!factory) {
+        // A controller that was never Initialize()d (a headless embedder, a test) has none. Do not run the session
+        // against the old tracker (its issues would be cached under the new one's key): say so where the status
+        // surface reads it, and leave the applied key alone so a later sync retries.
+        LOG_WARN("TicketSyncService: no backend factory; the sync is not started (it cannot switch to %s).",
+                 createKind.c_str());
+        deps_.SetLastTrackerTicketSyncWarning("Sync not started: no tracker backend can be created for " + createKind +
+                                                  " in this session.",
+                                              /*transient=*/false);
+        return false;
+    }
+    const std::string previousKey = deps_.CacheBackendKey();
+    // A new pane gets its first client here, and may show this site's cached rows by now: keep them.
+    const bool firstClientOfSite = deps_.BackendConnectivity() == nullptr && previousKey == newCacheKey;
+    // The client and the site's key go in as one value: a write latched on another thread meanwhile gets both
+    // from the old site or both from the new one (#2871).
+    deps_.SetBackend(factory->Create(createKind, cfgCopy), newCacheKey);
+    lastAppliedCacheKey_ = newCacheKey;
+    if (siteChange) {
+        LOG_INFO("TicketSyncService: Recreated %s client for site '%s'.", createKind.c_str(),
+                 smatchet::cache_keys::DescribeCacheBackendKey(newCacheKey).c_str());
+    } else {
+        LOG_INFO("TicketSyncService: Switched backend to %s.", createKind.c_str());
+    }
+    refusedKeys_.Clear(); // another tracker or site: what the old one refused says nothing about this one
+    if (firstClientOfSite) {
+        // The grid reads revision 0 as "the first load still runs": a first sync that brings no rows would leave it so.
         deps_.BumpActiveTicketsRevision();
-        // Invariant (see file-level comment ~L108): every ActiveTickets-mutating path
-        // flips the Lua-window-bump flag so downstream Lua-side window state stays
-        // synchronised with the grid.
-        deps_.SetPendingLuaWindowBump(true);
-        LOG_INFO("TicketSyncService: Cleared in-memory ActiveTickets on backend change.");
-        deps_.OnRosterClearedByBackendSwap(); // the new site's saved rows come back in, off this thread
+    } else {
+        DropRowsOfPreviousSite_(cfgCopy, previousKey);
     }
+    deps_.OnRosterClearedByBackendSwap(); // the new site's or account's saved rows come back in, off this thread
     return true;
+}
+
+// Backend switch (another kind, or another site of the same kind): clear in-memory tickets
+// so the old backend's items don't linger in the grid while the new backend's first fetch
+// is in flight. Without this, switching Jira → GitHub (or site A → site B) leaves stale
+// tickets visible and the per-row update path tries to mutate them against the new
+// backend, which fails or silently writes to the wrong tracker. SQLite cache rows survive
+// under their own key — switching back later re-populates ActiveTickets via the cache
+// hydrate path.
+void TicketSyncService::DropRowsOfPreviousSite_(const TrackerConfig& cfg, const std::string& previousKey) {
+    // Only a Linear pane whose own user became known keeps rows: those whose address names the user's workspace.
+    const std::string keptUrlPrefix =
+        smatchet::cache_keys::IsSameLinearSiteIdentified(cfg, previousKey, deps_.CacheBackendKey())
+            ? smatchet::cache_keys::LinearIssueUrlPrefix(cfg)
+            : std::string();
+    std::size_t kept = 0;
+    {
+        // Clear + publish under ONE ActiveTicketsMutex scope (issue #1081). Publishing
+        // outside the lock raced worker-thread writers (offline-replay RefreshLocalData,
+        // UpdateTicket) and locked readers (GetActiveTicketsSnapshot) on the shared_ptr
+        // control block — C++14 UB, the primary std::terminate candidate of the crash.
+        // Contract: GridLiveContext.h — activeTicketsPublished_ is guarded by
+        // activeTicketsMutex_.
+        std::lock_guard<std::mutex> lk(deps_.ActiveTicketsMutex());
+        std::vector<CachedTicket>& rows = deps_.ActiveTickets();
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [&keptUrlPrefix](const CachedTicket& row) {
+                                      return keptUrlPrefix.empty() || row.GetFieldValue("url").compare(
+                                                                          0, keptUrlPrefix.size(), keptUrlPrefix) != 0;
+                                  }),
+                   rows.end());
+        kept = rows.size();
+        deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>(rows));
+    }
+    deps_.BumpActiveTicketsRevision();
+    // Invariant (see file-level comment ~L108): every ActiveTickets-mutating path
+    // flips the Lua-window-bump flag so downstream Lua-side window state stays
+    // synchronised with the grid.
+    deps_.SetPendingLuaWindowBump(true);
+    LOG_INFO("TicketSyncService: Cleared in-memory ActiveTickets on backend change (%zu kept).", kept);
 }
 
 void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const ViewsStore& viewsCopy,
@@ -1184,6 +1213,7 @@ std::string TicketSyncService::LoadSessionMeta() {
 void TicketSyncService::RunStreamingWorkerBody(std::uint64_t reqId, const TrackerConfig& cfgCopy,
                                                const ViewsStore& viewsCopy, smatchet::sync::SyncMode mode) {
     try {
+        deps_.AdoptProvenQueuedWrites(cfgCopy);
         // Versions of the rows already cached, so a fetched row older than its cached copy is never persisted.
         const std::string metaReadError = LoadSessionMeta();
         std::string fallbackReason;

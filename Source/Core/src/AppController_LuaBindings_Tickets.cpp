@@ -199,7 +199,7 @@ static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const st
 // Sol-free interface methods kept on AppController (see AppController.h); Impl forwards to app_.
 std::vector<CachedTicket> AppController::LuaGetActiveTicketsBind() {
     const PendingActionTarget target = LatchPendingActionTarget();
-    const auto snap = TicketsSnapshotForTarget_(target);
+    const auto snap = TicketsSnapshotForScript_(target);
     if (!snap) {
         return {};
     }
@@ -274,8 +274,10 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaGetTicketBind(sol::
         }
         return {sol::make_object(sv, sol::nil), "Ticket not loaded in the focused view"};
     }
+    // The pane may still have the key of the previous Linear user, whose saved issues are not for this one (ADR 0028).
     auto cacheSnap = std::atomic_load(&app_.Cache);
-    if (cacheSnap && cacheSnap->TryGetTicket(target.BackendKey, issueId, ticket)) {
+    if (cacheSnap && app_.ShowsRowsOf_(target.BackendKey) &&
+        cacheSnap->TryGetTicket(target.BackendKey, issueId, ticket)) {
         ticket.EditTarget = target;
         return {sol::make_object(sv, ticket), ""};
     }

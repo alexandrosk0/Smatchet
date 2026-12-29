@@ -1335,6 +1335,11 @@ void SmatchetUI::drawActiveProjectGridRows(ActiveProjectDrawCtx& ctx) {
                                pane.filteredIndices.end());
     const bool rowsShrunk = pane.filteredIndices.size() != oldFilteredCount;
     const std::vector<size_t>& indicesToUse = pane.filteredIndices;
+    std::string& boundKey = pane.gridState.BoundBackendKey;
+    if (boundKey != ctx.cacheBackendKey &&
+        smatchet::cache_keys::IsSameLinearSiteIdentified(ctx.d.cfg, boundKey, ctx.cacheBackendKey)) {
+        boundKey = ctx.cacheBackendKey; // the same rows under their final key: an open editor keeps its text
+    }
     pane.gridState.BindBackend(ctx.cacheBackendKey);
     RemapGridSelectionIdentity(pane, tickets, columns, gridSortSig, rowsShrunk);
 

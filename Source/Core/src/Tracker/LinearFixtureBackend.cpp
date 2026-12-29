@@ -3,7 +3,9 @@
 
 #include "LinearFixtureBackend.h"
 
+#include "ConfigManager.h"
 #include "ITrackerBackendFactory.h"
+#include "LinearAccount.h"
 #include "LinearIssueMappingPure.h"
 #include "Logger.h"
 
@@ -62,7 +64,7 @@ LinearFixtureBackend::LinearFixtureBackend(const std::string& fixturePath)
     tickets_ = MapLinearIssueNodesToTickets(*nodes);
 }
 
-TrackerReachabilityProbeResult LinearFixtureBackend::ProbeReachability(const TrackerConfig& /*cfg*/) {
+TrackerReachabilityProbeResult LinearFixtureBackend::ProbeReachability(const TrackerConfig& cfg) {
     TrackerReachabilityProbeResult out;
     if (!loadError_.empty()) {
         out.Kind = TrackerReachabilityProbeKind::ServiceUnavailable;
@@ -71,6 +73,12 @@ TrackerReachabilityProbeResult LinearFixtureBackend::ProbeReachability(const Tra
     }
     out.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
     out.Diagnostic = "LinearFixtureBackend (no network)";
+    // Of this API key only: a real key that was used with the fixture is never taken for the account of another one.
+    const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
+    out.Account.WorkspaceId = "fixture-workspace-" + keyHash;
+    out.Account.WorkspaceName = "Acme";
+    out.Account.WorkspaceUrlName = "acme"; // the workspace in the addresses of the fixture's issues
+    out.Account.UserId = "fixture-user-" + keyHash;
     return out;
 }
 

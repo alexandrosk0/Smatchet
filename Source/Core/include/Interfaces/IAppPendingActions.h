@@ -13,6 +13,7 @@
 #include "PendingActionTypes.h"
 
 #include <cstdint>
+#include <functional>
 #include <memory>
 #include <string>
 #include <vector>
@@ -20,6 +21,8 @@
 namespace smatchet {
 namespace sync {
 class QueuedRowDiscards;
+struct HeldRowSend;
+enum class HeldRowSendResult;
 } // namespace sync
 } // namespace smatchet
 
@@ -57,6 +60,11 @@ class IAppPendingActions {
     virtual void DeleteDeadPendingActions(const std::vector<std::int64_t>& deadIds) = 0;
     /// A `needs_review` action the user confirmed did not land: queue it to send again.
     virtual void SendPendingActionAgain(std::int64_t id) = 0;
+
+    /// "Send with the current key": gives a queued row to the account the user confirmed, on a worker, and replays it.
+    /// `onDone` runs on the UI thread. Nothing changes when the account or the row is not what was confirmed.
+    virtual void SendHeldRow(const smatchet::sync::HeldRowSend& send,
+                             std::function<void(smatchet::sync::HeldRowSendResult)> onDone) = 0;
 
     /// Reread every offline queue, restart its replay timer and replay (the queue panel's retry button).
     virtual void RetryOfflineQueuesNow() = 0;

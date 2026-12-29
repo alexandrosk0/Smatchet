@@ -57,8 +57,9 @@ VoidResult AppController::StartTakeOverOlderQueues() {
                 }
                 outcome.Result = open->TakeOverOlderQueues(paths, note, &shuttingDown_);
                 // The rows carry the older version's keys, so nothing sends them before the last step here is done.
-                RunOneTimeCacheMigrations_(*open, focusedKey,
-                                           smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load()));
+                const TrackerConfig cfg = ConfigManager::Load();
+                RunOneTimeCacheMigrations_(*open, smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, focusedKey),
+                                           smatchet::cache_keys::LegacyCacheKeyRekeys(cfg));
                 outcome.Left = open->FindOlderQueues(paths, &shuttingDown_);
             } catch (const std::exception& ex) {
                 LOG_ERROR("AppController: taking over an older version's queue failed: %s", ex.what());
