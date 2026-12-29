@@ -48,6 +48,9 @@ The matrix takes the settings of an older release from that release: what it lis
 ### Eval case
 none — not agent-reviewable (the diff of #3467 does not show that a release script compares the settings of two versions).
 
+### Second finding of the same kind
+With the matrix green, the next step of the job failed, the draft differential run of #3475. Its six steps for the grid column and save-view commands had never been sent to a build that has these commands: v0.7.0, the newest release it was tried with, has none of them (run 52521548866). The steps named the columns `status` and `summary` instead of `field:status` and `field:summary`, and expected a save to succeed with nothing to save. The stand-in app of the bats suite now answers these commands as the app does.
+
 ### Filed as
 Fixed in the PR that adds this entry (#3487).
 
