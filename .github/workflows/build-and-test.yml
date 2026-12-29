@@ -2765,10 +2765,12 @@ jobs:
     # the full set of static libraries (which would be ~15+ min, too heavy for
     # per-PR). A dry-run resolves all targets + dependency edges; a broken graph
     # (missing target, wrong dep) fails here. Actual library output is NOT
-    # produced — this is a graph-resolution smoke only.
+    # produced.
+    # It then compiles, without linking, the sources that no other per-PR job
+    # compiles: the DX12 host, the DX12 plugin libraries and the core sources with
+    # Unreal-only code. #3443 broke the host and passed every check.
     #
-    # NOT a required branch-protection check (branch-protection changes are
-    # out-of-scope); it runs as a non-required advisory PR check.
+    # A required check: project.config.json lists its name under required_contexts.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
@@ -2820,12 +2822,17 @@ jobs:
       # the compiled output links correctly or that the packaged .lib files are
       # byte-valid. A full packaging build (SmatchetCore_DX12 + all deps) would
       # provide that guarantee but takes ~15+ min and would double CI cost per PR.
+      # The step after this one compiles the DX12-only part of it.
       # The nightly sanitizer run and the publish preset provide the deeper gate
       # on develop-post-merge; this per-PR smoke closes the "graph silently broken"
       # gap at low cost.
       - name: Validate packaging graph (Ninja dry-run)
         shell: bash
         run: cmake --build --preset ninja-iter-unreal-msvc -- -n 2>&1 | head -200
+
+      - name: Compile the sources only the DX12/Unreal targets build
+        shell: bash
+        run: bash scripts/ci/compile-dx12-only-objects.sh build/ninja-iter-unreal-msvc
 
       - name: Report sccache stats
         if: always()
