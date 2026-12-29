@@ -1762,15 +1762,20 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
     done
 }
 
-@test "run fault: a build that never goes quiet after the replay fails the run by name; a quiet one prints how long it took" {
+@test "run fault: after the replay the issues are waited for and a build that never goes quiet fails by name" {
     _builds
     _run
     _passes
-    [[ "$output" == *"session replay of v0.7.0: the last request came "*" s after the queue was empty"* ]] || { echo "$output"; false; }
-    [[ "$output" == *"session replay of candidate: the last request came "*" s after the queue was empty"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"session replay of v0.7.0: every issue had its status "*" s after the queue was empty"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"session replay of candidate: every issue had its status "*" s after the queue was empty"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    # A build that does not read the delivered issues back is waited for, named, and compared as it is.
+    _fault replay-no-read-back "session replay of candidate: the delivered issues had no status 60 s after the queue was empty" \
+        "answers / replay / tickets.list_active#1 / data / items / UPG-"
     rm -rf "$W/work"
     _builds
-    DIFF_STUB_FAULT=never-quiet _run --draft
+    # Waits five times as long as the other cases: a gap between two requests of a busy machine is not quiet.
+    DIFF_STUB_FAULT=never-quiet DIFFERENTIAL_SETTLE=0.1 _run --draft
     _fails "session replay of candidate: sync did not go idle within 60 s of the queue being empty"
 }
 
@@ -1785,8 +1790,10 @@ contract = [line.split()[1] for line in open(os.path.join(sys.argv[1], "tests", 
             if line.startswith("global ")]
 assert len(contract) > 30 and not sorted(set(contract) - set(probed)), sorted(set(contract) - set(probed))
 code = script.lua_walk_code(701, 1400)
+# By name a script gets the sandbox's value, also for a name the state lists with another one.
+assert "local v = _ENV[n] if v ~= nil then if g[n] == nil then h[n] = '*' end g[n] = v end" in code, code
 assert "'%s'" % " ".join(probed) in code and code.endswith("string.sub(s, 701, 1400)"), code
-assert "string.format('%%%02X', string.byte(c))" in code and "'[^%w_]'" in code and "_ENV[n] ~= nil" in code, code
+assert "string.format('%%%02X', string.byte(c))" in code and "'[^%w_]'" in code , code
 assert len(code) < 2000, len(code)
 names = script.lua_walk_names("a%2Cb%3Dc=number,error=function*,smatchet=table,smatchet.get_ticket=function,sol%2E%E2%98%A2=userdata")
 assert names == {"a,b=c": "number", "error": "function (by lookup, not listed)", "smatchet": "table",

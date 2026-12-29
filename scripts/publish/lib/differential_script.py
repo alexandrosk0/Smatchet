@@ -478,14 +478,15 @@ def lua_probed_names():
 # The walk that lists a state's globals and the members of its tables, as "name=type" joined by commas, after
 # its length in bytes and a colon. A name is listed when `pairs` finds it, or when lua_probed_names() has it and
 # it holds a value: then its type ends in `*`, read as LUA_BY_LOOKUP, because a script that lists the globals
-# does not see it and a script that calls it does. Every byte of a name outside [A-Za-z0-9_] is written as a percent sign and two hex digits, so a slice never ends inside
+# does not see it and a script that calls it does. For every probed name the value is the one a script gets by
+# that name: a state whose `_G` lists Lua's own `load` while the sandbox holds `false` for it reports `boolean`. Every byte of a name outside [A-Za-z0-9_] is written as a percent sign and two hex digits, so a slice never ends inside
 # a character and a name may hold a comma, a dot or an equals sign. A result is cut at 800 characters by
 # debug.lua_eval, so the driver asks for it a slice at a time, until it holds the length the build stated.
 LUA_WALK = (
     "local function e(n) return (string.gsub(n, '[^%%w_]', function(c) return string.format('%%%%%%02X', string.byte(c)) "
     "end)) end local g, h, out = {}, {}, {} for k, v in pairs(_G) do if type(k) == 'string' then g[k] = v end end "
-    "for n in string.gmatch('%(probed)s', '[^ ]+') do if g[n] == nil and _ENV[n] ~= nil then g[n] = _ENV[n] "
-    "h[n] = '*' end end for k, v in pairs(g) do out[#out + 1] = e(k) .. '=' .. type(v) .. (h[k] or '') "
+    "for n in string.gmatch('%(probed)s', '[^ ]+') do local v = _ENV[n] if v ~= nil then "
+    "if g[n] == nil then h[n] = '*' end g[n] = v end end for k, v in pairs(g) do out[#out + 1] = e(k) .. '=' .. type(v) .. (h[k] or '') "
     "if type(v) == 'table' and k ~= '_G' and k ~= 'base' then for m, mv in pairs(v) do if type(m) == 'string' then "
     "out[#out + 1] = e(k) .. '.' .. e(m) .. '=' .. type(mv) end end end end table.sort(out) "
     "local s = table.concat(out, ',') return #s .. ':' .. string.sub(s, %(first)d, %(last)d)")

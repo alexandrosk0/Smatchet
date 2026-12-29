@@ -43,7 +43,7 @@ FAULTS = (
     "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
-    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "lua-length-wrong", "lua-no-length", "lua-length-changes", "never-quiet",
+    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "lua-length-wrong", "lua-no-length", "lua-length-changes", "never-quiet", "replay-no-read-back",
     "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
     "nested-file-changed", "image-first-differs",
 )
@@ -242,8 +242,10 @@ class App:
                 summary += " (as the candidate stores it)"
             if self.fault == "db-row-lost" and issue["key"] == "UPG-3":
                 continue
-            self.db.execute("INSERT INTO tickets_v2 VALUES ('Jira', ?, ?, ?, ?)",
-                            (issue["key"], summary, issue["fields"]["status"]["name"], now_text()))
+            status = issue["fields"]["status"]["name"]
+            if self.fault == "replay-no-read-back" and summary.startswith("Differential queued create"):
+                status = ""  # the row the create left, never read back from the tracker
+            self.db.execute("INSERT INTO tickets_v2 VALUES ('Jira', ?, ?, ?, ?)", (issue["key"], summary, status, now_text()))
         self.db.commit()
         return True
 
@@ -528,12 +530,13 @@ def keep_reading(app):
             app.http("GET", "/rest/api/3/myself")
         except (OSError, ValueError):
             pass
-        time.sleep(0.02)
+        time.sleep(0.002)
 
 
 def serve(app):
     if app.fault == "never-quiet":
-        threading.Thread(target=keep_reading, args=(app,), daemon=True).start()
+        for _ in range(3):
+            threading.Thread(target=keep_reading, args=(app,), daemon=True).start()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass

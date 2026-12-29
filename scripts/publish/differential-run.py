@@ -83,7 +83,7 @@ DB_NAME = capture.DB_NAME
 ON_WINDOWS = os.name == "nt"
 # Waits that let a build finish something it does on a timer; the bats cases, whose stub has no timers, shorten them.
 SETTLE = 1.0 if ON_WINDOWS else float(os.environ.get("DIFFERENTIAL_SETTLE", "1"))
-REPLAY_QUIET_SECONDS, REPLAY_LIMIT_SECONDS = 6.0, 60.0
+REPLAY_QUIET_SECONDS, REPLAY_LIMIT_SECONDS = 3.0, 60.0
 # The endpoint allows a burst of 20 calls and then 5 a second; the script stays under that.
 PACE_S = 0.22 if ON_WINDOWS else float(os.environ.get("DIFFERENTIAL_PACE", "0"))
 CALL_TIMEOUT_S = 90
@@ -397,6 +397,38 @@ class Driver:
             time.sleep(SETTLE)
         self.fail("session %s: %s, not within %d s" % (self.session, what, seconds))
         return False
+
+    def after_replay(self):
+        """Waits, each step bounded, for the result of the replay: the creates delivered and the queue empty, the
+        delivered issues read back, the build quiet. What did not happen in time is said by name."""
+        if not self.wait_until("the tracker receives the two queued creates and the queue is then empty",
+                               lambda: len(self.tracker.creates_since(0)) >= self.creates_before_queue + 2
+                               and not capture.items_of((self.data("offline.list_pending", {"limit": 200}) or {}).get("creates")),
+                               240):
+            return
+        # A build reads the issues it has just created back a little later, and what it then stores is part of the
+        # result. A build that does not read them back in time is compared as it is: the note says so, and the
+        # rows it lacks are differences.
+        wanted, started = set(self.tracker.issue_keys()), time.time()
+
+        def complete():
+            listed = capture.items_of(self.data("tickets.list_active", {"limit": 200}))
+            return wanted <= set(str(item.get("id")) for item in listed if isinstance(item, dict) and item.get("status"))
+
+        deadline, read_back = started + max(2.0, REPLAY_LIMIT_SECONDS * SETTLE), False
+        while not read_back and time.time() < deadline and self.instance is not None and self.instance.process.poll() is None:
+            read_back = complete()
+            if not read_back:
+                time.sleep(SETTLE)
+        if read_back:
+            self.notes.append("session replay of %s: every issue had its status %.1f s after the queue was empty"
+                              % (self.build.tag, time.time() - started))
+        else:
+            self.notes.append("session replay of %s: the delivered issues had no status %d s after the queue was empty; "
+                              "the build is compared as it is" % (self.build.tag, REPLAY_LIMIT_SECONDS))
+        if self.settle(quiet=REPLAY_QUIET_SECONDS, limit=REPLAY_LIMIT_SECONDS) is None:
+            self.fail("session replay of %s: sync did not go idle within %d s of the queue being empty"
+                      % (self.build.tag, REPLAY_LIMIT_SECONDS))
 
     def wait_synced(self):
         wanted = set(self.tracker.issue_keys())
@@ -718,20 +750,7 @@ class Driver:
         if name == "queue":
             self.tracker.down()
         if name == "replay":
-            self.wait_until("the tracker receives the two queued creates and the queue is then empty",
-                            lambda: len(self.tracker.creates_since(0)) >= self.creates_before_queue + 2
-                            and not capture.items_of((self.data("offline.list_pending", {"limit": 200}) or {}).get("creates")),
-                            240)
-            # Longer than after a step: a build may read the issues it has just created back a little later, and
-            # what it then stores is part of the result of the replay.
-            took = self.settle(quiet=REPLAY_QUIET_SECONDS, limit=REPLAY_LIMIT_SECONDS)
-            if took is None:
-                self.fail("session replay of %s: sync did not go idle within %d s of the queue being empty"
-                          % (self.build.tag, REPLAY_LIMIT_SECONDS))
-            else:
-                # Printed with the result: rows that are complete only after this long were incomplete until then.
-                self.notes.append("session replay of %s: the last request came %.1f s after the queue was empty"
-                                  % (self.build.tag, took))
+            self.after_replay()
         for part in ("head", "sweep", "tail"):
             for spec in plan[name][part]:
                 self.send(spec)

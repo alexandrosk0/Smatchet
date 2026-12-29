@@ -217,7 +217,7 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
   offers what it allows (`error`, `pairs`, `print`, ...) through a lookup that `pairs` does not
   list, and holds `false` for what it blocks. So the listing also asks for every global of
   `tests/contracts/lua-api.snap` and Lua's own by name, and prints such a name's type with
-  `(by lookup, not listed)`: listed and reachable are two facts, and a function that moves from
+  `(by lookup, not listed)`; the type is always the one a script gets by that name. Listed and reachable are two facts, and a function that moves from
   one to the other is a difference of its own, not a removal. A global outside that list that is
   reachable by lookup only is not seen. The listing ends at the length the build states with it.
 - **The audit file is compared kind by kind.** Each line of an append-only `.jsonl` file is found
@@ -227,11 +227,11 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **Key bindings are found by command and arguments**, as the product tells them apart, so a
   binding added in the middle is one difference. A table that holds the same pair twice is
   compared by position.
-- **After the replay the script waits until the build has sent nothing for six seconds** before
-  it asks for the tickets: a build may read the issues it has just created back a little later.
-  The report prints how long after the queue was empty the last request came; rows that are
-  complete only then were incomplete until then. A build that is not quiet within 60 seconds
-  fails the run.
+- **After the replay the script waits for the result**, each wait bounded: the two creates at the
+  tracker and the queue empty (a failure otherwise), then every issue listed with its status, then
+  a build that has sent nothing for three seconds (a failure when that does not come within 60). A build that has not read the
+  delivered issues back after 60 seconds is compared as it is, and the report says so. The report
+  prints how long the read-back took: rows that are complete only then were incomplete until then.
 - **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
   act on a query typed into the grid and not saved yet, and no command types one. The step must
   be refused with that reason and no other, and every report prints both as `REFUSAL ONLY`: the
