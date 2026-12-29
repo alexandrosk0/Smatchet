@@ -109,6 +109,11 @@ bool HoldsForeignSchema(SQLite::Database& db);
 /// such a database is not opened for writing.
 bool JournalNamesAnotherFile(const std::string& dbPath);
 
+/// True when `dbPath` is empty and a WAL with content is beside it, or when that cannot be told. SQLite writes the
+/// first page of a database before it makes a WAL, so the WAL is what a move of an older database left; it can hold
+/// queued changes, and SQLite deletes it at the first read, even of a read-only connection.
+bool WalBesideEmptyDatabase(const std::string& dbPath);
+
 /// The highest row id taken over from another file. No queue gets near it, and it leaves the ids given afterwards, and
 /// those of further files, far below kMaxQueueNumber.
 constexpr std::int64_t kMaxImportedQueueId = std::int64_t(1) << 40;

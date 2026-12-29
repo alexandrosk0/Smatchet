@@ -48,12 +48,14 @@ holds a shared lock while it is open, so a running session is never copied from 
 | I12 | import | the source was itself owed the queue of a still older cache | target, and that debt beside the source | nothing: the list came with the file, so it is not followed; a cache at a planned place is looked at anyway | in the still older cache |
 | R1 | repair | abort before the debt is written | damaged file in place | repairs again | in the damaged file |
 | R2 | repair | debt written, file not moved | damaged file in place, stale debt | drops the debt (no such file), repairs again | in the damaged file |
-| R3 | repair | main moved, WAL not | `<db>-wal`, debt | moves the WAL first, then opens and settles | in the moved pair |
+| R3 | repair | main moved, WAL not | `<db>-wal`, debt | takes the lock on the new, still empty file, moves the WAL before anything is read, and settles | in the moved pair |
 | R4 | repair | both moved, no fresh file | moved pair, debt | no import; opens fresh and settles | in the moved pair |
 | R5 | repair | copy running (full disk, lock, abort) | rolled back, debt | settles again | in the moved pair |
 | R6 | repair | rows committed, debt not struck | receipt, debt | sees the receipt, strikes the debt | in the fresh file |
 | R8 | repair | another session has the file open, or rebuilt it already | unchanged | refused, or the rebuilt file is adopted | in the file that session uses |
 | R9 | repair | source damaged while its `.queue-copied` record is open | debt names the record | the salvage puts the copied rows in the failed list | waiting for the user |
+| R10 | repair | main moved; another process opens the path before the WAL is moved | moved pair, debt, a new file | that process puts the old WAL beside the moved file before it reads anything; the repair then leaves the path's new WAL alone | in the moved pair, and in the new file what was queued there |
+| R11 | open | the file was opened, no lock is held yet, and another process moves it aside | moved pair, debt, a new file | the open takes its shared lock before SQLite looks for a WAL, sees that the path names another file, and opens that one | in the file both processes use |
 | R7 | repair | a page or row cannot be read | receipt, report | nothing | in the fresh file; the rest is reported, the damaged file is kept |
 | S1 | source reopened | copy never made (no receipt) | intent | drops the intent | in the source |
 | S2 | source reopened | target still holds the row, nobody uses it | both | brings it back in three commits: `queue_lent` in the target, the row and `queue_taken_back` here, the removal there | in the source |
@@ -129,6 +131,8 @@ file (an older build would start empty, with no word about the changes).
 - `LocalCacheStatus::OlderQueues` and `OlderCachesNotTold` added.
 - `.queue-copied`: `after_id` and `continues` added; a reader without them treats them as 0 and false.
 - SQLite: no schema change; new `cache_meta` keys only.
+- `lcm_detail::OpenDatabaseFile` is the only way the cache file is opened for use: shared lock first, then the check that
+  the path still names the file, then SQLite. `IAppSync::IsTakingOverOlderQueues()` added (non-pure).
 
 ## Files to modify
 
@@ -209,6 +213,8 @@ None.
 - The same branch carries the related cache fixes: the corruption latch, a retry that keeps the session cache, a recreate
   that waits only for users of the cache, drafts and staged attachments shared by several databases.
 - The hand-over to the older file and the offer to take over later changes (#3454, #3460).
+- Follow-up: R10 and R11; queue rows an older version adds to a file after the move to site keys are moved at the next
+  start; the offer to take changes over shows that it is at work, and a UI test draws it.
 
 ## Deviations from plan
 
@@ -224,4 +230,6 @@ None.
 - The nine first tests of the table fail on the code before the change; all cases pass after it.
 - Linux: the unit suite and the app-level cache suites pass. Windows: the cache, draft and staging tests were built with
   MinGW and run under Wine; one older test about a planted folder junction fails there with and without this change.
+- R10, R11 and the later legacy rows: their tests fail on the code before the follow-up. R11 cannot happen on Windows,
+  where an open file cannot be renamed.
 - An ordinary open costs about 0.06 ms more (median of 400 opens, 0.90-0.97 ms before, 0.95-1.04 ms after).

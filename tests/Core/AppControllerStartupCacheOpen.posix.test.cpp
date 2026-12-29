@@ -230,9 +230,12 @@ TEST_CASE("startup cache open: changes an older version queued later are announc
     CHECK(app.TakeLocalCacheStartupNotice().find(legacy.Path) != std::string::npos);
     CHECK(app.TakeLocalCacheStartupNotice().empty());
 
+    CHECK_FALSE(app.IsTakingOverOlderQueues());
     REQUIRE(app.StartTakeOverOlderQueues().has_value());
+    CHECK(app.IsTakingOverOlderQueues());                    // the button is off for as long as this holds
     CHECK_FALSE(app.StartTakeOverOlderQueues().has_value()); // one at a time
     REQUIRE(PumpUntil(app, [&]() { return app.GetLocalCacheStatus().OlderQueues.empty(); }));
+    CHECK_FALSE(app.IsTakingOverOlderQueues());
     const std::shared_ptr<ISyncCache> cache = GridContextDepsAdapter(app).CacheShared();
     REQUIRE(cache);
     CHECK(cache->LoadPendingCreates().size() == 1);

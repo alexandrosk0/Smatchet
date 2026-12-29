@@ -118,6 +118,55 @@ TEST_SUITE("LocalCacheIdentityRekey") {
         CHECK(cache.GetAllTickets(kLegacy).size() == 1);
     }
 
+    TEST_CASE("what an older version queues in the same file afterwards moves too, and nothing else does") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        // Queued for a tracker that had no site when the move ran. Whatever site it gets later is not known to be the
+        // one this row was written for.
+        REQUIRE(cache.EnqueuePendingCreate(kOtherLegacy, R"({"fields":{"n":0}})") > 0);
+        cache.EnqueuePendingCreate(kLegacy, R"({"fields":{"n":1}})");
+        CHECK(cache.RunOneTimeCacheIdentityRekey(JiraToSite()) == 1);
+
+        const std::int64_t createId = cache.EnqueuePendingCreate(kLegacy, R"({"fields":{"n":2}})");
+        const std::int64_t editId = cache.EnqueuePendingFieldEdit(kLegacy, "OFF-1", "summary", R"({"summary":"x"})");
+        const std::int64_t failedId = cache.EnqueuePendingCreate(kLegacy, R"({"fields":{"n":3}})");
+        cache.ArchivePendingCreate(failedId, "replay_rejected", "HTTP 400");
+        cache.SaveTicket(kLegacy, Ticket("OFF-2", "late")); // cached data: the next sync fetches it
+
+        std::vector<std::pair<std::string, std::string>> pairs = JiraToSite();
+        pairs.emplace_back(kOtherLegacy, "Plane@app.plane.so#1");
+        CHECK(cache.RunOneTimeCacheIdentityRekey(pairs) == 3);
+        CHECK(cache.RunOneTimeCacheIdentityRekey(pairs) == 0);
+
+        const std::vector<PendingCreate> creates = cache.LoadPendingCreates();
+        REQUIRE(creates.size() == 3);
+        CHECK(creates[0].BackendKey == kOtherLegacy);
+        CHECK(creates[1].BackendKey == kSite);
+        CHECK(creates[2].Id == createId);
+        CHECK(creates[2].BackendKey == kSite);
+        const std::vector<PendingFieldEditRecord> edits = cache.LoadPendingFieldEdits();
+        REQUIRE(edits.size() == 1);
+        CHECK(edits[0].Id == editId);
+        CHECK(edits[0].BackendKey == kSite);
+        const std::vector<DeadPendingCreate> dead = cache.LoadDeadPendingCreates();
+        REQUIRE(dead.size() == 1);
+        CHECK(dead[0].BackendKey == kSite);
+        CHECK(cache.GetAllTickets(kLegacy).size() == 1);
+    }
+
+    TEST_CASE("a row that waited through a start without a site is not given the site of a later one") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        cache.RunOneTimeCacheIdentityRekey(JiraToSite());
+        REQUIRE(cache.EnqueuePendingCreate(kLegacy, R"({"fields":{"n":1}})") > 0);
+        CHECK(cache.RunOneTimeCacheIdentityRekey(std::vector<std::pair<std::string, std::string>>()) == 0);
+        const std::vector<std::pair<std::string, std::string>> other{{kLegacy, "Jira@other.atlassian.net#1"}};
+        CHECK(cache.RunOneTimeCacheIdentityRekey(other) == 0);
+        const std::vector<PendingCreate> creates = cache.LoadPendingCreates();
+        REQUIRE(creates.size() == 1);
+        CHECK(creates[0].BackendKey == kLegacy);
+    }
+
     TEST_CASE("an empty list only sets the flag") {
         SqliteMemFixture fx;
         LocalCacheManager& cache = fx.Ref();

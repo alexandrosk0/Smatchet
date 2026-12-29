@@ -2665,6 +2665,9 @@ target_link_libraries(SmatchetTests PRIVATE
 # AttachmentAppUpdateService.cpp uses WinVerifyTrust (installer Authenticode check) from wintrust.
 # Win32ClipboardAttachments.cpp PNG-encodes a clipboard bitmap with WIC (windowscodecs, ole32).
 if(WIN32)
+    # As the product targets have them: a header that includes windows.h must not turn std::min into a macro call here
+    # only.
+    target_compile_definitions(SmatchetTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(SmatchetTests PRIVATE crypt32 wintrust windowscodecs ole32)
 endif()
 

@@ -101,6 +101,10 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         std::vector<std::string> OlderCaches;
         /// TEST SEAM: the constructor throws right after the file was moved aside (QuarantineExistingFile only).
         bool FailAfterQuarantineForTest = false;
+        /// TEST SEAM: called once, after the constructor has opened the file and before it holds any lock on it.
+        std::function<void()> BeforeFirstLockForTest;
+        /// TEST SEAM: called once by a repair, after the damaged main file was moved and before its WAL is.
+        std::function<void()> BetweenMovesForTest;
     };
 
     explicit LocalCacheManager(const std::string& dbPath);
@@ -200,9 +204,12 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /** One-time move to the site-and-account cache keys (#2268): for each (legacy key, site key) pair, every
      * row of the ticket tables, `lookup_cache` and the six pending-queue tables moves from the legacy key to
      * the site key. A cache-table primary-key collision keeps the row already under the site key; queued
-     * writes are never dropped. One transaction, gated on a `cache_meta` flag so it runs at most once per
-     * database file; an empty list only sets the flag. Throws on a database error (flag left unset, so the
-     * next start retries). @return rows moved. */
+     * writes are never dropped. One transaction, gated on a `cache_meta` flag so it runs once per database
+     * file; an empty list only sets the flag. Later calls move only the queue rows an older version has added
+     * since, except under a legacy key that still had rows after the call before: which site those belong to is
+     * not known (an empty list notes them too). Taking over an older file's queue and a repair clear the flag, and
+     * the next call then moves all rows. Throws on a database error (flag left unset, so the next start retries).
+     * @return rows moved. */
     size_t RunOneTimeCacheIdentityRekey(const std::vector<std::pair<std::string, std::string>>& fromTo);
 
     /// True when a table of `other` that the cache also has is not made as this app makes it, so that a write there
