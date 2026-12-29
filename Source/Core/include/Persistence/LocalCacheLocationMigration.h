@@ -65,8 +65,7 @@ struct LegacyCacheImportResult {
     std::string OpenPath;
     /// The file that was imported, or that is opened this session.
     std::string LegacyPath;
-    /// Other legacy files that were not imported, for the user to be told about; never opened because they are here.
-    /// The list beside the imported file can have named some of them, and nobody has looked at those.
+    /// Other legacy files that were not imported, for the user to be told about.
     std::vector<std::string> OtherCandidates;
     /// The ones among them that went on the target's owed list.
     std::vector<std::string> OwedCandidates;
@@ -100,11 +99,6 @@ struct LegacyCacheImportOptions {
 /// Probe one legacy candidate read-only. Never throws.
 LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudgetMs,
                                          const std::atomic<bool>* abort = nullptr, int readBudgetMs = 30000);
-
-/// Finishes a repair of the older cache `path` that a stop cut short: until then its queues are in the damaged file
-/// that was moved aside. True when there was nothing to finish, or it is done; false, with `why`, when it has to be
-/// tried again later. Changes nothing when `path` holds a file that cannot be read or is not a cache. Never throws.
-bool FinishRepairOf(const std::string& path, const std::atomic<bool>* abort, std::string& why);
 
 /// Import the best of `candidates` to `target` if `target` does not exist yet. Never throws.
 LegacyCacheImportResult ImportLegacyLocalCacheIfNeeded(const std::string& target,

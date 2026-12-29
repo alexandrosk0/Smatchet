@@ -14,8 +14,8 @@ that is sent from, or in the failed list with the reason.
 
 ## Approach
 
-Three small records make every step repeatable. The import itself never writes to a source database, except to
-finish a repair of it that was cut short (I10), and nothing deletes one. After the target is published, its open moves the copied rows in the source to that file's failed list (§ Going
+Three small records make every step repeatable. The import itself never writes to a source database, and nothing deletes
+one. After the target is published, its open moves the copied rows in the source to that file's failed list (§ Going
 back to an older version).
 
 - `<db>.queue-owed`: the files whose queues `<db>` still has to take over. Written **before** the step that would strand
@@ -43,9 +43,9 @@ holds a shared lock while it is open, so a running session is never copied from 
 | I7 | import | nothing readable, one only locked | borrow lease held | another process defers | in the borrowed file |
 | I8 | import | nothing readable, none locked | empty target, owed list | as I6 | in the source |
 | I9 | import | owed list cannot be written | no target | deferred: asks again | in the source |
-| I10 | import | the older cache's own repair was cut short (its R3-R5) | moved pair and debt beside the source | the import finishes that repair first; a later start does so before it counts the older queues | in the source, then in the target |
-| I11 | import | that repair cannot be finished now, or the source is not a sound cache | as I10, and the source on the target's owed list | tries again; the user is told which file | in the moved pair |
-| I12 | import | the source was itself owed the queue of a still older cache | target, and that debt beside the source | nothing: a cache at a planned place is offered like any other, and any other one is named to the user, because the list came with the file | in the still older cache |
+| I10 | import | the older cache's own repair was cut short (its R3-R5) | moved pair and debt beside the source | imports what the source holds; every start tells the user that the source could not be checked for unsent changes. The repair is not finished from here, because that would write to a file that may be anybody's: an open of the source as the live cache does it, and then its changes can be taken over | in the moved pair |
+| I11 | later start | as I10, and the source holds changes that can be counted | as I10 | offers those; after that as I10 | in the source and the moved pair |
+| I12 | import | the source was itself owed the queue of a still older cache | target, and that debt beside the source | nothing: the list came with the file, so it is not followed; a cache at a planned place is looked at anyway | in the still older cache |
 | R1 | repair | abort before the debt is written | damaged file in place | repairs again | in the damaged file |
 | R2 | repair | debt written, file not moved | damaged file in place, stale debt | drops the debt (no such file), repairs again | in the damaged file |
 | R3 | repair | main moved, WAL not | `<db>-wal`, debt | moves the WAL first, then opens and settles | in the moved pair |

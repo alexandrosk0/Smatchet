@@ -148,13 +148,15 @@ class DenyMetaDeletes {
     }
 };
 
-/// Overwrites the first page of the table or index that `which`, a condition on sqlite_master, names.
-void DamageRootPage(const std::string& db, const std::string& which) {
+/// Overwrites the first page of the index of `cache_meta`; the table itself stays readable.
+void DamageMarkerIndex(const std::string& db) {
     long long offset = 0;
     {
         SQLite::Database raw(db, SQLite::OPEN_READWRITE);
         raw.exec("PRAGMA wal_checkpoint(TRUNCATE)");
-        offset = (raw.execAndGet("SELECT rootpage FROM sqlite_master WHERE " + which).getInt64() - 1) *
+        offset = (raw.execAndGet("SELECT rootpage FROM sqlite_master WHERE tbl_name = 'cache_meta' AND type = 'index'")
+                      .getInt64() -
+                  1) *
                  raw.execAndGet("PRAGMA page_size").getInt64();
     }
     {
@@ -164,9 +166,6 @@ void DamageRootPage(const std::string& db, const std::string& which) {
         REQUIRE(bytes.good());
     }
 }
-
-/// Damages the index of `cache_meta`; the table itself stays readable.
-void DamageMarkerIndex(const std::string& db) { DamageRootPage(db, "tbl_name = 'cache_meta' AND type = 'index'"); }
 
 } // namespace
 
@@ -1029,7 +1028,7 @@ TEST_CASE("queue survival S3c: a write error in the middle of a take-back leaves
     }
 }
 
-TEST_CASE("queue survival I10: the unfinished repair of an older cache is finished before it is imported") {
+TEST_CASE("queue survival I10: an older cache whose repair was cut short is imported, and the user is told") {
     TempDir dir;
     const std::string source = dir.File("old.sqlite");
     const std::string target = dir.File("new.sqlite");
@@ -1040,7 +1039,6 @@ TEST_CASE("queue survival I10: the unfinished repair of an older cache is finish
     SUBCASE("stopped before the rows were copied back") {
         MakeCache(dir.File("fresh"), 0); // opened at its own place, it would settle the debt
         fs::rename(dir.File("fresh"), source);
-        REQUIRE(OwedCount(source) == 1);
     }
     SUBCASE("used since, while the rows could not be copied") {
         fs::create_directories(damaged.Main + ".salvage/in-the-way");
@@ -1048,90 +1046,48 @@ TEST_CASE("queue survival I10: the unfinished repair of an older cache is finish
         fs::remove_all(damaged.Main + ".salvage");
         queuedSince = 2;
     }
-    const LegacyCacheImportResult result = ImportLegacyLocalCacheIfNeeded(target, {source}, Quick());
-    CHECK(result.Kind == LegacyCacheImportKind::Imported);
-    CHECK(fs::exists(damaged.Main)); // never deleted
-    {
+    REQUIRE(OwedCount(source) == 1);
+    (void)ImportLegacyLocalCacheIfNeeded(target, {source}, Quick());
+    for (int start = 0; start < 2; ++start) { // at every start, until it is done
         LocalCacheManager cache(target);
-        CHECK(Access::QueryInt(cache, kLive) == 5 + queuedSince);
-        CHECK(Access::QueryInt(cache, kDead) == 0);
+        CHECK(Access::QueryInt(cache, kLive) == queuedSince);
+        const std::vector<OlderQueue> found = cache.FindOlderQueues({source}, nullptr);
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].Path == source);
+        CHECK(found[0].Rows == kUnknownRows);
     }
-    LocalCacheManager old(source); // takes them back, and they are nowhere else
-    CHECK(Access::QueryInt(old, kLive) == 5 + queuedSince);
+    CHECK(OwedCount(source) == 1); // an older file may be anybody's: its repair is not finished from here
+    CHECK(fs::exists(damaged.Main));
+    {
+        LocalCacheManager old(source); // the user goes back to it: the repair is finished
+        CHECK(Access::QueryInt(old, kLive) == 5 + queuedSince);
+        CHECK(Access::QueryInt(old, kDead) == 0);
+    }
     LocalCacheManager cache(target);
-    CHECK(Access::QueryInt(cache, kLive) == 0);
+    CHECK(Access::QueryInt(cache, kLive) == 0); // nothing is in both
+    const std::vector<OlderQueue> found = cache.FindOlderQueues({source}, nullptr);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].Rows == 5 + queuedSince); // and they can be taken over
 }
 
-TEST_CASE("queue survival I11: an older cache whose repair cannot be finished now is owed") {
+TEST_CASE("queue survival I11: changes that can be counted are offered while a repair is unfinished") {
     TempDir dir;
     const std::string source = dir.File("old.sqlite");
-    const std::string target = dir.File("new.sqlite");
     MakeCache(source, 5);
     const OwedQueueSource damaged = StopAfterMainMoved(source);
     fs::create_directories(damaged.Main + ".salvage/in-the-way");
-    const LegacyCacheImportResult result = ImportLegacyLocalCacheIfNeeded(target, {source}, Quick());
-    CHECK(result.Kind == LegacyCacheImportKind::LegacyUnreadable);
-    CHECK(result.OwedCandidates == std::vector<std::string>{source});
-    {
-        LocalCacheManager cache(target);
-        CHECK(Access::QueryInt(cache, kLive) == 0);
-        CHECK(cache.OwedLegacyCaches() == std::vector<std::string>{source}); // the user is told
-    }
-    CHECK(OwedCount(target) == 1);
-    fs::remove_all(damaged.Main + ".salvage");
-    for (int start = 0; start < 2; ++start) {
-        LocalCacheManager cache(target);
-        CHECK(Access::QueryInt(cache, kLive) == 5);
-        CHECK(Access::QueryInt(cache, kDead) == 0);
-    }
-    CHECK(OwedCount(target) == 0);
-    CHECK(OwedCount(source) == 0);
+    MakeCache(source, 2);
+    LocalCacheManager cache(dir.File("new.sqlite"));
+    std::vector<OlderQueue> found = cache.FindOlderQueues({source}, nullptr);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].Rows == 2);
+    CHECK(cache.TakeOverOlderQueues({source}, "moved", nullptr).Rows == 2);
+    found = cache.FindOlderQueues({source}, nullptr);
+    REQUIRE(found.size() == 1);
+    CHECK(found[0].Rows == kUnknownRows); // the five are still to come
 }
 
-TEST_CASE("queue survival I10: an older cache that is not one of ours is not repaired") {
-    TempDir dir;
-    const std::string source = dir.File("old.sqlite");
-    MakeCache(source, 5);
-    (void)StopAfterMainMoved(source);
-    MakeCache(source + ".new", 0);
-    {
-        SQLite::Database raw(source + ".new", SQLite::OPEN_READWRITE);
-        raw.exec("CREATE TRIGGER planted AFTER INSERT ON pending_creates BEGIN DELETE FROM cache_meta; END");
-    }
-    fs::rename(source + ".new", source);
-    std::string why;
-    CHECK_FALSE(FinishRepairOf(source, nullptr, why));
-    CHECK_FALSE(why.empty());
-    CHECK(OwedCount(source) == 1);
-    const LegacyCacheImportResult result = ImportLegacyLocalCacheIfNeeded(dir.File("new.sqlite"), {source}, Quick());
-    CHECK(result.OwedCandidates.empty()); // ignored and named, as without the repair
-    CHECK(result.OtherCandidates == std::vector<std::string>{source});
-    SQLite::Database raw(source, SQLite::OPEN_READONLY);
-    CHECK(raw.execAndGet(kLive).getInt() == 0);
-}
-
-TEST_CASE("queue survival I11: an older cache that turns out damaged while its repair is finished stays as it is") {
-    TempDir dir;
-    const std::string source = dir.File("old.sqlite");
-    MakeCache(source, 5);
-    (void)StopAfterMainMoved(source);
-    MakeCache(dir.File("fresh"), 0);
-    {
-        SQLite::Database raw(dir.File("fresh"), SQLite::OPEN_READWRITE);
-        raw.exec("DROP INDEX idx_pending_creates_dead_archived_at"); // the open makes it again, and reads the table
-    }
-    DamageRootPage(dir.File("fresh"), "name = 'pending_creates_dead'");
-    fs::rename(dir.File("fresh"), source);
-    REQUIRE(ProbeLegacyCandidate(source, 50).Error.empty()); // the first look does not see it
-    std::string why;
-    CHECK_FALSE(FinishRepairOf(source, nullptr, why));
-    CHECK_FALSE(why.empty());
-    CHECK(fs::exists(source));
-    CHECK(dir.Matching("old.sqlite.corrupt-").size() == 1); // only the one that was there
-    CHECK(OwedCount(source) == 1);
-}
-
-TEST_CASE("queue survival I12: what the imported cache was owed itself is named, and not followed") {
+TEST_CASE("queue survival I12: a list beside an older cache makes nobody write, open or name a file") {
     TempDir dir;
     const std::string other = dir.File("other.sqlite");
     const std::string source = dir.File("old.sqlite");
@@ -1145,36 +1101,38 @@ TEST_CASE("queue survival I12: what the imported cache was owed itself is named,
     owed.Reason = "it was locked";
     std::string error;
     REQUIRE(WriteOwedQueues(source, {owed}, error));
-    std::vector<std::string> candidates{source};
-    SUBCASE("a file of an unplanned place") {}
-    SUBCASE("a file of a planned place: it is offered like any other") { candidates.push_back(other); }
-    const LegacyCacheImportResult result = ImportLegacyLocalCacheIfNeeded(target, candidates, Quick());
+    const LegacyCacheImportResult result = ImportLegacyLocalCacheIfNeeded(target, {source}, Quick());
     CHECK(result.Kind == LegacyCacheImportKind::Imported);
-    CHECK(result.LegacyPath == source);
-    CHECK(result.OwedCandidates.empty()); // the list came with the file, so it may name anything
-    CHECK(result.OtherCandidates == std::vector<std::string>{other});
+    CHECK(result.OwedCandidates.empty());
+    CHECK(result.OtherCandidates.empty());
     LocalCacheManager cache(target);
     CHECK(Access::QueryInt(cache, kLive) == 3);
+    CHECK(cache.FindOlderQueues({source}, nullptr).empty());
     std::vector<QueueCopyRecord> copies;
     REQUIRE(ReadQueueCopies(other, copies));
     CHECK(copies.empty());
+    CHECK(OwedCount(source) == 1); // the older cache takes that queue over when it is opened itself
 }
 
-TEST_CASE("queue survival I10: a later start finds an older cache whose repair was cut short") {
+TEST_CASE("queue survival I12: looking at an older cache with an unfinished repair does not change its files") {
     TempDir dir;
     const std::string source = dir.File("old.sqlite");
     MakeCache(source, 5);
     const OwedQueueSource damaged = StopAfterMainMoved(source);
-    std::int64_t rows = 5;
-    SUBCASE("and finishes it") {}
-    SUBCASE("which cannot be finished now: nobody knows how many changes are there") {
-        fs::create_directories(damaged.Main + ".salvage/in-the-way");
-        rows = kUnknownRows;
-    }
+    MakeCache(dir.File("fresh"), 0);
+    fs::rename(dir.File("fresh"), source);
+    const auto bytesOf = [](const std::string& path) {
+        std::ifstream in(path, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+    };
+    const std::string before = bytesOf(source);
+    const std::string damagedBefore = bytesOf(damaged.Main);
+    REQUIRE_FALSE(before.empty());
     LocalCacheManager cache(dir.File("new.sqlite"));
-    const std::vector<OlderQueue> found = cache.FindOlderQueues({source}, nullptr);
-    REQUIRE(found.size() == 1);
-    CHECK(found[0].Rows == rows);
+    REQUIRE(cache.FindOlderQueues({source}, nullptr).size() == 1);
+    CHECK(bytesOf(source) == before);
+    CHECK(bytesOf(damaged.Main) == damagedBefore);
+    CHECK(OwedCount(source) == 1);
 }
 
 TEST_CASE("queue survival S2: rows stay with a target that another session is using") {

@@ -1,8 +1,6 @@
 #include "Persistence/LocalCacheLocationMigration.h"
 
 #include "Logger.h"
-#include "Persistence/LocalCacheDbPathPure.h" // SameLocalPath
-#include "Persistence/LocalCacheManager.h"
 #include "Persistence/LocalCacheQueueCopy.h"
 #include "Persistence/LocalCacheQueueLedger.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
@@ -54,8 +52,6 @@ namespace persistence {
 namespace {
 
 namespace fs = ghc::filesystem;
-
-constexpr int kRepairBusyMs = 250; ///< how long an older cache is waited for before its repair is put off
 
 constexpr int kNoReplaceUnsupported =
     -2; // PublishNoReplace: fall back to a checked rename (callers hold the init-lock)
@@ -582,10 +578,8 @@ ProbeSet ProbeAll(const std::vector<std::string>& candidates, const LegacyCacheI
             break;
         }
         std::string why;
-        std::string unfinished;
-        const bool repaired = FinishRepairOf(candidates[i], options.Abort, unfinished);
         const CandidateGate gate = GateCandidate(candidates[i], options.MaxFileBytes, why);
-        if (gate == CandidateGate::Missing && repaired) {
+        if (gate == CandidateGate::Missing) {
             continue;
         }
         if (gate == CandidateGate::Rejected) {
@@ -601,12 +595,6 @@ ProbeSet ProbeAll(const std::vector<std::string>& candidates, const LegacyCacheI
             info.Error = why;
         } else {
             info = ProbeLegacyCandidate(candidates[i], options.BusyBudgetMs, options.Abort, options.ReadBudgetMs);
-        }
-        if (!repaired && !info.Foreign) {
-            // Its queues are in the damaged file it was moved aside as: owed, and never borrowed.
-            info.Path = candidates[i];
-            info.Error = unfinished;
-            info.Busy = false;
         }
         const char* const verdict = info.Error.empty() ? "readable"
                                     : info.Busy        ? "locked"
@@ -1007,19 +995,6 @@ LegacyCacheImportResult ImportUnderLock(const std::string& target, const std::ve
     all.insert(all.end(), busy.begin(), busy.end());
     all.insert(all.end(), unreadable.begin(), unreadable.end());
     all.insert(all.end(), probes.Rejected.begin(), probes.Rejected.end());
-    if (result.Kind == LegacyCacheImportKind::Imported) {
-        // What the imported cache still had to take over itself is named to the user and not followed: its list may
-        // have been planted with the file. Those of the planned places were looked at above.
-        std::vector<OwedQueueSource> theirs;
-        (void)ReadOwedQueues(result.LegacyPath, theirs);
-        for (const OwedQueueSource& entry : theirs) {
-            if (entry.SourceKind == OwedQueueSource::Kind::Legacy && !SameLocalPath(entry.Main, target)) {
-                LOG_WARN("LocalCacheLocationMigration: '%s' had still to take over the queue of '%s'",
-                         result.LegacyPath.c_str(), entry.Main.c_str());
-                all.push_back(entry.Main);
-            }
-        }
-    }
     for (std::size_t i = 0; i < all.size(); ++i) {
         if (all[i] != result.LegacyPath && std::find(result.OtherCandidates.begin(), result.OtherCandidates.end(),
                                                      all[i]) == result.OtherCandidates.end()) {
@@ -1029,11 +1004,11 @@ LegacyCacheImportResult ImportUnderLock(const std::string& target, const std::ve
     return result;
 }
 
-/// True when a rebuild of `dbPath` was cut short: its queues are in the file that was moved aside, and an open of
-/// `dbPath` finishes that. False with `error` set when nobody can tell.
-bool IsRebuildUnfinished(const std::string& dbPath, std::string& error) {
+/// True when the target is only missing because a rebuild of it was cut short: its queues are in the file that was
+/// moved aside, and the open finishes that. False with `error` set when nobody can tell.
+bool IsRebuildUnfinished(const std::string& target, std::string& error) {
     std::vector<OwedQueueSource> owed;
-    if (!ReadOwedQueues(dbPath, owed)) {
+    if (!ReadOwedQueues(target, owed)) {
         error = "the list of queued changes still to recover could not be read";
         return false;
     }
@@ -1105,44 +1080,6 @@ LegacyCandidateInfo ProbeLegacyCandidate(const std::string& path, int busyBudget
         }
     }
     return info;
-}
-
-bool FinishRepairOf(const std::string& path, const std::atomic<bool>* abort, std::string& why) {
-    try {
-        why.clear();
-        if (!IsRebuildUnfinished(path, why)) {
-            return why.empty();
-        }
-        const LegacyCacheImportOptions limits;
-        std::string detail;
-        const CandidateGate gate = GateCandidate(path, limits.MaxFileBytes, detail);
-        if (gate == CandidateGate::Eligible) {
-            // The open below writes to it, so it has to be a sound cache of ours.
-            detail = ProbeLegacyCandidate(path, kRepairBusyMs, abort, limits.ReadBudgetMs).Error;
-        } else if (gate == CandidateGate::Missing) {
-            detail.clear(); // stopped before the fresh file was made
-        }
-        if (!detail.empty()) {
-            why = "its repair was cut short and cannot be finished: " + detail;
-            return false;
-        }
-        LOG_INFO("LocalCacheLocationMigration: finishing the repair of '%s'", path.c_str());
-        LocalCacheManager::OpenOptions options;
-        options.Abort = abort;
-        options.OnlyFinishRepair = true;
-        { const LocalCacheManager repaired(path, options); }
-        std::string unreadable;
-        if (IsRebuildUnfinished(path, unreadable) || !unreadable.empty()) {
-            why = "its repair was cut short and could not be finished now";
-            return false;
-        }
-        return true;
-    } catch (const std::exception& ex) {
-        why = std::string("its repair was cut short and could not be finished: ") + ex.what();
-    } catch (...) { // catch-all-ok: the caller hears why, and the debt is still listed for the next time
-        why = "its repair was cut short and could not be finished: unknown exception";
-    }
-    return false;
 }
 
 bool IsReadOnlyFolder(const std::string& path) {
