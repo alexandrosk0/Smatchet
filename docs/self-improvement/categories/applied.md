@@ -2783,7 +2783,7 @@ Release gate R4 ([plan](../../plans/shipped/release-gate-r4-release-fixtures.md)
 - **Priority**: P2
 - **Date**: 2026-12-29
 - **Observed on**: #3443 (see its entry in `postmortems.md`)
-- **Status**: applied (2026-12-29): the sweep reads page by page with a time limit for each request, says why a read failed, and goes on without a commit it cannot read (agent-layer #82). The open question about compile errors has its own entry, `infra/2026-12-29-develop-red-sweep-waits-for-three-red-runs.md`.
+- **Status**: applied (2026-12-29): the sweep reads page by page with a time limit for each request, says why a read failed, and goes on without a commit it cannot read (agent-layer #82). The open question, how soon a compile error should get its Issue, has its own entry, `infra/2026-12-29-develop-red-sweep-runs-once-a-day.md`.
 
 ## What happened
 

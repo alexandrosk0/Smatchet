@@ -7,8 +7,9 @@ name: Develop red sweep
 # Checks with "advisory" in their name are skipped.
 #
 # The logic is agents/scripts/core/develop-tip-required-green.sh --sweep. It
-# writes only to Issues that carry its own marker, and exits 1 when it cannot
-# read develop or write an Issue.
+# writes only to Issues that carry its own marker. A commit or two it cannot read
+# are named in the log and left out; it exits 1 when it cannot read more than that,
+# or cannot write an Issue.
 
 on:
   schedule:
