@@ -48,6 +48,9 @@ The matrix takes the settings of an older release from that release: what it lis
 ### Eval case
 none — not agent-reviewable (the diff of #3467 does not show that a release script compares the settings of two versions).
 
+### Second finding of the same kind
+With the matrix green, the next step of the job failed, the draft differential run of #3475. Its six steps for the grid column and save-view commands had never been sent to a build that has these commands: v0.7.0, the newest release it was tried with, has none of them (run 52521548866). The steps named the columns `status` and `summary` instead of `field:status` and `field:summary`, and expected a save to succeed with nothing to save. The stand-in app of the bats suite now answers these commands as the app does.
+
 ### Filed as
 Fixed in the PR that adds this entry (#3487).
 
@@ -66,7 +69,7 @@ Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches t
 none — not agent-reviewable (a missing include is for the compiler to find; the diff does not show which jobs compile the file).
 
 ### Filed as
-The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md)
+The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/applied.md)
 
 ## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
 

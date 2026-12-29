@@ -13,15 +13,22 @@
 // edit is recorded here too (RecordEditedRow): every read is overlaid with it, the save of an earlier edit of the same
 // ticket does not replace it (IsNewestEdit), and a change probe or a sync that was already on its way skips it
 // (EditedSince).
+//
+// A tracker's search can lag behind its writes: a read that starts after an edit was saved may still answer with the
+// version from before it. For a short while such a row keeps the edited fields (NoteSavedEdit / KeepRecentEdit). An
+// edit that only waits in the queue is not kept that way.
 
 #include "CachedTicketTypes.h"
+#include "Sync/RemoteVersionPure.h"
 
 #include <algorithm>
 #include <atomic>
+#include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
 #include <memory>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -100,6 +107,89 @@ class LocalRefreshGate {
         return it != lastEdit_.end() && it->second > mark;
     }
 
+    /// How long a fetched row of the version from before an edit counts as a lagging answer. A search catches up within
+    /// seconds; after this the tracker's answer is taken as it is, whatever became of the edit there.
+    static constexpr std::chrono::minutes SearchLagWindow() { return std::chrono::minutes(2); }
+
+    /// Notes an edit the tracker has taken, which turned the shown row `before` into `after`: the fields it changed and
+    /// the version it was made on. Edits of one version add up. A row without a version is not noted: nothing would
+    /// tell a lagging answer from a new one. Call under the roster's lock.
+    void NoteSavedEdit(const CachedTicket& before, const CachedTicket& after,
+                       std::chrono::steady_clock::time_point now) {
+        NoteSavedFields(before, ChangedFields(before, after), now);
+    }
+
+    /// The same for a queued edit of `field` that has now been sent; `shown` is the pane's row. Only when it still
+    /// shows the value queued here (NoteQueuedEdit): another pane of the site, or this one after a read replaced the
+    /// value, would protect the old one.
+    void NoteSentField(const CachedTicket& shown, const std::string& field, std::chrono::steady_clock::time_point now) {
+        const std::unordered_map<std::string, FieldValues>::iterator row = queuedValues_.find(shown.id);
+        if (row == queuedValues_.end()) {
+            return;
+        }
+        const FieldValues::iterator queued = row->second.find(field);
+        if (queued == row->second.end()) {
+            return;
+        }
+        const bool stillShown = queued->second == shown.GetFieldValueRef(field);
+        row->second.erase(queued);
+        if (row->second.empty()) {
+            queuedValues_.erase(row);
+        }
+        if (stillShown) {
+            NoteSavedFields(shown, std::set<std::string>{field}, now);
+        }
+    }
+
+    /// Notes an edit that waits in the offline queue. The shown value is not the tracker's, so a read may replace it
+    /// (the user can discard the edit): its fields are no longer kept until NoteSentField. Call under the roster's
+    /// lock.
+    void NoteQueuedEdit(const CachedTicket& before, const CachedTicket& after) {
+        const std::unordered_map<std::string, RecentEdit>::iterator recent = recentEdits_.find(after.id);
+        for (const std::string& field : ChangedFields(before, after)) {
+            queuedValues_[after.id][field] = after.GetFieldValueRef(field);
+            if (recent != recentEdits_.end()) {
+                recent->second.Fields.erase(field);
+            }
+        }
+        if (recent != recentEdits_.end() && recent->second.Fields.empty()) {
+            recentEdits_.erase(recent);
+        }
+    }
+
+    /// Puts the recently saved fields of `shown`, the pane's row, into `fetched` when that is still the version from
+    /// before the edit. Returns whether it was such a row. Call under the roster's lock.
+    bool KeepRecentEdit(const CachedTicket& shown, CachedTicket& fetched,
+                        std::chrono::steady_clock::time_point now) const {
+        const RecentEdit* const edit = FindRecentEdit(fetched, now);
+        if (edit == nullptr || !IsSameRemoteVersion(edit->Version, shown.GetFieldValueRef("updated"))) {
+            return false;
+        }
+        for (const std::string& field : edit->Fields) {
+            CopyKey(shown.fieldValues, fetched.fieldValues, field);
+            CopyKey(shown.fieldRichValues, fetched.fieldRichValues, field);
+        }
+        return true;
+    }
+
+    /// KeepRecentEdit for every row of `fetched` that `roster` shows. Returns how many kept an edit. Walks the roster
+    /// only when one of the rows has a recent edit. Call under the roster's lock.
+    std::size_t KeepRecentEdits(const std::vector<CachedTicket>& roster, std::vector<CachedTicket>& fetched,
+                                std::chrono::steady_clock::time_point now) const {
+        std::size_t kept = 0;
+        for (CachedTicket& row : fetched) {
+            if (FindRecentEdit(row, now) == nullptr) {
+                continue;
+            }
+            const std::vector<CachedTicket>::const_iterator shown =
+                std::find_if(roster.begin(), roster.end(), [&row](const CachedTicket& t) { return t.id == row.id; });
+            if (shown != roster.end() && KeepRecentEdit(*shown, row, now)) {
+                ++kept;
+            }
+        }
+        return kept;
+    }
+
     /// A mark for EditedSince that ForgetEditsBefore respects for as long as the caller keeps the pointer: for a read a
     /// change probe can overtake. Call under the roster's lock.
     std::shared_ptr<const std::uint64_t> HoldEdits() {
@@ -157,6 +247,8 @@ class LocalRefreshGate {
     void ClearSavedRows() {
         savedRows_.clear();
         lastEdit_.clear();
+        recentEdits_.clear();
+        queuedValues_.clear();
     }
 
     /// Records held now (tests).
@@ -170,6 +262,73 @@ class LocalRefreshGate {
         std::string BackendKey;
         CachedTicket Row;
     };
+
+    using FieldValues = std::unordered_map<std::string, std::string>;
+
+    struct RecentEdit {
+        std::string Version; // the row's `updated` as the edit was made
+        std::set<std::string> Fields;
+        std::chrono::steady_clock::time_point At;
+    };
+
+    static std::set<std::string> ChangedFields(const CachedTicket& before, const CachedTicket& after) {
+        std::set<std::string> fields;
+        AddChangedKeys(before.fieldValues, after.fieldValues, fields);
+        AddChangedKeys(before.fieldRichValues, after.fieldRichValues, fields);
+        return fields;
+    }
+
+    void NoteSavedFields(const CachedTicket& before, const std::set<std::string>& fields,
+                         std::chrono::steady_clock::time_point now) {
+        for (std::unordered_map<std::string, RecentEdit>::iterator it = recentEdits_.begin();
+             it != recentEdits_.end();) {
+            it = now - it->second.At > SearchLagWindow() ? recentEdits_.erase(it) : std::next(it);
+        }
+        const std::string& version = before.GetFieldValueRef("updated");
+        if (version.empty() || fields.empty()) {
+            return;
+        }
+        RecentEdit& edit = recentEdits_[before.id];
+        if (!IsSameRemoteVersion(edit.Version, version)) {
+            edit.Fields.clear();
+        }
+        edit.Version = version;
+        edit.At = now;
+        edit.Fields.insert(fields.begin(), fields.end());
+    }
+
+    /// The recent edit that `fetched` may lack: made on the version it still carries, and within the window.
+    const RecentEdit* FindRecentEdit(const CachedTicket& fetched, std::chrono::steady_clock::time_point now) const {
+        const std::unordered_map<std::string, RecentEdit>::const_iterator it = recentEdits_.find(fetched.id);
+        const bool lacks = it != recentEdits_.end() && now - it->second.At <= SearchLagWindow() &&
+                           IsSameRemoteVersion(it->second.Version, fetched.GetFieldValueRef("updated"));
+        return lacks ? &it->second : nullptr;
+    }
+
+    /// Adds the keys whose value differs between the two maps, or that only one of them has.
+    template <typename Map>
+    static void AddChangedKeys(const Map& before, const Map& after, std::set<std::string>& out) {
+        for (const auto& kv : after) {
+            const auto old = before.find(kv.first);
+            if (old == before.end() || old->second != kv.second) {
+                out.insert(kv.first);
+            }
+        }
+        for (const auto& kv : before) {
+            if (after.find(kv.first) == after.end()) {
+                out.insert(kv.first);
+            }
+        }
+    }
+
+    template <typename Map> static void CopyKey(const Map& from, Map& to, const std::string& key) {
+        const auto it = from.find(key);
+        if (it != from.end()) {
+            to[key] = it->second;
+        } else {
+            to.erase(key);
+        }
+    }
 
     void PutRecord(std::uint64_t ticket, std::uint64_t generation, const std::string& backendKey,
                    const CachedTicket& row, bool unsaved) {
@@ -203,6 +362,8 @@ class LocalRefreshGate {
     std::vector<SavedRow> savedRows_;                           // guarded by the caller's roster lock
     std::unordered_map<std::string, std::uint64_t> lastEdit_;   // ticket id -> its last edit; same guard
     std::vector<std::weak_ptr<const std::uint64_t>> heldMarks_; // HoldEdits; same guard
+    std::unordered_map<std::string, RecentEdit> recentEdits_;   // NoteSavedEdit, by ticket id; same guard
+    std::unordered_map<std::string, FieldValues> queuedValues_; // NoteQueuedEdit, by ticket id; same guard
 };
 
 /// A refresh that lost the race still owes the roster the row its caller just saved (`admitId`): copies that row from

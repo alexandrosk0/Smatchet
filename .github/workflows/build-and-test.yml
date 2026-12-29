@@ -868,6 +868,7 @@ jobs:
         uses: ./.github/actions/install-innosetup
 
       - name: Build x64 installer (release-github.sh)
+        id: build_installer
         shell: bash
         run: |
           # No --publish (no gh/secrets) and no --sign (no signing cert in CI) — an
@@ -930,7 +931,15 @@ jobs:
       # build cannot be driven or a step does not do what the script expects.
       # The deciding run is job verify-differential of release.yml. This is how
       # the entries for the next release are known before its tag.
+      # It runs whenever the installer was built, also after a red step above
+      # (the package tests, the upgrade matrix, the capture): each of those is
+      # its own finding, and one red must not hide the list this step prints.
+      # The job stays red either way. The step has its own limit (the two
+      # builds take about 8 minutes): a build that stops answering must end as
+      # a failed step, not run the job into its limit.
       - name: Differential run against the newest published release (draft)
+        if: ${{ !cancelled() && steps.build_installer.outcome == 'success' }}
+        timeout-minutes: 45
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}

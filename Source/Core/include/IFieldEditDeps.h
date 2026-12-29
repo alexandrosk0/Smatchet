@@ -46,8 +46,9 @@ class IFieldEditDeps {
     TicketsSnapshotFor(const PendingActionTarget& target) const = 0;
 
     /// Save `ticket` in `target`'s pane — its cache namespace, then that pane's grid — after a saved or queued
-    /// edit, so the grid shows it without a re-sync. A no-op when the pane is gone or switched tracker. UI thread.
-    virtual void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) = 0;
+    /// edit, so the grid shows it without a re-sync. `queued`: the tracker does not have it yet. A no-op when the pane
+    /// is gone or switched tracker. UI thread.
+    virtual void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) = 0;
 
     /// Arm the deferred live-tracker-backend success notify (a successful field edit counts as a
     /// reachable-backend signal). CONST — the SAME overload the existing const

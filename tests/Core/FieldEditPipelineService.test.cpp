@@ -200,6 +200,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue saves a regular edit online a
     CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
     REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
     CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("summary") == "new summary");
+    CHECK_FALSE(rig.fieldDeps.LastUpdateWasQueued);
     CHECK(rig.fieldDeps.DeferredNotifyCalls >= 1);
     CHECK(rig.fieldDeps.Enqueued.empty());
 }
@@ -801,6 +802,7 @@ TEST_CASE("FieldEditPipelineService::CommitOrQueue queues an estimate without sh
     CHECK(o.Kind == FieldEditCommitKind::QueuedOffline);
     CHECK(rig.Tracker->KeyedReads == 0); // offline: nothing is asked
     REQUIRE(rig.fieldDeps.UpdatedTickets.size() == 1);
+    CHECK(rig.fieldDeps.LastUpdateWasQueued);
     CHECK(rig.fieldDeps.UpdatedTickets.front().GetFieldValue("timeestimate") == "2h");
     CHECK(rig.fieldDeps.UpdatedTickets.front().fieldValues.count("timeoriginalestimate") == 0);
 }

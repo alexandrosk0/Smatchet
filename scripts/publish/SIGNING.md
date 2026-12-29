@@ -201,8 +201,8 @@ Things to know before tagging:
   minimum. The lane's newest run must be green as well, so a later nightly-size failure on the
   same commit still refuses. The sanitizer lanes have no separate soak size: the release
   dispatches `sanitizer-nightly.yml` whole (five jobs: the two feature-off doctest rigs, the
-  all-features rigs under MSVC ASan, and the UI suite and UI monkey under Clang ASan+UBSan
-  and under MSVC ASan).
+  all-features rigs under MSVC ASan, and the UI suite, the UI tests that need a fixture and the
+  UI monkey under Clang ASan+UBSan and under MSVC ASan).
 - **An open lane issue refuses the release.** When a scheduled lane fails on `develop` it opens
   an issue (titles begin with one of `finding_issues.title_prefixes` in `release-gate.json`),
   and nothing closes it when the lane passes again. While one is open, `prove-commit` refuses
