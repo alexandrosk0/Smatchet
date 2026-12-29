@@ -126,7 +126,11 @@ one entry for each intended difference:
   only. When such an entry matches nothing, the two builds answered alike at its place, which is
   true both when the old build behaved and when the candidate has the defect too. So the run
   reads the candidate's answer there: it must be the entry's `to`, or the run fails ("both builds
-  have the defect, or the entry is stale"). Between two published releases the candidate may
+  have the defect, or the entry is stale"); an entry whose place is not in the candidate's
+  answers at all (no such step, nothing above its last name) fails too. Two limits: an entry
+  whose `to` is `<absent>` and whose last name is misspelt reads as "gone" and is not caught,
+  and a defect of the old build that shows in some runs only in the database, the files, the
+  requests or the surface cannot be approved in a release run. Between two published releases the candidate may
   have the same defect: then the file also holds the reverse entry as a `regression` with
   `sometimes`, and the candidate may answer with either value (a release run refuses that
   entry, so a release cannot pass this way). Every run prints each `sometimes` entry with

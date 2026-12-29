@@ -1280,20 +1280,29 @@ def _drawn_matches(drawn, difference):
             and right - box[2] <= IMAGE_REGION_MARGIN and bottom - box[3] <= IMAGE_REGION_MARGIN)
 
 
+NO_PLACE = object()  # value_at: the path leaves what the answer holds before its last segment
+
+
 def value_at(root, path):
-    """The value at `path` below `root`, by the keys `diff_values` gives its differences; ABSENT when there
-    is none."""
+    """The value at `path` below `root`, by the names `diff_values` gives its differences. ABSENT when only the
+    last segment is missing (a member one build has and the other does not is named that way); NO_PLACE when
+    the path names nothing: no such step, or a parent that is not there.
+    A list is read by its keys and by position (the two builds' lists decide which one a difference uses, and
+    only the candidate's is known here; a key wins), and `<order>` gives its keys."""
     value = root
-    for segment in path:
+    for position, segment in enumerate(path):
         if isinstance(value, dict):
             members = {_segment(key): member for key, member in value.items()}
         elif isinstance(value, list):
             keys = _list_keys(value)
-            members = dict(zip(keys if keys is not None else [str(index) for index in range(len(value))], value))
+            members = dict(zip([str(index) for index in range(len(value))], value))
+            if keys is not None:
+                members.update(zip([_segment(key) for key in keys], value))
+                members.setdefault(ORDER, list(keys))
         else:
-            return ABSENT
+            return NO_PLACE
         if segment not in members:
-            return ABSENT
+            return ABSENT if position == len(path) - 1 else NO_PLACE
         value = members[segment]
     return value
 
@@ -1302,8 +1311,12 @@ def unmatched_old_defect(entry, entries, candidate_answers, candidate_is_publish
     """For an `old-build-defect` entry that matched nothing: (what the run showed, None) or (None, problem).
     No difference at its place means the two builds answered alike: both well, or both with the defect."""
     found = value_at(candidate_answers or {}, entry["where"][1:])
+    if found is NO_PLACE:
+        return None, "it names no place in the candidate's answers (no such step, or nothing above its last name)"
+    if entry["where"][-1] == ORDER and isinstance(found, list) and isinstance(entry["to"], list):
+        found = [key for key in found if key in entry["to"]]  # the order of the elements both builds hold
     if same(found, entry["to"]):
-        return "the old build behaved in this run", None
+        return "the candidate holds the entry's new value", None
     reverse = any(other["kind"] == "regression" and SOMETIMES_KEY in other and other["where"] == entry["where"]
                   and same(other.get("from"), entry["to"]) and same(other.get("to"), entry["from"]) for other in entries)
     if candidate_is_published and reverse and same(found, entry["from"]):

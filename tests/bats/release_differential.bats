@@ -522,6 +522,23 @@ for kept in ("3.31", "19", "3.31.x", "v3.31.6", "3.31.6 (preview)", ""):
     assert differential.normalise({"build": {"cmakeVersion": kept}}, context) == {"build": {"cmakeVersion": kept}}, kept
 assert differential.normalise({"other": dict(versions)}, context) == {"other": versions}
 assert differential.normalise({"build": {"version": "3.31.6"}}, context) == {"build": {"version": "3.31.6"}}
+# Where an unmatched old-build-defect entry is read in the candidate's answer: by the names a difference has.
+answers = {"s": {"step": {"rows": [{"id": "A", "v": 1}, {"id": "B", "v": 2}], "twice": ["x", "x", "y"], "*": 3, "1": [{"id": "1", "v": 9}, {"id": "0", "v": 8}]}}}
+at = lambda *path: differential.value_at(answers, ["s", "step"] + list(path))  # noqa: E731
+assert at("rows", "B", "v") == 2 and at("rows", "1", "v") == 2 and at("rows", "<order>") == ["A", "B"]
+assert at("twice", "1") == "x" and at("\\*") == 3 and at("*") == "<absent>"
+assert at("1", "1", "v") == 9 and at("1", "0", "v") == 8  # a key wins over a position
+assert at("rows", "C") == "<absent>" and at("rows", "C", "v") is differential.NO_PLACE
+assert differential.value_at(answers, ["s", "other", "rows"]) is differential.NO_PLACE and at("rows", "A", "v", "deeper") is differential.NO_PLACE
+entry = {"where": ["answers", "s", "step", "rows", "<order>"], "from": ["B", "A"], "to": ["A", "B"], "kind": "old-build-defect", "sometimes": "a race"}
+assert differential.unmatched_old_defect(entry, [entry], answers, False) == ("the candidate holds the entry's new value", None)
+assert differential.unmatched_old_defect(dict(entry, to=["B", "A"], **{"from": ["A", "B"]}), [], answers, False)[0] is None
+# One more element in the candidate is its own difference: the order entry names the elements both builds hold.
+wider = {"s": {"step": {"rows": answers["s"]["step"]["rows"] + [{"id": "C", "v": 3}]}}}
+assert differential.unmatched_old_defect(entry, [entry], wider, False)[1] is None
+position = {"where": ["answers", "s", "step", "twice", "2"], "from": "z", "to": "y", "kind": "old-build-defect", "sometimes": "a race"}
+assert differential.unmatched_old_defect(position, [position], answers, False)[1] is None
+assert differential.unmatched_old_defect(dict(position, to="q"), [], answers, False)[0] is None
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 76"* ]] || { echo "$output"; false; }
@@ -898,17 +915,43 @@ PY
     _approve "[$entry]"
     _compare
     _passes
-    [[ "$output" == *"(old-build-defect, #77): matched nothing (the old build behaved in this run) -- two fetches race"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"(old-build-defect, #77): matched nothing (the candidate holds the entry's new value) -- two fetches race"* ]] || { echo "$output"; false; }
     grep -q '\*\*matched nothing\*\*' "$W/summary.md"
     # The run in which BOTH builds have the defect shows no difference either, and must not pass as that one.
     _records
     _approve "[$entry]"
     _compare
     _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two there and the entry says TWO: both builds have the defect, or the entry is stale"
-    # Nor an entry for a place the candidate does not answer at all.
+    # Nor an entry for a place the candidate does not answer at all: a missing parent, a missing step, and
+    # not even with a `to` that says "gone", which a missing place would otherwise satisfy.
     _approve "[${entry/\"UPG-2\", \"summary\"/\"UPG-9\", \"summary\"}]"
     _compare
-    _fails "the candidate answers <absent> there and the entry says TWO"
+    _fails "matches no difference, and it names no place in the candidate's answers"
+    local gone="${entry/\"to\": \"TWO\"/\"to\": \"<absent>\"}"
+    _approve "[${gone/app.version#1/app.version#9}]"
+    _compare
+    _fails "it names no place in the candidate's answers"
+    _approve "[${gone/\"UPG-2\", \"summary\"/\"UPG-9\", \"summary\"}]"
+    _compare
+    _fails "it names no place in the candidate's answers"
+    _approve "[$gone]"
+    _compare
+    _fails "the candidate answers two there and the entry says <absent>"
+    # The reverse entry is what lets a published candidate show the defect: not without it, not at another
+    # place, not with other values, not as another kind.
+    local back="${entry/\"from\": \"two\", \"to\": \"TWO\", \"kind\": \"old-build-defect\"/\"from\": \"TWO\", \"to\": \"two\", \"kind\": \"regression\"}"
+    _approve "[$entry]"
+    _compare --candidate-is-published
+    _fails "both builds have the defect, or the entry is stale"
+    _approve "[$entry, ${back/\"UPG-2\", \"summary\"/\"UPG-1\", \"summary\"}]"
+    _compare --candidate-is-published
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two"
+    _approve "[$entry, ${back/\"from\": \"TWO\"/\"from\": \"Two\"}]"
+    _compare --candidate-is-published
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two"
+    _approve "[$entry, ${back/\"to\": \"two\"/\"to\": \"tw\"}]"
+    _compare --candidate-is-published
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference, and the candidate answers two"
     # Between two published releases the candidate may have the same defect: with the reverse entry recorded as
     # a regression, the run in which both builds show it passes and says so.
     local reverse="${entry/\"from\": \"two\", \"to\": \"TWO\", \"kind\": \"old-build-defect\"/\"from\": \"TWO\", \"to\": \"two\", \"kind\": \"regression\"}"
