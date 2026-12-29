@@ -32,6 +32,7 @@
 #include "FileIo.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
+#include "JsonParseUtil.h"
 #include "Logger.h"
 #include "SemanticVersionPure.h"
 #include "SmatchetLocalization.h"
@@ -781,6 +782,20 @@ namespace smatchet {
 namespace app_update {
 namespace internal {
 
+namespace {
+
+// Reads the boolean `object[key]` into `out`. False when the key is missing or is not a boolean.
+bool JsonBool(const nlohmann::json& object, const char* key, bool& out) {
+    const nlohmann::json::const_iterator found = object.find(key);
+    if (found == object.end() || !found->is_boolean()) {
+        return false;
+    }
+    out = found->get<bool>();
+    return true;
+}
+
+} // namespace
+
 AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const std::string& currentVersion,
                                              const std::string& repo, bool includePrerelease) {
     AppUpdateInfo out;
@@ -801,18 +816,25 @@ AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const s
     }
 
     const SemanticVersion current = ParseSemanticVersion(out.CurrentVersion);
+    std::size_t unreadable = 0;
     for (const auto& release : releases) {
         if (!release.is_object()) {
             continue;
         }
-        if (release.value("draft", false)) {
+        // Every field is read by its type: a value of another type (GitHub answers `"body": null`
+        // for a release without notes) is never an exception. An entry whose draft or prerelease
+        // flag is missing or not a boolean is passed over: it is not offered.
+        bool draft = true;
+        bool prerelease = true;
+        if (!JsonBool(release, "draft", draft) || !JsonBool(release, "prerelease", prerelease)) {
+            ++unreadable;
             continue;
         }
-        if (!includePrerelease && release.value("prerelease", false)) {
+        if (draft || (prerelease && !includePrerelease)) {
             continue;
         }
 
-        const std::string tag = release.value("tag_name", std::string());
+        const std::string tag = JsonStringFieldOr(release, "tag_name");
         const SemanticVersion candidate = ParseSemanticVersion(tag);
         if (!candidate.Valid) {
             continue;
@@ -821,17 +843,17 @@ AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const s
         out.Ok = true;
         out.ReleaseTag = tag;
         out.LatestVersion = !tag.empty() && tag.front() == 'v' ? tag.substr(1) : tag;
-        out.ReleaseUrl = release.value("html_url", std::string());
-        out.ReleaseNotes = TrimCopyAsciiWhitespace(release.value("body", std::string()));
+        out.ReleaseUrl = JsonStringFieldOr(release, "html_url");
+        out.ReleaseNotes = TrimCopyAsciiWhitespace(JsonStringFieldOr(release, "body"));
 
         if (release.contains("assets") && release["assets"].is_array()) {
             for (const auto& asset : release["assets"]) {
                 if (!asset.is_object()) {
                     continue;
                 }
-                const std::string assetName = asset.value("name", std::string());
+                const std::string assetName = JsonStringFieldOr(asset, "name");
                 if (assetName.find("-windows-setup.exe") != std::string::npos) {
-                    const std::string assetUrl = asset.value("browser_download_url", std::string());
+                    const std::string assetUrl = JsonStringFieldOr(asset, "browser_download_url");
                     // Only a release file of this repository on github.com is offered as an update.
                     if (!smatchet::app_update::IsTrustedInstallerDownloadUrl(assetUrl, repo)) {
                         LOG_WARN("CheckForAppUpdate: ignoring an installer asset whose address is outside the "
@@ -857,6 +879,14 @@ AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const s
         return out;
     }
 
+    if (unreadable > 0) {
+        // No entry could be judged and some were not releases as GitHub lists them: saying "up to
+        // date" would hide a listing this build can no longer read.
+        LOG_WARN("SelectUpdateFromReleaseListing: %zu release entries had no boolean draft/prerelease flag.",
+                 unreadable);
+        out.Error = "Update check failed: unexpected GitHub response shape.";
+        return out;
+    }
     out.Ok = true;
     out.UpdateAvailable = false;
     return out;

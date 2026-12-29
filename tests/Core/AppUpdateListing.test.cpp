@@ -280,25 +280,69 @@ TEST_CASE("update listing: a deeply nested answer is refused by the bounded pars
     CHECK_FALSE(info.UpdateAvailable);
 }
 
-TEST_CASE("update listing: a field of the wrong type throws out of the check today") {
-    // Characterization of a defect, not a contract: GitHub answers `"body": null` for a release
-    // without notes, and the check then throws instead of answering. The same for any field whose
-    // type is not the expected one. Tracked in the audit as F83; the fix replaces this case.
+TEST_CASE("update listing: a release without notes is judged like any other") {
+    // GitHub answers `"body": null` for a release published without notes.
     nlohmann::json nullNotes = Full("v1.3.0");
     nullNotes["body"] = nullptr;
-    CHECK_THROWS_AS(Judge(Listing({nullNotes}), false), nlohmann::json::exception);
+    AppUpdateInfo info;
+    REQUIRE_NOTHROW(info = Judge(Listing({nullNotes}), false));
+    CHECK(Offers(info, "v1.3.0"));
+    CHECK(info.ReleaseNotes.empty());
 
-    nlohmann::json textDraft = Full("v1.3.0");
-    textDraft["draft"] = "false";
-    CHECK_THROWS_AS(Judge(Listing({textDraft}), false), nlohmann::json::exception);
+    nlohmann::json noNotes = Full("v1.3.0");
+    noNotes.erase("body");
+    noNotes["html_url"] = 7;
+    REQUIRE_NOTHROW(info = Judge(Listing({noNotes}), false));
+    CHECK(Offers(info, "v1.3.0"));
+    CHECK(info.ReleaseUrl.empty());
+}
 
+TEST_CASE("update listing: an entry whose flags are not booleans is not offered, and nothing is thrown") {
+    // Fail closed: "is this a draft, is this a prerelease" must be answered, as a boolean, with no.
+    const nlohmann::json notBooleans[] = {nlohmann::json("false"), nlohmann::json(0), nlohmann::json(nullptr),
+                                          nlohmann::json::array(), nlohmann::json::object()};
+    for (const char* const flag : {"draft", "prerelease"}) {
+        for (const nlohmann::json& value : notBooleans) {
+            CAPTURE(flag);
+            CAPTURE(value.dump());
+            nlohmann::json release = Full("v1.3.0");
+            release[flag] = value;
+            AppUpdateInfo info;
+            REQUIRE_NOTHROW(info = Judge(Listing({release, Full("v1.2.3")}), true));
+            CHECK(UpToDate(info)); // passed over; the entry after it is the one judged
+            CHECK(info.LatestVersion == "1.2.3");
+        }
+        // Nothing else to judge: the check says it could not read the listing, not "up to date".
+        nlohmann::json missing = Full("v1.3.0");
+        missing.erase(flag);
+        AppUpdateInfo info;
+        REQUIRE_NOTHROW(info = Judge(Listing({missing}), true));
+        CHECK_FALSE(info.Ok);
+        CHECK_FALSE(info.UpdateAvailable);
+        CHECK(info.Error == "Update check failed: unexpected GitHub response shape.");
+        CHECK(info.InstallerAsset.DownloadUrl.empty());
+    }
+}
+
+TEST_CASE("update listing: a tag or a file name of the wrong type is passed over, and nothing is thrown") {
     nlohmann::json numberTag = Full("v1.3.0");
     numberTag["tag_name"] = 130;
-    CHECK_THROWS_AS(Judge(Listing({numberTag}), false), nlohmann::json::exception);
+    AppUpdateInfo info;
+    REQUIRE_NOTHROW(info = Judge(Listing({numberTag, Full("v1.2.4")}), false));
+    CHECK(Offers(info, "v1.2.4"));
 
     nlohmann::json nullAssetName = Full("v1.3.0");
+    nlohmann::json good = nullAssetName["assets"][0];
     nullAssetName["assets"][0]["name"] = nullptr;
-    CHECK_THROWS_AS(Judge(Listing({nullAssetName}), false), nlohmann::json::exception);
+    nullAssetName["assets"].push_back(good);
+    REQUIRE_NOTHROW(info = Judge(Listing({nullAssetName}), false));
+    CHECK(Offers(info, "v1.3.0")); // the first file is passed over, the second is the installer
+
+    nlohmann::json numberAddress = Full("v1.3.0");
+    numberAddress["assets"][0]["browser_download_url"] = 443;
+    REQUIRE_NOTHROW(info = Judge(Listing({numberAddress}), false));
+    CHECK_FALSE(info.UpdateAvailable);
+    CHECK(info.Error == "A newer release exists, but no Windows installer asset was found.");
 }
 
 // ---- The request, against a stand-in on the loopback interface ----
