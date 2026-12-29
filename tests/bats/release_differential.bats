@@ -1115,7 +1115,13 @@ assert names[build[0]].startswith("Build x64 installer"), names[build[0]]
 step = job["steps"][draft[0]]
 assert step["if"] == "${{ !cancelled() && steps.build_installer.outcome == 'success' }}", step.get("if")
 assert "continue-on-error" not in step and "--draft" in step["run"]
+assert step["timeout-minutes"] == 45, step.get("timeout-minutes")
 assert not any("continue-on-error" in other or "if" in other for other in job["steps"][build[0]:draft[0]])
+assert "continue-on-error" not in job
+assert not any("||" in str(other.get("run", "")) for other in job["steps"][build[0]:draft[0] + 1])
+# The steps after it still wait for a green job; only the upload of the reports runs always.
+after = job["steps"][draft[0] + 1:]
+assert [other.get("if") for other in after if "if" in other] == ["always()"] and str(after[-1].get("uses", "")).startswith("actions/upload-artifact@"), after
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }

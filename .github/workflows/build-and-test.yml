@@ -934,9 +934,12 @@ jobs:
       # It runs whenever the installer was built, also after a red step above
       # (the package tests, the upgrade matrix, the capture): each of those is
       # its own finding, and one red must not hide the list this step prints.
-      # The job stays red either way.
+      # The job stays red either way. The step has its own limit (the two
+      # builds take about 8 minutes): a build that stops answering must end as
+      # a failed step, not run the job into its limit.
       - name: Differential run against the newest published release (draft)
         if: ${{ !cancelled() && steps.build_installer.outcome == 'success' }}
+        timeout-minutes: 45
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
