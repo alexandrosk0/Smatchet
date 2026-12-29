@@ -67,6 +67,11 @@ EXE="$(cd "$(dirname "$EXE")" && pwd)/$(basename "$EXE")"
 DRIVER_DIR="${UI_FIXTURE_DRIVER_DIR:-scripts/dev}"
 FIXTURE_DIR=tests/fixtures/jira_backend
 ATTEMPTS=2
+# The drivers' own limits fit the normal build. Run 52505953764 (MSVC ASan, on a slow runner) needed
+# more than the 120 s of test-ui-offline-first, twice. The outer limit is longer than the CLI's, so the
+# CLI ends a run that is too slow and says so.
+SPAWN_LIMIT_MS=360000
+OUTER_LIMIT_SECS=480
 
 # shellcheck source=scripts/publish/lib/own-processes.sh
 . "$REPO_ROOT/scripts/publish/lib/own-processes.sh"
@@ -87,6 +92,9 @@ run_driver() {
         unset SMATCHET_TEST_JIRA_BACKEND_FIXTURE UI_TEST_FILTER SMATCHET_UI_TEST_HOME UI_TEST_STDERR_FILE
         if [ -n "$3" ]; then export SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE_DIR/$3"; fi
         if [ -n "$4" ]; then export UI_TEST_FILTER="$4"; fi
+        # Each driver reads one of the first three.
+        export SMATCHET_SPAWN_TIMEOUT_MS="$SPAWN_LIMIT_MS" UI_TEST_SPAWN_TIMEOUT_MS="$SPAWN_LIMIT_MS"
+        export UI_TEST_CLI_TIMEOUT_MS="$SPAWN_LIMIT_MS" UI_TEST_TIMEOUT="$OUTER_LIMIT_SECS"
         bash "$DRIVER_DIR/$2.sh"
     ) 2>&1 | tee "$1/driver.out"
     return "${PIPESTATUS[0]}"

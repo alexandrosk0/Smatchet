@@ -174,6 +174,26 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
     ! grep -qiE 'mine' "$CALLS"
 }
 
+@test "every driver runs with the sanitizer limits, not its own" {
+    local driver real="$REPO_ROOT/scripts/dev" name missing=""
+    for driver in $(suite_drivers); do
+        # Every limit a driver has must come from a variable that the suite sets.
+        while IFS= read -r name; do
+            grep -qE "export .*\b$name=" "$SUITE" || missing+=" $driver:$name"
+        done < <(grep -oE '\$\{[A-Z_]*TIMEOUT[A-Z_]*:-' "$real/$driver.sh" | tr -d '${:-' | sort -u)
+        if grep -qE -- '--timeout=["$]*[0-9]|ui_test_capture(_or_fail)? [0-9]' "$real/$driver.sh"; then missing+=" $driver:fixed"; fi
+    done
+    [ -z "$missing" ] || { echo "limits the suite does not set:$missing"; false; }
+}
+
+@test "the drivers get the limits, and a caller's shorter one does not reach them" {
+    stub test-ui-offline-first 'echo "$SMATCHET_SPAWN_TIMEOUT_MS $UI_TEST_SPAWN_TIMEOUT_MS $UI_TEST_CLI_TIMEOUT_MS $UI_TEST_TIMEOUT" >> "$CALLS"'
+    export SMATCHET_SPAWN_TIMEOUT_MS=1 UI_TEST_TIMEOUT=1
+    run_suite
+    [ "$status" -eq 0 ]
+    grep -q '^360000 360000 360000 480$' "$CALLS"
+}
+
 @test "bad usage exits 2" {
     run bash "$SUITE"
     [ "$status" -eq 2 ]
