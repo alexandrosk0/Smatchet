@@ -3,11 +3,11 @@
 
 #include "IssueDraft.h"
 #include "Logger.h"
+#include "Persistence/LocalCacheQueueCopy.h"
 #include "Persistence/CacheFormatVersionPure.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
 #include "UiThreadAffinity.h"
 
-#include <ghc/filesystem.hpp>
 #include <sqlite3.h> // SQLITE_NOTADB / SQLITE_CORRUPT result codes (corrupt-file classification)
 
 #include <algorithm>
@@ -20,29 +20,9 @@
 #include <random>
 #include <stdexcept>
 #include <string>
-#include <system_error>
 #include <thread> // std::this_thread::sleep_for — bounded backoff between schema-init retries (G2)
 
 namespace {
-
-namespace fs = ghc::filesystem;
-
-/// Best-effort move of `from` -> `to` (never throws). Used to quarantine a corrupt
-/// cache file + its WAL sidecars before rebuilding. A missing `from` is a silent no-op.
-/// @return false only when the file exists and could not be moved.
-bool QuarantinePath(const std::string& from, const std::string& to) {
-    std::error_code ec;
-    if (!fs::exists(from, ec) || ec) {
-        return true;
-    }
-    fs::rename(from, to, ec);
-    if (ec) {
-        LOG_WARN("LocalCacheManager: could not quarantine '%s' -> '%s': %s", from.c_str(), to.c_str(),
-                 ec.message().c_str());
-        return false;
-    }
-    return true;
-}
 
 using lcm_detail::AddColumnIfMissing;
 
@@ -211,14 +191,6 @@ SQLite::Database& LocalCacheManager::conn(const ConnGuard& guard) {
 
 // The interruptible open's busy handler: sleeps 10 ms between lock attempts, and gives up (returns 0) once the abort
 // flag is set or the usual 5 s busy timeout has elapsed. SQLite calls it from inside the statement that is waiting.
-namespace lcm_detail {
-struct OpenBusyState {
-    const std::atomic<bool>* Abort = nullptr;
-    std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
-    bool AbortRequested() const { return Abort != nullptr && Abort->load(std::memory_order_acquire); }
-};
-} // namespace lcm_detail
-
 namespace {
 
 constexpr long long kOpenBusyTimeoutMs = 5000;
@@ -243,12 +215,18 @@ namespace {
 /// The cache needs `INSERT ... RETURNING` (SQLite 3.35). The compile-time check covers the SQLite we build against;
 /// this covers the library the process actually loaded, so an older one fails the open (a session-only cache) instead
 /// of failing the first enqueue.
-const std::string& CheckSqliteVersionForOpen(const std::string& dbPath) {
+const std::string& PrepareOpen(const std::string& dbPath, bool ownFile) {
     // The memory-only session cache is the fallback for exactly this failure, and its writers fail safely without
     // RETURNING.
     if (dbPath != ":memory:" && sqlite3_libversion_number() < lcm_detail::kMinSqliteVersionNumber) {
         throw std::runtime_error(std::string("SQLite ") + sqlite3_libversion() +
                                  " is too old for the local cache (3.35 or newer is required)");
+    }
+    if (ownFile && dbPath != ":memory:") {
+        lcm_detail::FinishInterruptedQuarantine(dbPath);
+    }
+    if (dbPath != ":memory:") {
+        lcm_detail::PrepareDatabaseFile(dbPath);
     }
     return dbPath;
 }
@@ -256,7 +234,7 @@ const std::string& CheckSqliteVersionForOpen(const std::string& dbPath) {
 } // namespace
 
 LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOptions& options)
-    : dbPath_(CheckSqliteVersionForOpen(dbPath)),
+    : keepAlive_(options.KeepAlive), dbPath_(PrepareOpen(dbPath, options.RebuildCorruptFile)),
       db_(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX) {
     LOG_INFO("LocalCacheManager: opening db path=%s", dbPath_.c_str());
     lcm_detail::OpenBusyState busyState;
@@ -298,7 +276,7 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
     if (options.QuarantineExistingFile) {
         // A repair of a file that still opens: move it aside and carry the queues over, as for a corrupt file.
         const ConnGuard guard(*this, "RepairQuarantine");
-        RebuildFreshAfterCorruption(guard, "repair requested after a corruption error", options);
+        RebuildFreshAfterCorruption(guard, "repair requested after a corruption error", options, RebuildCause::Repair);
     }
     const bool schemaStillToInit = !options.QuarantineExistingFile; // a repair has just initialised the fresh file
     for (int attempt = 0; schemaStillToInit; ++attempt) {
@@ -307,13 +285,16 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
         }
         try {
             const ConnGuard guard(*this, "InitSchema");
+            if (!options.RebuildCorruptFile) {
+                RefuseForeignFile_(guard, options);
+            }
             InitSchema(guard);
             break;
         } catch (const SQLite::Exception& ex) {
             const int code = ex.getErrorCode();
             if (smatchet::IsRebuildableCorruptCode(code) && options.RebuildCorruptFile) {
                 const ConnGuard guard(*this, "RebuildFreshAfterCorruption");
-                RebuildFreshAfterCorruption(guard, ex.what(), options);
+                RebuildFreshAfterCorruption(guard, ex.what(), options, RebuildCause::Unreadable);
                 break;
             }
             if (smatchet::ShouldRetryBusyInit(code, attempt, kMaxInitAttempts)) {
@@ -329,16 +310,25 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
             throw; // non-transient, or the retry budget is exhausted → propagate
         }
     }
-    if (!options.SalvageFrom.empty()) {
-        // The repair that moved the file aside failed before it could carry the queues over: do it now, from the copy.
-        const ConnGuard guard(*this, "SalvageRetry");
-        const bool underDbPath =
-            options.SalvageFrom.size() > dbPath_.size() && options.SalvageFrom.compare(0, dbPath_.size(), dbPath_) == 0;
-        const std::string suffix = underDbPath ? options.SalvageFrom.substr(dbPath_.size()) : std::string();
-        SalvageFromQuarantine_(guard, options.SalvageFrom, dbPath_ + "-wal" + suffix,
-                               "repair retried after the fresh open failed");
+    if (dbPath_ != ":memory:") {
+        const ConnGuard guard(*this, "SettleQueues");
+        SettleQueues_(guard, options);
+    }
+    if (options.CorruptionKnown && !(recovery_.Rebuilt && recovery_.FromThisLaunch)) {
+        NoteCorruption_("Open", "reported before this file was reopened");
     }
     LOG_INFO("LocalCacheManager: schema ready");
+}
+
+void LocalCacheManager::RefuseForeignFile_(const ConnGuard& guard, const OpenOptions& options) {
+    // A borrowed file may have been locked when it was looked at, so nobody has seen its schema yet. A trigger in it
+    // would change what the user queues.
+    constexpr int kBudgetMs = 30000;
+    const smatchet::persistence::StatementLimit limit(conn(guard), kBudgetMs, options.Abort);
+    conn(guard).exec("PRAGMA trusted_schema = OFF");
+    if (smatchet::persistence::HoldsForeignSchema(conn(guard))) {
+        throw std::runtime_error("the tables or indexes of '" + dbPath_ + "' are not ones that Smatchet creates");
+    }
 }
 
 std::string LocalCacheManager::MakeClaimToken_() {
@@ -378,48 +368,14 @@ void LocalCacheManager::NoteCorruption_(const char* op, const char* what) noexce
     }
 }
 
-void LocalCacheManager::NoteIfCorruption_(const char* op, const SQLite::Exception& ex) noexcept {
-    if (smatchet::IsRebuildableCorruptCode(ex.getErrorCode())) {
+void LocalCacheManager::NoteIfCorruption_(const char* op, const std::exception& ex) noexcept {
+    const SQLite::Exception* const sqlite = dynamic_cast<const SQLite::Exception*>(&ex);
+    const smatchet::persistence::OwnDatabaseError* const own =
+        dynamic_cast<const smatchet::persistence::OwnDatabaseError*>(&ex);
+    const int code = sqlite != nullptr ? sqlite->getErrorCode() : own != nullptr ? own->Code : SQLITE_OK;
+    if (smatchet::IsRebuildableCorruptCode(code)) {
         NoteCorruption_(op, ex.what());
     }
-}
-
-void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, const std::string& reason,
-                                                    const OpenOptions& options) {
-    SQLite::Database& db = conn(guard);
-    const std::string suffix = smatchet::MakeCorruptQuarantineSuffix(static_cast<long long>(std::time(nullptr)));
-    LOG_ERROR("LocalCacheManager: cache file '%s' is corrupt (%s); quarantining to '%s' and "
-              "rebuilding a fresh cache",
-              dbPath_.c_str(), reason.c_str(), (dbPath_ + suffix).c_str());
-    // Release the SQLite handle BEFORE renaming — Windows cannot move an open file. Move-assigning
-    // an in-memory DB closes the on-disk connection (SQLiteCpp Database is move-assignable).
-    db = SQLite::Database(":memory:");
-    // Quarantine the corrupt main DB AND its WAL sidecars — a stale -wal/-shm against a fresh main
-    // DB is itself a corruption hazard. Best-effort (QuarantinePath never throws).
-    const bool movedAside = QuarantinePath(dbPath_, dbPath_ + suffix);
-    LOG_TRACE("cache.db: quarantine of '%s' -> '%s': %s (repair=%d)", dbPath_.c_str(), (dbPath_ + suffix).c_str(),
-              movedAside ? "moved" : "not moved", options.QuarantineExistingFile ? 1 : 0);
-    if (!movedAside && options.QuarantineExistingFile) {
-        // A repair must not go on as if the damaged file had been set aside: the fresh open below would find the same
-        // file and report a repair that changed nothing. Nothing moved, so the caller can say so.
-        throw std::runtime_error("the damaged database file could not be moved aside (is another Smatchet or a file "
-                                 "scanner using it?)");
-    }
-    std::error_code existsEc;
-    if (options.QuarantinedTo != nullptr && fs::exists(dbPath_ + suffix, existsEc)) {
-        *options.QuarantinedTo = dbPath_ + suffix; // from here on the queues live only in that copy
-    }
-    QuarantinePath(dbPath_ + "-wal", dbPath_ + "-wal" + suffix);
-    QuarantinePath(dbPath_ + "-shm", dbPath_ + "-shm" + suffix);
-    if (options.FailAfterQuarantineForTest) {
-        throw std::runtime_error("injected failure after the damaged file was moved aside");
-    }
-    // Reopen on the now-absent path → fresh empty DB, then re-init. A throw HERE is an
-    // unrecoverable environment fault (not a corrupt file) and propagates.
-    db = SQLite::Database(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX);
-    ApplyWalPragmas(guard);
-    InitSchema(guard);
-    SalvageFromQuarantine_(guard, dbPath_ + suffix, dbPath_ + "-wal" + suffix, reason);
 }
 
 void LocalCacheManager::ApplyWalPragmas(const ConnGuard& guard) {
@@ -818,11 +774,11 @@ bool LocalCacheManager::LoadChatMessages(std::size_t cap, std::vector<AiMessage>
     try {
         const ConnGuard guard(*this, "LoadChatMessages");
         SQLite::Database& db = conn(guard);
-        // Subquery selects the most-recent `cap` by id-desc; outer query re-sorts
-        // ascending so the UI displays oldest→newest in chronological order.
-        SQLite::Statement q(db, "SELECT id, created_at, role, content, pinned FROM ("
-                                "  SELECT id, created_at, role, content, pinned FROM ai_chat_messages "
-                                "  ORDER BY id DESC LIMIT ?) "
+        // The rows TrimChatMessages keeps: every pinned one plus the most-recent `cap` others. Ascending, so the UI
+        // displays oldest→newest in chronological order.
+        SQLite::Statement q(db, "SELECT id, created_at, role, content, pinned FROM ai_chat_messages "
+                                "WHERE pinned <> 0 OR id IN ("
+                                "  SELECT id FROM ai_chat_messages WHERE pinned = 0 ORDER BY id DESC LIMIT ?) "
                                 "ORDER BY id ASC");
         q.bind(1, static_cast<std::int64_t>(cap));
         while (q.executeStep()) {

@@ -12,7 +12,9 @@ matrix depends on:
              and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
-             imported once, and the rows are re-keyed to "Jira@site".
+             imported once, and the rows are re-keyed to "Jira@site". The queue it took is
+             moved to the failed list of the old cache, and a queue an old build adds there
+             later is named in the log.
   uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
              script, listed or not, and refuses to start while another process holds one.
 
@@ -42,6 +44,8 @@ FAULTS = (
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
     "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
+    "old-forgets-setting", "old-drops-newer-setting",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -201,6 +205,10 @@ class App:
         self.config = read_json(self.config_path, {})
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
+        if self.current:  # a setting no older build has; one that finds it in the file leaves it there
+            self.config.setdefault("bare_duration_is_hours", False)
+        elif FAULT == "old-drops-newer-setting":
+            self.config.pop("bare_duration_is_hours", None)
         self.views = read_json(os.path.join(USER_DATA, "smatchet_views.json"),
                                [{"id": "default_view", "name": "Default View", "jql": "assignee=currentUser()",
                                  "fields": ["summary", "status"]}])
@@ -237,6 +245,20 @@ class App:
         if self.current and not os.path.exists(self.db_path) and os.path.exists(legacy):
             shutil.copyfile(legacy, self.db_path)  # the one-time import of an old build's cache
             imported = True
+        if self.current and os.path.exists(legacy):
+            older = sqlite3.connect(legacy)
+            if imported and FAULT != "older-queue-stays":  # or the old build, started again, sends them too
+                older.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                              "SELECT id, payload, backend_key, 'moved' FROM pending_creates")
+                older.execute("DELETE FROM pending_creates")
+                older.commit()
+            waiting = older.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0]
+            older.close()
+            if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
+                self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
+            elif waiting and not imported and FAULT != "older-queue-not-told":
+                self.log("t=1 level=info the older cache '%s' holds %d queued change(s) nobody took over"
+                         % (legacy, waiting))
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "
@@ -433,12 +455,19 @@ class App:
                 self.dies_after_reply = True
             return {"version": self.version}
         if name == "config.get":
-            return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
-                    "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
-                    "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            reported = {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
+                        "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
+                        "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            if self.current:
+                reported["bareDurationIsHours"] = self.config["bare_duration_is_hours"]
+            elif FAULT == "old-forgets-setting" and "bare_duration_is_hours" in self.config:  # after a newer build
+                del reported["logMinLevel"]
+            return reported
         if name == "config.set":
             keys = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "domain": "domain", "email": "email",
                     "jqlQuery": "jql", "logMinLevel": "log_min_level"}
+            if self.current:
+                keys["bareDurationIsHours"] = "bare_duration_is_hours"
             value = args["value"]
             self.config[keys[args["key"]]] = {"true": True, "false": False}.get(value, value)
             self.save()

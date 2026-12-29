@@ -1442,6 +1442,21 @@ assert report["coverage"]["commands"]["sent_to_the_candidate_only"] == ["sync.tr
 PY
 }
 
+@test "run: the grid column and save-view steps, sent to the candidate alone, come to what the script expects" {
+    _builds
+    DIFF_STUB_FAULT=grid-commands-added _run --draft
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" != *"COULD NOT BE DRIVEN"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/work" <<'PY'
+import json, os, sys
+new = json.load(open(os.path.join(sys.argv[1], "new", "record.json")))
+came_to = {step["command"]: step["answer"].get("ok") for step in new["candidate_only_steps"]}
+for name in ("move_left", "move_right", "narrow", "widen"):
+    assert came_to["grid.column." + name] is True, came_to
+assert came_to["view.save_active"] is False and came_to["view.save_as_new"] is False, came_to
+PY
+}
+
 @test "run fault: a command the candidate no longer has" {
     _fault command-removed "surface / commands / commands.search: " "answers / cli / cli argument / exit_code: 0 -> 2"
 }
