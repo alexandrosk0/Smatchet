@@ -551,6 +551,8 @@ bool TakeWritablePendingLocked(TrackerConfig& out) {
     return true;
 }
 
+void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j);
+
 // Whole-image tracker write. The caller must already hold GetConfigRmwMutexRef(): every entry
 // point below takes it once and then sequences its writes inside that one critical section, which
 // is what totally orders a queued snapshot against the caller's own image (#2191).
@@ -567,6 +569,12 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     if (!smatchet::config_detail::LoadConfigWriteBase(j)) {
         return false;
     }
+    LayImageOver(configIn, consent, j);
+    return true;
+}
+
+// Writes every key of `configIn`'s tracker image into `j` and drops the retired ones. No file is read or written.
+void LayImageOver(const TrackerConfig& configIn, ConsentSource consent, nlohmann::json& j) {
     // Put back any field a capture scenario has temporarily pinned — see RepairedForSave (#2047).
     TrackerConfig config = RepairedForSave(configIn);
     smatchet::jira_backends::PrepareForPersist(config);
@@ -659,7 +667,6 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     SaveInheritFieldIds(j, config);
     SaveSecretsAndPurgeLegacy(j, config);
     SaveJiraBackendExtras(j, config);
-    return true;
 }
 
 bool BuildTrackerConfigJsonLocked(const TrackerConfig& configIn, ConsentSource consent, Settled& settled,
@@ -741,6 +748,12 @@ void ConfigManager::Save(const TrackerConfig& configIn) {
 
 namespace smatchet {
 namespace config_detail {
+
+nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config) {
+    nlohmann::json j = nlohmann::json::object();
+    LayImageOver(config, ConsentSource::Image, j);
+    return j;
+}
 
 bool SaveSecretMigration(const TrackerConfig& migrated, const nlohmann::json& readFrom) {
     std::lock_guard<std::mutex> rmwLock(GetConfigRmwMutexRef());

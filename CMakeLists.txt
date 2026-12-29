@@ -1128,6 +1128,29 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
             "catch (...) {\n\t\t\t\tthrow; // smatchet: a Lua error keeps its text\n\t\t\t}"
             "sol2 sol.hpp trampolines rethrow Lua errors")
 
+        # The helper that measures how much memory a userdata needs walked a pointer that starts at null. That is
+        # undefined behaviour, and it stopped a UBSan build at the first Lua object (#3481).
+        smatchet_patch_or_die(_sol2_single_patched
+            [=[
+			char* start = static_cast<char*>(alignment);
+			auto specific_align = [&alignment](std::size_t a, std::size_t s) {
+				std::size_t space = (std::numeric_limits<std::size_t>::max)();
+				alignment = align(a, s, alignment, space);
+				alignment = static_cast<void*>(static_cast<char*>(alignment) + s);
+			};
+			(void)detail::swallow{ int{}, (specific_align(std::alignment_of<Args>::value, sizeof(Args)), int{})... };
+			return static_cast<char*>(alignment) - start;
+]=]
+            [=[
+			// smatchet: the same layout, computed on integers. Pointer arithmetic on a null pointer is undefined (#3481).
+			const std::uintptr_t start = reinterpret_cast<std::uintptr_t>(alignment);
+			std::uintptr_t cursor = start;
+			auto specific_align = [&cursor](std::size_t a, std::size_t s) { cursor += (a - cursor % a) % a + s; };
+			(void)detail::swallow{ int{}, (specific_align(std::alignment_of<Args>::value, sizeof(Args)), int{})... };
+			return static_cast<std::size_t>(cursor - start);
+]=]
+            "sol2 sol.hpp aligned_space_for on integers")
+
         if(NOT _sol2_single_patched STREQUAL _sol2_single_contents)
             file(WRITE "${_sol2_single_header}" "${_sol2_single_patched}")
         endif()

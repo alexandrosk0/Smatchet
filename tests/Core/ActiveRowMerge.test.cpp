@@ -4,6 +4,7 @@
 
 #include <doctest/doctest.h>
 
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -275,4 +276,21 @@ TEST_CASE("LocalRefreshGate overlay: a re-saved row is the newest record, so the
     CHECK(has("ID-0") == "v2");
     CHECK(has("ID-1") == "<absent>");
     CHECK(has("EXTRA") == "s");
+}
+
+TEST_CASE("LocalRefreshGate: an edit stays known while a read that began before it holds its mark") {
+    LocalRefreshGate gate;
+    std::shared_ptr<const std::uint64_t> older = gate.HoldEdits();
+    gate.RecordEditedRow(1, "K", Row("A-1", "T"));
+    std::shared_ptr<const std::uint64_t> newer = gate.HoldEdits();
+    CHECK(gate.EditedSince("A-1", *older));
+    CHECK_FALSE(gate.EditedSince("A-1", *newer));
+
+    gate.ForgetEditsBefore(gate.Begin()); // what two change probes in a row do
+    CHECK(gate.EditedSince("A-1", *older));
+
+    const std::uint64_t mark = *older;
+    older.reset(); // the read is over; the newer one began after the edit
+    gate.ForgetEditsBefore(gate.Begin());
+    CHECK_FALSE(gate.EditedSince("A-1", mark));
 }

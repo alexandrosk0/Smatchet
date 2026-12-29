@@ -287,6 +287,9 @@ void SmatchetUI::dispatchKeybindings(AppController& app, UiDrawSession& d) {
             }
             continue;
         }
+        if (toolbar_.RunUiAction(pk.commandId)) {
+            continue;
+        }
         // Args that are not a JSON object are refused with a notice, the same as on a toolbar button: a
         // shortcut set from a button carries that button's args.
         smatchet::ui::DispatchCommandWithArgsText(app, pk.commandId, pk.argsJson,

@@ -269,6 +269,9 @@ void SetSettleWindowWrittenHookForTest(std::function<void()> hook);
 // Test seam: runs in SetConfigKey after the key's file write landed and before the image for `outWrite` is read. Same
 // rule as above.
 void SetKeyWrittenHookForTest(std::function<void()> hook);
+// Test seam: what a save of `config` puts into a settings file that does not exist yet. Reads and writes no file, so
+// a test can call it inside the running app, whose own settings file it must not touch.
+nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();
 // Guards the base-directory globals (runtime-asset + user-data dirs) so a background reader

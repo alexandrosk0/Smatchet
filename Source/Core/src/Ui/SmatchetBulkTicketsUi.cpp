@@ -10,6 +10,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetProjectPicker.h"
 #include "SmatchetUiSession.h"
+#include "Ui/BulkExportRowsPure.h"
 #include "Ui/GestureKeys.h"
 #include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
@@ -29,10 +30,10 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstddef>
 #include <cstdio>
 #include <fstream>
 #include <memory>
-#include <set>
 #include <sstream>
 #include <string>
 #include <utility>
@@ -714,57 +715,38 @@ void SmatchetUI::drawBulkImportWindow(AppController& app, UiDrawSession& d) {
 
 namespace {
 
-// Build the serialised export text for the current grid selection (rectangle + key-column picks, or
-// all view rows when nothing is selected) in the chosen CSV/TSV/JSON format. Extracted from the
-// buildText lambda in drawBulkExportWindow under the function-size cap; behaviour-identical.
-std::string BuildBulkExportText(AppController& app, UiDrawSession& d) {
-    auto snap = app.GetActiveTicketsSnapshot();
-    std::vector<CachedTicket> tickets;
-    if (snap) {
-        // Match grid copy behavior: union rectangle rows and key-column row picks.
-        // Export used to only read RectSel.Rows, so shift-drag / rect-only selection exported all tickets.
-        // Export targets the FOCUSED pane's selection (ADR-0018 focused-pane semantics).
-        const GridPane& pane = d.focusedPane();
-        const auto& sel = pane.gridState.RectSel;
-        std::set<int> allRows;
-        if (sel.Active) {
-            for (int r = sel.MinRow(); r <= sel.MaxRow(); ++r) {
-                // A re-sort can split a range: only its member rows export, not the rows now between them.
-                if (r >= 0 && sel.RectContains(r, sel.MinCol())) {
-                    allRows.insert(r);
-                }
-            }
-        }
-        for (int r : sel.Rows) {
-            if (r >= 0) {
-                allRows.insert(r);
-            }
-        }
-        if (!allRows.empty()) {
-            const bool useSorted = !pane.filteredIndices.empty();
-            for (int row : allRows) {
-                const size_t logicalRow = static_cast<size_t>(row);
-                size_t ticketIndex = logicalRow;
-                if (useSorted) {
-                    if (logicalRow >= pane.filteredIndices.size()) {
-                        continue;
-                    }
-                    ticketIndex = pane.filteredIndices[logicalRow];
-                }
-                if (ticketIndex < snap->size()) {
-                    tickets.push_back((*snap)[ticketIndex]);
-                }
-            }
-        } else {
-            tickets = *snap;
-        }
-    }
+struct BulkExport {
+    std::string Text;
+    std::size_t Tickets = 0;
+};
+
+// The serialised export of the focused pane's rows (BulkExportTickets, ADR-0018 focused-pane semantics) in the chosen
+// CSV/TSV/JSON format.
+BulkExport BuildBulkExport(AppController& app, const UiDrawSession& d) {
+    const auto live = app.GetActiveTicketsSnapshot();
+    const GridPane& pane = d.focusedPane();
+    BulkExportDrawn drawn;
+    drawn.Tickets = pane.ticketsSnapshot.get();
+    drawn.Order = &pane.filteredIndices;
+    drawn.SiteKey = pane.gridState.BoundBackendKey;
+    const std::vector<CachedTicket> tickets =
+        live ? BulkExportTickets(pane.gridState.RectSel, drawn, *live, app.PaneCacheBackendKey(pane.id))
+             : std::vector<CachedTicket>();
     IssueTableSerializer::Format fmt = IssueTableSerializer::Format::Csv;
     if (d.bulkExportFormatSel == 1)
         fmt = IssueTableSerializer::Format::Tsv;
     else if (d.bulkExportFormatSel == 2)
         fmt = IssueTableSerializer::Format::Json;
-    return IssueTableSerializer::SerializeTickets(tickets, {}, fmt);
+    BulkExport out;
+    out.Text = IssueTableSerializer::SerializeTickets(tickets, {}, fmt);
+    out.Tickets = tickets.size();
+    return out;
+}
+
+// "Copied 3 tickets (1204 bytes)."
+std::string ExportFeedback(const char* verb, std::size_t tickets, std::size_t bytes) {
+    return std::string(verb) + " " + std::to_string(tickets) + (tickets == 1 ? " ticket (" : " tickets (") +
+           std::to_string(bytes) + " bytes).";
 }
 
 } // namespace
@@ -792,9 +774,9 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
     ImGui::Combo("##bulkExportFmt", &d.bulkExportFormatSel, kFormats, IM_ARRAYSIZE(kFormats));
 
     if (ImGui::Button("Copy to clipboard")) {
-        const std::string text = BuildBulkExportText(app, d);
-        ImGui::SetClipboardText(text.c_str());
-        d.bulkExportFeedback = "Copied " + std::to_string(text.size()) + " bytes.";
+        const BulkExport out = BuildBulkExport(app, d);
+        ImGui::SetClipboardText(out.Text.c_str());
+        d.bulkExportFeedback = ExportFeedback("Copied", out.Tickets, out.Text.size());
     }
     ImGui::SameLine();
     // Pillar 2 — file write deferred to a worker. Serialised payload can be megabytes for grids
@@ -807,22 +789,23 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
         ImGui::SameLine();
         ImGui::TextDisabled("Saving...");
     } else if (ImGui::Button("Save to file")) {
-        std::string text = BuildBulkExportText(app, d);
+        BulkExport out = BuildBulkExport(app, d);
         const std::string capturedPath = d.bulkExportPathBuf;
-        const size_t byteCount = text.size();
+        std::string saved = ExportFeedback("Wrote", out.Tickets, out.Text.size());
         d.bulkExportSaveInFlight = true;
         d.bulkExportSaveCancel = std::make_shared<std::atomic<bool>>(false);
         auto cancel = d.bulkExportSaveCancel;
-        app.LaunchBackgroundTask([&app, &d, capturedPath, text = std::move(text), byteCount, cancel]() mutable {
+        app.LaunchBackgroundTask([&app, &d, capturedPath, text = std::move(out.Text), saved = std::move(saved),
+                                  cancel]() mutable {
             std::string err;
             const bool ok = WriteEntireFile(capturedPath, text, err);
-            app.PostCompletionToMainThread([&d, ok, byteCount, err = std::move(err), cancel]() mutable {
+            app.PostCompletionToMainThread([&d, ok, saved = std::move(saved), err = std::move(err), cancel]() mutable {
                 d.bulkExportSaveInFlight = false;
                 if (cancel && cancel->load()) {
                     return;
                 }
                 if (ok) {
-                    d.bulkExportFeedback = "Wrote " + std::to_string(byteCount) + " bytes.";
+                    d.bulkExportFeedback = std::move(saved);
                 } else {
                     d.bulkExportFeedback = err;
                 }
@@ -833,9 +816,14 @@ void SmatchetUI::drawBulkExportWindow(AppController& app, UiDrawSession& d) {
     ImGui::TextDisabled("%s", d.bulkExportFeedback.c_str());
 
     ImGui::Separator();
-    auto snap = app.GetActiveTicketsSnapshot();
-    const size_t total = snap ? snap->size() : 0;
-    ImGui::Text("Active tickets in view: %zu", total);
+    const auto snap = app.GetActiveTicketsSnapshot();
+    const GridPane& pane = d.focusedPane();
+    if (snap && pane.ticketsSnapshot == snap) {
+        ImGui::Text("Active tickets in view: %zu", pane.filteredIndices.size());
+    } else {
+        // The grid is behind another tab and has not drawn this list, so a search may still hide some of it.
+        ImGui::Text("Tickets loaded: %zu", snap ? snap->size() : std::size_t{0});
+    }
     ImGui::TextDisabled("Exports rows in the current selection (rectangle and/or key-column picks), or all view rows "
                         "when nothing is selected.");
     ImGui::TextDisabled("Headers are field ids; import can read them back.");

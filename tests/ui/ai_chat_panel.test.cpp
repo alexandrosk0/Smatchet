@@ -157,10 +157,10 @@ void RegisterCopyMessageToClipboard(ImGuiTestEngine* engine) {
         const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
         ImGui::SetClipboardText(""); // clear any prior clipboard so the assertion is unambiguous
 
-        // Seed a single Pinned turn: it sits at scroll-top so it's always on-screen (never
-        // off-screen-culled) and its Copy / Pin action row is submitted + interactive.
+        // Seed a single Pinned turn, in a floating panel tall enough to show it whole: its Copy / Pin action row is
+        // then submitted + interactive. A docked slot in a low window can cut the row off after a few pixels.
         SeedHistory(/*turnCount=*/1, /*pinFirst=*/true);
-        const bool panelLive = OpenAssistantPanel(ctx);
+        const bool panelLive = OpenAssistantPanelWithInput(ctx);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive) {
             ctx->SetRef("Smatchet Assistant");
@@ -204,9 +204,9 @@ void RegisterPinBookmarkToggle(ImGuiTestEngine* engine) {
         const bool origOpen = g_ui.assistantPanelOpen;
         const bool origWhisperSetup = g_ui.cfg.WhisperSetupCompleted;
 
-        // Single Pinned turn: on-screen (never culled) with an interactive action row.
+        // Single Pinned turn in a panel tall enough to show it whole, with an interactive action row.
         SeedHistory(/*turnCount=*/1, /*pinFirst=*/true);
-        const bool panelLive = OpenAssistantPanel(ctx);
+        const bool panelLive = OpenAssistantPanelWithInput(ctx);
         IM_CHECK_NO_RET(panelLive);
         if (panelLive && !g_ui.assistantHistory.empty()) {
             ctx->SetRef("Smatchet Assistant");

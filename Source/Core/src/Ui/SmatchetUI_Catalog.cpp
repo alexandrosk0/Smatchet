@@ -15,6 +15,7 @@
 #include "ProjectResolver.h"
 #include "Sync/CatalogRestorePure.h"
 #include "Sync/LookupFreshnessPure.h"
+#include "Sync/PaneQueryPure.h"
 #include "TimeNowPure.h"
 #include "Tracker/TrackerBackendKind.h"
 
@@ -250,10 +251,7 @@ void StartInitialTicketSync(AppController& app, UiDrawSession& d) {
     } else if (d.gridPanesLoaded && !d.gridPanes.empty()) {
         const GridPane& focused = d.focusedPane();
         if (!app.IsPaneSyncLive(focused.id)) {
-            TrackerConfig paneCfg = d.cfg;
-            if (!focused.backendKey.empty()) {
-                paneCfg.TrackerType = focused.backendKey;
-            }
+            const TrackerConfig paneCfg = smatchet::sync::PaneSyncConfig(d.cfg, focused.backendKey);
             app.EnsurePaneLiveSyncStarted(focused.id, paneCfg, focused.viewId);
         }
         d.initialTicketSyncStarted = true;

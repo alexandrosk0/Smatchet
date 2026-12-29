@@ -203,6 +203,7 @@ namespace {
 struct GraphQlPageParse {
     bool Fatal = false;
     std::string Error;
+    TrackerErrorKind Kind = TrackerErrorKind::Parse; ///< of `Error`
     std::vector<CachedTicket> Tickets;
     std::size_t NodeCount = 0;    // nodes served, before the mapper drops any
     std::size_t Unreadable = 0;   // nodes of a kind the view shows that could not be mapped to a row
@@ -211,6 +212,28 @@ struct GraphQlPageParse {
     bool HasNext = false;
     std::string EndCursor;
 };
+
+// GitHub answers a throttled or refused query with HTTP 200 and an `errors[]` entry whose `type` says why. Parse for
+// any other type. A throttle wins over the rest: it passes by itself, so the query must be sent again.
+TrackerErrorKind KindOfGraphQlErrors(const nlohmann::json& errors) {
+    TrackerErrorKind kind = TrackerErrorKind::Parse;
+    for (const nlohmann::json& error : errors) {
+        const nlohmann::json::const_iterator type = error.is_object() ? error.find("type") : error.end();
+        if (!error.is_object() || type == error.end() || !type->is_string()) {
+            continue;
+        }
+        const std::string& name = type->get_ref<const std::string&>();
+        if (name == "RATE_LIMITED" || name == "RATE_LIMIT") {
+            return TrackerErrorKind::RateLimited;
+        }
+        if (name == "FORBIDDEN" || name == "INSUFFICIENT_SCOPES") {
+            kind = TrackerErrorKind::Auth;
+        } else if (name == "NOT_FOUND") {
+            kind = TrackerErrorKind::NotFound;
+        }
+    }
+    return kind;
+}
 
 // How many of `nodes` should become a row: all but another kind of result, and pull requests in a view without them.
 std::size_t CountWantedNodes(const nlohmann::json& nodes, bool includePullRequests) {
@@ -255,6 +278,7 @@ GraphQlPageParse ParseGraphQlSearchPage(const std::string& responseText, const s
     if (!gqlErrors.empty() && !OnlyParentsHidden(parsed)) {
         out.Fatal = true;
         out.Error = std::string("GitHub GraphQL error: ") + gqlErrors;
+        out.Kind = KindOfGraphQlErrors(parsed["errors"]);
         return out;
     }
 
@@ -329,13 +353,14 @@ void ReportSearchHttpFailure(const cpr::Response& response, int page, std::strin
 
 // Surface a fatal page-parse failure on the caller's out-params (split out of RunGraphQlIssueSearch to keep
 // that loop under the function-size cap).
-void ReportGraphQlParseFailure(const std::string& error, int page, std::string* outFetchError,
+void ReportGraphQlParseFailure(const std::string& error, TrackerErrorKind kind, int page, std::string* outFetchError,
                                TrackerError* outFetchErrorStructured, bool* outFatal) {
     if (outFetchError) {
         *outFetchError = error;
     }
     if (outFetchErrorStructured) {
         *outFetchErrorStructured = TrackerErrorParse(error);
+        outFetchErrorStructured->Kind = kind;
     }
     LOG_ERROR("GitHubIssueSearch::RunGraphQlIssueSearch parse failure on page %d: %s", page, error.c_str());
     if (outFatal) {
@@ -462,7 +487,7 @@ bool RunGraphQlIssueSearch(const std::string& endpoint, const cpr::Header& heade
 
         GraphQlPageParse parse = ParseGraphQlSearchPage(resp.text, owner, repo, includePullRequests);
         if (parse.Fatal) {
-            ReportGraphQlParseFailure(parse.Error, page, outFetchError, outFetchErrorStructured, outFatal);
+            ReportGraphQlParseFailure(parse.Error, parse.Kind, page, outFetchError, outFetchErrorStructured, outFatal);
             return false;
         }
         proof.Add(parse);

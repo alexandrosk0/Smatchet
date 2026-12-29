@@ -73,10 +73,10 @@ launch quit "${FILTER}Quit" "$TEST_PORT" 1 0
 
 # The app writes the file as it goes down. The CLI waits for that, but only for 10 s.
 for _ in $(seq 1 "$((INI_WAIT_SECS * 2))"); do
-    if log_settings | grep -q "^$CENTRAL_NODE"; then break; fi
+    if grep -q "^$CENTRAL_NODE" <<<"$(log_settings)"; then break; fi
     sleep 0.5
 done
-if ! log_settings | grep -q "^$CENTRAL_NODE"; then
+if ! grep -q "^$CENTRAL_NODE" <<<"$(log_settings)"; then
     echo "[test-ui-window-relaunch] imgui.ini after the exit says:" >&2
     log_settings >&2
     fail "the app did not save Log's own dock node ($CENTRAL_NODE) at exit"

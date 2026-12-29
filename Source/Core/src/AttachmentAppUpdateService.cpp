@@ -323,13 +323,13 @@ std::string RunningAppSignerSubject(bool& outSigned) {
 // Downloads the installer to `localPath`. Stops at the size cap, on cancel, and when the download ends
 // anywhere but GitHub's release hosts. On failure the partial file is removed and the reason returned.
 VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstring& localPath,
-                                 const std::string& appVersion, const std::shared_ptr<std::atomic<bool>>& cancelFlag) {
+                                 const std::string& appVersion, const std::function<bool()>& cancelled) {
     ghc::filesystem::ofstream ofs(ghc::filesystem::path(localPath), std::ios::binary | std::ios::trunc);
     if (!ofs.is_open()) {
         return VoidResult::Err("Failed to create installer download file: " +
                                ghc::filesystem::path(localPath).u8string());
     }
-    if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
+    if (cancelled()) {
         ofs.close();
         DeleteFileW(localPath.c_str());
         return VoidResult::Err("Download cancelled.");
@@ -337,12 +337,10 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstr
     cpr::Header headers{{"Accept", "application/octet-stream"}, {"User-Agent", "SmatchetUpdater/" + appVersion}};
     // Follow GitHub's redirect to its file host; nothing here carries credentials to forward.
     cpr::Redirect redirect(true, false);
-    bool cancelled = false;
     bool tooLarge = false;
     std::size_t received = 0;
     cpr::WriteCallback writeCb{[&](const std::string& data, intptr_t) -> bool {
-        if (cancelFlag && cancelFlag->load(std::memory_order_acquire)) {
-            cancelled = true;
+        if (cancelled()) {
             return false;
         }
         if (data.size() > smatchet::app_update::kMaxInstallerBytes - received) {
@@ -353,11 +351,14 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstr
         ofs.write(data.data(), static_cast<std::streamsize>(data.size()));
         return ofs.good();
     }};
-    cpr::Response resp =
-        cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
+    // Called about once a second also while no bytes arrive, so a stalled transfer sees the cancel too.
+    cpr::ProgressCallback progressCb{
+        [&](cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, cpr::cpr_off_t, intptr_t) -> bool { return !cancelled(); }};
+    cpr::Response resp = cpr::Get(cpr::Url{downloadUrl}, headers, redirect, writeCb, progressCb,
+                                  cpr::ConnectTimeout{5000}, cpr::Timeout{120000});
     ofs.close();
     std::string failure;
-    if (cancelled) {
+    if (cancelled()) {
         failure = "Download cancelled.";
     } else if (tooLarge) {
         failure = "Update was not applied: the installer is larger than the updater accepts.";
@@ -382,7 +383,8 @@ VoidResult DownloadInstallerFile(const std::string& downloadUrl, const std::wstr
 // Verifies the downloaded installer and starts it. The file is held open, shared for reading only,
 // from before the verification until after the launch, so the bytes that were verified are the bytes
 // that run: nothing can rewrite or replace the file in between. A file that fails is removed.
-VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog) {
+VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::string& filenameForLog,
+                                    const std::function<bool()>& cancelled) {
     std::string refusal;
     bool launched = false;
     {
@@ -413,7 +415,11 @@ VoidResult VerifyAndLaunchInstaller(const std::wstring& localPath, const std::st
                              static_cast<unsigned long>(verified.Status), publisherOk ? 1 : 0);
                 }
             }
-            if (refusal.empty()) {
+            // The checks take a moment: the dialog may have been closed, or the app told to quit, meanwhile.
+            const bool stopped = refusal.empty() && cancelled();
+            if (stopped) {
+                refusal = "Download cancelled.";
+            } else if (refusal.empty()) {
                 const HINSTANCE openResult =
                     ShellExecuteW(nullptr, L"open", localPath.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
                 launched = reinterpret_cast<intptr_t>(openResult) > 32;
@@ -880,6 +886,13 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     if (downloadUrl.empty()) {
         return VoidResult::Err("Missing installer download URL.");
     }
+    // The dialog was closed, or the app is closing: nothing is downloaded or started any more.
+    const std::function<bool()> cancelled = [this, &cancelFlag]() {
+        return deps_.IsShuttingDown() || (cancelFlag && cancelFlag->load(std::memory_order_acquire));
+    };
+    if (cancelled()) {
+        return VoidResult::Err("Download cancelled.");
+    }
     // The address comes from the release listing, a remote response: only a release asset of the
     // configured repository on github.com is fetched.
     const TrackerConfig cfg = ConfigManager::Load();
@@ -905,11 +918,11 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     const std::string filename = smatchet::app_update::SanitizeInstallerFilename(rawFilename);
     const std::wstring localPath = std::wstring(tempPathBuf, tempPathLen) + smatchet::fileio::Utf8ToWide(filename);
 
-    const VoidResult downloaded = DownloadInstallerFile(downloadUrl, localPath, GetAppVersion(), cancelFlag);
+    const VoidResult downloaded = DownloadInstallerFile(downloadUrl, localPath, GetAppVersion(), cancelled);
     if (!downloaded.has_value()) {
         return downloaded;
     }
-    const VoidResult launched = VerifyAndLaunchInstaller(localPath, filename);
+    const VoidResult launched = VerifyAndLaunchInstaller(localPath, filename, cancelled);
     if (!launched.has_value()) {
         return launched;
     }
@@ -917,7 +930,6 @@ VoidResult AttachmentAppUpdateService::DownloadAndLaunchInstallerUpdate(
     return VoidOk();
 #else
     (void)assetName;
-    (void)cancelFlag;
     return VoidResult::Err("Installer updates are currently supported only on Windows.");
 #endif
 }

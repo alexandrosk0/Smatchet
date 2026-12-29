@@ -1,0 +1,153 @@
+{
+  "name": "offline-first-empty",
+  "reachability": {
+    "kind": "AuthenticatedReachable",
+    "diagnostic": ""
+  },
+  "catalog": {
+    "fields": [
+      {
+        "id": "status",
+        "name": "Status",
+        "family": "Status",
+        "options": [
+          {
+            "id": "1",
+            "value": "To Do"
+          },
+          {
+            "id": "2",
+            "value": "In Progress"
+          },
+          {
+            "id": "3",
+            "value": "Done"
+          },
+          {
+            "id": "4",
+            "value": "Blocked"
+          }
+        ]
+      },
+      {
+        "id": "summary",
+        "name": "Summary",
+        "family": "Text",
+        "options": []
+      }
+    ],
+    "components": [],
+    "issueTypeMeta": [],
+    "users": [
+      {
+        "accountId": "acc-ana",
+        "displayName": "Ana Offline",
+        "email": "ana@example.test"
+      },
+      {
+        "accountId": "acc-bob",
+        "displayName": "Bob Offline"
+      }
+    ]
+  },
+  "projects": [
+    {
+      "id": "10000",
+      "key": "OFF",
+      "name": "Offline First"
+    },
+    {
+      "id": "10001",
+      "key": "SIDE",
+      "name": "Side Project"
+    }
+  ],
+  "projectComponents": {
+    "OFF": [
+      {
+        "id": "100",
+        "name": "Backend",
+        "description": "Server side"
+      },
+      {
+        "id": "101",
+        "name": "Frontend"
+      }
+    ]
+  },
+  "fetches": [
+    {
+      "fullSyncCompleted": true,
+      "warning": "",
+      "fetchError": "",
+      "selectedFields": [
+        "summary",
+        "status",
+        "priority",
+        "assignee"
+      ],
+      "jiraSearchPages": [
+        {
+          "issues": [],
+          "isLast": true
+        }
+      ]
+    }
+  ],
+  "transitions": {
+    "OFF-1": [
+      {
+        "id": "2",
+        "name": "In Progress"
+      },
+      {
+        "id": "3",
+        "name": "Done"
+      }
+    ]
+  },
+  "comments": {
+    "OFF-1": [
+      {
+        "id": "c1",
+        "author": "Ana Offline",
+        "body": "cached comment body",
+        "createdAtSec": 1700000000
+      }
+    ]
+  },
+  "watchers": {
+    "OFF-1": [
+      {
+        "accountId": "acc-wes",
+        "displayName": "Wes Watcher"
+      }
+    ]
+  },
+  "userGroups": {
+    "acc-offline-user": [
+      "offline-devs"
+    ]
+  },
+  "groupMembers": {
+    "offline-devs": [
+      {
+        "accountId": "acc-ana",
+        "displayName": "Ana Offline"
+      }
+    ]
+  },
+  "mutations": {
+    "updateIssueFields": [
+      {
+        "ok": true
+      }
+    ],
+    "createIssue": [
+      {
+        "ok": true,
+        "issueKey": "OFF-99"
+      }
+    ]
+  }
+}

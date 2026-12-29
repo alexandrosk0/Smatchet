@@ -66,7 +66,7 @@ assert_eq() {
 
 assert_contains() {
     local label="$1" haystack="$2" needle="$3"
-    if echo "$haystack" | grep -q "$needle"; then
+    if grep -q "$needle" <<<"$haystack"; then
         echo "  PASS  $label  (matched=$needle)"
         PASSED=$((PASSED + 1))
     else

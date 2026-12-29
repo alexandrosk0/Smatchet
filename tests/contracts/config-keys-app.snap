@@ -1,0 +1,17 @@
+# Smatchet contract snapshot: config-keys-app
+# Profile: the full application (MCP, AI, Whisper and Lua on); only what it adds to or changes in config-keys.snap; secret keys left out
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh --only app
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+key show_lua_automation_window => bool = false
+key whisper_auto_send_on_punctuation => bool = false
+key whisper_consent_timestamp_sec => int = 0
+key whisper_enabled => bool = false
+key whisper_hotkey => string = "Ctrl+Alt+Space"
+key whisper_language => string = "en"
+key whisper_max_clip_sec => int = 60
+key whisper_mode => string = "auto"
+key whisper_model => string = "ggml-base.en"
+key whisper_setup_choice => string = ""
+key whisper_setup_completed => bool = false
+key whisper_tap_to_toggle => bool = false
+key whisper_trim => bool = true

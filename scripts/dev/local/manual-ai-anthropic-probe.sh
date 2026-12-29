@@ -31,7 +31,7 @@ OUT="$UI_TEST_OUTPUT"
 # Pretty-print and decide.
 echo "$OUT"
 
-if echo "$OUT" | grep -q '"ok": true'; then
+if grep -q '"ok": true' <<<"$OUT"; then
     echo
     echo "ai.probe: ok=true"
     exit 0

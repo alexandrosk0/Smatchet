@@ -26,6 +26,7 @@
 
 #include <nlohmann/json.hpp> // fan-in Phase 2: AppController.h closed the transitive json door (json_fwd); this TU uses nlohmann::json directly.
 #include "Commands/Scenarios/ScenarioCaptureQuiesce.h"
+#include "Commands/Scenarios/ScenarioFrameMathPure.h"
 #include "Commands/Scenarios/ScenarioScreenshotPath.h"
 #include "Config/TrackerConfigSaveRepair.h"
 #include "ConfigManager.h"
@@ -124,7 +125,7 @@ class ThemeSwitchRoundtripScenario : public IScenario {
             // visible to SmatchetUI::Draw next frame, which will then call
             // SmatchetTheme::ApplyStyle(NortonCommander).
             g_ui.cfg.Theme = ThemeId::NortonCommander;
-        } else if (frameIndex == warmupA_ + warmupB_) {
+        } else if (frameIndex == SaturatingAdd(warmupA_, warmupB_)) {
             // Stage transition B -> A: flip back to SmatchetDark. Same dispatch
             // path — the next SmatchetUI::Draw frame applies SmatchetDark.
             g_ui.cfg.Theme = ThemeId::SmatchetDark;
@@ -135,7 +136,7 @@ class ThemeSwitchRoundtripScenario : public IScenario {
         // Total frame budget = sum of all three warm-up windows + a small
         // cushion so the final SmatchetTheme::ApplyStyle has fully drawn one
         // post-transition frame before we snap the screenshot.
-        return frameIndex >= (warmupA_ + warmupB_ + warmupReturn_);
+        return frameIndex >= SaturatingAdd(SaturatingAdd(warmupA_, warmupB_), warmupReturn_);
     }
 
     void OnCancel(IAppScenarioHost& /*app*/) override {

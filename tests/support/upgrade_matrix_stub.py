@@ -12,15 +12,19 @@ matrix depends on:
              and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
-             imported once, and the rows are re-keyed to "Jira@site". Only a current build has the
-             draft commands and reads or writes the drafts file.
-  uninstall  removes what the installers listed, and nothing else.
+             imported once, and the rows are re-keyed to "Jira@site". The queue it took is
+             moved to the failed list of the old cache, and a queue an old build adds there
+             later is named in the log. Only a current build has the draft commands and reads
+             or writes the drafts file.
+  uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
+             script, listed or not, and refuses to start while another process holds one.
 
 STUB_FAULT names one deliberate defect (see FAULTS); each bats weakening case sets one and
 asserts that the matrix reports it. The faults hit current builds unless they say otherwise.
 """
 
 import base64
+import fcntl
 import json
 import os
 import shutil
@@ -42,7 +46,9 @@ FAULTS = (
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
-    "uninstall-deletes-scripts", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
+    "old-forgets-setting", "old-drops-newer-setting",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -91,7 +97,7 @@ def install(version):
     me = os.path.abspath(__file__)
     launcher = "#!/bin/sh\nexec '%s' '%s' %%s \"$@\"\n" % (sys.executable, me)
     write(os.path.join(INSTALL_DIR, "Smatchet.exe"), launcher % ("app --version " + version), executable=True)
-    write(os.path.join(INSTALL_DIR, "unins000.exe"), launcher % "uninstall", executable=True)
+    write(os.path.join(INSTALL_DIR, "unins000.exe"), launcher % ("uninstall --version " + version), executable=True)
     write(os.path.join(INSTALL_DIR, "payload.dll"), "payload of %s\n" % version)
     write(os.path.join(INSTALL_DIR, "resources", "font.ttf"), "font\n")
     listed = set(read_json(INSTALLED_LIST, []))
@@ -121,8 +127,34 @@ def install(version):
     return 0
 
 
-def uninstall():
+def hold_scripts():
+    """Opens every Lua script for the uninstaller's own use; None when another process holds one."""
+    held = []
+    scripts = os.path.join(INSTALL_DIR, "Scripts")
+    for name in sorted(os.listdir(scripts)) if os.path.isdir(scripts) else []:
+        if not name.endswith(".lua"):
+            continue
+        held.append(open(os.path.join(scripts, name), "rb"))
+        try:
+            fcntl.flock(held[-1], fcntl.LOCK_SH | fcntl.LOCK_NB)
+        except OSError:
+            return None
+    return held
+
+
+def uninstall(version):
     listed = read_json(INSTALLED_LIST, [])
+    if is_current(version):
+        if FAULT != "uninstall-ignores-held-script" and hold_scripts() is None:
+            if FAULT == "refused-uninstall-removes":  # it stops, but only after it has begun
+                os.remove(os.path.join(INSTALL_DIR, "payload.dll"))
+            if FAULT == "refused-uninstall-unregisters":  # a real uninstaller removes the registration first
+                os.remove(REGISTRY)
+            if FAULT == "refused-uninstall-never-ends":
+                write(REGISTRY + ".second-phase", "running\n")
+            return 1
+        if FAULT != "uninstall-deletes-logged-scripts":
+            listed = [name for name in listed if not name.endswith(".lua")]
     for name in listed:
         if FAULT == "uninstall-leaves-exe" and name == "Smatchet.exe":
             continue
@@ -177,6 +209,10 @@ class App:
         self.config = read_json(self.config_path, {})
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
+        if self.current:  # a setting no older build has; one that finds it in the file leaves it there
+            self.config.setdefault("bare_duration_is_hours", False)
+        elif FAULT == "old-drops-newer-setting":
+            self.config.pop("bare_duration_is_hours", None)
         self.views = read_json(os.path.join(USER_DATA, "smatchet_views.json"),
                                [{"id": "default_view", "name": "Default View", "jql": "assignee=currentUser()",
                                  "fields": ["summary", "status"]}])
@@ -214,6 +250,20 @@ class App:
         if self.current and not os.path.exists(self.db_path) and os.path.exists(legacy):
             shutil.copyfile(legacy, self.db_path)  # the one-time import of an old build's cache
             imported = True
+        if self.current and os.path.exists(legacy):
+            older = sqlite3.connect(legacy)
+            if imported and FAULT != "older-queue-stays":  # or the old build, started again, sends them too
+                older.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                              "SELECT id, payload, backend_key, 'moved' FROM pending_creates")
+                older.execute("DELETE FROM pending_creates")
+                older.commit()
+            waiting = older.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0]
+            older.close()
+            if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
+                self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
+            elif waiting and not imported and FAULT != "older-queue-not-told":
+                self.log("t=1 level=info the older cache '%s' holds %d queued change(s) nobody took over"
+                         % (legacy, waiting))
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "
@@ -422,12 +472,19 @@ class App:
                 self.dies_after_reply = True
             return {"version": self.version}
         if name == "config.get":
-            return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
-                    "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
-                    "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            reported = {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
+                        "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
+                        "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            if self.current:
+                reported["bareDurationIsHours"] = self.config["bare_duration_is_hours"]
+            elif FAULT == "old-forgets-setting" and "bare_duration_is_hours" in self.config:  # after a newer build
+                del reported["logMinLevel"]
+            return reported
         if name == "config.set":
             keys = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "domain": "domain", "email": "email",
                     "jqlQuery": "jql", "logMinLevel": "log_min_level"}
+            if self.current:
+                keys["bareDurationIsHours"] = "bare_duration_is_hours"
             value = args["value"]
             self.config[keys[args["key"]]] = {"true": True, "false": False}.get(value, value)
             self.save()
@@ -622,7 +679,7 @@ def main(argv):
     if role == "install":
         return install(argv[argv.index("--version") + 1])
     if role == "uninstall":
-        return uninstall()
+        return uninstall(argv[argv.index("--version") + 1])
     if role == "app":
         version = argv[argv.index("--version") + 1]
         assert "--ephemeral" in argv, argv

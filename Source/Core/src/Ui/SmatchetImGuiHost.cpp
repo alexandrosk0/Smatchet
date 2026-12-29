@@ -64,6 +64,7 @@
 #include "SmatchetInputModifierBridge.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/SmatchetUiSession.h"
 
 namespace {
 
@@ -496,16 +497,7 @@ bool SmatchetImGuiHost::initImGuiContextAndBackend(const InitOptions& options, s
     // force-write the hardcoded default + persist new schema, then let ImGui
     // pick up the fresh file via io.IniFilename.
     // Every boot path that sets io.IniFilename runs this migration; list at ConfigManager::kCurrentLayoutSchemaVersion.
-    {
-        TrackerConfig bootCfg = ConfigManager::Load();
-        if (bootCfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
-            ConfigManager::WriteDefaultImGuiSettingsFile();
-            bootCfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-            ConfigManager::Save(bootCfg);
-        } else {
-            ConfigManager::EnsureDefaultImGuiSettingsFile();
-        }
-    }
+    ConfigManager::PrepareImGuiSettingsForBoot();
     io.IniFilename = ImplData->ImGuiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     smatchet::ui::ReleaseNavWindowingKeysForPaneTabs(ImGui::GetCurrentContext());
@@ -1006,6 +998,11 @@ void SmatchetImGuiHost::TickApplicationWork() {
         return;
     }
     DrainCommandQueue(kMaxCommandsPerHostTick);
+    if (g_ui.cfgInitialized) {
+        // The draw does this too, but a hidden overlay is not drawn: replay waits while the tracker is known to be down
+        // (#2977), so something has to notice that it is back. The recovery latch stays for the draw, which refetches.
+        ImplData->App.TickTrackerConnectivityMonitor(g_ui.cfg);
+    }
     ImplData->App.TickOfflineCreates();
     ImplData->App.TickOfflineFieldEdits();
     ImplData->App.TickPendingActions();

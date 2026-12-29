@@ -15,12 +15,16 @@
 
 #include <nlohmann/json.hpp>
 
+#include <limits>
 #include <memory>
 #include <string>
+#include <vector>
 
 std::unique_ptr<smatchet::cmd::IScenario> MakeCodeSyntaxColoringScenario();
 std::unique_ptr<smatchet::cmd::IScenario> MakeCommandPaletteFuzzyScenario();
 std::unique_ptr<smatchet::cmd::IScenario> MakeDockGapSentinelScenario();
+std::unique_ptr<smatchet::cmd::IScenario> MakeLuaRecorderFuzzScenario();
+std::unique_ptr<smatchet::cmd::IScenario> MakePriorityGridScrollScenario();
 std::unique_ptr<smatchet::cmd::IScenario> MakeThemeSwitchRoundtripScenario();
 
 namespace {
@@ -48,6 +52,15 @@ struct SessionFields {
         g_ui.requestScreenshotPath.clear();
         g_ui.requestCommandPaletteOpen = false;
         g_ui.requestCommandPaletteFilter.clear();
+    }
+};
+
+// This build has no Lua, so the real controller refuses a Lua cell provider; a scenario that needs one starts here.
+class LuaProviderHost : public AppController {
+  public:
+    bool ScenarioRegisterLuaCachedProvider(const std::string&, const std::string&, const std::vector<std::string>&,
+                                           std::string&) override {
+        return true;
     }
 };
 
@@ -109,6 +122,46 @@ TEST_CASE("theme-switch-roundtrip: the scenario's themes are never saved and the
     CHECK(g_ui.cfg.Theme == ThemeId::NortonCommander);
     g_ui.cfg.Theme = ThemeId::SmatchetDark; // the user picks another theme: the hook must be gone
     CHECK(SavedImage().Theme == ThemeId::SmatchetDark);
+}
+
+TEST_CASE("theme-switch-roundtrip: warm-ups whose sum is beyond int do not end the run at its first frame") {
+    smatchet_tests::TestEnvGuard env;
+    const SessionFields fields;
+    AppController app;
+    const int most = (std::numeric_limits<int>::max)();
+    std::unique_ptr<smatchet::cmd::IScenario> scenario = MakeThemeSwitchRoundtripScenario();
+    nlohmann::json args = nlohmann::json::object();
+    args["screenshotPath"] = "pinned-config.png";
+    args["warmupA"] = most;
+    args["warmupB"] = most;
+    args["warmupReturn"] = 1;
+    std::string error;
+    scenario->OnStart(app, args, error);
+    REQUIRE(error.empty());
+    CHECK_FALSE(scenario->IsDone(0));
+    scenario->OnCancel(app);
+}
+
+TEST_CASE("grid scroll scenarios: a scroll position beyond int stays at the end and does not wrap") {
+    using Factory = std::unique_ptr<smatchet::cmd::IScenario> (*)();
+    const Factory factories[] = {&MakePriorityGridScrollScenario, &MakeLuaRecorderFuzzScenario};
+    smatchet_tests::TestEnvGuard env;
+    const SessionFields fields;
+    LuaProviderHost app;
+    const int most = (std::numeric_limits<int>::max)();
+    for (const Factory factory : factories) {
+        std::unique_ptr<smatchet::cmd::IScenario> scenario = factory();
+        CAPTURE(scenario->Name());
+        nlohmann::json args = nlohmann::json::object();
+        args["pixPerFrame"] = most;
+        std::string error;
+        scenario->OnStart(app, args, error);
+        REQUIRE(error.empty());
+        scenario->OnFrame(app, 0);
+        scenario->OnFrame(app, 1);
+        CHECK(scenario->CurrentScrollY() == most); // a negative position means "no scroll"
+        scenario->OnCancel(app);
+    }
 }
 
 TEST_CASE("screenshot scenarios: the update-check suppression is lifted after the run") {
