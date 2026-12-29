@@ -1105,6 +1105,23 @@ import sys, yaml
 job = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]["windows-x64-installer"]
 checkout = [step for step in job["steps"] if str(step.get("uses", "")).startswith("actions/checkout@")]
 assert len(checkout) == 1 and checkout[0]["with"]["fetch-depth"] == 0, checkout
+# The draft runs whenever the installer was built, also after a red step between the two; nothing may
+# mask its own result, and the steps between keep their default (they fail the job).
+names = [step.get("name", "") for step in job["steps"]]
+build = [index for index, step in enumerate(job["steps"]) if step.get("id") == "build_installer"]
+draft = [index for index, name in enumerate(names) if name.startswith("Differential run against the newest published release")]
+assert len(build) == 1 and len(draft) == 1 and build[0] < draft[0], (build, draft)
+assert names[build[0]].startswith("Build x64 installer"), names[build[0]]
+step = job["steps"][draft[0]]
+assert step["if"] == "${{ !cancelled() && steps.build_installer.outcome == 'success' }}", step.get("if")
+assert "continue-on-error" not in step and "--draft" in step["run"]
+assert step["timeout-minutes"] == 45, step.get("timeout-minutes")
+assert not any("continue-on-error" in other or "if" in other for other in job["steps"][build[0]:draft[0]])
+assert "continue-on-error" not in job
+assert not any("||" in str(other.get("run", "")) for other in job["steps"][build[0]:draft[0] + 1])
+# The steps after it still wait for a green job; only the upload of the reports runs always.
+after = job["steps"][draft[0] + 1:]
+assert [other.get("if") for other in after if "if" in other] == ["always()"] and str(after[-1].get("uses", "")).startswith("actions/upload-artifact@"), after
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
