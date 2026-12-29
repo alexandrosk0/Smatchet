@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdint>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <string>
 #include <thread>
@@ -191,14 +192,31 @@ void CheckSendsNothingUnread(ImGuiTestContext* ctx, const char* name) {
     IM_CHECK_EQ_NO_RET(g_stubCalls.load(), 0);
 }
 
-// The app as a worker sees it while it shuts down.
-class QuittingApp final : public IAppThreading {
+// The app as a worker sees it: running, or shutting down.
+class WorkerView final : public IAppThreading {
   public:
+    explicit WorkerView(bool quitting) : quitting_(quitting) {}
     bool IsOnUiThread() const override { return false; }
     void PostToMainThread(std::function<void()> /*fn*/) override {}
     void LaunchBackgroundTask(std::function<void()> /*task*/) override {}
-    bool AcceptsPosts() const override { return false; }
+    bool AcceptsPosts() const override { return !quitting_; }
+
+  private:
+    const bool quitting_;
 };
+
+// ai.send-once run on this thread, as a worker does; returns the error it answers with.
+std::string SendOnceError(AppController& app, WorkerView& view, int timeoutMs) {
+    CommandContext cmdCtx;
+    cmdCtx.ScenarioHost = &app;
+    cmdCtx.Threading = &view;
+    nlohmann::json args = nlohmann::json::object();
+    args["provider"] = "ollama-native";
+    args["prompt"] = "hi";
+    args["timeout-ms"] = timeoutMs;
+    const CommandResult r = app.Commands().Dispatch("ai.send-once", args, cmdCtx);
+    return r.Data ? r.Data->value("error", std::string()) : std::string("no data");
+}
 
 // A quit waits for the workers, so a provider that does not answer must not hold it for the whole timeout.
 void RegisterQuitCase(ImGuiTestEngine* engine) {
@@ -207,17 +225,29 @@ void RegisterQuitCase(ImGuiTestEngine* engine) {
         AppController* const app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
         const StubScope stub;
-        QuittingApp quitting;
-        CommandContext cmdCtx;
-        cmdCtx.ScenarioHost = app;
-        cmdCtx.Threading = &quitting;
-        nlohmann::json args = nlohmann::json::object();
-        args["provider"] = "ollama-native";
-        args["prompt"] = "hi";
-        const CommandResult r = app->Commands().Dispatch("ai.send-once", args, cmdCtx);
+        WorkerView quitting(true);
+        const std::string error = SendOnceError(*app, quitting, 30000);
         IM_CHECK_EQ_NO_RET(g_stubCalls.load(), 1);
-        IM_CHECK(r.Data != nullptr);
-        IM_CHECK_STR_EQ_NO_RET(r.Data->value("error", std::string()).c_str(), "stub cancelled");
+        IM_CHECK_STR_EQ_NO_RET(error.c_str(), "stub cancelled");
+    };
+}
+
+// The longest timeout the command takes must not wrap into one that has already passed.
+void RegisterLongestTimeoutCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "AiCommands_LongestTimeoutDoesNotCancel");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* const app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        const StubScope stub;
+        std::thread provider([] { // answers after the watchdog has looked a few times (every 100 ms)
+            std::this_thread::sleep_for(std::chrono::milliseconds(500));
+            g_stubRelease.store(true);
+        });
+        WorkerView running(false);
+        const std::string error = SendOnceError(*app, running, std::numeric_limits<int>::max());
+        provider.join();
+        IM_CHECK_EQ_NO_RET(g_stubCalls.load(), 1);
+        IM_CHECK_STR_EQ_NO_RET(error.c_str(), "stub refused");
     };
 }
 
@@ -244,6 +274,7 @@ extern "C" void SmatchetRegisterAiCommandsOffUiThreadTests(ImGuiTestEngine* engi
     RegisterCase(engine, "AiCommands_AskTheProviderOnAWorker", CheckLeavesUiThread);
     RegisterCase(engine, "AiCommands_SendNothingWhileSettingsAreUnreadable", CheckSendsNothingUnread);
     RegisterQuitCase(engine);
+    RegisterLongestTimeoutCase(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS && SMATCHET_WITH_AI

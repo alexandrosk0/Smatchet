@@ -625,7 +625,15 @@ void DrawBulkImportPreviewRow(AppController& app, UiDrawSession& d, size_t i,
     if (!row.Error.empty() && (i >= d.bulkImportStatus.size() || d.bulkImportStatus[i].empty())) {
         ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().ErrorText, "%s", row.Error.c_str());
     } else {
+        const bool clipped = ImGui::CalcTextSize(status).x > ImGui::GetContentRegionAvail().x;
         ImGui::TextUnformatted(status);
+        if (clipped && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 42.0f);
+            ImGui::TextUnformatted(status);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
     }
 
     if (noopRow) {

@@ -8,6 +8,9 @@
 #include "Commands/Scenarios/UiTestScenario.h" // SmatchetActiveUiTestAppController
 #include "SmatchetLocalizedImGui.h"            // InsertDictatedText
 #include "SmatchetUiSession.h"
+#include "Tracker/IssueDraft.h" // IssueCreateResult
+#include "Ui/BulkImportStatusPure.h"
+#include "Ui/PendingActionSubmitAsync.h" // WaitsForSiteText
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -16,6 +19,7 @@
 
 #include <cstdio>
 #include <functional>
+#include <future>
 #include <string>
 #include <utility>
 #include <vector>
@@ -149,6 +153,33 @@ void PastedDuringARunWaits(ImGuiTestContext* ctx) {
     IM_CHECK(!g_ui.bulkImportPreviewStale);
 }
 
+// A row that waits for the settings and not for the tracker says so: a reconnect does not send it.
+void HeldRowSaysWhatItWaitsFor(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    const auto statusOf = [ctx, &window](bool heldForSite) {
+        window.Paste(kOneRow);
+        std::promise<IssueCreateResult> answered;
+        IssueCreateResult result;
+        result.QueuedOfflineId = 12;
+        result.HeldForSite = heldForSite;
+        answered.set_value(result);
+        g_ui.bulkImportFutures.clear();
+        g_ui.bulkImportFutures.push_back(answered.get_future());
+        g_ui.bulkImportStatus.assign(1, smatchet::ui::bulkimport::kSubmittingStatus);
+        g_ui.bulkImportCompleted = 0;
+        g_ui.bulkImportRunning = true;
+        (void)YieldUntil(ctx, [] { return !g_ui.bulkImportRunning; });
+        return g_ui.bulkImportStatus.empty() ? std::string() : g_ui.bulkImportStatus.front();
+    };
+    const std::string held = statusOf(true);
+    IM_CHECK_STR_EQ(held.c_str(),
+                    smatchet::ui::bulkimport::QueuedOfflineStatus(12, smatchet::ui::WaitsForSiteText()).c_str());
+    IM_CHECK_STR_EQ(statusOf(false).c_str(), "queued offline #12");
+}
+
 void EditMarksThePreviewStale(ImGuiTestContext* ctx) {
     ImportWindow window(ctx);
     if (!window.Ready()) {
@@ -259,6 +290,7 @@ void BrowsedFileIsPreviewed(ImGuiTestContext* ctx) {
 extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine) {
     IM_REGISTER_TEST(engine, "BulkImport", "Source_PasteIsPreviewed")->TestFunc = PasteIsPreviewed;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_PastedDuringARunWaits")->TestFunc = PastedDuringARunWaits;
+    IM_REGISTER_TEST(engine, "BulkImport", "Run_HeldRowSaysWhatItWaitsFor")->TestFunc = HeldRowSaysWhatItWaitsFor;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_EditMarksThePreviewStale")->TestFunc = EditMarksThePreviewStale;
 #if defined(SMATCHET_WITH_WHISPER)
     IM_REGISTER_TEST(engine, "BulkImport", "Source_DictationMarksThePreviewStale")->TestFunc =
