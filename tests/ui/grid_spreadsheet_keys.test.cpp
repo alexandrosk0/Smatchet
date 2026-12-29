@@ -313,7 +313,7 @@ std::vector<std::string> IdsFrom(int first, int count) {
 
 // The "saved" toasts with an Undo button come once the writes have reported back; a key pressed before that finds the
 // history entry still on its way.
-bool SavedToastsReach(ImGuiTestContext* ctx, int count) {
+bool SavedToastsReach(ImGuiTestContext* ctx, std::size_t count) {
     return StepUntil(ctx, 900, [count] { return SmatchetToastManager::Instance().LiveUndoableCount() >= count; });
 }
 
