@@ -994,11 +994,12 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     except differential.RecordError as error:
         harness.append(str(error))
     harness.extend(notes.get("failures") or [])
-    unapproved, counts, entries = differences, [], []
+    unapproved, counts, entries, cases = differences, [], [], {}
     try:
         baseline, entries = differential.load_approved(approved_path)
         unapproved, problems, counts = differential.apply_approved(differences, baseline, entries, old["meta"]["tag"],
-                                                                 candidate_is_published)
+                                                                 candidate_is_published, notes.get("candidate_answers"),
+                                                                 cases)
         changes.extend(problems)
     except differential.RecordError as error:
         changes.append(str(error))
@@ -1030,10 +1031,11 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     for entry, count in zip(entries, counts):
         say("  entry %s (%s, %s): %d difference(s) -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"], count, entry["why"]))
     sometimes = [(entry, count) for entry, count in zip(entries, counts) if differential.SOMETIMES_KEY in entry]
-    for entry, count in sometimes:
-        say("  SOMETIMES  %s (%s, %s): %s -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"],
-                                                    "matched" if count else "matched nothing",
-                                                    entry[differential.SOMETIMES_KEY]))
+    for index, (entry, count) in enumerate(zip(entries, counts)):
+        if differential.SOMETIMES_KEY in entry:
+            outcome = "matched" if count else "matched nothing" + (" (%s)" % cases[index] if index in cases else "")
+            say("  SOMETIMES  %s (%s, %s): %s -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"], outcome,
+                                                        entry[differential.SOMETIMES_KEY]))
     summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
     for item in unapproved:
         say("  NOT APPROVED  %s" % differential.describe(item))

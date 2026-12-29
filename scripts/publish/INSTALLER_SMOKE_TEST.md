@@ -122,11 +122,23 @@ one entry for each intended difference:
   already published). It holds the reason, and it lifts one check: the entry may match nothing.
   It does not widen the entry, which still names one place and one `from`/`to`. It is refused on
   an `intended` entry and with `*`. `old-build-defect` is the kind for the release run: the OLD
-  build misbehaves in some runs and the candidate does not; it must carry `sometimes`. Every run
-  prints each such entry with `matched` or `matched nothing`, and the job summary counts them.
+  build misbehaves in some runs; it must carry `sometimes`, and it is accepted in the answers
+  only. When such an entry matches nothing, the two builds answered alike at its place, which is
+  true both when the old build behaved and when the candidate has the defect too. So the run
+  reads the candidate's answer there: it must be the entry's `to`, or the run fails ("both builds
+  have the defect, or the entry is stale"). Between two published releases the candidate may
+  have the same defect: then the file also holds the reverse entry as a `regression` with
+  `sometimes`, and the candidate may answer with either value (a release run refuses that
+  entry, so a release cannot pass this way). Every run prints each `sometimes` entry with
+  `matched` or `matched nothing` and, for an `old-build-defect` entry, which of the cases it
+  was; the job summary counts them. The entries for one defect are checked one by one: a mix
+  the defect cannot produce (one of its places changed and the others not) is not refused when
+  each place alone is approved.
   An ordinary entry at the same place and with the same `to` (or inside an element the
   `sometimes` entry's `to` holds whole, with the same value there; a list inside that element
-  is not followed, and the entry's `from` is not checked in such a run) is not stale in a run where the
+  is not followed, a `*` entry is never excused this way, and the entry's `from` is not checked
+  in such a run, so an entry for a member neither build ever had lives until the next run in
+  which the old build behaves) is not stale in a run where the
   `sometimes` entry matched instead (an intended change on top of such a defect shows as one of
   two differences). A publishing run must be given the version, the commit and the ref.
   They belong to one pair of releases: when the next release becomes the old build, each is
