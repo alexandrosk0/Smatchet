@@ -492,7 +492,9 @@ bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::
     }
     PrepareNewIssueDraftForSubmit(d);
     std::string queueRefusal;
-    const std::int64_t qid = app.QueueCreateOffline(NewIssueDraftForSend(app, d), queueRefusal);
+    IssueDraft failed = NewIssueDraftForSend(app, d);
+    failed.QueuedAccount = d.newIssueQueueFallbackAccount; // not the account the settings name by now
+    const std::int64_t qid = app.QueueCreateOffline(failed, d.newIssueSendKey, queueRefusal);
     if (qid <= 0) {
         d.gridEditSuccess.clear();
         d.gridEditError = queueRefusal.empty() ? std::string("Failed to queue offline.") : queueRefusal;
@@ -530,6 +532,7 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
         // The worker takes its own lease. Two would keep the copies of a create that then succeeds.
         s_rowChips.Hold.reset();
         // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
+        d.newIssueSendKey = app.FocusedCacheBackendKey();
         d.newIssueCreateFuture = app.CreateOrQueueIssueAsync(NewIssueDraftForSend(app, d));
         d.newIssueCreateInFlight = true;
     }
@@ -1084,6 +1087,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
                 d.gridEditError = "Create failed (" + r.Error + ") and queue offline failed.";
                 d.newIssueQueueFallbackVisible = true;
                 d.newIssueQueueFallbackError = r.Error;
+                d.newIssueQueueFallbackAccount = r.QueuedAccount;
             } else {
                 d.newIssueQueueFallbackVisible = false;
                 d.newIssueQueueFallbackError.clear();

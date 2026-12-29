@@ -569,6 +569,7 @@ bool ImageToJsonLocked(const TrackerConfig& configIn, ConsentSource consent, nlo
     if (!smatchet::config_detail::LoadConfigWriteBase(j)) {
         return false;
     }
+    smatchet::config_detail::StartLinearAccountList(j); // before the image: it reads the key that is in the file
     LayImageOver(configIn, consent, j);
     return true;
 }
@@ -751,6 +752,7 @@ namespace config_detail {
 
 nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config) {
     nlohmann::json j = nlohmann::json::object();
+    StartLinearAccountList(j); // as ImageToJsonLocked does
     LayImageOver(config, ConsentSource::Image, j);
     return j;
 }

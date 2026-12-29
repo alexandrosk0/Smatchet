@@ -18,6 +18,7 @@
 #include "ITrackerBackend.h"
 #include "ITrackerConnectivity.h"
 #include "StringUtil.h"
+#include "Sync/TrackerAccountService.h"
 #include "TrackerHttpPure.h" // RedactHttpBodyForLog (cpr-free). This TU links into the headless
                              // TSan subset (SmatchetTsanTests) where cpr is gated OFF (app-only),
                              // so TrackerHttpUtils.h would drag <cpr/cpr.h> into that target.
@@ -216,8 +217,13 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
             nextProbeAt_ = now + smatchet::kProbeAggressiveInterval;
             return;
         }
-        probeFuture_ =
-            std::async(std::launch::async, [backend, cfg]() { return backend->Connectivity().ProbeReachability(cfg); });
+        probeFuture_ = std::async(std::launch::async, [backend, cfg]() {
+            TrackerReachabilityProbeResult r = backend->Connectivity().ProbeReachability(cfg);
+            if (r.Account.IsKnown() && smatchet::sync::NeedsAccountIdentification(cfg)) {
+                (void)smatchet::sync::RememberTrackerAccount(cfg, r.Account);
+            }
+            return r;
+        });
         probeInFlight_ = true;
     } catch (const std::exception& ex) {
         LOG_WARN("TrackerConnectivityProbe: failed to launch: %s", ex.what());

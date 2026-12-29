@@ -215,6 +215,10 @@ None.
 - The hand-over to the older file and the offer to take over later changes (#3454, #3460).
 - Follow-up: R10 and R11; queue rows an older version adds to a file after the move to site keys are moved at the next
   start; the offer to take changes over shows that it is at work, and a UI test draws it.
+- Together with #3441: queue rows of a key without a site are moved only by `RekeyQueues`. For Linear without a team the
+  bare "Linear" is also a current key. When a team is set later, what was queued under it stays there if a start without
+  a team came in between, and the next start moves it to that team's key without an account if not. The queue window
+  lists it as held in both cases; it is never sent without the user's confirmation.
 
 ## Deviations from plan
 

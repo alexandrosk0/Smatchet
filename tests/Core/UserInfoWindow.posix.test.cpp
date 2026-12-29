@@ -7,6 +7,7 @@
 
 #include "../support/FakeTrackerClient.h"
 #include "../support/HeadlessImGui.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -320,6 +321,49 @@ TEST_CASE("User Info: a user is not looked up on another site the pane has moved
         return first->MemberCalls.load() == 2;
     }));
     CHECK(first->GroupCalls.load() == 1);
+}
+
+TEST_CASE("User Info: a Linear user who becomes known is no move to another site, another user is one") {
+    UserInfoFixture f;
+    const auto backend = std::make_shared<ActivityBackend>();
+    backend->ExpectedKind = "Linear";
+    backend->ReleaseMembers.store(true);
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_first_user";
+    ConfigManager::Save(cfg);
+    GridLiveContext* const pane = f.app.EnsurePaneContextLive("linear", "Linear");
+    REQUIRE(pane != nullptr);
+    const std::string before = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    (void)pane->InstallBackend(backend, before);
+    SmatchetUserInfoUi::Open(f.session, "linear", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->GroupCalls.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    const ImGuiID group = GroupNode(*window);
+    window->StateStorage.SetInt(group, 1); // the group is expanded
+    REQUIRE(f.DrawUntil([&]() { return backend->MemberReturns.load() == 1; }));
+
+    smatchet_tests::RememberTwoLinearUsers();
+    bool asksAgain = true;
+    SUBCASE("the same user") {}
+    SUBCASE("another user") {
+        cfg.LinearApiKey = "lin_api_second_user";
+        ConfigManager::Save(cfg);
+        asksAgain = false;
+    }
+    f.session.cfg = ConfigManager::Load();
+    const std::string now = smatchet::cache_keys::TrackerCacheBackendKey(f.session.cfg);
+    REQUIRE(now != before);
+    (void)pane->InstallBackend(backend, now);
+    for (int i = 0; i < 100 && backend->MemberCalls.load() < 2; ++i) {
+        f.Draw();
+        ImGui::ActivateItemByID(ImHashStr("Reload", 0, group));
+        std::this_thread::sleep_for(std::chrono::milliseconds(1));
+    }
+    CHECK((backend->MemberCalls.load() == 2) == asksAgain);
+    CHECK(backend->OtherKindCalls.load() == 0);
 }
 
 TEST_CASE("User Info: a load cut short by a close waits until the pane is back on the user's site (#2990)") {

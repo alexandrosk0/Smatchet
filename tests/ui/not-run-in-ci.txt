@@ -2,3 +2,4 @@
 # scripts/ci/ui-test-coverage.py fails when a test outside this list skips in every lane, and when a listed one runs.
 
 SpawnOutcome/RunsUntilCancelled  # is cancelled on purpose, before any result; scripts/dev/test-spawn-outcome.sh runs it
+SpawnOutcome/RunsOnWithAChangedMcpToken  # is stopped by the parent on purpose, before any result; scripts/dev/test-spawn-outcome.sh runs it

@@ -2,6 +2,7 @@
 // reload of the service, get a reason, and never come from a changed query. Tasks run inline, so every case is
 // deterministic. See docs/plans/left-view-history-grid.md.
 
+#include "../support/LinearTestAccounts.h"
 #include "../support/SqliteMemFixture.h"
 
 #include "LeftViewHistoryService.h"
@@ -417,6 +418,91 @@ TEST_SUITE("LeftViewHistoryService") {
         rig.service->ClearAll();
         CHECK(rig.service->Rows().empty());
         CHECK(rig.cache->LoadLeftViewRows(10).empty());
+    }
+
+    TEST_CASE("each Linear user sees and clears their own rows only, and nobody's while it is not known who asks") {
+        Rig rig;
+        TrackerConfig cfg;
+        cfg.TrackerType = "Linear";
+        cfg.LinearTeamKey = "ENG";
+        cfg.LinearApiKey = "first key";
+        cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("first key", "org-1", "user-1")};
+        const auto left = [&rig](const std::string& backendKey, const std::string& issue) {
+            LeftViewCapture capture = rig.Capture();
+            capture.backendKey = backendKey;
+            rig.service->RecordListing(capture, {issue}, {}, {});
+            rig.service->RecordMonitorDepartures(capture, {Row(issue, "Open")});
+        };
+        const auto shown = [&rig]() {
+            std::vector<std::string> issues;
+            for (const LeftViewRecord& row : rig.service->Rows()) {
+                issues.push_back(row.issueKey);
+            }
+            std::sort(issues.begin(), issues.end());
+            return issues;
+        };
+        using Issues = std::vector<std::string>;
+        left(smatchet::cache_keys::TrackerCacheBackendKey(cfg), "ENG-1");
+        left("Jira@x", "J-1");
+        CHECK(shown() == Issues{"J-1"}); // before anybody said who the user is
+        const unsigned long long before = static_cast<unsigned long long>(rig.service->Revision());
+        rig.service->ShowRowsFor(smatchet::cache_keys::LinearRowsToShow(cfg));
+        REQUIRE(shown() == Issues{"ENG-1", "J-1"});
+        CHECK(static_cast<unsigned long long>(rig.service->Revision()) != before); // the window draws again
+        const std::size_t mine = rig.service->Rows()[0].issueKey == "ENG-1" ? 0u : 1u;
+        const LeftViewRecord opened = rig.service->Rows()[mine];
+        rig.service->RequestDetails(opened, cfg);
+        REQUIRE(rig.service->Details().recordId == opened.id);
+
+        // Another user of the same workspace, whose key is not known at first.
+        cfg.LinearApiKey = "second key";
+        rig.service->ShowRowsFor(smatchet::cache_keys::LinearRowsToShow(cfg));
+        CHECK(shown() == Issues{"J-1"});
+        CHECK(rig.service->Details().recordId != opened.id);
+        cfg.LinearAccounts.push_back(smatchet_tests::KnownLinearAccount("second key", "org-1", "user-2"));
+        rig.service->ShowRowsFor(smatchet::cache_keys::LinearRowsToShow(cfg));
+        CHECK(shown() == Issues{"J-1"});
+        left(smatchet::cache_keys::TrackerCacheBackendKey(cfg), "ENG-2");
+        CHECK(shown() == Issues{"ENG-2", "J-1"});
+        rig.service->ClearAll();
+        CHECK(shown().empty());
+
+        // The first user's rows are still there, in the table too.
+        cfg.LinearApiKey = "first key";
+        rig.service->ShowRowsFor(smatchet::cache_keys::LinearRowsToShow(cfg));
+        CHECK(shown() == Issues{"ENG-1"});
+        REQUIRE(rig.cache->LoadLeftViewRows(10).size() == 1u);
+        CHECK(rig.cache->LoadLeftViewRows(10)[0].issueKey == "ENG-1");
+    }
+
+    TEST_CASE("older Linear rows are listed only for the user who read them, in the workspace of their address") {
+        Rig rig;
+        TrackerConfig cfg;
+        cfg.TrackerType = "Linear";
+        cfg.LinearTeamKey = "ENG";
+        cfg.LinearApiKey = "key";
+        cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")};
+        cfg.LinearAccounts[0].WorkspaceUrlName = "acme";
+        const std::string olderKey = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+        std::vector<LeftViewRecord> older;
+        for (const char* url : {"https://linear.app/acme/issue/ENG-1", "https://linear.app/other/issue/ENG-2", ""}) {
+            LeftViewRecord row;
+            row.backendKey = olderKey;
+            row.issueKey = "ENG-" + std::to_string(older.size() + 1);
+            row.browseUrl = url;
+            older.push_back(row);
+        }
+        REQUIRE(rig.cache->CommitLeftViewDepartures(older, 100, olderKey, "view", "[]", 1));
+        rig.service->Load();
+        const auto show = [&]() { rig.service->ShowRowsFor(smatchet::cache_keys::LinearRowsToShow(cfg)); };
+        show();
+        CHECK(rig.service->Rows().empty()); // nothing says that this user read them
+        cfg.LinearAccounts[0].ReadOlderRows = true;
+        show();
+        REQUIRE(rig.service->Rows().size() == 1u);
+        CHECK(rig.service->Rows()[0].issueKey == "ENG-1");
+        rig.service->ClearAll();
+        CHECK(rig.cache->LoadLeftViewRows(10).size() == 2u); // what was not listed is not cleared
     }
 
     TEST_CASE("a row whose lookup never finished gets a settled reason") {

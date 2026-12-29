@@ -1113,7 +1113,7 @@ bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, cons
     }
     // Every other Jira pane still holds the previous site's rows and the client bound to it, while its field catalog
     // and lookups already follow the active site: sync each of them again on this site (#2446).
-    app.ResyncPanesOffActiveJiraSite(d.cfg, resyncFocused);
+    app.ResyncPanesOffActiveSite(d.cfg, resyncFocused);
     return true;
 }
 

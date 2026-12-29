@@ -673,7 +673,7 @@ void FieldEditPipelineService::StampAccount(PendingActionTarget& target) {
 }
 
 bool FieldEditPipelineService::AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
-    return smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != target.QueuedAccount;
+    return smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, target.QueuedAccount);
 }
 
 bool FieldEditPipelineService::TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target) {
@@ -730,7 +730,7 @@ FieldEditCommitOutcome FieldEditPipelineService::HoldForTarget(const TrackerConf
     refused.Error = otherSite
                         ? "Not saved: the settings name another server than this issue's. Make the edit again once "
                           "they name its own."
-                        : "Not saved: the API key was changed before this edit was sent. Make the edit again.";
+                        : "Not saved: the account of the API key has changed or is not known yet. Make the edit again.";
     return refused;
 }
 

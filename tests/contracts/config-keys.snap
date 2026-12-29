@@ -158,6 +158,7 @@ key limits.tracker_overall_timeout_ms => int = 30000
 key limits.tracker_probe_connect_timeout_ms => int = 2000
 key limits.tracker_probe_overall_timeout_ms => int = 5000
 key limits.transitions_live_cache_max => int = 512
+key linear_accounts => array = []
 key linear_api_key => string = ""
 key linear_base_url => string = "https://api.linear.app/graphql"
 key linear_team_id => string = ""

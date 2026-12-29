@@ -36,10 +36,7 @@ namespace standalone {
 // Which renderer a standalone window drives. Resolved once at startup from the
 // `--renderer` flag (or its platform default) and carried through both render
 // loops so the per-frame branch is a runtime check, never a preprocessor one.
-enum class StandaloneRenderer {
-    OpenGL,
-    Dx12
-};
+enum class StandaloneRenderer { OpenGL, Dx12 };
 
 // Resolve which renderer to drive from argv (`--renderer=dx12|gl`, or the
 // `--renderer dx12` two-token form). When the flag is absent or its value is
@@ -75,7 +72,10 @@ class Dx12Bootstrap {
     // buffer to RENDER_TARGET and clear it to `clearColor` (premultiplied, to
     // match the GL clear), then bind it as the render target. Call after
     // ImGui::Render() and before RenderDrawData.
-    void BeginFrame(const ImVec4& clearColor);
+    // The wait has a limit. Returns false when the frame has to be skipped because the
+    // GPU or the swap chain is still busy, or the device is lost: do not draw, go on with the
+    // loop. `frameIsCaptured` allows a longer wait, for a frame that CaptureBackbuffer reads next.
+    bool BeginFrame(const ImVec4& clearColor, bool frameIsCaptured);
 
     // Record the ImGui draw data into this frame's command list.
     void RenderDrawData(ImDrawData* drawData);
@@ -86,15 +86,21 @@ class Dx12Bootstrap {
 
     // Resize the swapchain to a new client size. No-op when unchanged or when
     // either dimension is 0 (minimised); caller should skip rendering at 0x0.
-    void Resize(int width, int height);
+    // Keeps the old size while the GPU is busy, and BeginFrame skips until it could change: pass
+    // the size every frame. `frameIsCaptured` as for BeginFrame.
+    void Resize(int width, int height, bool frameIsCaptured);
 
     // Read the most-recently-presented back buffer into `rgba` as tightly-packed
     // top-left-origin RGBA8 (no vertical flip — DX12 textures are already
-    // top-left, unlike GL's bottom-left readback). Returns false on failure.
+    // top-left, unlike GL's bottom-left readback). Returns false on failure, and when no
+    // frame was presented since the last NewFrame().
     bool CaptureBackbuffer(std::vector<uint8_t>& rgba, int& width, int& height);
 
     // Release the ImGui backend and all D3D12 objects. Idempotent.
-    void Shutdown();
+    // Returns false when the GPU did not finish in time. It may still use the objects then, so
+    // they and the ImGui backend are left alive: the caller must leave the ImGui context and the
+    // window alone too, and end the process.
+    bool Shutdown();
 
     // Human-readable adapter description (e.g. "NVIDIA GeForce ..." or
     // "Microsoft Basic Render Driver" for WARP). Empty before Init / on no-DX12.

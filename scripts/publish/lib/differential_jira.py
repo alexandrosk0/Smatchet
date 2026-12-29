@@ -36,15 +36,6 @@ class DifferentialJira(recording_jira.RecordingJira):
         super().__init__(log_path, token=token, port=port, record_headers=COMPARED_HEADERS)
         self._notes = 0
 
-    def requests_since(self, mark):
-        """Copies of everything recorded since `mark`, in the order it arrived."""
-        with self._lock:
-            return [dict(request) for request in self._requests[mark:]]
-
-    def request_count(self):
-        with self._lock:
-            return len(self._requests)
-
     def _issue(self, key):
         with self._lock:
             for issue in self._issues:

@@ -200,3 +200,90 @@ TEST_CASE("DraftStore: a missing file does not count as an erase of every draft"
     Stop();
     CHECK(file.Read().Size() == 2);
 }
+
+TEST_CASE("DraftStore: a program's draft waits until the drafts file was read") {
+    StoreFile file;
+    DraftMap before;
+    before.Put("summary", "popup", "typed yesterday", "", 100);
+    fs::create_directories(file.Path);
+    StartAndWait(file.Path);
+    // Nobody can say yet whether a draft is kept, so neither "stored" nor an empty list would be true.
+    CHECK(PutIfNone("popup", {{"summary", "from a program"}}, {}) == PutIfNoneResult::NotReady);
+    std::vector<DraftInfo> kept;
+    CHECK_FALSE(List(kept));
+    file.Replace(before);
+    REQUIRE(Put("comments", "NEW-1", "typed today")); // the save that reads the file
+    Stop();
+    DraftEntry entry;
+    REQUIRE(file.Read().Get("summary", "popup", entry));
+    CHECK(entry.Text == "typed yesterday");
+}
+
+TEST_CASE("DraftStore: a program's draft can be kept once the drafts file is readable, with nothing typed") {
+    StoreFile file;
+    DraftMap before;
+    before.Put("comments", "OLD-1", "typed yesterday", "", 100);
+    fs::create_directories(file.Path);
+    StartAndWait(file.Path);
+    std::vector<DraftInfo> kept;
+    REQUIRE_FALSE(List(kept));
+    file.Replace(before);
+    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+    while (!List(kept) && std::chrono::steady_clock::now() < deadline) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(20));
+    }
+    REQUIRE(kept.size() == 1);
+    CHECK(PutIfNone("popup", {{"summary", "from a program"}}, {}) == PutIfNoneResult::Stored);
+    Stop();
+    CHECK(file.Read().Size() == 2);
+}
+
+TEST_CASE("DraftStore: fields emptied before the file was read do not erase the saved drafts") {
+    StoreFile file;
+    DraftMap before;
+    before.Put("summary", "popup", "kept from yesterday", "", 100);
+    before.Put("description", "popup", "kept from yesterday", "", 100);
+    fs::create_directories(file.Path);
+    StartAndWait(file.Path);
+    DraftEntry entry;
+    REQUIRE(Put("summary", "popup", "x"));
+    REQUIRE(Put("note", "popup", "about x"));
+    EraseShown("popup", {"summary"}, {"summary", "description"}, {"note"});
+    CHECK_FALSE(Get("note", "popup", entry)); // no text of this process is left for it
+    CHECK_FALSE(Get("summary", "popup", entry));
+    file.Replace(before);
+    Stop();
+    const DraftMap saved = file.Read();
+    CHECK(saved.Contains("summary", "popup"));
+    CHECK(saved.Contains("description", "popup"));
+}
+
+TEST_CASE("DraftStore: erasing what was shown keeps an unseen text and its note") {
+    StoreFile file;
+    REQUIRE(Put("summary", "popup", "x"));
+    REQUIRE(Put("description", "popup", "never shown"));
+    REQUIRE(Put("note", "popup", "about it"));
+    EraseShown("popup", {"summary"}, {"summary", "description"}, {"note"});
+    DraftEntry entry;
+    CHECK_FALSE(Get("summary", "popup", entry));
+    CHECK(Get("description", "popup", entry));
+    CHECK(Get("note", "popup", entry));
+    EraseShown("popup", {"description"}, {"summary", "description"}, {"note"});
+    CHECK_FALSE(Get("note", "popup", entry));
+}
+
+TEST_CASE("DraftStore: an erase of several drafts holds when the file was not read yet") {
+    StoreFile file;
+    DraftMap before;
+    before.Put("summary", "popup", "sent", "", 100);
+    before.Put("description", "popup", "sent", "", 100);
+    before.Put("comments", "OLD-1", "kept", "", 100);
+    fs::create_directories(file.Path);
+    StartAndWait(file.Path);
+    EraseAll("popup", {"summary", "description"});
+    file.Replace(before);
+    Stop();
+    const DraftMap saved = file.Read();
+    CHECK(saved.Size() == 1);
+    CHECK(saved.Contains("comments", "OLD-1"));
+}

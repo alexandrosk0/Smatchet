@@ -104,6 +104,11 @@ void SmatchetUI_ResetLayoutToDefault(UiDrawSession& d);
  */
 void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d);
 
+/// Shows the Linear rows of the user `d.cfg` names and no other's. When that is another user than at the last call, it
+/// also takes away all notifications so far. Runs once per frame, and in a save of the settings before that raises its
+/// own notifications, so those stay. UI thread.
+void FollowLinearUser(AppController& app, UiDrawSession& d);
+
 class SmatchetUI {
   public:
     SmatchetUI() = default;

@@ -14,6 +14,8 @@
 // definitions (below) since it constructs/derefs them and reads IssueCreateResult from the future.
 #include "Interfaces/IAppTicketMutations.h"
 #include <nlohmann/json.hpp> // this TU constructs nlohmann::json directly.
+#include "Config/CacheBackendKeyPure.h"
+#include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LaunchClaim.h"
 #include "LocalCacheManager.h"
@@ -50,7 +52,7 @@ using builtin_detail::PString;
 namespace {
 
 const char* const kWaitsForKeyMessage =
-    "not sent: the API key was changed after this was made; it waits in the offline queue until that key is back";
+    "not sent: the account of the API key has changed or is not known yet; it waits in the offline queue";
 const char* const kWaitsForSiteMessage = "not sent: the settings name another server than this ticket's; it waits in "
                                          "the offline queue until those settings are back";
 
@@ -868,12 +870,15 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
             if (!IsConfirmedPane(ctx, target)) {
                 return PaneChangedResult();
             }
-            if (target.BackendKey != job.BackendKey) {
+            const TrackerConfig cfg = ConfigManager::Load();
+            if (target.BackendKey != job.BackendKey &&
+                !smatchet::cache_keys::IsSameLinearSiteIdentified(cfg, job.BackendKey, target.BackendKey)) {
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit ran on another tracker than the focused pane shows.",
                                               "Focus a pane on that tracker, then run it again.");
             }
-            if (target.QueuedAccount != job.Account) { // two Linear workspaces can have the same issue keys
+            if (!smatchet::cache_keys::SameQueuedAccount(
+                    cfg, target.QueuedAccount, job.Account)) { // two Linear workspaces can have the same issue keys
                 return CommandResult::Failure(ErrorCode::ValidationError,
                                               "That bulk edit was made with another account of this tracker.",
                                               "Switch back to that account in Preferences, then run it again.");
@@ -1013,9 +1018,9 @@ void PostQueuedCreateToast(IMainThreadPoster& poster, const QueuedCreateOutcome&
 // palette shows it inline as it did before the create moved off the UI thread. The live create is STARTED here, on
 // the UI thread: CreateIssueAsync reads the focused tracker, the field catalog and the cache namespace before it
 // launches its own worker, and those reads belong on the UI thread. Only the wait for it moves to the worker. The
-// offline create latches the focused pane's cache namespace here for the same reason: the worker runs later, and a
-// script that dispatches ticket.create then pane.next would otherwise stamp the create with the next pane's tracker,
-// which replay (an exact key match) would send it to or never send it at all.
+// offline create latches the focused pane's cache namespace and account here for the same reason: the worker runs
+// later, and a script that dispatches ticket.create then pane.next would otherwise stamp the create with the next
+// pane's tracker, which replay (an exact key match) would send it to or never send it at all.
 CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& threading, const IssueDraft& draft,
                                       const std::string& summary, bool offline) {
     IAppTicketMutations* appPtr = &app;
@@ -1028,13 +1033,16 @@ CommandResult StartCreateInBackground(IAppTicketMutations& app, IAppThreading& t
                      projectKey.c_str(), refusal.c_str());
             return CommandResult::Failure(ErrorCode::HandlerError, refusal);
         }
-        const std::string backendKey = app.LatchPendingActionTarget().BackendKey;
+        const PendingActionTarget target = app.LatchPendingActionTarget();
+        const std::string& backendKey = target.BackendKey;
+        IssueDraft latched = draft;
+        latched.QueuedAccount = target.QueuedAccount;
         LOG_TRACE("ticket.create: handing the offline create for project=%s to a worker, namespace latched=%s",
                   projectKey.c_str(), backendKey.empty() ? "(none; focused at insert)" : backendKey.c_str());
-        threading.LaunchBackgroundTask([appPtr, threadingPtr, draft, summary, backendKey]() {
+        threading.LaunchBackgroundTask([appPtr, threadingPtr, latched, summary, backendKey]() {
             LOG_TRACE("ticket.create: worker queueing the offline create for project=%s namespace=%s",
-                      draft.ProjectKey.c_str(), backendKey.c_str());
-            const QueuedCreateOutcome q = QueueCreate(*appPtr, draft, backendKey);
+                      latched.ProjectKey.c_str(), backendKey.c_str());
+            const QueuedCreateOutcome q = QueueCreate(*appPtr, latched, backendKey);
             PostQueuedCreateToast(*threadingPtr, q, summary);
             LOG_TRACE("ticket.create: posted the offline-queue outcome toast (id=%lld)",
                       static_cast<long long>(q.QueueId));
@@ -1109,9 +1117,13 @@ static void RegisterCreateCommand(CommandRegistry& reg, IAppTicketMutations& app
             }
             if (offline) {
                 LOG_TRACE("ticket.create: queueing the offline create inline (the caller waits)");
-                // The insert runs now, on the caller's thread: without a confirmed pane, the focused namespace it reads
-                // is the dispatch's.
-                const std::string backendKey = ctx.ConfirmedTarget ? ctx.ConfirmedTarget->BackendKey : std::string();
+                // The insert runs now, on the caller's thread: without a confirmed pane, the focused namespace and the
+                // account it reads are the dispatch's.
+                std::string backendKey;
+                if (ctx.ConfirmedTarget) {
+                    backendKey = ctx.ConfirmedTarget->BackendKey;
+                    draft.QueuedAccount = ctx.ConfirmedTarget->QueuedAccount;
+                }
                 return QueuedCreateResult(QueueCreate(app, draft, backendKey));
             }
             LOG_TRACE("ticket.create: creating live inline (the caller waits)");

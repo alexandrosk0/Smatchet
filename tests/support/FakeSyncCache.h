@@ -806,6 +806,39 @@ class FakeSyncCache : public ISyncCache {
         }
         return false;
     }
+    bool ReassignPendingRow(SyncQueue queue, std::int64_t id, const PendingRowAccount& from,
+                            const PendingRowAccount& to) override {
+        std::lock_guard<std::mutex> lk(m_);
+        const auto reassign = [&](auto* row, std::string& payload) {
+            if (row->BackendKey != from.BackendKey || payload != from.Payload) {
+                return false;
+            }
+            row->BackendKey = to.BackendKey;
+            payload = to.Payload;
+            row->Attempts = 0;
+            row->LastError.clear();
+            return true;
+        };
+        switch (queue) {
+        case SyncQueue::Creates: {
+            PendingCreate* const row = FindCreate(id);
+            return row != nullptr && row->ClaimedAtEpochSec == 0 && reassign(row, row->Payload);
+        }
+        case SyncQueue::FieldEdits: {
+            PendingFieldEditRecord* const row = FindEdit(id);
+            if (row == nullptr || row->QueuedAccount != from.Account || !reassign(row, row->FieldsPayloadJson)) {
+                return false;
+            }
+            row->QueuedAccount = to.Account;
+            return true;
+        }
+        case SyncQueue::Actions: {
+            PendingActionRecord* const row = FindAction(id);
+            return row != nullptr && row->State != PendingActionState::kSending && reassign(row, row->PayloadJson);
+        }
+        }
+        return false;
+    }
     /// Test knob: every DiscardPendingRow throws (a failing local database).
     bool DiscardPendingRowThrows = false;
     /// Test knob: every DiscardPendingRow leaves its row queued (another running copy queued it again meanwhile).

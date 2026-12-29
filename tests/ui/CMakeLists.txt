@@ -106,6 +106,7 @@ set(_SMATCHET_UI_TEST_SOURCES
     "${CMAKE_CURRENT_SOURCE_DIR}/grid_search_apply.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/bulk_import_source.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/offline_conflict_modal_panes.test.cpp"
+    "${CMAKE_CURRENT_SOURCE_DIR}/offline_queue_account.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/offline_first.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/field_viewer_modal.test.cpp"
     "${CMAKE_CURRENT_SOURCE_DIR}/gesture_keys.test.cpp"

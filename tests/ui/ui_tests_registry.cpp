@@ -102,6 +102,7 @@ extern "C" void SmatchetRegisterGridTwoTrackersTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridSearchApplyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineConflictModalPanesTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterOfflineQueueAccountTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterPluginSurfaceHostTests(ImGuiTestEngine* engine);
@@ -217,6 +218,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterGridTwoTrackersTests(engine);
     SmatchetRegisterBulkImportSourceTests(engine);
     SmatchetRegisterOfflineConflictModalPanesTests(engine);
+    SmatchetRegisterOfflineQueueAccountTests(engine);
     SmatchetRegisterOfflineFirstTests(engine);
     SmatchetRegisterFieldViewerModalTests(engine);
     SmatchetRegisterPluginSurfaceHostTests(engine);

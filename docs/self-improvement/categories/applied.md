@@ -2733,6 +2733,69 @@ Last-reviewed: 2026-12-26
 
   Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
 
+# Opening the cache while another process repairs it
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+A review with random overlapping runs (Linux) found a window that is older than #3487: one process repairs the local cache while another one has just opened the same file and holds no lock yet. `RebuildFreshAfterCorruption` moves the file aside, and the second process goes on in the renamed file (`LocalCacheManager::OpenAt_`), but SQLite looks for the `-wal` by the old name, which now belongs to the fresh file. Queued changes were then sent twice in some runs. Windows was not tested; an open file cannot be renamed there.
+
+## Proposed change
+
+After the first lock of an open, check that the path still names the file that was opened (device and inode), and open again if not. Test it with a second process that is stopped between its open and its first lock.
+
+## Resolution
+
+`lcm_detail::OpenDatabaseFile` takes the shared lock on the file handle before SQLite looks for a WAL, asks whether the file has moved, and opens the path again if so. The check comes before the first statement, not after it as proposed, because the first statement already reads the WAL. A related window in the repair is closed too: it no longer moves a `-wal` or `-shm` that a process made between its renames. Tests: "a database that is moved aside while it is being opened is not used any more" and "a session that starts between the two moves of a repair keeps what it queues" in `tests/Core/LocalCacheQueueSurvival.test.cpp`.
+
+# The test target does not define NOMINMAX
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+The product targets define `NOMINMAX` (`Source/Core/CMakeLists.txt`), `SmatchetTests` does not (`tests/CMakeLists.txt`). `std::min(` in two cache files therefore compiled in the product and failed in the Windows test build of #3487. The define inside such a file does not help when a header above it has included `windows.h` already. Linux builds cannot show it.
+
+## Proposed change
+
+Define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` for `SmatchetTests` on Windows, as the product targets do.
+
+## Resolution
+
+`tests/CMakeLists.txt` defines both for `SmatchetTests` on Windows.
+
+# The "Take over unsent changes" row: no drawn test, no busy cue
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-28
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+The review of the fix for #3454 and #3460 left two small points:
+
+1. **No test draws the row.** `DrawOlderQueueRow` (`Source/Core/src/Ui/SmatchetPreferencesUi_General.cpp`) offers the changes an older version queued. `AppControllerStartupCacheOpen.posix.test.cpp` covers the status and the function the click calls, but a change that stops the row from being drawn would pass every test, and the user would not be told of the changes.
+2. **The button stays enabled while a take-over runs.** A second click only gives the toast "The local cache is busy" (`takingOverOlderQueues_` refuses it, tested), and nothing on the row says that the first one is at work.
+
+## Proposed change
+
+A UI-engine (bucket-E) test that opens Preferences > General with an older file holding two queued changes, sees the row, clicks it and sees the row go. With it, disable the button and show a short text (English and French) while the take-over runs.
+
+## Resolution
+
+The button is off and "Taking over the changes..." stands beside it while `IAppSync::IsTakingOverOlderQueues()` holds. The UI test `LocalCacheNotice / OlderChangesRowTakesOverAndGoesAway` draws the row, clicks it with the older file in use and again when it is free, and sees it go. Its older file is empty, so that nothing gets into the test app's own queue; taking over real changes is covered by `AppControllerStartupCacheOpen.posix.test.cpp`.
+
 # Nothing fails when the text table holds the same key twice
 
 - **Category**: test
@@ -2801,65 +2864,28 @@ In `agent-layer/agents/scripts/core/develop-tip-required-green.sh`: apply the ti
   Applied: `scripts/ci/stale-contract-snapshots.py`, started by `.github/workflows/stale-contract-snapshots.yml` when a push to `develop` touches a surface path or a snapshot. It publishes the status `Contract snapshots are current`, red on a stale head, which the merge gates block on like any other check. Two changes to the proposal. The tested `develop` commit is read from the creation time of the newest "Build and test" run, because GitHub does not keep the merge commit. The rule is narrower: a changed snapshot goes stale only when the same surface's snapshot changed on `develop`, and code only when `develop` got a NEW snapshot, since a pull request that changes a recorded surface is red in its own tests until it updates the file. A merge made before the workflow has run is still not stopped.
   Last-reviewed: 2026-12-28
 
-# Opening the cache while another process repairs it
+# The upgrade matrix cannot put a draft in the data it upgrades
 
-- **Category**: debt
+- **Category**: test
 - **Priority**: P2
-- **Date**: 2026-12-29
-- **Status**: applied (2026-12-29)
-- **Last-reviewed**: 2026-12-29
-
-## What happened
-
-A review with random overlapping runs (Linux) found a window that is older than #3487: one process repairs the local cache while another one has just opened the same file and holds no lock yet. `RebuildFreshAfterCorruption` moves the file aside, and the second process goes on in the renamed file (`LocalCacheManager::OpenAt_`), but SQLite looks for the `-wal` by the old name, which now belongs to the fresh file. Queued changes were then sent twice in some runs. Windows was not tested; an open file cannot be renamed there.
-
-## Proposed change
-
-After the first lock of an open, check that the path still names the file that was opened (device and inode), and open again if not. Test it with a second process that is stopped between its open and its first lock.
-
-## Resolution
-
-`lcm_detail::OpenDatabaseFile` takes the shared lock on the file handle before SQLite looks for a WAL, asks whether the file has moved, and opens the path again if so. The check comes before the first statement, not after it as proposed, because the first statement already reads the WAL. A related window in the repair is closed too: it no longer moves a `-wal` or `-shm` that a process made between its renames. Tests: "a database that is moved aside while it is being opened is not used any more" and "a session that starts between the two moves of a repair keeps what it queues" in `tests/Core/LocalCacheQueueSurvival.test.cpp`.
-
-# The test target does not define NOMINMAX
-
-- **Category**: debt
-- **Priority**: P3
-- **Date**: 2026-12-29
-- **Status**: applied (2026-12-29)
-- **Last-reviewed**: 2026-12-29
-
-## What happened
-
-The product targets define `NOMINMAX` (`Source/Core/CMakeLists.txt`), `SmatchetTests` does not (`tests/CMakeLists.txt`). `std::min(` in two cache files therefore compiled in the product and failed in the Windows test build of #3487. The define inside such a file does not help when a header above it has included `windows.h` already. Linux builds cannot show it.
-
-## Proposed change
-
-Define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` for `SmatchetTests` on Windows, as the product targets do.
-
-## Resolution
-
-`tests/CMakeLists.txt` defines both for `SmatchetTests` on Windows.
-
-# The "Take over unsent changes" row: no drawn test, no busy cue
-
-- **Category**: debt
-- **Priority**: P2
-- **Date**: 2026-12-28
-- **Status**: applied (2026-12-29)
+- **Date**: 2026-12-26
+- **Status**: applied
 - **Last-reviewed**: 2026-12-28
 
 ## What happened
 
-The review of the fix for #3454 and #3460 left two small points:
+Release gate R3 ([plan](../../plans/shipped/release-gate-r3-upgrade-matrix.md)) installs each published release, has that build create data through its command endpoint, installs the new build over it and checks the data. The audit's data set names drafts. No published build (v0.6.9, v0.7.0) has a drafts store, and no build, the current one included, has a command that writes `smatchet_drafts.json`: a draft is written only from the create and edit windows. So the matrix creates settings, a view, a layout, cached tickets, queued ticket creations and an edited Lua hook, and no draft. A release that loses or corrupts drafts on upgrade is not caught by it.
 
-1. **No test draws the row.** `DrawOlderQueueRow` (`Source/Core/src/Ui/SmatchetPreferencesUi_General.cpp`) offers the changes an older version queued. `AppControllerStartupCacheOpen.posix.test.cpp` covers the status and the function the click calls, but a change that stops the row from being drawn would pass every test, and the user would not be told of the changes.
-2. **The button stays enabled while a take-over runs.** A second click only gives the toast "The local cache is busy" (`takingOverOlderQueues_` refuses it, tested), and nothing on the row says that the first one is at work.
+The matrix does not write a drafts file by hand (that would test the test's idea of the format, not a build's). It reads each build's command list and fails a row when a build offers a `draft.*` command, with "this build can create drafts; add them to the data set", so the gap cannot stay open unnoticed once the command exists.
 
-## Proposed change
+Queued comments and transitions have the same limit. A queued field edit may be reachable (`ticket.set_field` exists in 0.6.9 and 0.7.0, but there it sends the edit straight to the tracker (`app.SubmitFieldEdit`, `Commands/Builtin/BuiltinCommands_TicketMutations.cpp:60` at both tags) and fails when the tracker is out of reach. In those builds only the grid queues an edit (`SmatchetGridFieldEditPipeline.cpp:50`), so `ticket.set_field` cannot put one in an old build's queue. `debug.grid.edit-burst` (`BuiltinCommands_Perf.cpp`, registered at both tags) goes through the grid path and may queue one with `count=1` once the Jira stand-in serves a field catalog and edit metadata; read in the source, not tried.)
 
-A UI-engine (bucket-E) test that opens Preferences > General with an older file holding two queued changes, sees the row, clicks it and sees the row go. With it, disable the button and show a short text (English and French) while the take-over runs.
+## Concrete next action
+
+1. Add a command that saves a draft the way the create window does (for example `draft.save` with the draft's fields, and `draft.list`), in `Source/Core/src/Commands/`, with its unit test.
+2. In `scripts/publish/upgrade-matrix.py`: replace the tripwire in `setup_session` with a step in `create_data` that saves a draft when the build has the command, read it back in `read_state`, and compare it in `check_intact` (present and equal after the upgrade; file untouched by the uninstaller). Add the matching fault to `tests/support/upgrade_matrix_stub.py` and a case to `tests/bats/release_upgrade_matrix.bats`.
+3. The first release that has the command is the first row that carries a draft; older rows keep running without one.
 
 ## Resolution
 
-The button is off and "Taking over the changes..." stands beside it while `IAppSync::IsTakingOverOlderQueues()` holds. The UI test `LocalCacheNotice / OlderChangesRowTakesOverAndGoesAway` draws the row, clicks it with the older file in use and again when it is free, and sees it go. Its older file is empty, so that nothing gets into the test app's own queue; taking over real changes is covered by `AppControllerStartupCacheOpen.posix.test.cpp`.
+`draft.save` keeps an unsent issue where the Create issue window keeps its own, and never replaces a kept draft. `draft.list` says which drafts are kept (box, subject, size, time) and never returns a text. The upgrade matrix saves a draft with a build that has the commands and compares the listed sizes and the texts in `smatchet_drafts.json` after the upgrade, the downgrade, each quit and the uninstall. A build with a `draft.*` command the matrix does not use still fails its row. Until the next release is published only the downgrade row carries a draft, because v0.6.9 and v0.7.0 cannot make one.

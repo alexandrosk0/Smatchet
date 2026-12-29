@@ -4,7 +4,8 @@
 # previous release and the candidate that no reviewed entry names.
 #
 # System under test: scripts/publish/differential-run.py with scripts/publish/lib/differential.py (the
-# comparison), differential_script.py (the steps) and differential_jira.py (the tracker stand-in).
+# comparison), differential_script.py (the steps), differential_jira.py and differential_github.py (the
+# tracker stand-ins).
 #
 # Two kinds of case:
 #   * `compare` on hand-made records (tests/support/differential_records.py): each stream's comparison,
@@ -225,6 +226,25 @@ r["requests"]["writes"][1]["headers"]["authorization"] = "<other>"'
     _fails "requests / writes / read-counts / " ": 2 -> 12"
 }
 
+@test "compare: a repeated GitHub catalog read is timing, the first session's and any other read is not" {
+    _records
+    local side read='{"method": "GET", "path": "/repos/o/r/labels", "query": {}, "headers": {}, "body": None, "status": 200}'
+    for side in old new; do
+        _edit "$side" 'r["requests"].update({"github-reads": [], "github-writes": []})'
+    done
+    _edit new "r[\"requests\"][\"github-writes\"].append($read)"
+    _compare
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _edit new "r[\"requests\"][\"github-reads\"].append($read)
+r[\"requests\"][\"github-writes\"].append(dict($read, path=\"/repos/o/r/issues/1\"))
+r[\"requests\"][\"github-writes\"].append(dict($read, method=\"DELETE\", path=\"/repos/o/r/labels\"))
+r[\"requests\"][\"github-writes\"].extend([dict($read, path=\"/repos/o/r/assignees\")] * 6)
+r[\"requests\"][\"writes\"].append(dict($read, path=\"/repos/o/r/milestones\"))"
+    _compare
+    _fails "requests / github-reads / reads / " "requests / github-writes / reads / " "/repos/o/r/issues/1" \
+        "/repos/o/r/assignees" "requests / github-writes / writes / " "requests / writes / reads / " "5 not approved"
+}
+
 @test "compare: database, a value changed, a row gone, a row added, the schema and the format number changed" {
     _records
     _edit new 't = r["database"]["writes"]
@@ -256,6 +276,45 @@ t["location"] = "install-dir"'
 row["payload"] = json.dumps({"summary": "queued", "labels": ["a", "b"]})'
     _compare
     _fails "database / writes / rows / pending_creates / 1 / payload / labels / b: <absent> -> b"
+}
+
+@test "compare: audit log, only the order of two writers is timing" {
+    _records
+    local side lines='[{"source": "ui", "action": "a"}, {"source": "ui", "action": "b"}, {"source": "client", "action": "c"}]'
+    for side in old new; do
+        _edit "$side" "r[\"files\"][\"writes\"][\"json\"][\"smatchet_backend_audit.jsonl\"] = $lines"
+    done
+    _edit new 'log = r["files"]["writes"]["json"]["smatchet_backend_audit.jsonl"]
+log.insert(1, log.pop())'
+    _compare
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    # One writer's own two lines the other way round, and a line that is gone, are differences.
+    _edit new 'log = r["files"]["writes"]["json"]["smatchet_backend_audit.jsonl"]
+log.sort(key=lambda line: line["action"], reverse=True)'
+    _compare
+    _fails "smatchet_backend_audit.jsonl / 1 / action: a -> b"
+    _edit new 'r["files"]["writes"]["json"]["smatchet_backend_audit.jsonl"].pop()'
+    _compare
+    _fails "smatchet_backend_audit.jsonl / 2: "
+}
+
+@test "compare: database, GitHub's saved-permissions row without a project is timing, any other row is not" {
+    _records
+    local side
+    for side in old new; do
+        _edit "$side" 'r["database"]["writes"]["tables"]["lookup_cache"] = {"key": ["backend_key", "kind", "cache_key"], "rows": []}'
+    done
+    _edit new 'r["database"]["writes"]["tables"]["lookup_cache"]["rows"].append(
+    {"backend_key": "GitHub", "kind": "editmeta_project_type", "cache_key": "|task", "payload_json": "{}"})'
+    _compare
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _edit new 'rows = r["database"]["writes"]["tables"]["lookup_cache"]["rows"]
+rows.append(dict(rows[0], cache_key="UPG|task"))
+rows.append(dict(rows[0], kind="view_listing"))
+rows.append(dict(rows[0], backend_key="Jira@site", cache_key="|bug"))'
+    _compare
+    _fails "rows / lookup_cache / editmeta_project_type|UPG|task: <absent> ->" "rows / lookup_cache / view_listing||task: <absent> ->" \
+        "rows / lookup_cache / editmeta_project_type||bug: <absent> ->"
 }
 
 @test "compare: files, a setting changed, a file added, a layout key changed" {
@@ -1270,6 +1329,31 @@ _dot() {
     [[ "$output" =~ commands\ in\ commands.snap:\ [0-9]+\;\ sent:\ [0-9]+\;\ excluded:\ [0-9]+ ]]
 }
 
+@test "coverage: a dry run is sent only to a command that has one" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" "$REPO_ROOT/tests/contracts/commands.snap" <<'PY'
+import re, sys
+sys.path.insert(0, sys.argv[1])
+import differential_script as script
+with open(sys.argv[2], encoding="utf-8") as snapshot:
+    flags = dict(re.findall(r"^command (\S+) => .*flags=\[([^\]]*)\]", snapshot.read(), re.M))
+sent = [entry for _, entry in script.all_steps() if entry["class"] == "dry-run" and entry["expect"] == "ok"]
+assert sent
+refused = sorted({entry["command"] for entry in sent if entry["command"] in flags and "dryRun" not in flags[entry["command"]].split(",")})
+assert not refused, refused
+PY
+}
+
+@test "coverage: a replay session syncs before it lists what the queue delivered" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import differential_script as script
+for session in ("replay", "github-replay"):
+    first = script.SEQUENCES[session][0]
+    assert first["command"] == "sync.incremental" and first["settle"], session
+PY
+}
+
 @test "coverage: a command or a Lua binding the script does not know fails" {
     cp "$REPO_ROOT/tests/contracts/commands.snap" "$W/commands.snap"
     grep -m1 '^command ' "$W/commands.snap" | sed -E 's/^command [^ ]+/command zz.brand_new/' >> "$W/commands.snap"
@@ -1296,19 +1380,28 @@ work = sys.argv[1]
 report = json.load(open(os.path.join(work, "differential-report.json")))
 assert report["ok"] and report["differences"] == 0, report
 assert report["coverage"]["commands"]["listed"] == report["coverage"]["commands"]["sent"] == 19, report["coverage"]
-assert report["coverage"]["tracker"].startswith("Jira only"), report["coverage"]
+assert report["coverage"]["tracker"].startswith("Jira and GitHub;"), report["coverage"]
 for side in ("old", "new"):
     record = json.load(open(os.path.join(work, side, "record.json")))
-    sessions = ["setup", "reads", "writes", "queue", "replay", "interface"]
+    sessions = ["setup", "reads", "writes", "queue", "replay", "interface",
+                "github-reads", "github-writes", "github-queue", "github-replay"]
     # Every session, and the command-line runs, leave their requests, their database and their files.
     for stream in ("database", "requests", "files"):
         assert sorted(record[stream]) == sorted(sessions + ["cli"]), (stream, sorted(record[stream]))
     assert len(record["steps"]) >= 70 and len(record["images"]) == 2, (len(record["steps"]), record["images"])
     assert {step["session"] for step in record["steps"]} == set(sessions) | {"cli"}
+    # The Jira steps stand first, so a difference both trackers show is listed at the Jira session.
+    order = list(dict.fromkeys(step["session"] for step in record["steps"]))
+    assert order[0] == "setup" and order[-4:] == sessions[-4:], order
     # The queue session ends with both creates queued, and the replay session sends exactly those two.
-    assert len(record["database"]["queue"]["tables"]["pending_creates"]["rows"]) == 2
-    sent = [r["body"]["fields"]["summary"] for r in record["requests"]["replay"] if r["method"] == "POST"]
-    assert sent == ["Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"], sent
+    queued = ["Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"]
+    for prefix in ("", "github-"):
+        assert len(record["database"][prefix + "queue"]["tables"]["pending_creates"]["rows"]) == 2
+    assert [r["body"]["fields"]["summary"] for r in record["requests"]["replay"] if r["method"] == "POST"] == queued
+    assert [r["body"]["title"] for r in record["requests"]["github-replay"] if r["path"].endswith("/issues")] == queued
+    # Each set ran on a profile of its own.
+    assert record["files"]["github-reads"]["json"]["smatchet_config.json"]["tracker_type"] == "GitHub"
+    assert "github_owner" not in record["files"]["interface"]["json"]["smatchet_config.json"]
     text = json.dumps(record)
     assert "AQAAANCMnd8" not in text and "differential-run-fixture-token" not in text
 PY
@@ -1496,6 +1589,77 @@ PY
         "requests / replay / writes / 0 / body / fields / labels: <absent> ->"
 }
 
+@test "run fault, GitHub: a request body, a query document, a stored value, a write that is not sent" {
+    _fault github-body-changed "requests / github-writes / writes / 0 / body / labels: <absent> ->" \
+        "requests / github-replay / writes / 0 / body / labels: <absent> ->"
+    rm -rf "$W/work"
+    # A query is a read, like a GET: compared as a set, so it can never shift the writes behind it.
+    _fault github-read-changed "requests / github-reads / reads / "
+    [[ "$output" != *"/ writes /"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _fault github-value-changed "database / github-reads / rows / tickets_v2 / fixture/differential#1 / summary:"
+    rm -rf "$W/work"
+    _fault github-write-not-sent "requests / github-writes / writes / 0: " "-> <absent>"
+}
+
+@test "compare: a GraphQL query is a read; a mutation, and a document that cannot be read as a query, is a write" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+from differential import is_read
+post = lambda body, path="/graphql": {"method": "POST", "path": path, "body": body}
+for read in ({"method": "GET", "path": "/x"}, post({"query": "query($q: String!) { search }"}), post({"query": "\n{ viewer { login } }"}),
+             post({"query": "query { a }"}, "/api/graphql")):
+    assert is_read(read), read
+for write in (post({"query": "mutation($id: ID!) { x }"}), post({"query": "query A { a } mutation B { b }"}), post(None), post([]),
+              post({"query": 1}), post({"query": "queryish"}), post({"query": "query { a }"}, "/repos/o/r/issues"),
+              {"method": "PATCH", "path": "/graphql", "body": {"query": "query { a }"}}):
+    assert not is_read(write), write
+PY
+}
+
+@test "the GitHub stand-in answers its credential only, in the shapes the client reads, and keeps no token" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" "$W/requests.jsonl" <<'PY'
+import json, sys, urllib.error, urllib.request
+sys.path.insert(0, sys.argv[1])
+import differential_github as stand_in, recording_jira
+tracker = stand_in.DifferentialGitHub(sys.argv[2], recording_jira.free_port(), "stand-in-token")
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+def ask(method, path, body=None, token="stand-in-token"):
+    request = urllib.request.Request(tracker.url + path, method=method, headers={"Authorization": "Bearer " + token},
+                                     data=None if body is None else json.dumps(body).encode())
+    try:
+        with opener.open(request, timeout=10) as answer:
+            return answer.status, json.loads(answer.read())
+    except urllib.error.HTTPError as error:
+        return error.code, None
+base = "/repos/fixture/differential"
+assert ask("GET", "/rate_limit", token="other")[0] == 401
+search = lambda q: [n["number"] for n in ask("POST", "/graphql", {"query": "query{ search(x) }", "variables": {"q": q}})[1]["data"]["search"]["nodes"]]
+assert search("repo:fixture/differential is:issue") == [1, 2, 3] and search("is:pr") == [4]
+assert search("is:issue is:open") == [1, 2] and search("repo:other/one") == []
+assert tracker.issue_keys() == ["fixture/differential#1", "fixture/differential#2", "fixture/differential#3"]
+mark = tracker.mark()
+status, made = ask("POST", base + "/issues", {"title": "new"})
+assert status == 201 and made["number"] == 5 and len(tracker.creates_since(mark)) == 1
+assert ask("POST", base + "/issues", {})[0] == 422 and len(tracker.creates_since(mark)) == 1
+assert ask("POST", base + "/issues/5/labels", {"labels": ["a b"]})[0] == 200
+assert ask("GET", base + "/issues/5")[1]["labels"] == [{"name": "a b"}]
+assert ask("DELETE", base + "/issues/5/labels/a%20b")[1] == [] and ask("DELETE", base + "/issues/5/labels/a%20b")[0] == 404
+assert ask("PATCH", base + "/issues/5", {"state": "closed", "milestone": 1})[1]["milestone"]["title"] == "Milestone one"
+for unknown in ("/issues/0", "/issues/99", "/no-such-route"):
+    assert ask("GET", base + unknown)[0] == 404
+document = "query($o0:String!){ i0:repository(owner:$o0,name:$r0){issueOrPullRequest(number:$n0){... on Issue{title}}} }"
+variables = {"o0": "fixture", "r0": "differential", "n0": 5}
+assert ask("POST", "/graphql", {"query": document, "variables": variables})[1]["data"]["i0"]["issueOrPullRequest"]["title"] == "new"
+gone = ask("POST", "/graphql", {"query": document, "variables": dict(variables, n0=99)})[1]
+assert gone["data"]["i0"]["issueOrPullRequest"] is None and gone["errors"][0]["path"] == ["i0", "issueOrPullRequest"]
+assert ask("POST", "/graphql", {"query": "query{ nobodyKnows }"})[1]["errors"]
+tracker.close()
+assert "stand-in-token" not in open(sys.argv[2], encoding="utf-8").read()
+PY
+}
+
 @test "run fault: a write nobody asked for" {
     _fault request-extra-write "requests / writes / writes / 1: <absent> ->"
 }
@@ -1533,7 +1697,12 @@ PY
 }
 
 @test "run fault: an error left on a queued row" {
-    _fault queue-error-set "database / queue / rows / pending_creates / 1 / last_error: <none> -> <an error>"
+    _fault queue-error-set "database / queue / rows / pending_creates / 2 / last_error: <none> -> <an error>"
+}
+
+@test "run fault: a queued create that is not tried while the session lasts" {
+    _fault queue-not-tried "session queue: the first queued create is tried once, not within" \
+        "database / queue / rows / pending_creates / 1 / last_error: <an error> -> <none>"
 }
 
 @test "run fault: a setting in the config file, and a file added to the user data" {

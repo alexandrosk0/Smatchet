@@ -8,6 +8,8 @@
 
 #include <doctest/doctest.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <string>
 #include <utility>
 #include <vector>
@@ -184,5 +186,127 @@ TEST_SUITE("LocalCacheIdentityRekey") {
         CHECK(cache.RunOneTimeCacheIdentityRekey(bad) == 0);
         CHECK(cache.GetAllTickets(kLegacy).size() == 1);
         CHECK(cache.GetAllTickets(kSite).empty());
+    }
+
+    TEST_CASE("a queued edit follows its issue to the workspace its address names, and nothing else does") {
+        const std::string from = "Linear@api.linear.app/eng";
+        const std::string to = from + "#aaaaaaaaaaaa";
+        const std::string prefix = "https://linear.app/acme/";
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        const auto cached = [&cache](const std::string& key, const std::string& id, const std::string& url) {
+            CachedTicket t = Ticket(id, "s");
+            t.fieldValues["url"] = url;
+            cache.SaveTicket(key, t);
+        };
+        const auto edit = [&cache](const std::string& key, const std::string& issue, bool hasBase,
+                                   const std::string& richBase = std::string(),
+                                   const std::string& account = "a1:acme:me") {
+            return cache.EnqueuePendingFieldEdit(key, issue, "title", "{}", richBase, "", hasBase, account);
+        };
+        cached(from, "ENG-1", prefix + "issue/ENG-1/a");
+        cached(from, "ENG-2", "https://linear.app/acme-two/issue/ENG-2/a");
+        cached(from, "ENG-3", "https://linear.app/ACME/issue/ENG-3/a");
+        cached("Linear@other/eng", "ENG-4", prefix + "issue/ENG-4/a");
+
+        std::vector<std::int64_t> moved;
+        moved.push_back(edit(from, "ENG-1", true)); // its base was empty, but it was recorded
+        moved.push_back(edit(from, "ENG-1", false, "<p>base</p>"));
+        const std::int64_t archived = edit(from, "ENG-1", true);
+        cache.ArchivePendingFieldEdit(archived, "max_attempts", "boom");
+        std::vector<std::int64_t> stay;
+        stay.push_back(edit(from, "ENG-1", false));  // the send could not check for a conflict
+        stay.push_back(edit(from, "ENG-2", true));   // another workspace whose name starts the same
+        stay.push_back(edit(from, "ENG-3", true));   // not the same address
+        stay.push_back(edit(from, "ENG-4", true));   // its ticket is under another key
+        stay.push_back(edit(from, "ENG-5", true));   // no ticket
+        CachedTicket quoting = Ticket("ENG-6", "s"); // its text names the workspace, its address another one
+        quoting.fieldValues["url"] = "https://linear.app/other/issue/ENG-6/a";
+        quoting.fieldValues["description"] = prefix + "issue/ENG-1/a";
+        cache.SaveTicket(from, quoting);
+        stay.push_back(edit(from, "ENG-6", true));
+        // The address proves the workspace, not the writer.
+        stay.push_back(edit(from, "ENG-1", true, "", "a1:acme:someone else"));
+        stay.push_back(edit(from, "ENG-1", true, "", ""));
+        moved.push_back(edit(from, "ENG-1", true, "", "my key"));
+        const std::vector<std::string> marks = {"a1:acme:me", "my key"};
+        // The same issue key in another namespace is another issue: only rows under `from` move.
+        const std::int64_t elsewhere = edit("Linear@other/eng", "ENG-1", true);
+        const std::int64_t comment = cache.EnqueuePendingAction(from, "comment_add", "ENG-1", "{}", "pending");
+        const std::int64_t create = cache.EnqueuePendingCreate(from, "{}");
+
+        // Nothing is proven by an address that names no whole workspace, or for the empty namespace.
+        CHECK(cache.AdoptProvenFieldEdits(from, to, "", marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, "/", marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, "https://linear.app/acme", marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix, {}) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits("", to, prefix, marks) == 0u);
+        CHECK(cache.AdoptProvenFieldEdits(from, "", prefix, marks) == 0u);
+
+        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix, marks) == 4u);
+        CHECK(cache.AdoptProvenFieldEdits(from, to, prefix, marks) == 0u); // the second run finds nothing to do
+
+        const std::vector<PendingFieldEditRecord> rows = cache.LoadPendingFieldEdits();
+        REQUIRE(rows.size() == moved.size() + stay.size() + 1u);
+        for (const PendingFieldEditRecord& row : rows) {
+            CAPTURE(row.IssueKey);
+            if (row.Id == elsewhere) {
+                CHECK(row.BackendKey == "Linear@other/eng");
+                continue;
+            }
+            const bool expected = std::find(moved.begin(), moved.end(), row.Id) != moved.end();
+            CHECK(row.BackendKey == (expected ? to : from));
+        }
+        const std::vector<DeadPendingFieldEdit> dead = cache.LoadDeadPendingFieldEdits();
+        REQUIRE(dead.size() == 1u);
+        CHECK(dead[0].BackendKey == to);
+        REQUIRE(cache.LoadPendingActions().size() == 1u);
+        CHECK(cache.LoadPendingActions()[0].Id == comment);
+        CHECK(cache.LoadPendingActions()[0].BackendKey == from);
+        REQUIRE(cache.LoadPendingCreates().size() == 1u);
+        CHECK(cache.LoadPendingCreates()[0].Id == create);
+        CHECK(cache.LoadPendingCreates()[0].BackendKey == from);
+        CHECK(cache.GetAllTickets(from).size() == 4u); // the tickets stay as the proof
+    }
+
+    TEST_CASE("queued writes of one key move whole, live and archived; tickets stay") {
+        const std::string from = "Linear@api.linear.app/eng#kbbbbbbbbbbbb";
+        const std::string to = "Linear@api.linear.app/eng#aaaaaaaaaaaa";
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        cache.SaveTicket(from, Ticket("ENG-1", "s"));
+        for (int i = 0; i < 2; ++i) { // the first round is archived
+            const std::int64_t edit = cache.EnqueuePendingFieldEdit(from, "ENG-1", "title", "{}");
+            const std::int64_t action = cache.EnqueuePendingAction(from, "comment_add", "ENG-1", "{}", "pending");
+            const std::int64_t create = cache.EnqueuePendingCreate(from, "{}");
+            if (i == 0) {
+                cache.ArchivePendingFieldEdit(edit, "max_attempts", "boom");
+                cache.ArchivePendingAction(action, "max_attempts", "boom");
+                cache.ArchivePendingCreate(create, "max_attempts", "boom");
+            }
+        }
+        (void)cache.EnqueuePendingCreate("Linear@api.linear.app/ops", "{}");
+
+        std::vector<smatchet::LeftViewRecord> left(1);
+        left[0].backendKey = from;
+        left[0].issueKey = "ENG-9";
+        REQUIRE(cache.CommitLeftViewDepartures(left, 10, from, "view", "[]", 1));
+
+        CHECK(cache.MoveQueuedRows("", to) == 0u);
+        CHECK(cache.MoveQueuedRows(from, "") == 0u);
+        CHECK(cache.MoveQueuedRows(from, from) == 0u);
+        CHECK(cache.MoveQueuedRows(from, to) == 7u);
+        CHECK(cache.MoveQueuedRows(from, to) == 0u);
+
+        CHECK(cache.LoadPendingFieldEdits()[0].BackendKey == to);
+        CHECK(cache.LoadPendingActions()[0].BackendKey == to);
+        CHECK(cache.LoadPendingCreates()[0].BackendKey == to);
+        CHECK(cache.LoadPendingCreates()[1].BackendKey == "Linear@api.linear.app/ops");
+        CHECK(cache.LoadDeadPendingFieldEdits()[0].BackendKey == to);
+        CHECK(cache.LoadDeadPendingActions()[0].Row.BackendKey == to);
+        CHECK(cache.LoadDeadPendingCreates()[0].BackendKey == to);
+        REQUIRE(cache.LoadLeftViewRows(10).size() == 1u);
+        CHECK(cache.LoadLeftViewRows(10)[0].backendKey == to);
+        CHECK(cache.GetAllTickets(from).size() == 1u);
     }
 }
