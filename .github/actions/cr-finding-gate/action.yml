@@ -1358,7 +1358,7 @@ runs:
                 | ($ENV.CR_SHA // "") as $oid
                 | [ $pr.reviews.nodes[]
                     | select(is_cr and (.commit.oid // "") == $oid and ((.body // "") | test("\\S")))
-                    | { body, edited: (.lastEditedAt // ""),
+                    | { body, edited: (.lastEditedAt // .submittedAt // ""),
                         id: ((.url // "") | [ scan("#pullrequestreview-([0-9]+)$") | .[0] ] | first // "?") } ] as $bodies
                 | [ $bodies[] | select(.body | contains("<!-- actionable-findings-layout:v1 -->")) ] as $v1
                 # Architecture rows, less the "Architecture context" ones in a list item that holds `own`.
@@ -1385,8 +1385,26 @@ runs:
                         end)
                     | { out: (.out | join("\n")), buf: (.buf | join("\n")) };
                   def unpre: [ split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else empty end) ] | join("\n");
+                  # Text whose code blocks are gone; an unclosed <pre> stays.
+                  def noclosedpre: [ split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end) ] | join("\n");
+                  # Section titles but the <summary> ones: "#", also in a quote or a list, and
+                  # HTML (<h6> around a whole <details> is none). Not a bold line: real reviews
+                  # have those without a section.
+                  def titles:
+                    ( scan("(?:^|\n)(?:[ \t>]|[-*+][ \t]|[0-9]+[.)][ \t])*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ),
+                    ( split("<details")[] | scan("(?i)<h[1-6]\\b[^>]*>([\\s\\S]*?)(?:</h[1-6]|\\z)") | .[0]
+                      | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ") | gsub("^\\s+|\\s+$"; "") | select(. != "") );
+                  # Whether a comment may hold an answer. A line in a code block, in HTML or
+                  # right under a quote may be an example, so with one of those it holds none.
+                  # Code spans on one line do not matter, nor
+                  # the placeholder of a line that was copied from the log and not filled in.
+                  def plain: (gsub("(?<!`)(?<t>``+)(?!`)[^\n]+?(?<!`)\\k<t>(?!`)"; "") | gsub("`[^`\n]+`"; "")
+                              | test("`|~~~|(?i)<(?!https?:|what |reason>)[a-z!?/]|(?:^|\n) {0,3}>[^\n]*\n {0,3}cr-arch-disposition:")) | not;
                   [ $v1[] | . as $rev | .body
                     | unfence as $u | ($u.out + "\n" + $u.buf) as $prose
+                    # Code blocks removed in both orders: a fence line inside a <pre>, or the
+                    # other way round, must not hide what stands between two of them.
+                    | [ ($prose | noclosedpre), (noclosedpre | unfence | .out + "\n" + .buf) ] as $bare
                     | [ split("<summary>")[1:][] | split("</summary>")[0]
                         | select(contains("review-finding-badges"))
                         | { kind: (split("</sub>")[0]
@@ -1415,11 +1433,10 @@ runs:
                                      and (test("actionable-(inline|findings-layout):") | not)) ] | length > 0),
                       # Section titles outside code: the headings, and whether a
                       # <summary> is none of the known ones.
-                      heads: [ $prose | split("<pre>") | .[0], (.[1:][] | if contains("</pre>") then split("</pre>")[1:] | join("</pre>") else . end)
-                             | scan("(?:^|\n)[ \t]*#{1,6}[ \t]+([^\n]*)") | .[0] | sub("\\s+$"; "") ],
-                      title: (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
+                      heads: [ $bare[] | titles ],
+                      title: any($bare[]; test("(?i)<summary\\s") or (any(split("<summary>")[1:][] | split("</summary>")[0] | select(contains("review-finding-badges") | not)
                                    | gsub("<[^>]*>"; "") | gsub("&nbsp;"; " ");
-                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|(Proposed|Suggested) fix( [(][^\n]*[)])?|Step by step|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not)),
+                                   test("^\\s*(Review info|Run configuration|Commits|Files (selected for processing|with no reviewable changes|ignored due to path filters|skipped from review as they are similar to previous changes): [0-9]+|Prompt to fix [a-z ]+|Pre-merge checks:[^\n]*|Architecture context|(Proposed|Suggested) fix( [(][^\n]*[)])?|Step by step|Affects [0-9]+ files|Additional comments: [0-9]+|\\S*[./]\\S*-[0-9]+: [0-9]+)\\s*$") | not))),
                       badges: ($badges | length),
                       hint: test("<!--\\s*severity:|#finding-"; "i"),
                       p: [ scan("coderabbit-review-publication v1 publication=([^ >]+)[^>]*?batch=([0-9]+)/([0-9]+)")
@@ -1461,8 +1478,8 @@ runs:
                         | select((.author.login // "") != "")
                         | select(.authorAssociation | IN("OWNER", "MEMBER", "COLLABORATOR"))
                         | select(.lastEditedAt == null) | (.createdAt // "") as $at
-                        | (.body // "") | split("\n")[]
-                        | capture("^[ \t]*([-*][ \t]+)?cr-arch-disposition:[ \t]*(?<ref>[0-9]+#[0-9]+)[ \t]+[^\\s<]")
+                        | (.body // "") | select(contains("cr-arch-disposition:")) | select(plain) | split("\n")[]
+                        | capture("^ {0,3}([-*] {1,3})?cr-arch-disposition:[ \t]*(?<ref>[0-9]+#[0-9]+)[ \t]+[^\\s<]")
                         | { ref, at: $at } ] as $answers
                     | [ $per[] | . as $rev | range(1; .a + 1) | "\($rev.id)#\(.)" as $ref
                         | select(any($answers[]; .ref == $ref and .at > $rev.edited) | not) | $ref ] as $refs
@@ -1500,7 +1517,7 @@ runs:
               fi
               if [ "$v1_declared" -gt 0 ]; then
                 if [ "$v1_unmatched" -eq 0 ] && [ "$v1_unanswered" -gt 0 ]; then
-                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
+                  echo "CR finding gate: architecture findings have no review thread. Fix each one, or say why not, and answer it with one line per finding in a PR comment (the number is <review id>#<position in that review>). An answer older than the last edit of the review, or in a comment that was edited or in one that holds a code block, HTML or an unpaired backtick, or right under a quote, does not count, and only the newest 100 PR comments are read; if you did answer, write it again in a new comment:"
                   for v1_ref in ${v1_refs//,/ }; do echo "  cr-arch-disposition: ${v1_ref} <what was done, or why not>"; done
                   post failure "CodeRabbit (v1 layout): ${v1_unanswered} architecture actionable finding(s) with no cr-arch-disposition line in a PR comment; see the run log"; exit 0
                 fi
