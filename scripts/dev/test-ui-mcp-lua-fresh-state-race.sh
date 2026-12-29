@@ -75,7 +75,7 @@ echo "$RAW_OUTPUT" | tail -60
 # A sanitizer report is a hard fail regardless of the JSON envelope — the engine
 # may report "passed" if the corruption manifested after the assertions but the
 # process still aborts. Scan the captured combined stdout+stderr.
-if echo "$RAW_OUTPUT" | grep -qE "(==ERROR: AddressSanitizer:|runtime error:|UndefinedBehaviorSanitizer:|LeakSanitizer:)"; then
+if grep -qE "(==ERROR: AddressSanitizer:|runtime error:|UndefinedBehaviorSanitizer:|LeakSanitizer:)" <<<"$RAW_OUTPUT"; then
     echo >&2
     echo "FAIL: sanitizer report detected — the fresh-state race regression has re-opened." >&2
     echo "Passed: 0  Failed: 1"

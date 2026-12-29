@@ -33,8 +33,8 @@ Resolving the stub's two open questions:
    - New file-scope helper `EvalWindowPredicate(sol::state&, LuaWindowEntry&) → std::string` in the anonymous namespace: calls `w.predicate()` under `LuaHookGuard` + `LuaImmediateModeGuard(false)`, catches C++/Lua errors (on error returns a sentinel that forces a record + surfaces via the existing error sink), coerces the first return through `LuaToJson(obj).dump()`.
    - `DrawLuaWindows` (`:1207`) / the `needRecord` computation (`:1219`) — split into: `dirty || providerChanged` forces record; a data-gen-only change consults the predicate (see § Design below).
    - `RecordLuaWindow` (`:1147`) — after a successful record, prime `w.lastPredicateValue` (reuse the value already computed in the decision when available; avoid a second eval).
-4. `Source/Core/src/AppController_LuaBindings_detail.h:159` — update the `LuaUiRegisterWindowGlue` forward declaration to the new signature.
-5. `Source/Core/src/AppController_LuaBindings.cpp:254` — `ui.set_function("register_window", &...LuaUiRegisterWindowGlue)` is unchanged (sol binds the new signature by address); no edit unless the address-of overload needs disambiguation.
+4. `Source/Core/src/AppController_LuaBindings_UiApi.h` — update the `LuaUiRegisterWindowGlue` declaration to the new signature, and its stub in `tests/Lua/LuaUiApiStubs.cpp`.
+5. `Source/Core/src/AppController_LuaBindings_UiApi.cpp` — `ui.set_function("register_window", &...LuaUiRegisterWindowGlue)` is unchanged (sol binds the new signature by address); no edit unless the address-of overload needs disambiguation.
 6. `Source/Core/src/AppController_LuaBindingsCore.cpp:310` — the no-Lua `register_window` no-op is a generic `noop`; confirm it still swallows the extra arg (it does — generic sink). No behavioural change.
 7. `docs/guides/lua.md:94` — document the options-table form and the predicate contract.
 8. `scripts/SmatchetHooks.lua` — add one commented example window using `predicate = function() return smatchet.focused_ticket_id() end`.

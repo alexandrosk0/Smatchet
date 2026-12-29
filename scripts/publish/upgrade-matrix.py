@@ -116,14 +116,13 @@ VOLATILE_USER_DATA = re.compile(r"(\.lock$|^instance\.json$|\.log$|\.log\.\d+$)"
 
 # Releases that shipped without Scripts/SmatchetHooks.lua, with the reason. For any other release a missing
 # script is a failure: the "an upgrade keeps the user's edit" check must not drop out unseen.
-# An installer up to 0.6.9 wrote the Lua scripts into its uninstall log, and that log outlives an upgrade.
-# After such a release the uninstaller still removes them, the user's edit included (SmatchetStandalone.iss
-# says so; #3449). After any later one it must leave every script as it found it. When #3449 is fixed this
-# exception ends: set this tuple below every release.
-SCRIPTS_IN_UNINSTALL_LOG_UP_TO = (0, 6, 9)
-# A different fact about the same releases, and one no later release can change: their installer carries
-# the Lua scripts and replaces the ones it finds. (0.7.0's installer has the same rule and carries none.)
-INSTALLER_REPLACES_SCRIPTS_UP_TO = (0, 6, 9)
+# The installer of a release up to 0.6.9 carries the Lua scripts, replaces the ones it finds and writes them
+# into its uninstall log. No later release can change that. (0.7.0's installer has the same rule and carries none.)
+INSTALLER_OWNS_SCRIPTS_UP_TO = (0, 6, 9)
+# That uninstall log outlives an upgrade, so the uninstaller of these published releases still removes the
+# scripts it names, the user's edits included (#3449). Every later one must leave them. The entry counts only
+# where the published release itself stands in as the candidate (removes_logged_scripts).
+UNINSTALLER_REMOVES_LOGGED_SCRIPTS = ("v0.7.0",)
 LUA_SCRIPT = re.compile(r"^Scripts/[^/]+\.lua$")
 NO_HOOKS_SCRIPT = {"v0.7.0": "0.7.0's installer did not carry the Lua scripts"}
 
@@ -164,6 +163,11 @@ def known_exit_defect(options, tag, is_candidate):
     if is_candidate and not options.candidate_is_published:
         return None
     return KNOWN_EXIT_DEFECTS.get(tag)
+
+
+def removes_logged_scripts(options):
+    """True when the candidate is a published release whose uninstaller has #3449. Never for a new candidate."""
+    return options.candidate_is_published and options.candidate_tag in UNINSTALLER_REMOVES_LOGGED_SCRIPTS
 
 
 def _same_exit_code(code, known):
@@ -273,8 +277,9 @@ class Machine:
                                 env=clean_environment(), timeout=INSTALL_TIMEOUT_S, check=False)
         return result.returncode
 
-    def uninstall(self):
-        """Runs the registered uninstaller and waits until it is done. Returns False when none is registered."""
+    def uninstall(self, must_refuse=False):
+        """Runs the registered uninstaller and waits until it is done. Returns False when none is registered.
+        `must_refuse`: it is expected to stop and stay registered, so only the end of its process is waited for."""
         self.uninstaller_still_running, self.uninstaller_exit_code = False, None
         entry = self.uninstall_entry()
         if not entry or not entry.get("UninstallString", "").strip():
@@ -288,7 +293,7 @@ class Machine:
         deadline = time.time() + max(5.0, 120 * SETTLE)
         while True:
             registered, running = self.uninstall_entry() is not None, _second_phase_running()
-            if not (registered or running) or time.time() >= deadline:
+            if not (registered and not must_refuse or running) or time.time() >= deadline:
                 break
             time.sleep(1)
         # Still running at the deadline: said, not assumed done. A following install would race it. The loop's
@@ -1120,7 +1125,58 @@ def _check_replayed_creates(row, label, sent, control, summaries):
               "the old build sent %s; the replay sent %s" % (_short(wanted), "; ".join(different)))
 
 
-def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
+@contextlib.contextmanager
+def held_exclusively(path):
+    """Keeps `path` open so that no other process can open it, as a program that is writing the file may."""
+    if os.name != "nt":
+        import fcntl
+        with open(path, "rb") as handle:  # the stub's uninstaller asks for the same lock
+            fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            yield
+        return
+    import ctypes
+    from ctypes import wintypes
+    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    kernel32.CreateFileW.argtypes = [wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+                                     wintypes.DWORD, wintypes.HANDLE]
+    kernel32.CreateFileW.restype = wintypes.HANDLE
+    kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+    generic_read, share_nothing, open_existing = 0x80000000, 0, 3
+    sharing_violation = 32
+    for attempt in range(10):  # a virus scanner or the indexer may have the file open for a moment
+        handle = kernel32.CreateFileW(path, generic_read, share_nothing, None, open_existing, 0, None)
+        if handle != wintypes.HANDLE(-1).value:
+            break
+        error = ctypes.get_last_error()
+        if error != sharing_violation or attempt == 9:
+            raise ctypes.WinError(error)
+        time.sleep(0.5)
+    try:
+        yield
+    finally:
+        kernel32.CloseHandle(handle)
+
+
+def check_refused_uninstall(row, machine, label, script):
+    """The uninstaller cannot protect a script another program holds. It must then stop before it removes
+    anything and say that it failed; the user can close the program and uninstall again."""
+    before = _tree(machine.install_dir)
+    with held_exclusively(script):
+        row.require("%s: the uninstaller runs while a script is held" % label, machine.uninstall(must_refuse=True),
+                    "no uninstaller is registered")
+    row.check("%s: an uninstall that cannot protect a script exits with an error" % label,
+              machine.uninstaller_exit_code not in (None, 0), "it exited with code %s" % machine.uninstaller_exit_code)
+    row.check("%s: the refused uninstall ended" % label, not machine.uninstaller_still_running, "it is still running")
+    after = _tree(machine.install_dir)
+    changed = sorted(name for name in set(before) | set(after) if before.get(name) != after.get(name))
+    row.check("%s: the refused uninstall removed and changed nothing" % label, not changed,
+              "gone or changed: %s" % changed[:20])
+    row.require("%s: Smatchet can still be uninstalled after the refusal" % label,
+                machine.uninstall_entry() is not None and os.path.isfile(machine.uninstaller),
+                "the registration or unins000.exe is gone")
+
+
+def uninstall_and_check(row, machine, label, installer_files, removable_scripts=frozenset()):
     """Runs the registered uninstaller. It must remove the program and leave the user's data."""
     data_before = user_data_files(machine, False)
     install_before = _tree(machine.install_dir)
@@ -1142,11 +1198,11 @@ def uninstall_and_check(row, machine, label, installer_files, logged_scripts):
               {name: digest for name, digest in install_after.items() if name in own_before}, what="the user's")
     scripts_before = {name: digest for name, digest in install_before.items() if LUA_SCRIPT.match(name)}
     scripts_after = {name: digest for name, digest in install_after.items() if LUA_SCRIPT.match(name)}
-    # Only the scripts the old installer itself put there are in its uninstall log; any other must stay.
-    gone = sorted(name for name in scripts_before if name not in scripts_after and name in logged_scripts)
+    # Empty for a new candidate: it must leave every script, whichever release installed it.
+    gone = sorted(name for name in scripts_before if name not in scripts_after and name in removable_scripts)
     if gone:
-        print("[%s] note: %s: the uninstaller removed %s, which an installer up to 0.6.9 had put into its "
-              "uninstall log (#3449)" % (row.name, label, gone))
+        print("[%s] note: %s: the uninstaller removed %s, a known defect of that published release (#3449)"
+              % (row.name, label, gone))
     scripts_before = {name: digest for name, digest in scripts_before.items() if name not in gone}
     row.equal("%s: the Lua scripts are left untouched" % label, scripts_before, scripts_after, what="the user's")
     data_after = user_data_files(machine, False)
@@ -1166,7 +1222,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         install_build(row, machine, old_installer, old_tag, old_version)
         installer_files = machine.installed_files()
         logged_scripts = (set(name for name in installer_files if LUA_SCRIPT.match(name))
-                          if _version_tuple(old_tag) <= SCRIPTS_IN_UNINSTALL_LOG_UP_TO else set())
+                          if _version_tuple(old_tag) <= INSTALLER_OWNS_SCRIPTS_UP_TO else set())
         old_exe = capture.sha256_file(machine.exe)
         setup_session(row, machine, old_tag, backend, options.renderer, old_version)
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
@@ -1205,7 +1261,14 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
             row.check("the candidate left Scripts/SmatchetHooks.lua as the user had it",
                       os.path.isfile(hooks) and capture.sha256_file(hooks) == hooks_hash,
                       "the file changed while the candidate ran")
-        uninstall_and_check(row, machine, label, installer_files, logged_scripts)
+        if removes_logged_scripts(options):
+            print("[%s] note: %s has the uninstaller of #3449; its protection of the scripts is not checked"
+                  % (row.name, options.candidate_tag))
+            uninstall_and_check(row, machine, label, installer_files, logged_scripts)
+        else:
+            check_refused_uninstall(row, machine, label,
+                                    os.path.join(machine.install_dir, "Scripts", "SmatchetHooks.lua"))
+            uninstall_and_check(row, machine, label, installer_files)
         row.finished = True
     finally:
         backend.close()
@@ -1315,7 +1378,7 @@ def _hooks_after_old_build(row, label, hooks, edited_hash, old_tag):
     gone. An installer up to 0.6.9 replaces the scripts by design of that release, which no candidate can
     change: that is said, not failed. Any later release must leave the file as the user had it."""
     now = capture.sha256_file(hooks) if os.path.isfile(hooks) else None
-    if _version_tuple(old_tag) <= INSTALLER_REPLACES_SCRIPTS_UP_TO:
+    if _version_tuple(old_tag) <= INSTALLER_OWNS_SCRIPTS_UP_TO:
         if now != edited_hash:
             print("[%s] note: %s replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"
                   % (row.name, old_tag))

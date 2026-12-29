@@ -21,6 +21,7 @@
 
 #include "Ui/ExternalUrlOpen.h"
 
+#include <atomic>
 #include <functional>
 #include <string>
 #include <utility>
@@ -48,7 +49,26 @@ void AppController::SetRequestAppQuitHandler(std::function<void()> handler) {
     hostCallbacks_.RequestAppQuit = std::move(handler);
 }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+namespace {
+// Quit requests counted while a UI test holds them; negative when none does.
+std::atomic<int> s_heldQuitRequests{-1};
+} // namespace
+
+// While on, a quit request is counted and the app the test runs in goes on. Returns the count so far.
+extern "C" int SmatchetUiTestHoldQuitRequests(bool on) {
+    const int before = s_heldQuitRequests.exchange(on ? 0 : -1);
+    return before < 0 ? 0 : before;
+}
+#endif
+
 void AppController::RequestAppQuit() const {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    if (s_heldQuitRequests.load() >= 0) {
+        ++s_heldQuitRequests;
+        return;
+    }
+#endif
 
     if (hostCallbacks_.RequestAppQuit) {
 

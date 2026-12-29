@@ -86,15 +86,56 @@ void CarryForwardLazyFields(ITicketSyncDeps& deps, std::vector<CachedTicket>& in
 constexpr std::size_t kFetchedRowsPerFrame = 20;    // fetched rows merged per frame (the worker persisted them)
 constexpr std::size_t kUnchangedRowsPerFrame = 500; // cache-served rows: memory-only, so a bigger slice
 
+// The ids of `rows` edited in this pane after `editMark`: the fetched copy may be the one from before the edit. The
+// caller holds ActiveTicketsMutex.
+std::unordered_set<std::string> EditedRowIds(const ITicketSyncDeps& deps, std::uint64_t editMark,
+                                             const std::vector<CachedTicket>& rows) {
+    std::unordered_set<std::string> edited;
+    for (const CachedTicket& row : rows) {
+        if (deps.LocallyEditedSince(row.id, editMark)) {
+            edited.insert(row.id);
+        }
+    }
+    return edited;
+}
+
+void DropRows(std::vector<CachedTicket>& rows, const std::unordered_set<std::string>& ids) {
+    if (ids.empty()) {
+        return;
+    }
+    rows.erase(
+        std::remove_if(rows.begin(), rows.end(), [&ids](const CachedTicket& row) { return ids.count(row.id) != 0; }),
+        rows.end());
+}
+
+// Drops the rows edited after `editMark` that `active` shows. One it does not show stays: nothing newer is on screen.
+void DropShownEditedRows(const ITicketSyncDeps& deps, std::uint64_t editMark, const std::vector<CachedTicket>& active,
+                         std::vector<CachedTicket>& rows) {
+    const std::unordered_set<std::string> edited = EditedRowIds(deps, editMark, rows);
+    if (edited.empty()) {
+        return; // the usual frame: no walk over the roster
+    }
+    std::unordered_set<std::string> shown;
+    for (const CachedTicket& row : active) {
+        if (edited.count(row.id) != 0) {
+            shown.insert(row.id);
+        }
+    }
+    DropRows(rows, shown);
+}
+
 // Merges one frame's rows into the in-memory roster (smatchet::sync::MergeRowsIntoActive: fresh rows always replace,
 // cache-served rows only when missing or different) and, when anything changed, republishes the snapshot and bumps the
 // revision under the same lock. The id -> index map in `index` lives for the whole session; recording the revision
-// the bump produced keeps it valid for the next frame. Returns whether anything changed.
-bool MergeRowsIntoActiveTickets(ITicketSyncDeps& deps, smatchet::sync::ActiveRowIndex& index,
-                                const std::vector<CachedTicket>& fetched, const std::vector<CachedTicket>& unchanged,
+// the bump produced keeps it valid for the next frame. Returns whether anything changed. A shown row edited after
+// `editMark` stays as it is.
+bool MergeRowsIntoActiveTickets(ITicketSyncDeps& deps, smatchet::sync::ActiveRowIndex& index, std::uint64_t editMark,
+                                std::vector<CachedTicket>& fetched, std::vector<CachedTicket>& unchanged,
                                 std::vector<std::string>& movedIds) {
     std::lock_guard<std::mutex> lock(deps.ActiveTicketsMutex());
     std::vector<CachedTicket>& active = deps.ActiveTickets();
+    DropShownEditedRows(deps, editMark, active, fetched);
+    DropShownEditedRows(deps, editMark, active, unchanged);
     const std::uint64_t revisionBefore = deps.ActiveTicketsRevisionNow();
     const bool changed =
         smatchet::sync::MergeRowsIntoActive(active, revisionBefore, index, fetched, unchanged, movedIds);
@@ -542,7 +583,8 @@ void TicketSyncService::DrainPendingStreamingBatches() {
     }
     deps_.NoteSyncAppliedIds(appliedIds); // before the merge: a refresh right after it must already know them
     std::vector<std::string> movedIds;
-    const bool changed = MergeRowsIntoActiveTickets(deps_, mergeIndex_, fetchedThisFrame, unchangedThisFrame, movedIds);
+    const bool changed = MergeRowsIntoActiveTickets(deps_, mergeIndex_, sessionEditMark_, fetchedThisFrame,
+                                                    unchangedThisFrame, movedIds);
     if (!movedIds.empty()) {
         deps_.OnTicketsRemotelyChanged(movedIds);
     }
@@ -1079,6 +1121,7 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
     sessionQuery_ = cfgCopy.JqlQuery;
     convergedOutRows_.clear();
     mergeIndex_.Release(); // a new session builds its map once, from the roster as it is then
+    sessionEditMark_ = deps_.MarkLocalEdits();
     if (mode == smatchet::sync::SyncMode::Full) {
         refusedKeys_.Clear(); // an explicit full sync asks again about every key (the worker is joined above)
     }
@@ -1278,6 +1321,19 @@ void TicketSyncService::MarkListedRowsSeen_(const std::unordered_set<std::string
     }
 }
 
+void TicketSyncService::ResaveRowsEditedMeanwhile_(const std::vector<CachedTicket>& stored) {
+    std::unordered_set<std::string> edited;
+    {
+        std::lock_guard<std::mutex> lock(deps_.ActiveTicketsMutex());
+        edited = EditedRowIds(deps_, sessionEditMark_, stored);
+    }
+    if (!edited.empty()) {
+        LOG_DEBUG("TicketSyncService: %zu row(s) were edited while their fetched copy was stored; storing them again.",
+                  edited.size());
+        deps_.ResaveShownRows(std::vector<std::string>(edited.begin(), edited.end()));
+    }
+}
+
 bool TicketSyncService::QueueBatch(std::uint64_t reqId, std::vector<CachedTicket>&& rows, bool cachedUnchanged) {
     if (rows.empty()) {
         return true;
@@ -1290,21 +1346,30 @@ bool TicketSyncService::QueueBatch(std::uint64_t reqId, std::vector<CachedTicket
         // Worker thread, no lock held: carry the comment thread forward (takes ActiveTicketsMutex alone),
         // drop rows older than the cached version, then persist rows + versions in one transaction.
         CarryForwardLazyFields(deps_, rows);
-        // A Full sync is authoritative: it neither drops nor refuses a row for being older than the cached copy.
-        const bool fullSync = activeMode_ == smatchet::sync::SyncMode::Full;
-        const std::size_t dropped = fullSync ? 0 : DropRowsOlderThanCached(rows, sessionMeta_, keepOnlyIds);
-        if (dropped > 0) {
-            LOG_INFO("TicketSyncService: kept %zu cached row(s) newer than the fetched copy.", dropped);
-        }
-        if (deps_.Cache() && !rows.empty()) {
-            SaveRowsWithMeta(*deps_.Cache(), deps_.CacheBackendKey(), rows, fullSync);
-        }
         // A fetch (the fallback full fetch included) served these bodies: a key remembered as refused is forgotten
         // when its body arrives at the version it was refused for or a newer one. Worker thread, like refusedKeys_.
         if (!refusedKeys_.Empty()) {
             for (const CachedTicket& row : rows) {
                 (void)refusedKeys_.NoteServed(row.id, row.GetFieldValueRef("updated"));
             }
+        }
+        // A Full sync is authoritative: it neither drops nor refuses a row for being older than the cached copy.
+        const bool fullSync = activeMode_ == smatchet::sync::SyncMode::Full;
+        // Not even a Full sync knows an edit made after it started. The row keeps its stored version, so the next delta
+        // session sees that the tracker's moved and fetches it.
+        {
+            std::lock_guard<std::mutex> lock(deps_.ActiveTicketsMutex());
+            const std::unordered_set<std::string> edited = EditedRowIds(deps_, sessionEditMark_, rows);
+            keepOnlyIds.assign(edited.begin(), edited.end());
+            DropRows(rows, edited);
+        }
+        const std::size_t dropped = fullSync ? 0 : DropRowsOlderThanCached(rows, sessionMeta_, keepOnlyIds);
+        if (dropped > 0) {
+            LOG_INFO("TicketSyncService: kept %zu cached row(s) newer than the fetched copy.", dropped);
+        }
+        if (deps_.Cache() && !rows.empty()) {
+            SaveRowsWithMeta(*deps_.Cache(), deps_.CacheBackendKey(), rows, fullSync);
+            ResaveRowsEditedMeanwhile_(rows);
         }
         if (rows.empty() && keepOnlyIds.empty()) {
             return true;

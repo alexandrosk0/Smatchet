@@ -139,7 +139,7 @@ verify_resource() {
     if out="$(az resource show --ids "$id" -o none 2>&1)"; then
         return 0
     fi
-    if printf '%s' "$out" | grep -qiE 'not ?found|does not exist|ResourceNotFound'; then
+    if grep -qiE 'not ?found|does not exist|ResourceNotFound' <<<"$out"; then
         die "$label not found: $id"
     fi
     warn "could not verify the $label ($id):"

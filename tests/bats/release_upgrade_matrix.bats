@@ -110,7 +110,7 @@ PY
     # What the pull-request workflow runs: the newest published installer stands in as the candidate. Both
     # builds keep the cache beside the program, so the downgraded build finds the queue and delivers it.
     _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
-    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --releases 3 --min-releases 1
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --releases 3 --min-releases 1 --candidate-is-published
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
     [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
@@ -286,10 +286,52 @@ PY
     _fails_with uninstall-deletes-scripts "v0.7.0 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
 }
 
-@test "an uninstaller that deletes the Lua scripts fails after 0.6.9 too: only the scripts 0.6.9 installed may go" {
-    _fails_with uninstall-deletes-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0)"
-    [[ "$output" != *"v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua"* ]]
-    [[ "$output" == *"v0.6.9 -> candidate: the uninstaller removed ['Scripts/SmatchetHooks.lua'], which an installer up to 0.6.9"* ]]
+@test "an uninstaller that deletes the Lua scripts fails after 0.6.9 too: every script, the ones 0.6.9 installed included" {
+    _fails_with uninstall-deletes-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
+}
+
+@test "an uninstaller that deletes only the scripts the uninstall log of 0.6.9 names fails (#3449)" {
+    _fails_with uninstall-deletes-logged-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
+    [[ "$output" == *"FAIL  upgrade from v0.6.9"* ]]
+}
+
+@test "a published release with the uninstaller of #3449 is accepted as the stand-in candidate, and only there" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1 --candidate-is-published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"v0.6.9 -> candidate: the uninstaller removed ['Scripts/SmatchetHooks.lua'], a known defect of that published release (#3449)"* ]]
+    # The same installer, not declared as a published stand-in, is held to what a new release must do.
+    rm -rf "$W/work"
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL: v0.6.9 -> candidate: an uninstall that cannot protect a script exits with an error -- it exited with code 0"* ]]
+}
+
+@test "an uninstaller that goes on while another program holds a Lua script fails" {
+    _fails_with uninstall-ignores-held-script "v0.7.0 -> candidate: an uninstall that cannot protect a script exits with an error -- it exited with code 0"
+    [[ "$output" == *"FAIL: v0.7.0 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: "* ]]
+}
+
+@test "an uninstaller that refuses after it has removed a file fails" {
+    _fails_with refused-uninstall-removes "v0.6.9 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: ['payload.dll']"
+}
+
+@test "an uninstaller that refuses after it has removed its registration fails" {
+    _fails_with refused-uninstall-unregisters "v0.7.0 -> candidate: Smatchet can still be uninstalled after the refusal -- the registration or unins000.exe is gone"
+}
+
+@test "an uninstaller that refuses and never ends fails" {
+    _fails_with refused-uninstall-never-ends "v0.7.0 -> candidate: the refused uninstall ended -- it is still running"
+}
+
+@test "a later published release standing in as the candidate must keep the scripts: the exemption is v0.7.0's" {
+    _installer "$W/published/Smatchet-v1.0.0-windows-setup.exe" 1.0.0
+    printf 'v1.0.0 2026-12-01T00:00:00Z\nv0.7.0 2026-08-18T00:00:00Z\nv0.6.9 2026-08-05T00:00:00Z\n' > "$W/published/releases.txt"
+    STUB_FAULT=uninstall-deletes-logged-scripts _matrix --candidate-tag v1.0.0 --candidate-is-published
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"ok: v0.6.9 -> candidate: an uninstall that cannot protect a script exits with an error"* ]]
+    [[ "$output" == *"FAIL: v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"* ]]
 }
 
 @test "a user-data file that cannot be read fails the row: a snapshot with a hole proves nothing" {

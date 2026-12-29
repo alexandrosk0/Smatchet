@@ -1,4 +1,5 @@
 #include "SmatchetUI.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "DraftStore.h"
 #include "AppController.h"
 #include "PluginHost.h"
@@ -85,7 +86,6 @@ static bool g_openFilePathsHandlerInstalled = false;
 namespace smatchet {
 namespace ui_detail {
 void PersistWindowOpenPreferences(UiDrawSession& d);
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
 void DrainAppUpdateCheck(UiDrawSession& d);
 void DrawAppUpdateModal(AppController& app, UiDrawSession& d);
 } // namespace ui_detail
@@ -173,7 +173,6 @@ void SmatchetUI::Draw(AppController& app) {
     }
 
     drawChromeAndModeToggles(app, d);
-    smatchet::ui_detail::DrainAppUpdateCheck(d);
     drawSecondaryWindows(app, d);
     // P4V-style bottom-panel gestures: splitter drag-to-hide + the drag-up reveal grip.
     // Runs after the docked windows so this frame's dock tree is settled.
@@ -421,7 +420,9 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
     // early, and it covers the whole session by construction.
     if (d.cfgInitialized && d.cfg.UpdateCheckEnabled && !d.appUpdateStartupCheckStarted && !d.ephemeralSession) {
         d.appUpdateStartupCheckStarted = true;
+#if !defined(__ANDROID__) // the installer the dialog offers is for Windows; Preferences can still check
         smatchet::ui_detail::StartAppUpdateCheck(d, app, false);
+#endif
     }
     if (d.deadLetterPanelStatusHasClearDeadline && std::chrono::steady_clock::now() >= d.deadLetterPanelStatusClearAt) {
         d.deadLetterPanelStatus.clear();
@@ -994,7 +995,12 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("SmatchetToastManager::Render");
         SmatchetToastManager::Instance().Render();
     }
+    // Drained here, not on the desktop path alone: the check also runs in Mobile mode, and must end there too.
+    smatchet::ui_detail::DrainAppUpdateCheck(d);
     smatchet::ui_detail::DrawAppUpdateModal(app, d);
+    // Not with the bar: a shortcut can open the editor where the bar is not drawn (Zen mode, the mobile layout).
+    toolbar_.DrawEditor(app, d.cfg);
+    smatchet::ui::DrawCommandConfirmDialog(app);
     // Global-overlay placement is deliberate: About must be reachable regardless of
     // docking layout or which panel has focus.
     DrawAboutModal(app, d);

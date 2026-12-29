@@ -625,8 +625,6 @@ void ApplyNortonCommander(ImGuiStyle& style, ImVec4* colors) {
 
     // Input fields sit on the accent (teal in this inverted palette).
     colors[ImGuiCol_FrameBg] = ncBlue;
-    colors[ImGuiCol_FrameBgHovered] = ImVec4(0.00f, 0.667f, 0.667f, 1.00f);
-    colors[ImGuiCol_FrameBgActive] = ncBrightCyan;
 
     // Title bars use the brighter blue header strip.
     colors[ImGuiCol_TitleBg] = ncTealBright;
@@ -643,15 +641,20 @@ void ApplyNortonCommander(ImGuiStyle& style, ImVec4* colors) {
     colors[ImGuiCol_SliderGrab] = ncWhite;
     colors[ImGuiCol_SliderGrabActive] = ncBrightCyan;
 
-    // Buttons mimic the dialog Ok/Cancel — gray surface with yellow text. Active inverts to blue.
-    colors[ImGuiCol_Button] = ncGray;
-    colors[ImGuiCol_ButtonHovered] = ImVec4(0.85f, 0.85f, 0.85f, 1.00f);
+    // The fills under a label carry the cyan body text, so they stay dark: the bright accents would leave it at
+    // about 1:1. A button darkens under the mouse and lights up to the selection teal when pressed.
+    const ImVec4 ncTealDark = ImVec4(0.00f, 0.42f, 0.42f, 1.00f);
+    const ImVec4 ncTealDarker = ImVec4(0.00f, 0.30f, 0.30f, 1.00f);
+    colors[ImGuiCol_FrameBgHovered] = ncTealDarker;
+    colors[ImGuiCol_FrameBgActive] = ncTealDark;
+    colors[ImGuiCol_Button] = ncTealDark;
+    colors[ImGuiCol_ButtonHovered] = ncTealDarker;
     colors[ImGuiCol_ButtonActive] = ncBlue;
 
     // Selected row = teal bg with yellow text (inverted Norton highlight).
     colors[ImGuiCol_Header] = ncBlue;
-    colors[ImGuiCol_HeaderHovered] = ImVec4(0.00f, 0.667f, 0.667f, 1.00f);
-    colors[ImGuiCol_HeaderActive] = ncBrightCyan;
+    colors[ImGuiCol_HeaderHovered] = ncTealDarker;
+    colors[ImGuiCol_HeaderActive] = ncTealDark;
 
     colors[ImGuiCol_Separator] = ncCyan;
     colors[ImGuiCol_SeparatorHovered] = ncBrightCyan;
@@ -662,7 +665,7 @@ void ApplyNortonCommander(ImGuiStyle& style, ImVec4* colors) {
     colors[ImGuiCol_ResizeGripActive] = ncWhite;
 
     colors[ImGuiCol_Tab] = ncTeal;
-    colors[ImGuiCol_TabHovered] = ncBrightCyan;
+    colors[ImGuiCol_TabHovered] = ncTealDark;
     colors[ImGuiCol_TabActive] = ncBlue;
     colors[ImGuiCol_TabUnfocused] = ImVec4(0.00f, 0.00f, 0.30f, 1.00f);
     colors[ImGuiCol_TabUnfocusedActive] = ncTeal;
