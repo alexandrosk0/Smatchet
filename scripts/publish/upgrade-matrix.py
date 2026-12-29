@@ -112,6 +112,10 @@ VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT_KEY
 CONTROL_SUMMARY = "Upgrade matrix control create"
 # One plain, one with text outside ASCII: an encoding slip in a migration shows on the second.
 PENDING_SUMMARIES = ("Upgrade matrix queued create one", "Upgrade matrix queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
+# What the build keeps for its Create issue window. A build before the two commands creates no draft.
+DRAFT = {"summary": "Upgrade matrix kept draft \u2014 \u00e9\u00f1\u00fc \u65e5\u672c", "description": "First line\nSecond line, never sent."}
+DRAFT_COMMANDS = frozenset(("draft.save", "draft.list"))
+DRAFTS_FILE = "smatchet_drafts.json"
 LUA_MARKER = "-- edited by the upgrade matrix"
 LAYOUT_RESET_LOG = "resetting layout"
 MAX_RELEASES = 10
@@ -581,6 +585,7 @@ def read_state(current):
             creates[str(item["id"])] = _payload(item.get("payload"))
     edits = capture.items_of(pending.get("fieldEdits") if isinstance(pending, dict) else None)
     config = current.call("config.get") or {}
+    drafts = listed_drafts(current)
     return {
         "version": str((current.call("app.version") or {}).get("version", "")),
         "tickets": tickets,
@@ -590,7 +595,43 @@ def read_state(current):
         "pending_creates": creates,
         "pending_field_edits": len(edits),
         "config": config if isinstance(config, dict) else {},
+        "drafts": drafts,
     }
+
+
+def listed_drafts(current):
+    """The drafts the build says it keeps: where each belongs -> its size. The build never returns their text;
+    read_drafts takes that from the file. Empty for a build that has no such command."""
+    if "draft.list" not in current.tool_names():
+        return {}
+    # The build reads its drafts file on a worker and refuses the command until that is done.
+    data = current.poll("draft.list", {"limit": 200}, lambda answer: isinstance(answer, dict), 60, "the build lists its drafts")
+    return {"%s / %s" % (item.get("surface"), item.get("scope")): item.get("textBytes")
+            for item in capture.items_of(data) if isinstance(item, dict)}
+
+
+def read_drafts(machine):
+    """The text of every draft in the drafts file, by where it belongs. Empty without a file or a readable one."""
+    try:
+        with open(os.path.join(machine.user_data, DRAFTS_FILE), "r", encoding="utf-8") as handle:
+            rows = json.load(handle)["drafts"]
+        return {"%s / %s" % (entry["surface"], entry["scope"]): entry["text"] for entry in rows}
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+
+
+def save_draft(current):
+    """Has the build keep an unsent issue, when it can: the first releases cannot."""
+    if "draft.save" not in current.tool_names():
+        return
+    saved = current.call("draft.save", DRAFT)
+    current.row.require("%s: the build keeps a draft" % current.label, isinstance(saved, dict) and saved.get("saved") is True,
+                        "it answered %s" % _short(saved))
+    sizes = {field: len(text.encode("utf-8")) for field, text in DRAFT.items()}
+    listed = listed_drafts(current)
+    current.row.require("%s: the build lists the draft it keeps" % current.label,
+                        all(listed.get("quickcreate.%s / popup" % field) == size for field, size in sizes.items()),
+                        "it lists %s; the texts are %s bytes" % (_short(listed), sizes))
 
 
 def _payload(value):
@@ -710,7 +751,7 @@ def install_build(row, machine, installer, label, expect_version, expect_sha256=
                   entry.get("DisplayVersion") == expect_version, "it names %r" % entry.get("DisplayVersion"))
 
 
-def setup_session(row, machine, label, backend, renderer, expect_version):
+def setup_session(row, machine, label, backend, renderer, expect_version, needs_drafts=False):
     """Configures the tracker through the build's own config.set. Those keys need a restart, so the build quits."""
     with session(row, machine, label + " setup", renderer) as current:
         version = str((current.call("app.version") or {}).get("version", ""))
@@ -718,9 +759,13 @@ def setup_session(row, machine, label, backend, renderer, expect_version):
             row.require("%s reports version %s" % (label, expect_version), version.lstrip("v") == expect_version,
                         "it reports %r" % version)
         draft_commands = [name for name in current.tool_names() if name.startswith("draft.") or name.startswith("drafts.")]
-        row.check("%s: no draft command the data set leaves out" % label, not draft_commands,
-                  "this build can create drafts (%s); add them to the data set of upgrade-matrix.py"
-                  % ", ".join(draft_commands))
+        row.check("%s: no draft command the data set leaves out" % label,
+                  not draft_commands or set(draft_commands) == DRAFT_COMMANDS,
+                  "this build has the draft commands %s and the data set uses %s; bring upgrade-matrix.py in step"
+                  % (", ".join(draft_commands), ", ".join(sorted(DRAFT_COMMANDS))))
+        if needs_drafts:
+            row.check("%s: the build has the commands that keep a draft" % label, DRAFT_COMMANDS.issubset(draft_commands),
+                      "without them no row carries a draft")
         for key, value in (("readOnlyMode", "false"), ("trackerType", "Jira"), ("domain", backend.url),
                            ("email", FIXTURE_EMAIL), ("logMinLevel", "debug")):
             current.call("config.set", {"key": key, "value": value}, confirm=True)
@@ -807,6 +852,7 @@ def create_data(row, machine, label, backend, renderer):
         backend.down()
         for summary in PENDING_SUMMARIES:
             queue_create(current, summary)
+        save_draft(current)
         time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
         state = read_state(current)
         current.quit()
@@ -850,7 +896,8 @@ def snapshot_disk(row, machine, label):
     databases = [read_database(path, os.path.join(row.work, "db-read")) for path in cache_databases(machine)]
     row.require("%s wrote a cache database" % label, bool(databases),
                 "none under %s or %s" % (machine.user_data, machine.install_dir))
-    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True)}
+    return {"databases": databases, "layout": read_layout(machine), "files": user_data_files(machine, True),
+            "drafts": read_drafts(machine)}
 
 
 def without_sent(state, disk, sent_summaries):
@@ -880,6 +927,11 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
     row.check("%s: the same pane has the focus" % label, before["focused_pane"] == after["focused_pane"],
               "was %r, is %r" % (before["focused_pane"], after["focused_pane"]))
     row.equal("%s: every setting keeps its value" % label, before["config"], after["config"])
+    row.equal("%s: every draft is listed with the same size" % label, before["drafts"], after["drafts"])
+    row.check("%s: every draft the old build lists was in its drafts file" % label,
+              sorted(before["drafts"]) == sorted(before_disk["drafts"]),
+              "listed: %s; in the file: %s" % (sorted(before["drafts"]), sorted(before_disk["drafts"])))
+    row.equal("%s: every draft is in the drafts file with the same text" % label, before_disk["drafts"], after_disk["drafts"])
     focused_view = after["panes"].get(str(after["focused_pane"]), {}).get("viewId")
     wanted_query = after["views"].get(str(focused_view), {}).get("jql")
     row.check("%s: the stored query is the query of the focused pane's view" % label,
@@ -979,6 +1031,8 @@ def _check_kept_since_quit(row, label, kept, state):
               "was %r, is %r" % (kept["focused_pane"], state["focused_pane"]))
     row.equal("%s: every setting still keeps its value" % label, kept["config"], state["config"],
               what="the last session's")
+    row.equal("%s: every draft is still listed with the same size" % label, kept["drafts"], state["drafts"],
+              what="the last session's")
 
 
 def second_start(row, machine, label, backend, renderer, kept):
@@ -1041,8 +1095,9 @@ def cached_tickets(row, cache_path):
 
 
 def saved_layout_files(machine):
-    """The bytes of the files a build saves its views, panes and settings in, as they are on disk right now."""
-    saved = {}
+    """The bytes of the files a build saves its views, panes and settings in, and the texts of its drafts, as
+    they are on disk right now."""
+    saved = {DRAFTS_FILE: read_drafts(machine)}
     for name in LAYOUT_FILES + (SETTINGS_FILE,):
         try:
             with open(os.path.join(machine.user_data, name), "rb") as handle:
@@ -1082,6 +1137,8 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
                   "no such file before the session" if before is None else "gone" if after is None else
                   "%d bytes before, %d after; it now starts %s" % (len(before), len(after), _short(
                       after.decode("utf-8", errors="replace"))))
+    row.equal("%s: the last quit left every draft in the drafts file with the same text" % label,
+              saved_before[DRAFTS_FILE], saved_after[DRAFTS_FILE], what="the last session's")
     settings_before = _saved_settings(saved_before[SETTINGS_FILE])
     settings_after = _saved_settings(saved_after[SETTINGS_FILE])
     row.check("%s: the settings file was readable before the last session" % label, settings_before is not None,
@@ -1332,7 +1389,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
-        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version)
+        setup_session(row, machine, "candidate", backend, options.renderer, options.candidate_version,
+                      needs_drafts=not options.candidate_is_published)
         before, control = create_data(row, machine, "candidate", backend, options.renderer)
         hooks = edit_hooks_script(row, machine, options.candidate_tag, "the candidate")
         hooks_hash = capture.sha256_file(hooks) if hooks else None
@@ -1388,6 +1446,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   "%d expected, %d there" % (len(pending_identity(queue_expected)), len(pending_identity(survivors[0]))))
         row.check("%s: no queued row was given up as dead" % label, dead_count(survivors[0]) == dead_count(queue_before),
                   "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
+        row.equal("%s: every draft is in the drafts file with the same text" % label, before_disk["drafts"], mid_disk["drafts"],
+                  what="the candidate's")
         gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
         row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
         check_settings_file(row, label, saved_before, _saved_settings(saved_layout_files(machine)[SETTINGS_FILE]))

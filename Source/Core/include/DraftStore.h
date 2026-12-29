@@ -11,7 +11,12 @@
 
 #include "DraftStorePure.h"
 
+#include <cstddef>
+#include <cstdint>
+#include <map>
 #include <string>
+#include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace drafts {
@@ -39,9 +44,46 @@ bool Put(const std::string& surface, const std::string& scope, const std::string
          const std::string& base = std::string());
 bool Get(const std::string& surface, const std::string& scope, DraftEntry& out);
 void Erase(const std::string& surface, const std::string& scope);
+/// The texts kept for `surfaces` under `scope`, by surface, and the erase of them all: each one step, so another
+/// writer's entries are seen, or go, together and never in part.
+std::map<std::string, std::string> GetAll(const std::string& scope, const std::vector<std::string>& surfaces);
+void EraseAll(const std::string& scope, const std::vector<std::string>& surfaces);
+/// The user emptied fields that held the entries `shown`: drops those, and `notes` too once none of `texts` is left,
+/// in one step. Entries the user never saw stay: the ones not in `shown`, and, unlike EraseAll, whatever a drafts file
+/// holds that was not read yet.
+void EraseShown(const std::string& scope, const std::vector<std::string>& shown, const std::vector<std::string>& texts,
+                const std::vector<std::string>& notes);
 /// Erases only while the stored text is `text` (see DraftMap::EraseIfText).
 void EraseIfText(const std::string& surface, const std::string& scope, const std::string& text);
 void EraseSurface(const std::string& surface);
+
+enum class PutIfNoneResult : unsigned char {
+    Stored,      ///< every text that is not empty was stored
+    NotReady,    ///< the drafts file was not read yet, or no worker runs to write it
+    AlreadyKept, ///< one of the texts' surfaces holds a draft: nothing changed
+    Full,        ///< another draft would have to go to make room: nothing was stored
+    Rejected     ///< a text is over a bound: nothing was stored
+};
+
+/// (surface, text) rows of one scope.
+using DraftTexts = std::vector<std::pair<std::string, std::string>>;
+
+/// For a writer other than the user: stores `texts` under `scope`, all or none, and only when no surface among them
+/// holds a draft. Never replaces or drops a draft this process keeps; another process's draft for the same surface is
+/// met only when the files are merged, and there the later one stays. `notes` are entries that describe the texts: each
+/// is replaced, an empty one is removed.
+PutIfNoneResult PutIfNone(const std::string& scope, const DraftTexts& texts, const DraftTexts& notes);
+
+/// A kept draft without its text.
+struct DraftInfo {
+    std::string Surface;
+    std::string Scope;
+    std::size_t TextBytes = 0;
+    std::int64_t UpdatedUnixMs = 0;
+};
+/// Fills `out` with every kept draft, ordered by surface and scope. False, with `out` empty, in the states in which
+/// PutIfNone answers NotReady: an empty list would then say that nothing is kept.
+bool List(std::vector<DraftInfo>& out);
 
 /// Test hook: forget every draft (the next write empties the file). Any thread.
 void ResetForTests();
