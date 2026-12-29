@@ -1404,6 +1404,12 @@ assert report["refusal_only"] == [{"command": name, "driven": False, "uncovered"
                                   for name in ("view.save_active", "view.save_as_new")], report["refusal_only"]
 PY
     [[ "$output" == *"REFUSAL ONLY  view.save_active: not in the candidate; where it exists it is driven to the refusal only"* ]] || { echo "$output"; false; }
+    # The same draw listed once unseen and once seen is a seen one, in the verdict and in the line.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": true}, {"region": [28, 18, 36, 24], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
+    _compare
+    _passes
+    [[ "$output" == *"DRAWN AS  images / dock / pixels (#77): other draw 2, 2 pixels in [28, 18, 36, 24]"* ]] || { echo "$output"; false; }
+    [[ "$output" != *"(not seen by anyone)"* ]] || { echo "$output"; false; }
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": false}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _fails "must list up to four {region, pixels} objects"

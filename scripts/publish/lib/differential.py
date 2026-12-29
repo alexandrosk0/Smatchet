@@ -1382,7 +1382,8 @@ def _unseen_draw(entry, difference):
     """Whether the measurement of an image entry that this difference matched is one marked `not_seen`."""
     if "region" not in difference or _drawn_matches(entry, difference):
         return False
-    return any(drawn.get(NOT_SEEN_KEY) and _drawn_matches(drawn, difference) for drawn in entry.get(OTHER_DRAWS_KEY, []))
+    hits = [drawn for drawn in entry.get(OTHER_DRAWS_KEY, []) if _drawn_matches(drawn, difference)]
+    return bool(hits) and all(drawn.get(NOT_SEEN_KEY) for drawn in hits)
 
 
 def matched_draw(entry, differences):
@@ -1393,7 +1394,9 @@ def matched_draw(entry, differences):
         return None
     for difference in differences:
         if "region" in difference and list(difference["where"]) == list(entry["where"]):
-            for index, drawn in enumerate([entry] + list(entry[OTHER_DRAWS_KEY])):
+            # A draw someone has looked at is named before one nobody has, as `_unseen_draw` decides it.
+            numbered = list(enumerate([entry] + list(entry[OTHER_DRAWS_KEY])))
+            for index, drawn in sorted(numbered, key=lambda pair: bool(pair[0] and pair[1].get(NOT_SEEN_KEY))):
                 if _drawn_matches(drawn, difference):
                     return "%s, %d pixels in %s%s" % ("the entry's own measurement" if index == 0 else "other draw %d" % index,
                                                       drawn["pixels"], drawn["region"],
