@@ -4,9 +4,19 @@
 // The steps of the in-app updater, declared for AttachmentAppUpdateService.cpp and for the tests of
 // those steps. Not part of the application's interface: this header sits beside the source file, no
 // other product file includes it (scripts/dev/test-updater-seam.sh), and nothing here is chosen at
-// run time. AttachmentAppUpdateService passes the one production value for every parameter below:
-// GitHub's address for the listing, the updater's size limit, and the launch through the shell.
-// No setting, environment variable or build option reaches these parameters.
+// run time. The scheme and host of the listing address and the launcher are fixed by
+// AttachmentAppUpdateService (GitHub's API over HTTPS, the launch through the shell) and the size
+// limits are constants: no setting, environment variable or build option reaches those.
+//
+// That is not everything that reaches the updater from outside. As before these steps had names:
+// the repository name, and with it the path of the listing address, is the setting
+// `UpdateGithubRepo` (its default is in ConfigManager.h; set to empty, the build's
+// `SMATCHET_GITHUB_RELEASE_REPO` is used); the prerelease choice is a setting; the installer's file
+// name and address come from the listing (the address is checked by the listing step and again by
+// the service before the download, and the download step checks the address it ends on); and the
+// environment variable `SMATCHET_UPDATE_ALLOW_UNSIGNED`, read by the verify step, forgives a failed
+// signature or publisher check (see VerifyAndLaunchInstallerImpl). The listing request follows
+// redirects.
 
 #include "AttachmentAppUpdateService.h"
 
@@ -23,7 +33,10 @@ const std::size_t kMaxReleaseListingBytes = 8u * 1024u * 1024u;
 
 // Judges a release listing (the body GitHub answers for `releases?per_page=10`): the first entry
 // that is not a draft, is not a prerelease unless `includePrerelease`, and has a version tag is
-// compared with `currentVersion`. Makes no request and keeps no state.
+// compared with `currentVersion`. A body that does not parse or is not a list is a failed check
+// (`Ok` false). When no entry is compared: a failed check (`Ok` false) if any
+// entry could not be read (not an object, no boolean flags, or no text tag where the tag was
+// needed), otherwise "up to date". Makes no request and keeps no state.
 AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const std::string& currentVersion,
                                              const std::string& repo, bool includePrerelease);
 

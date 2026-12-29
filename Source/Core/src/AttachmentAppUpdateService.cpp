@@ -819,11 +819,13 @@ AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const s
     std::size_t unreadable = 0;
     for (const auto& release : releases) {
         if (!release.is_object()) {
+            ++unreadable;
             continue;
         }
         // Every field is read by its type: a value of another type (GitHub answers `"body": null`
-        // for a release without notes) is never an exception. An entry whose draft or prerelease
-        // flag is missing or not a boolean is passed over: it is not offered.
+        // for a release without notes) is never an exception. An entry that is not an object, whose
+        // draft or prerelease flag is missing or not a boolean, or whose tag is missing or not text
+        // is passed over and counted: it is not offered, and it is not evidence of "up to date".
         bool draft = true;
         bool prerelease = true;
         if (!JsonBool(release, "draft", draft) || !JsonBool(release, "prerelease", prerelease)) {
@@ -834,7 +836,14 @@ AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const s
             continue;
         }
 
-        const std::string tag = JsonStringFieldOr(release, "tag_name");
+        const nlohmann::json::const_iterator tagField = release.find("tag_name");
+        if (tagField == release.end() || !tagField->is_string()) {
+            ++unreadable;
+            continue;
+        }
+        // A tag that is text but no version (a nightly build's) is a release this check does not
+        // offer, not an entry it cannot read.
+        const std::string tag = tagField->get<std::string>();
         const SemanticVersion candidate = ParseSemanticVersion(tag);
         if (!candidate.Valid) {
             continue;
@@ -882,8 +891,7 @@ AppUpdateInfo SelectUpdateFromReleaseListing(const std::string& listing, const s
     if (unreadable > 0) {
         // No entry could be judged and some were not releases as GitHub lists them: saying "up to
         // date" would hide a listing this build can no longer read.
-        LOG_WARN("SelectUpdateFromReleaseListing: %zu release entries had no boolean draft/prerelease flag.",
-                 unreadable);
+        LOG_WARN("SelectUpdateFromReleaseListing: %zu listing entries could not be read as releases.", unreadable);
         out.Error = "Update check failed: unexpected GitHub response shape.";
         return out;
     }

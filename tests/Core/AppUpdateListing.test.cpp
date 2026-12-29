@@ -155,6 +155,55 @@ TEST_CASE("update listing: entries that are not releases with a version are pass
                  Full("nightly"), Full("v1.x.0"), Full("v99999999999999999999.0.0"), noTag, Full("v1.2.4")});
     CHECK(Offers(Judge(listing, false), "v1.2.4"));
     CHECK(UpToDate(Judge("[]", false)));
+    // A tag that is text but no version (a nightly build's) is a release this check does not offer,
+    // not a listing it cannot read.
+    CHECK(UpToDate(Judge(Listing({Full("nightly"), Full("v1.x.0")}), false)));
+}
+
+TEST_CASE("update listing: a listing with no entry that can be read is a failed check, never up to date") {
+    nlohmann::json noTag = Full("v9.9.9");
+    noTag.erase("tag_name");
+    nlohmann::json numberTag = Full("v9.9.9");
+    numberTag["tag_name"] = 999;
+    nlohmann::json nullTag = Full("v9.9.9");
+    nullTag["tag_name"] = nullptr;
+    nlohmann::json listTag = Full("v9.9.9");
+    listTag["tag_name"] = nlohmann::json::array();
+    const std::string listings[] = {
+        Listing({numberTag}),
+        Listing({nullTag}),
+        Listing({listTag}),
+        Listing({noTag}),
+        Listing({nlohmann::json("text")}),
+        Listing({nlohmann::json(7), nlohmann::json(nullptr), nlohmann::json::array()}),
+        Listing({nlohmann::json(7), numberTag, Full("nightly")}),
+    };
+    for (const std::string& listing : listings) {
+        CAPTURE(listing);
+        for (const bool includePrerelease : {false, true}) {
+            AppUpdateInfo info;
+            REQUIRE_NOTHROW(info = Judge(listing, includePrerelease));
+            CHECK_FALSE(info.Ok);
+            CHECK_FALSE(info.UpdateAvailable);
+            CHECK(info.Error == "Update check failed: unexpected GitHub response shape.");
+            CHECK(info.ReleaseTag.empty());
+            CHECK(info.InstallerAsset.DownloadUrl.empty());
+        }
+    }
+    // An unreadable entry the user's channel would not have been offered anyway is no failure:
+    // a draft is passed over before its tag is read.
+    nlohmann::json draftWithoutTag = Draft("v9.9.9");
+    draftWithoutTag.erase("tag_name");
+    CHECK(UpToDate(Judge(Listing({draftWithoutTag}), false)));
+    CHECK(UpToDate(Judge(Listing({draftWithoutTag}), true)));
+    // So is a prerelease for a user of the stable channel; a user who asked for prereleases would
+    // have been offered it, and for them the listing cannot be read.
+    nlohmann::json prereleaseWithoutTag = Prerelease("v9.9.9");
+    prereleaseWithoutTag.erase("tag_name");
+    CHECK(UpToDate(Judge(Listing({prereleaseWithoutTag}), false)));
+    const AppUpdateInfo asked = Judge(Listing({prereleaseWithoutTag}), true);
+    CHECK_FALSE(asked.Ok);
+    CHECK(asked.Error == "Update check failed: unexpected GitHub response shape.");
 }
 
 // ---- The installer named by the listing ----
@@ -399,6 +448,15 @@ TEST_CASE("update request: a failed check is not kept, and the next one asks aga
     // And a good answer is not kept either: the service going away is seen at once.
     server.http.ScriptRaw("/releases", 500, "", "text/plain");
     CHECK_FALSE(server.Check().Ok);
+    // A listing that cannot be read is a failed check like any other, and is not kept.
+    server.http.ScriptRaw("/releases", 200, "[{\"draft\":false,\"prerelease\":false,\"tag_name\":130}]",
+                          "application/json");
+    const AppUpdateInfo unreadable = server.Check();
+    CHECK_FALSE(unreadable.Ok);
+    CHECK(unreadable.Error == "Update check failed: unexpected GitHub response shape.");
+    server.http.ScriptRaw("/releases", 200, Listing({Full("v1.3.0")}), "application/json");
+    CHECK(Offers(server.Check(), "v1.3.0"));
+    CHECK(server.http.RequestCount("/releases") == 6);
 }
 
 TEST_CASE("update request: a redirect is followed, and the listing it leads to is judged") {
