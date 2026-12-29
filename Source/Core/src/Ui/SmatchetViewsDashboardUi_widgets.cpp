@@ -36,12 +36,7 @@
 namespace SmatchetViewsDashboardUiDetail {
 
 void FlagSortSpecsOfView(UiDrawSession& d, const ViewDefinition& view) {
-    const std::string backendKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
-    for (GridPane& pane : d.gridPanes) {
-        if (pane.viewId == view.Id && pane.backendKey == backendKey) {
-            pane.forceApplySortSpecs = true;
-        }
-    }
+    RequestSortReapply(d.gridPanes, ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType), view.Id);
 }
 
 // Capture the active view state on first access to enable detecting user changes.
@@ -137,10 +132,10 @@ bool HandleRowReorder(int rowIndex, std::vector<std::string>& order, int* keyboa
                     rowIndex < static_cast<int>(order.size()) && src != rowIndex) {
                     std::string moved = order[static_cast<size_t>(src)];
                     order.erase(order.begin() + src);
-                    int dst = rowIndex;
-                    if (src < dst) {
-                        --dst; // adjust for erase
-                    }
+                    // The row takes the place it was dropped on, in both directions. Dragging down, the rows
+                    // between have moved up by one, so the same index puts it after the target; one less would
+                    // leave the last place out of reach.
+                    const int dst = rowIndex;
                     order.insert(order.begin() + dst, std::move(moved));
                     if (keyboardFocusRow) {
                         *keyboardFocusRow = dst;

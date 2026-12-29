@@ -41,7 +41,7 @@ TEST_CASE("Assistant Save/Discard keys resolve to French under fr-FR") {
     }
     SUBCASE("prefs.assistant.saved_body") {
         const std::string fr = SmatchetLocalization::T("prefs.assistant.saved_body", kSentinel);
-        CHECK(fr == u8"Enregistré sur le disque.");
+        CHECK(fr == u8"Paramètres enregistrés.");
         CHECK(fr != kSentinel);
     }
     SUBCASE("prefs.assistant.unsaved") {
@@ -72,7 +72,7 @@ TEST_CASE("Assistant Save/Discard keys hold their English table value") {
     // pins the committed English value for each key — and a missing/typo'd key
     // would return "" instead, failing loudly.
     CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_title", nullptr)) == "Assistant settings");
-    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_body", nullptr)) == "Saved to disk.");
+    CHECK(std::string(SmatchetLocalization::T("prefs.assistant.saved_body", nullptr)) == "Settings saved.");
     CHECK(std::string(SmatchetLocalization::T("prefs.assistant.unsaved", nullptr)) == "Unsaved changes");
     CHECK(std::string(SmatchetLocalization::T("prefs.assistant.no_changes", nullptr)) == "No unsaved changes");
     CHECK(std::string(SmatchetLocalization::T("prefs.footer.assistant.short", nullptr)) ==

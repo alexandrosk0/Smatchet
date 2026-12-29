@@ -169,6 +169,50 @@ void RegisterLiveHostProbeVariant(ImGuiTestEngine* engine) {
     };
 }
 
+// The View menu's two side settings reach the live dock tree through the same reset.
+void CheckSides(ImGuiTestContext* ctx, bool panelRight, bool barRight) {
+    g_ui.cfg.PanelDockSide = panelRight ? TrackerConfig::PanelPosition::Right : TrackerConfig::PanelPosition::Bottom;
+    g_ui.cfg.PrimarySideBarOnRight = barRight;
+    SmatchetUI_ResetLayoutToDefault(g_ui);
+    const ImGuiAxis panelAxis = panelRight ? ImGuiAxis_X : ImGuiAxis_Y;
+    const auto applied = [&] {
+        const ImGuiDockNode* panel = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kBottomPanel);
+        const ImGuiDockNode* views = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kViewsColumn);
+        const ImGuiDockNode* bar = ImGui::DockBuilderGetNode(SmatchetDockNodeIds::kPrimarySideBar);
+        if (panel == nullptr || views == nullptr || bar == nullptr || panel->ParentNode == nullptr ||
+            views->ParentNode == nullptr || bar->ParentNode == nullptr) {
+            return false;
+        }
+        const int side = barRight ? 1 : 0;
+        return panel->ParentNode->SplitAxis == panelAxis && panel->ParentNode->ChildNodes[1] == panel &&
+               views->ParentNode->ChildNodes[side] == views && bar->ParentNode->ChildNodes[side] == bar;
+    };
+    bool ok = false;
+    for (int i = 0; i < 60 && !ok; ++i) {
+        ctx->Yield();
+        ok = applied();
+    }
+    IM_CHECK_NO_RET(ok);
+    ctx->Yield(10); // the forced re-dock runs for some frames after the reset and must not undo it
+    IM_CHECK_NO_RET(applied());
+}
+
+void RegisterSidesFollowSettings(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "ResetLayout", "SidesFollowTheViewMenu");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const TrackerConfig::PanelPosition panelBefore = g_ui.cfg.PanelDockSide;
+        const bool barBefore = g_ui.cfg.PrimarySideBarOnRight;
+        CheckSides(ctx, true, true);
+        CheckSides(ctx, true, false);
+        CheckSides(ctx, false, false);
+        CheckSides(ctx, false, true);
+        g_ui.cfg.PanelDockSide = panelBefore;
+        g_ui.cfg.PrimarySideBarOnRight = barBefore;
+        SmatchetUI_ResetLayoutToDefault(g_ui);
+        ctx->Yield(12);
+    };
+}
+
 // ---------------------------------------------------------------------------
 // Variant 3: the reset asks nothing, and its notification's Undo puts the layout back (INPUT_UX_AUDIT.md #90).
 // ---------------------------------------------------------------------------
@@ -311,6 +355,7 @@ void RegisterUndoPutsTheLayoutBack(ImGuiTestEngine* engine) {
 } // namespace
 
 extern "C" void SmatchetRegisterResetLayoutDockingTests(ImGuiTestEngine* engine) {
+    RegisterSidesFollowSettings(engine);
     RegisterDeferralContractVariant(engine);
     RegisterLiveHostProbeVariant(engine);
     RegisterUndoPutsTheLayoutBack(engine);

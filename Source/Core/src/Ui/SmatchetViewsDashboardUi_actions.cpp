@@ -15,6 +15,7 @@
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetViewsDashboardUi_detail.h"
+#include "StringUtil.h"
 #include "Tracker/JqlQueryValidatePure.h"
 #include "Tracker/TrackerBackendKind.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
@@ -194,6 +195,14 @@ bool SmatchetUI::viewsApplyAndSync(AppController& app, UiDrawSession& d, const V
         return false;
     }
     SyncViewsEditorDraft(d, *activeView);
+    // The Apply key runs before the title field draws, so a name still being typed is only in its buffer. Take it the
+    // way Enter there would; a blank one keeps the old name.
+    if (d.viewsTitleEditing) {
+        std::string typedName = TrimCopyAsciiWhitespace(d.viewNameBuf);
+        if (!typedName.empty()) {
+            d.viewDraft.Name = std::move(typedName);
+        }
+    }
     if (RefuseQueryThatCannotBeSent(app, d, *activeView,
                                     SmatchetLocalization::T("views.save_refused", "View not saved"))) {
         return false;
@@ -328,7 +337,8 @@ void SmatchetUI::applyPendingViewCreate(AppController& app, UiDrawSession& d) {
     }
     LoadBuffersFromView(d, *nowActive);
     // The grid moves to the new view: it asks for that view's query, unless its rows are that query's already.
-    const bool rowsAreItsOwn = d.cfg.JqlQuery == nowActive->Jql;
+    // Changed columns count too: the rows on screen hold only the fields the old ones asked for.
+    const bool rowsAreItsOwn = d.cfg.JqlQuery == nowActive->Jql && d.cfg.SelectedFields == nowActive->Fields;
     d.cfg.JqlQuery = nowActive->Jql;
     d.cfg.SelectedFields = nowActive->Fields;
     if (rowsAreItsOwn) {

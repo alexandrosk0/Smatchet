@@ -9,10 +9,12 @@
 // macro redefinition.
 
 #include "SmatchetUI.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "AppController.h"
 #include "Commands/CommandPaletteUi.h"
 #include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
+#include "ConfigSaveWorker.h"
 #include "KeybindingsConfig.h" // BoundHotkeyDisplay — live shortcut hints on menu items
 #include "Logger.h"
 #include "NavigationHistory.h"
@@ -27,6 +29,7 @@
 #include "TicketGridModel.h"
 #include "TrackerGridFieldDisplay.h"
 #include "TrackerSetupPure.h"
+#include "Ui/ActionKeysPure.h"
 #include "Ui/EditMenuPure.h"
 #if defined(SMATCHET_WITH_WHISPER)
 #include "DictationInsertionRouter.h"
@@ -46,15 +49,6 @@
 #include <vector>
 
 #include <nlohmann/json.hpp>
-
-// Helpers shared with `SmatchetUI.cpp` / `SmatchetUI_Layout.cpp`. Declared here
-// inline (rather than via `SmatchetUI_Internal.h`) to keep the macro-order
-// safety described in the file banner.
-namespace smatchet {
-namespace ui_detail {
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
-} // namespace ui_detail
-} // namespace smatchet
 
 // Per-frame state shared by the drawMainMenuBar section helpers. Captured once at the top of
 // the menu-bar frame and passed by reference into each per-menu helper, so no helper re-fetches
@@ -116,14 +110,18 @@ static constexpr const char* kSelectAllHint = "Ctrl+A";
 // command's effect is still deferred: RunOnUiThreadAsCommandResult re-posts the body
 // to the main-thread dispatcher, so the config mutation + Save land on the next drain
 // rather than inline here. Source mirrors the recently-used-views menu dispatch below.
-static void DispatchMenuCommandWithArgs(MainMenuDrawCtx& ctx, const char* commandId, const nlohmann::json& args) {
+// `clickConfirms`: the click on this item is the user's answer for a destructive command. Without it such a command is
+// refused, so an item sets it only when nothing more has to be asked.
+static void DispatchMenuCommandWithArgs(MainMenuDrawCtx& ctx, const char* commandId, const nlohmann::json& args,
+                                        bool clickConfirms = false) {
     smatchet::cmd::CommandContext cmdCtx;
     cmdCtx.ScenarioHost = &ctx.app;
     cmdCtx.Threading = &ctx.app;
     cmdCtx.Source = smatchet::cmd::CommandSource::Palette;
+    cmdCtx.ConfirmedDestructive = clickConfirms;
     const smatchet::cmd::CommandResult r = ctx.app.Commands().Dispatch(commandId, args, cmdCtx);
     if (!r.Ok) {
-        LOG_DEBUG("SmatchetUI: menu command dispatch failed: %s", commandId);
+        LOG_WARN("SmatchetUI: menu command %s did not run: %s", commandId, r.Error.Message.c_str());
     }
 }
 
@@ -325,7 +323,7 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
         // The keys of the app-wide action commands; each item runs the command its key runs. Save View and
         // Save View as New... are on only while the active view has an unsaved query change.
         if (ImGui::MenuItem("New Issue", MenuShortcut(ctx, "issue.new_draft", "").c_str(), false,
-                            !needsTracker && !d.cfg.ReadOnlyMode)) {
+                            !needsTracker && smatchet::ui::NewIssueDraftAllowed(d.cfg.ReadOnlyMode))) {
             DispatchMenuCommand(ctx, "issue.new_draft");
         }
         if (ImGui::MenuItem("Save View", MenuShortcut(ctx, "view.save_active", "").c_str(), false, d.viewsDirty)) {
@@ -351,7 +349,8 @@ void SmatchetUI::drawMenuBarFileMenu(MainMenuDrawCtx& ctx) {
         // The embedded overlay has its own Close button and must not take the engine down with it.
         ImGui::Separator();
         if (ImGui::MenuItem("Exit", kExitHint)) {
-            DispatchMenuCommand(ctx, "app.quit"); // the registry command the CLI and MCP run
+            // The registry command the CLI and MCP run. Like the window's close button, it asks nothing more.
+            DispatchMenuCommandWithArgs(ctx, "app.quit", nlohmann::json::object(), /*clickConfirms=*/true);
         }
 #endif
         ImGui::EndMenu();
@@ -440,7 +439,7 @@ void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
         for (const ThemeEntry& e : kEntries) {
             if (ImGui::MenuItem(e.label, nullptr, d.cfg.Theme == e.id)) {
                 d.cfg.Theme = e.id;
-                ConfigManager::Save(d.cfg);
+                smatchet::config_save::EnqueueTrackerConfig(d.cfg);
             }
         }
         ImGui::EndMenu();
@@ -458,7 +457,7 @@ void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
         for (const DensityEntry& e : kDensities) {
             if (ImGui::MenuItem(e.label, nullptr, d.cfg.Density == e.id)) {
                 d.cfg.Density = e.id;
-                ConfigManager::Save(d.cfg);
+                smatchet::config_save::EnqueueTrackerConfig(d.cfg);
             }
         }
         ImGui::EndMenu();
@@ -470,7 +469,7 @@ void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
         const bool defaultSelected = (d.cfg.SelectedFontName == "Default");
         if (ImGui::MenuItem("Built-in Default", nullptr, defaultSelected)) {
             d.cfg.SelectedFontName = "Default";
-            ConfigManager::Save(d.cfg);
+            smatchet::config_save::EnqueueTrackerConfig(d.cfg);
             SmatchetRequestFontReload(d.cfg.SelectedFontName, static_cast<float>(d.cfg.FontSizePt));
         }
         ImGui::Separator();
@@ -487,7 +486,7 @@ void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
                 available ? std::string(kFonts[fi]) : std::string(kFonts[fi]) + " (not installed)";
             if (ImGui::MenuItem(label.c_str(), nullptr, selected)) {
                 d.cfg.SelectedFontName = kFonts[fi];
-                ConfigManager::Save(d.cfg);
+                smatchet::config_save::EnqueueTrackerConfig(d.cfg);
                 SmatchetRequestFontReload(d.cfg.SelectedFontName, static_cast<float>(d.cfg.FontSizePt));
             }
         }
@@ -502,15 +501,12 @@ void SmatchetUI::drawViewMenuThemeDensityFont(MainMenuDrawCtx& ctx) {
 void SmatchetUI::drawViewMenuPanelPosition(MainMenuDrawCtx& ctx) {
     UiDrawSession& d = ctx.d;
     if (ImGui::BeginMenu("Panel Position")) {
+        // The checked side can be picked too: the user may have dragged the panel away from it since.
         if (ImGui::MenuItem("Bottom", nullptr, d.cfg.PanelDockSide == TrackerConfig::PanelPosition::Bottom)) {
-            if (d.cfg.PanelDockSide != TrackerConfig::PanelPosition::Bottom) {
-                requestLayoutResetAction(d, PendingLayoutResetAction::PanelBottom);
-            }
+            requestLayoutResetAction(d, PendingLayoutResetAction::PanelBottom);
         }
         if (ImGui::MenuItem("Right", nullptr, d.cfg.PanelDockSide == TrackerConfig::PanelPosition::Right)) {
-            if (d.cfg.PanelDockSide != TrackerConfig::PanelPosition::Right) {
-                requestLayoutResetAction(d, PendingLayoutResetAction::PanelRight);
-            }
+            requestLayoutResetAction(d, PendingLayoutResetAction::PanelRight);
         }
         ImGui::EndMenu();
     }
@@ -595,7 +591,7 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
             SmatchetBottomPanelDrag::ExpandSideBar(d, SmatchetBottomPanelDrag::SideBar::Primary);
         }
         recentViews_.Touch("view.toggle.primary_side_bar");
-        ConfigManager::Save(d.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     }
     const bool secondaryVisible =
         SmatchetBottomPanelDrag::IsSideBarVisible(SmatchetBottomPanelDrag::SideBar::Secondary);
@@ -609,7 +605,7 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
             SmatchetBottomPanelDrag::ExpandSideBar(d, SmatchetBottomPanelDrag::SideBar::Secondary);
         }
         recentViews_.Touch("view.toggle.secondary_side_bar");
-        ConfigManager::Save(d.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     }
     // Status bar mode: Always Show / Auto-Hide / Hidden (three radio items in a submenu).
     if (ImGui::BeginMenu("Status Bar")) {
@@ -617,17 +613,17 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
         if (ImGui::MenuItem("Always Show", nullptr, sbMode == StatusBarAutoHidePure::Mode::Always)) {
             d.cfg.ShowStatusBar = true;
             d.cfg.StatusBarAutoHide = false;
-            ConfigManager::Save(d.cfg);
+            smatchet::config_save::EnqueueTrackerConfig(d.cfg);
         }
         if (ImGui::MenuItem("Auto-Hide", nullptr, sbMode == StatusBarAutoHidePure::Mode::AutoHide)) {
             d.cfg.ShowStatusBar = true;
             d.cfg.StatusBarAutoHide = true;
-            ConfigManager::Save(d.cfg);
+            smatchet::config_save::EnqueueTrackerConfig(d.cfg);
         }
         if (ImGui::MenuItem("Hidden", nullptr, sbMode == StatusBarAutoHidePure::Mode::Hidden)) {
             d.cfg.ShowStatusBar = false;
             d.cfg.StatusBarAutoHide = false;
-            ConfigManager::Save(d.cfg);
+            smatchet::config_save::EnqueueTrackerConfig(d.cfg);
         }
         ImGui::EndMenu();
     }
@@ -644,7 +640,7 @@ void SmatchetUI::drawMenuBarViewMenu(MainMenuDrawCtx& ctx) {
             SmatchetBottomPanelDrag::Expand(d, 0.0f);
         }
         recentViews_.Touch("view.toggle.panel");
-        ConfigManager::Save(d.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     }
     ImGui::EndMenu();
 }
@@ -676,7 +672,7 @@ void SmatchetUI::drawMenuBarWindowsMenu(MainMenuDrawCtx& ctx) {
     }
     if (ImGui::MenuItem("Show Toolbar", nullptr, d.cfg.Toolbar.Visible)) {
         d.cfg.Toolbar.Visible = !d.cfg.Toolbar.Visible;
-        ConfigManager::Save(d.cfg);
+        smatchet::config_save::EnqueueTrackerConfig(d.cfg);
     }
     if (ImGui::MenuItem("Customize Toolbar...")) {
         toolbar_.OpenEditor();

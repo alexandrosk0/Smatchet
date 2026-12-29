@@ -8,19 +8,14 @@
 # breaks only when the user drags a splitter. So each constant must appear as a
 # `DockNode`/`DockSpace` `ID=0x...` in the embedded default ini (the `[Docking][Data]` block
 # in Source/Core/src/Config/ConfigManager.cpp). Build-free: a text check over the two files,
-# no ImGui context. Backlog: categories/debt/2026-08-07-dock-node-id-slot-liveness-followups.md.
+# no ImGui context.
 #
 # The constants are read from the HEADER, not the `kEntries` table in SmatchetDockNodeIds.cpp:
-# that table never references kSecondarySideBar, so a gate driven off it stays green through
-# exactly the orphan this gate exists for.
+# that table never references kSecondarySideBar, so a gate driven off it would miss that slot.
 #
 # Known orphans are allow-listed by name and must stay orphans: once the ini cuts one, its
-# allow-list entry goes stale and the gate fails until the entry is dropped.
-
-# kSecondarySideBar (0x10): no DockBuilder call and no default-ini node creates it, so the
-# assistant's "Right ->" swap falls back to the side that exists. Whether to cut a real node
-# or delete the constant + feature is the open product decision in the debt entry above.
-KNOWN_ORPHANS="kSecondarySideBar"
+# allow-list entry goes stale and the gate fails until the entry is dropped. There are none.
+KNOWN_ORPHANS=""
 
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -112,7 +107,7 @@ write_ini() { # $1 = file, rest = hex ids
     [ "$status" -eq 0 ]
     [[ "$output" == *"ok kCentralNode"* ]]
     [[ "$output" == *"ok kBottomPanel"* ]]
-    [[ "$output" == *"known orphan kSecondarySideBar"* ]]
+    [[ "$output" == *"ok kSecondarySideBar"* ]]
 }
 
 @test "goes red on a fixture header constant the ini never cuts" {
@@ -125,7 +120,18 @@ write_ini() { # $1 = file, rest = hex ids
     [[ "$output" == *"ok kCentralNode"* ]]
 }
 
+@test "an allow-listed orphan passes while the ini does not cut it" {
+    KNOWN_ORPHANS="kSecondarySideBar"
+    write_header "$BATS_TEST_TMPDIR/ids.h" kCentralNode 0x00000002 kSecondarySideBar 0x00000010
+    write_ini "$BATS_TEST_TMPDIR/ini.cpp" 0x00000002
+    run check_dock_ids "$BATS_TEST_TMPDIR/ids.h" "$BATS_TEST_TMPDIR/ini.cpp"
+    echo "$output"
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"known orphan kSecondarySideBar"* ]]
+}
+
 @test "goes red when an allow-listed orphan is now cut (stale allow-list entry)" {
+    KNOWN_ORPHANS="kSecondarySideBar"
     write_header "$BATS_TEST_TMPDIR/ids.h" kCentralNode 0x00000002 kSecondarySideBar 0x00000010
     write_ini "$BATS_TEST_TMPDIR/ini.cpp" 0x00000002 0x00000010
     run check_dock_ids "$BATS_TEST_TMPDIR/ids.h" "$BATS_TEST_TMPDIR/ini.cpp"

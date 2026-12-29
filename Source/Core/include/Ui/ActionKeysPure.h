@@ -67,6 +67,17 @@ inline bool KeyNeedsTracker(const std::string& commandId, const std::string& arg
     return commandId == "view.toggle.views_dashboard" && argsJson.find("open_project_view") != std::string::npos;
 }
 
+/// Whether a new issue can be drafted: the header button, the draft row, File > New Issue and issue.new_draft all ask
+/// this. Only the Read-only preference refuses. A tracker error banner does not: the draft of a tracker that cannot
+/// be reached goes to the offline queue (AppController::CreateOrQueueIssueAsync).
+inline bool NewIssueDraftAllowed(bool readOnlyPreference) { return !readOnlyPreference; }
+
+/// Whether the grid header offers "+ New Issue". Before a tracker was ever reached (trackerEverReached is
+/// TrackerConfig::BackendHasBeenReachable) the welcome state is drawn in place of the table, so a row could not show.
+inline bool NewIssueButtonShown(bool trackerEverReached, bool readOnlyPreference) {
+    return trackerEverReached && NewIssueDraftAllowed(readOnlyPreference);
+}
+
 /// Ctrl+Shift+V over a text field is "paste as plain text", as in a browser: no binding on the chord runs, and
 /// the field is shown Ctrl+V instead. Every Smatchet field is plain text.
 inline bool PastesAsPlainText(bool typing, bool ctrl, bool shift, bool alt, bool super, bool keyIsV) {
