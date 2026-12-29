@@ -10,6 +10,15 @@ which events' runs count for a commit, which workflows must have passed
 (`required`), which must have passed if they ran (`checked`), and which say
 nothing about the commit's content (`ignored`).
 
+Gate R7 (soak the candidate) is decided here too. A required workflow with a
+`soak` entry is proven only by a release soak: a run whose title ends with the
+entry's marker and whose proof job passed (that job fails unless the lane
+measured at least the manifest's minimum size; scripts/publish/soak-profile.py).
+The newest run of the lane still has to be green as well, so a nightly-size
+run can neither stand in for the soak nor hide a failure. And the commit is
+refused while an issue that a scheduled lane filed is open (`finding_issues`),
+unless a manual run waives that one check with a written reason.
+
 Subcommands:
   evaluate      Decide from a saved snapshot (no network). Used by the tests.
   run           Read the commit's runs through `gh api`, decide, and in enforce
@@ -40,6 +49,7 @@ import os
 import subprocess
 import sys
 import time
+import urllib.parse
 
 EXIT_PROVEN = 0
 EXIT_REFUSED = 1
@@ -64,6 +74,13 @@ LISTING_CAP = int(os.environ.get("RELEASE_GATE_LISTING_CAP", "1000"))
 STABLE_COUNT_ATTEMPTS = 3
 # How long a dispatched or re-run lane may take to show up before it is called lost.
 START_GRACE_SECONDS = 600
+# One `gh api` call may take this long; a call that hangs is retried like one that failed, so
+# the gate's own deadline is always reached.
+API_CALL_SECONDS = 120
+# Added to a workflow's name to track the dispatch of its release soak apart from its other runs.
+SOAK_TRACK = " [release soak]"
+# The shortest marker a soak entry may name: anything shorter would end ordinary run titles.
+SOAK_MARKER_MIN = 6
 
 
 class GateError(Exception):
@@ -98,6 +115,7 @@ def load_manifest(path):
     both = set(manifest["counted_events"]) & set(manifest["ignored_events"])
     if both:
         raise GateError("%s: events both counted and ignored: %s" % (path, ", ".join(sorted(both))))
+    _check_finding_issues(path, manifest.get("finding_issues"))
     workflows = manifest.get("workflows")
     if not isinstance(workflows, dict):
         raise GateError("%s: \"workflows\" must be an object" % path)
@@ -125,6 +143,48 @@ def load_manifest(path):
     return manifest
 
 
+def _is_count(value):
+    """A whole number above zero. `True` is an int to Python and is not a size."""
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
+def _check_finding_issues(path, findings):
+    """Which open issues are a lane's unfixed finding. Without this the gate would not look."""
+    if not isinstance(findings, dict):
+        raise GateError("%s: \"finding_issues\" must be an object (author, title_prefixes)" % path)
+    author = findings.get("author")
+    if not isinstance(author, str) or not author.strip():
+        raise GateError("%s: \"finding_issues.author\" must name the account the lanes file issues as" % path)
+    prefixes = findings.get("title_prefixes")
+    if (not isinstance(prefixes, list) or not prefixes
+            or not all(isinstance(prefix, str) and prefix.strip() for prefix in prefixes)):
+        raise GateError("%s: \"finding_issues.title_prefixes\" must be a non-empty list of title beginnings; "
+                        "with none, no open finding would block" % path)
+
+
+def _check_soak_entry(path, name, entry):
+    """A soak entry decides which runs count as the lane's release proof: every field is required."""
+    soak = entry["soak"]
+    if not isinstance(soak, dict):
+        raise GateError("%s: %s \"soak\" must be an object" % (path, name))
+    marker = soak.get("marker")
+    if not isinstance(marker, str) or marker != marker.strip() or len(marker) < SOAK_MARKER_MIN:
+        raise GateError("%s: %s \"soak.marker\" must be at least %d characters with no space around it"
+                        % (path, name, SOAK_MARKER_MIN))
+    if soak.get("proof_job") not in entry["required_jobs"]:
+        raise GateError("%s: %s \"soak.proof_job\" must be one of its required_jobs" % (path, name))
+    for key in ("request", "minimum"):
+        sizes = soak.get(key)
+        if (not isinstance(sizes, dict) or not sizes
+                or not all(isinstance(size, str) and _is_count(value) for size, value in sizes.items())):
+            raise GateError("%s: %s \"soak.%s\" must map at least one size name to a whole number above zero"
+                            % (path, name, key))
+    dispatch = entry.get("dispatch")
+    if not isinstance(dispatch, dict) or dispatch.get("inputs", {}).get("soak") != "release":
+        raise GateError("%s: %s has a soak entry, so its \"dispatch\" inputs must hold \"soak\": \"release\" "
+                        "(the gate would start it at nightly size)" % (path, name))
+
+
 def _check_required_entry(path, name, entry):
     jobs = entry.get("required_jobs")
     if not isinstance(jobs, list) or not jobs or not all(isinstance(job, str) for job in jobs):
@@ -148,6 +208,8 @@ def _check_required_entry(path, name, entry):
         inputs = dispatch.get("inputs", {}) if isinstance(dispatch, dict) else None
         if not isinstance(inputs, dict) or not all(isinstance(v, str) for v in inputs.values()):
             raise GateError("%s: %s \"dispatch\" must be {\"inputs\": {name: string}}" % (path, name))
+    if "soak" in entry:
+        _check_soak_entry(path, name, entry)
 
 
 def workflow_class(manifest, workflow_file):
@@ -178,9 +240,9 @@ def _require_known_status(item, what):
         raise GateError("%s has an unknown status %r" % (what, status))
 
 
-def _blocker(kind, workflow, detail, fix, job=None, action=None, run_id=None, attempt=None):
+def _blocker(kind, workflow, detail, fix, job=None, action=None, run_id=None, attempt=None, track=None):
     return {
-        "kind": kind,  # failed | pending | missing | unclassified
+        "kind": kind,  # failed | pending | missing | unclassified | finding
         "workflow": workflow,
         "job": job,
         "detail": detail,
@@ -188,6 +250,8 @@ def _blocker(kind, workflow, detail, fix, job=None, action=None, run_id=None, at
         "action": action,  # None | "dispatch" | "rerun"
         "run_id": run_id,
         "attempt": attempt,
+        # What a started lane is remembered under: the workflow, or its release soak.
+        "track": track or workflow,
     }
 
 
@@ -203,8 +267,10 @@ def _dispatch_hint(workflow, entry, ref):
     return "run it against the commit: gh workflow run %s --ref %s%s" % (workflow, ref or "<tag>", inputs)
 
 
-def evaluate(manifest, snapshot, ref=None):
-    """Pure decision. Returns {"proven": bool, "blockers": [...], "passed": [...]}."""
+def evaluate(manifest, snapshot, ref=None, waive_findings=False):
+    """Pure decision. Returns {"proven": bool, "blockers": [...], "passed": [...], "waived": [...]}.
+
+    `waive_findings`: open issues filed by the lanes are listed under "waived" and do not block."""
     sha = snapshot.get("sha")
     runs = snapshot.get("runs")
     jobs_by_run = snapshot.get("jobs")
@@ -254,20 +320,52 @@ def evaluate(manifest, snapshot, ref=None):
         if decider is None:
             continue  # every run was skipped: no proof; a required workflow is reported below
         entry = manifest["workflows"][cls][workflow]
-        verdict = _judge_run(workflow, decider)
-        if verdict is not None:
-            blockers.append(verdict)
+        soak = entry.get("soak") if cls == "required" else None
+        soak_run = _soak_run(by_workflow[workflow], soak)
+        # The newest run is judged as R1 judges it. A lane with a soak entry is also judged on
+        # its newest release soak, when that is another run.
+        judged = [(decider, soak is None or soak_run is decider)]
+        if soak_run is not None and soak_run is not decider:
+            judged.append((soak_run, True))
+        found = []
+        for run, is_proof in judged:
+            verdict = _judge_run(workflow, run, "the release soak, " if soak is not None and is_proof else "")
+            if verdict is not None:
+                found.append(verdict)
+            elif cls == "required":
+                found.extend(_judge_jobs(workflow, entry, run, jobs_by_run, ref, is_proof))
+        if soak is not None and soak_run is None:
+            # No release soak: the newest run cannot prove the lane, so only its failure is
+            # reported. The missing soak is reported below and a new run will supersede this one.
+            found = [blocker for blocker in found if blocker["kind"] == "failed"]
+        blockers.extend(found)
+        if found or (soak is not None and soak_run is None):
             continue
-        if cls == "required":
-            job_blockers = _judge_jobs(workflow, entry, decider, jobs_by_run, ref)
-            blockers.extend(job_blockers)
-            if job_blockers:
-                continue
-        passed.append({"workflow": workflow, "class": cls, "run_id": decider["id"], "event": decider.get("event")})
+        # A soak that failed and was followed by one that passed is the pattern of a finding a
+        # random seed hits only sometimes. The newer run decides (as for every lane), but the
+        # report names the failed ones so the pass is not read as "never failed".
+        earlier = sorted(run["id"] for run in by_workflow[workflow]
+                         if soak is not None and _is_soak_run(run, soak) and run is not soak_run
+                         and run.get("status") == "completed"
+                         and run.get("conclusion") not in ("success", "skipped", "cancelled"))
+        passed.append({"workflow": workflow, "class": cls, "run_id": (soak_run or decider)["id"],
+                       "event": (soak_run or decider).get("event"), "soak": soak is not None,
+                       "earlier_failed_soaks": earlier})
 
     for workflow in sorted(manifest["workflows"]["required"]):
-        if _deciding_run(by_workflow.get(workflow, [])) is None:
-            entry = manifest["workflows"]["required"][workflow]
+        entry = manifest["workflows"]["required"][workflow]
+        runs_here = by_workflow.get(workflow, [])
+        soak = entry.get("soak")
+        if soak is not None:
+            if _soak_run(runs_here, soak) is None:
+                others = len([run for run in runs_here if _ran(run)])
+                blockers.append(_blocker(
+                    "missing", workflow,
+                    "no release soak of this lane on the commit: %s (a soak's title ends with \"%s\")"
+                    % ("%d run(s) at another size do not count" % others if others
+                       else "no run of this workflow counts", soak["marker"]),
+                    _dispatch_hint(workflow, entry, ref), action="dispatch", track=workflow + SOAK_TRACK))
+        elif _deciding_run(runs_here) is None:
             blockers.append(_blocker(
                 "missing", workflow,
                 "no run of this workflow on the commit (a skipped run does not count)",
@@ -275,7 +373,11 @@ def evaluate(manifest, snapshot, ref=None):
                 action="dispatch" if entry.get("dispatch") is not None else None))
 
     blockers.extend(_judge_other_checks(snapshot))
-    return {"sha": sha, "proven": not blockers, "blockers": blockers, "passed": passed}
+    findings = _judge_open_issues(manifest, snapshot)
+    waived = findings if waive_findings else []
+    if not waive_findings:
+        blockers.extend(findings)
+    return {"sha": sha, "proven": not blockers, "blockers": blockers, "passed": passed, "waived": waived}
 
 
 def _is_proof_event(manifest, workflow, event):
@@ -284,33 +386,58 @@ def _is_proof_event(manifest, workflow, event):
     return proof_events is None or event in proof_events
 
 
+def _ran(run):
+    return not (run.get("status") == "completed" and run.get("conclusion") == "skipped")
+
+
 def _deciding_run(runs):
     """The newest run that actually ran. A newer run supersedes an older one."""
-    ran = [run for run in runs if not (run.get("status") == "completed" and run.get("conclusion") == "skipped")]
+    ran = [run for run in runs if _ran(run)]
     if not ran:
         return None
     return max(ran, key=lambda run: run["id"])
 
 
-def _judge_run(workflow, run):
+def _is_soak_run(run, soak):
+    """True for a run started as a release soak: its title, which the workflow's `run-name`
+    writes from the `soak` input, ends with the marker. The title is known from the moment the
+    run is queued, so a soak is recognised while it is still running; its proof job, which
+    checks the size it reached, is required separately."""
+    title = run.get("display_title")
+    return isinstance(title, str) and title.rstrip().endswith(soak["marker"])
+
+
+def _soak_run(runs, soak):
+    """The newest release soak among `runs`, or None (also when the lane has no soak entry)."""
+    if soak is None:
+        return None
+    return _deciding_run([run for run in runs if _is_soak_run(run, soak)])
+
+
+def _judge_run(workflow, run, what=""):
     run_id = run["id"]
     attempt = run.get("run_attempt")
     if _is_pending(run):
-        return _blocker("pending", workflow, "run %s is %s" % (run_id, run.get("status")),
+        return _blocker("pending", workflow, "%srun %s is %s" % (what, run_id, run.get("status")),
                         "wait for it to finish", run_id=run_id, attempt=attempt)
     conclusion = run.get("conclusion")
     if conclusion == "success":
         return None
     if conclusion == "cancelled":
         # Cancelled is not a verdict on the commit: the lane never finished.
-        return _blocker("missing", workflow, "run %s was cancelled, so the lane did not finish" % run_id,
+        return _blocker("missing", workflow, "%srun %s was cancelled, so the lane did not finish" % (what, run_id),
                         "re-run it: gh run rerun %s" % run_id, action="rerun", run_id=run_id, attempt=attempt)
-    return _blocker("failed", workflow, "run %s concluded %s (%s)" % (run_id, conclusion, run.get("html_url", "no url")),
+    return _blocker("failed", workflow,
+                    "%srun %s concluded %s (%s)" % (what, run_id, conclusion, run.get("html_url", "no url")),
                     _rerun_hint(run), run_id=run_id, attempt=attempt)
 
 
-def _judge_jobs(workflow, entry, run, jobs_by_run, ref):
+def _judge_jobs(workflow, entry, run, jobs_by_run, ref, is_proof=True):
+    """Blockers from one run's jobs. `is_proof` False: a run of a soak lane at another size,
+    whose proof job is skipped by design; every other job is still held to its verdict."""
     run_id = run["id"]
+    soak = entry.get("soak")
+    proof_job = soak["proof_job"] if soak is not None else None
     jobs = jobs_by_run.get(str(run_id))
     if not isinstance(jobs, list):
         raise GateError("snapshot has no job list for run %s of required workflow %s" % (run_id, workflow))
@@ -330,16 +457,57 @@ def _judge_jobs(workflow, entry, run, jobs_by_run, ref):
                                      "job concluded %s in run %s" % (job.get("conclusion"), run_id),
                                      _rerun_hint(run), job=name, run_id=run_id))
     for name in entry["required_jobs"]:
+        if name == proof_job and not is_proof:
+            continue
         found = by_name.get(name, [])
         if found and all(job.get("status") == "completed" and job.get("conclusion") == "success" for job in found):
             continue
         if any(_is_pending(job) or job.get("conclusion") not in ("success", "skipped") for job in found):
             continue  # already reported above as pending or failed
         state = "was skipped" if found else "did not run"
+        if name == proof_job:
+            blockers.append(_blocker(
+                "missing", workflow,
+                "the soak's proof job %s in run %s, so nothing checked the size the run reached" % (state, run_id),
+                _dispatch_hint(workflow, entry, ref), job=name, action="dispatch", run_id=run_id,
+                track=workflow + SOAK_TRACK))
+            continue
         blockers.append(_blocker(
             "missing", workflow, "required job %s in run %s (a path filter or an `if:` left it out)" % (state, run_id),
             _dispatch_hint(workflow, entry, ref), job=name,
             action="dispatch" if entry.get("dispatch") is not None else None, run_id=run_id))
+    return blockers
+
+
+def _judge_open_issues(manifest, snapshot):
+    """One `finding` blocker per open issue that a scheduled lane filed (gate R7).
+
+    Such an issue is opened by a lane's failure on the default branch and nothing closes it
+    when the lane passes again. A pass after the last recurrence is also what an intermittent
+    finding looks like, so the gate does not guess: an open issue blocks, and closing it is
+    the statement that it is fixed."""
+    issues = snapshot.get("open_issues", [])
+    if not isinstance(issues, list):
+        raise GateError("snapshot \"open_issues\" must be a list")
+    author = manifest["finding_issues"]["author"]
+    prefixes = tuple(manifest["finding_issues"]["title_prefixes"])
+    blockers = []
+    for issue in issues:
+        if not isinstance(issue, dict):
+            raise GateError("snapshot holds an open issue that is not an object")
+        number = issue.get("number")
+        title = issue.get("title")
+        if not isinstance(number, int) or isinstance(number, bool) or not isinstance(title, str):
+            raise GateError("snapshot holds an open issue without a number or a title")
+        if issue.get("pull_request") or issue.get("author") != author or not title.startswith(prefixes):
+            continue
+        blockers.append(_blocker(
+            "finding", "issue #%d" % number,
+            "open issue filed by a scheduled lane: \"%s\" (last updated %s, %s)"
+            % (title, issue.get("updated_at") or "unknown", issue.get("html_url") or "no url"),
+            "fix it and close the issue. If it is already fixed, closing it is the statement that it is: "
+            "gh issue close %d. To release with it open, start the release by hand with the "
+            "allow_open_findings input set to the reason" % number))
     return blockers
 
 
@@ -387,12 +555,18 @@ def gh_api(args, attempts=None):
     failure = ""
     for attempt in range(1, attempts + 1):
         try:
-            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False)
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                                    timeout=API_CALL_SECONDS)
         except OSError as error:
             raise GateError("cannot run %s: %s" % (command[0], error))
-        if result.returncode == 0:
+        except subprocess.TimeoutExpired:
+            result = None
+        if result is not None and result.returncode == 0:
             return result.stdout.decode("utf-8", "replace")
-        failure = "exit %d: %s" % (result.returncode, result.stderr.decode("utf-8", "replace").strip()[:500])
+        if result is None:
+            failure = "no answer within %d s" % API_CALL_SECONDS
+        else:
+            failure = "exit %d: %s" % (result.returncode, result.stderr.decode("utf-8", "replace").strip()[:500])
         if attempt < attempts:
             print("release-gate: `gh api %s` failed (%s); attempt %d of %d" % (args[-1], failure, attempt, attempts),
                   file=sys.stderr, flush=True)
@@ -495,20 +669,23 @@ def collect(manifest, repo, sha):
                 and not _is_proof_event(manifest, _workflow_file(run.get("path")), run.get("event"))):
             continue
         runs.append({key: run.get(key) for key in
-                     ("id", "path", "event", "status", "conclusion", "run_attempt", "head_sha", "html_url")})
+                     ("id", "path", "event", "status", "conclusion", "run_attempt", "head_sha", "html_url",
+                      "display_title")})
     jobs = {}
     by_workflow = {}
     for run in runs:
         # As evaluate() does: a run from an unclassified event refuses there and decides nothing.
         if run.get("event") in manifest["counted_events"]:
             by_workflow.setdefault(_workflow_file(run.get("path")), []).append(run)
-    for workflow in manifest["workflows"]["required"]:
+    for workflow, entry in manifest["workflows"]["required"].items():
         candidates = [run for run in by_workflow.get(workflow, []) if isinstance(run.get("id"), int)]
-        decider = _deciding_run(candidates)
-        if decider is None:
-            continue
-        listed = gh_pages("repos/%s/actions/runs/%d/jobs?filter=latest" % (repo, decider["id"]), "jobs")
-        jobs[str(decider["id"])] = [{key: job.get(key) for key in ("name", "status", "conclusion")} for job in listed]
+        # The runs evaluate() judges: the newest, and the newest release soak when that is another.
+        for run in (_deciding_run(candidates), _soak_run(candidates, entry.get("soak"))):
+            if run is None or str(run["id"]) in jobs:
+                continue
+            listed = gh_pages("repos/%s/actions/runs/%d/jobs?filter=latest" % (repo, run["id"]), "jobs")
+            jobs[str(run["id"])] = [{key: job.get(key) for key in ("name", "status", "conclusion")} for job in listed]
+    open_issues = _list_open_issues(manifest, repo)
     check_runs = []
     for check in gh_pages("repos/%s/commits/%s/check-runs" % (repo, sha), "check_runs"):
         app = (check.get("app") or {}).get("slug")
@@ -518,7 +695,26 @@ def collect(manifest, repo, sha):
                            "conclusion": check.get("conclusion"), "app_slug": app})
     combined = gh_pages("repos/%s/commits/%s/status" % (repo, sha), "statuses")
     statuses = [{"context": status.get("context"), "state": status.get("state")} for status in combined]
-    return {"sha": sha, "runs": runs, "jobs": jobs, "check_runs": check_runs, "statuses": statuses}
+    return {"sha": sha, "runs": runs, "jobs": jobs, "check_runs": check_runs, "statuses": statuses,
+            "open_issues": open_issues}
+
+
+def _list_open_issues(manifest, repo):
+    """The repository's open issues by the account the lanes file as. Not tied to the commit:
+    a finding on the default branch is open until someone closes it."""
+    author = manifest["finding_issues"]["author"]
+    listed = gh_pages("repos/%s/issues?state=open&creator=%s" % (repo, urllib.parse.quote(author, safe="")), None)
+    issues = []
+    for issue in listed:
+        if not isinstance(issue, dict):
+            raise GateError("the issues list holds a non-object")
+        # The listing also serves pull requests. The author is checked again here: the filter
+        # above only keeps the list short, the decision does not rest on the server applying it.
+        if "pull_request" in issue or (issue.get("user") or {}).get("login") != author:
+            continue
+        issues.append({"number": issue.get("number"), "title": issue.get("title"), "author": author,
+                       "updated_at": issue.get("updated_at"), "html_url": issue.get("html_url")})
+    return issues
 
 
 def start_lane(repo, ref, manifest, blocker):
@@ -568,9 +764,22 @@ def render_report(result, mode, tag, note=None):
             lines.append("| %s | %s | %s | %s | %s |" % (
                 blocker["kind"], blocker["workflow"], blocker["job"] or "", blocker["detail"], blocker["fix"]))
         lines.append("")
+    if result.get("waived"):
+        lines.append("Open findings that were waived and did not block:")
+        lines.append("")
+        for blocker in result["waived"]:
+            lines.append("- %s: %s" % (blocker["workflow"], blocker["detail"]))
+        lines.append("")
+    for item in result["passed"]:
+        if item.get("earlier_failed_soaks"):
+            lines.append("**Note:** an earlier release soak of %s failed on this commit (run %s) and a newer "
+                         "one passed. The lane files an issue for a failed soak; read it before releasing."
+                         % (item["workflow"], ", ".join(str(run_id) for run_id in item["earlier_failed_soaks"])))
+            lines.append("")
     if result["passed"]:
         lines.append("Passed: " + ", ".join(
-            "%s (run %s, %s)" % (item["workflow"], item["run_id"], item["event"]) for item in result["passed"]))
+            "%s (%srun %s, %s)" % (item["workflow"], "release soak, " if item.get("soak") else "",
+                                    item["run_id"], item["event"]) for item in result["passed"]))
         lines.append("")
     return "\n".join(lines)
 
@@ -610,20 +819,25 @@ def cmd_run(options):
     poll = float(os.environ.get("RELEASE_GATE_POLL_SECONDS", "300"))
     grace = float(os.environ.get("RELEASE_GATE_START_GRACE_SECONDS", str(START_GRACE_SECONDS)))
     deadline = time.time() + options.wait_minutes * 60.0
-    started = {}  # (workflow, action) -> {"until": ts, "run_id": int|None, "attempt": int|None, "newest": int}
+    started = {}  # (track, action, run id of a re-run) -> {"until": ts, "run_id": int|None, "attempt": int|None, "newest": int}
+    waiver = _findings_waiver_note(options)
     while True:
         snapshot = collect(manifest, options.repo, options.sha)
         _save_snapshot(snapshot, options.snapshot_out)
-        result = evaluate(manifest, snapshot, options.ref)
+        result = evaluate(manifest, snapshot, options.ref, waive_findings=waiver is not None)
         if result["proven"]:
-            emit(render_report(result, options.mode, options.ref), options.summary_file)
+            emit(render_report(result, options.mode, options.ref, waiver if result["waived"] else None),
+                 options.summary_file)
             return EXIT_PROVEN
         note = "Refused. Nothing was built, signed or published."
-        # A failed or unclassified check cannot be waited out: refuse before starting anything.
-        if any(blocker["kind"] in ("failed", "unclassified") for blocker in result["blockers"]):
+        if waiver is not None and result["waived"]:
+            note += "\n\n" + waiver
+        # A failed or unclassified check, or an open finding, cannot be waited out: refuse before
+        # starting anything.
+        if any(blocker["kind"] in ("failed", "unclassified", "finding") for blocker in result["blockers"]):
             emit(render_report(result, options.mode, options.ref, note), options.summary_file)
             return EXIT_REFUSED
-        newest = _newest_run_ids(snapshot)
+        newest = _newest_run_ids(manifest, snapshot)
         states = [_progress(blocker, started, newest, grace, options, manifest) for blocker in result["blockers"]]
         # "final": a lane that was started and never appeared, or ran and left the same gap.
         # Waiting for the other lanes would not change the answer.
@@ -651,12 +865,27 @@ def _save_snapshot(snapshot, path):
         print("release-gate: could not write the snapshot: %s" % error, file=sys.stderr)
 
 
-def _newest_run_ids(snapshot):
+def _findings_waiver_note(options):
+    """The summary text for a waived open-findings check, or None when it is not waived."""
+    if not options.allow_open_findings:
+        return None
+    return ("**Open findings WAIVED by `allow_open_findings`** (requested by %s). Reason given: `%s`"
+            % (options.actor or "an unnamed actor", options.allow_open_findings))
+
+
+def _newest_run_ids(manifest, snapshot):
+    """Newest run id per track: per workflow, and per workflow's release soak. A soak the gate
+    dispatched has shown up when a newer *marked* run exists; another run of the lane (the
+    schedule firing on the same commit) is not it."""
     newest = {}
     for run in snapshot["runs"]:
         workflow = _workflow_file(run.get("path"))
-        if isinstance(run.get("id"), int):
-            newest[workflow] = max(newest.get(workflow, 0), run["id"])
+        if not isinstance(run.get("id"), int):
+            continue
+        newest[workflow] = max(newest.get(workflow, 0), run["id"])
+        soak = manifest["workflows"]["required"].get(workflow, {}).get("soak")
+        if soak is not None and _is_soak_run(run, soak):
+            newest[workflow + SOAK_TRACK] = max(newest.get(workflow + SOAK_TRACK, 0), run["id"])
     return newest
 
 
@@ -666,20 +895,22 @@ def _progress(blocker, started, newest, grace, options, manifest):
         return "wait"
     if blocker["action"] is None or not options.dispatch:
         return "final"
-    workflow = blocker["workflow"]
-    key = (workflow, blocker["action"])
+    track = blocker["track"]
+    # A re-run is remembered per run: one lane can have two cancelled runs to re-run (its
+    # newest run and its newest release soak), and one must not be taken for the other.
+    key = (track, blocker["action"], blocker["run_id"] if blocker["action"] == "rerun" else None)
     record = started.get(key)
     if record is None:
         print("release-gate: " + start_lane(options.repo, options.ref, manifest, blocker), flush=True)
-        started[key] = {"until": time.time() + grace, "newest": newest.get(workflow, 0),
+        started[key] = {"until": time.time() + grace, "newest": newest.get(track, 0),
                         "run_id": blocker["run_id"], "attempt": blocker["attempt"]}
         return "wait"
     # Started once already. Either the new run has not shown up yet, or it ran
     # and left the same gap, in which case starting it again would not help.
     if blocker["action"] == "rerun":
-        shown = blocker["run_id"] != record["run_id"] or blocker["attempt"] != record["attempt"]
+        shown = blocker["attempt"] != record["attempt"]
     else:
-        shown = newest.get(workflow, 0) > record["newest"]
+        shown = newest.get(track, 0) > record["newest"]
     if shown:
         blocker["detail"] += "; it was started by this gate and the gap is still there"
         return "final"
@@ -710,7 +941,7 @@ def _run_once_without_refusing(options, manifest):
     try:
         snapshot = collect(manifest, options.repo, options.sha)
         _save_snapshot(snapshot, options.snapshot_out)
-        result = evaluate(manifest, snapshot, options.ref)
+        result = evaluate(manifest, snapshot, options.ref, waive_findings=bool(options.allow_open_findings))
     except GateError as error:
         emit("## Release gate R1: could not decide\n\n%s\n\n%s\n" % (heading, error), options.summary_file)
         return EXIT_PROVEN
@@ -796,6 +1027,9 @@ def build_parser():
     run_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     run_parser.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR"))
     run_parser.add_argument("--reason", default=None, help="why the proof is waived (required with --mode override)")
+    run_parser.add_argument("--allow-open-findings", default="", metavar="REASON",
+                            help="waive the open-findings check only (gate R7): a sentence saying why an issue "
+                                 "a scheduled lane filed may stay open for this release. Empty keeps the check")
     run_parser.add_argument("--snapshot-out", default=None, help="write what was read from GitHub to this file")
     run_parser.set_defaults(handler=cmd_run)
 
@@ -826,6 +1060,16 @@ def main(argv):
                              "one word) saying why this release cannot wait for the proof" % OVERRIDE_REASON_MIN)
             if len(options.reason) > OVERRIDE_REASON_MAX:
                 parser.error("--reason must be at most %d characters" % OVERRIDE_REASON_MAX)
+        # An empty value is the workflow input left blank: the check stays on. Anything else has
+        # to be a reason, by the same rule as above.
+        options.allow_open_findings = _clean_reason(options.allow_open_findings)
+        if options.allow_open_findings:
+            if len(options.allow_open_findings) < OVERRIDE_REASON_MIN or " " not in options.allow_open_findings:
+                parser.error("--allow-open-findings needs a sentence (at least %d characters, more than one "
+                             "word) saying why the open finding may stay open for this release"
+                             % OVERRIDE_REASON_MIN)
+            if len(options.allow_open_findings) > OVERRIDE_REASON_MAX:
+                parser.error("--allow-open-findings must be at most %d characters" % OVERRIDE_REASON_MAX)
     try:
         return options.handler(options)
     except GateError as error:

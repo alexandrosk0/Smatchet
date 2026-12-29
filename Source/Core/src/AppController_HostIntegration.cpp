@@ -60,6 +60,10 @@ extern "C" int SmatchetUiTestHoldQuitRequests(bool on) {
     const int before = s_heldQuitRequests.exchange(on ? 0 : -1);
     return before < 0 ? 0 : before;
 }
+
+// True while a UI test holds quit requests. For a caller that would do something else before
+// it asks to quit (the Preferences restart button starts a second instance first).
+extern "C" bool SmatchetUiTestQuitRequestsHeld() { return s_heldQuitRequests.load() >= 0; }
 #endif
 
 void AppController::RequestAppQuit() const {

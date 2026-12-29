@@ -15,7 +15,9 @@
 # neither is one that began a test and ended without counts.
 #
 # Usage: bash scripts/publish/run-release-ui-suite.sh --exe <path/to/Smatchet.exe>
-# Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (1080), RELEASE_UI_DEADLINE_MS (960000)
+# Env:   RELEASE_UI_ATTEMPTS (default 3), RELEASE_UI_ATTEMPT_SECS (1080), RELEASE_UI_DEADLINE_MS (960000),
+#        RELEASE_UI_BUILD_LABEL (what the verdict lines call the build; default "the Release/LTO build":
+#        sanitizer-nightly.yml runs the same suite on a sanitizer build and says so)
 # Exit:  0 passed · 1 failed or never ran · 2 bad usage
 
 set -uo pipefail
@@ -48,6 +50,7 @@ ATTEMPTS="${RELEASE_UI_ATTEMPTS:-3}"
 ATTEMPT_SECS="${RELEASE_UI_ATTEMPT_SECS:-1080}"
 DEADLINE_MS="${RELEASE_UI_DEADLINE_MS:-960000}"
 PY="${PYTHON:-python}"
+BUILD_LABEL="${RELEASE_UI_BUILD_LABEL:-the Release/LTO build}"
 
 # shellcheck source=scripts/dev/lib/ui-test-driver.sh
 . "$REPO_ROOT/scripts/dev/lib/ui-test-driver.sh"
@@ -100,6 +103,12 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
         childlog_copy="$attempt_log.child"
         grep -E "^\[[0-9]+\] Test: '" "$childlog" 2>/dev/null | head -n 1 > "$childlog_copy" || true
     fi
+    # A sanitizer's report in the output or the child log is a failure whatever the counts say:
+    # with `abort_on_error=0` the app can report and carry on to a clean count. (No report can
+    # appear on the Release/LTO build, which has no sanitizer.)
+    sanitizer_lines="$( { cat "$attempt_log"; [ -z "$childlog" ] || [ ! -f "$childlog" ] || cat "$childlog"; } \
+        | grep -a -E 'ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: ' \
+        | head -n 20 || true)"
     rm -rf "$home" 2>/dev/null || true
     # No counts, but the test engine had begun a test: the run died or was killed part-way.
     # That is not a collapse, and a later clean attempt must not hide it.
@@ -143,14 +152,23 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
             if [ "$started" -eq 1 ]; then status=cutshort; fi
             ;;
     esac
+    if [ -n "$sanitizer_lines" ]; then
+        echo "::error::release-ui: a sanitizer report is in the output of attempt $attempt:" >&2
+        printf '%s\n' "$sanitizer_lines" >&2
+        status=sanitizer
+    fi
     echo "release-ui: attempt $attempt/$ATTEMPTS: status=$status passed=$passed failed=$failed exit=$rc"
     [ "$status" = broken ] || break
 done
 
 case "$status" in
     ok)
-        echo "release-ui: OK, $passed test(s) passed on the Release/LTO build."
+        echo "release-ui: OK, $passed test(s) passed on $BUILD_LABEL."
         exit 0
+        ;;
+    sanitizer)
+        echo "release-ui: FAILED, a sanitizer reported an error on $BUILD_LABEL (lines above). Not retried." >&2
+        exit 1
         ;;
     cutshort)
         echo "release-ui: FAILED, attempt $attempt began running tests and ended without a result (exit $rc): it crashed," >&2
@@ -158,7 +176,7 @@ case "$status" in
         exit 1
         ;;
     fail)
-        echo "release-ui: FAILED, $failed of $((passed + failed)) test(s) failed on the Release/LTO build (exit $rc)." >&2
+        echo "release-ui: FAILED, $failed of $((passed + failed)) test(s) failed on $BUILD_LABEL (exit $rc)." >&2
         echo "A test that passes in CI and fails here differs by optimisation or LTO: reproduce with" >&2
         echo "cmake --preset ninja-publish-ui-test-msvc, fix it on develop, and tag a new commit." >&2
         exit 1

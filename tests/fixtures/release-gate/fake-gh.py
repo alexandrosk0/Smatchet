@@ -90,6 +90,18 @@ def main(argv):
         checks = [{"name": c["name"], "status": c["status"], "conclusion": c["conclusion"],
                    "app": {"slug": c["app_slug"]}} for c in snapshot.get("check_runs", [])]
         body = {"check_runs": paged(checks)}
+    elif route.endswith("/issues"):
+        # As the REST API serves them: the author under user.login, and a `pull_request`
+        # key on the entries that are pull requests.
+        listed = []
+        for issue in snapshot.get("open_issues", []):
+            item = {"number": issue.get("number"), "title": issue.get("title"),
+                    "user": {"login": issue.get("author")}, "updated_at": issue.get("updated_at"),
+                    "html_url": issue.get("html_url")}
+            if issue.get("pull_request"):
+                item["pull_request"] = {"url": "u"}
+            listed.append(item)
+        body = paged(listed)
     elif route.endswith("/status"):
         body = {"statuses": paged(snapshot.get("statuses", []))}
         if len(body["statuses"]) < per_page:
