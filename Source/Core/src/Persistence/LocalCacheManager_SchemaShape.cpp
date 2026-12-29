@@ -48,7 +48,8 @@ bool SaysAutoIncrement(const std::string& sql) {
             return true;
         }
         word.clear();
-        if (sql.compare(std::min(i, sql.size()), 2, "/*") == 0 || sql.compare(std::min(i, sql.size()), 2, "--") == 0) {
+        if (sql.compare((std::min)(i, sql.size()), 2, "/*") == 0 ||
+            sql.compare((std::min)(i, sql.size()), 2, "--") == 0) {
             return false; // no version of the app writes a comment
         }
         if (c == '\'' || c == '"' || c == '`' || c == '[') {

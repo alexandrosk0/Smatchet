@@ -119,7 +119,7 @@ std::string NetworkShareOf(const std::string& path, bool& device) {
     }
     const std::size_t server = text.find('/', 2);
     const std::size_t share = server == std::string::npos ? server : text.find('/', server + 1);
-    text.resize(std::min(share, text.size()));
+    text.resize((std::min)(share, text.size()));
     return ToLowerAsciiCopy(text);
 }
 
@@ -429,7 +429,7 @@ bool ReadQueueCopies(const std::string& sourcePath, std::vector<QueueCopyRecord>
 bool WriteQueueCopies(const std::string& sourcePath, const std::vector<QueueCopyRecord>& copies, std::string& error) {
     nlohmann::json entries = nlohmann::json::array();
     // Newest first: beyond the cap the oldest are dropped, which only count when none of the newer copies was made.
-    for (std::size_t i = 0; i < std::min(copies.size(), kMaxLedgerEntries); ++i) {
+    for (std::size_t i = 0; i < (std::min)(copies.size(), kMaxLedgerEntries); ++i) {
         entries.push_back(CopyEntry(copies[i]));
     }
     return WriteEntries(QueueCopiedPath(sourcePath), "copies", entries, error);

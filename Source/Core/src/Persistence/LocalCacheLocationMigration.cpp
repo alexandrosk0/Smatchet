@@ -463,7 +463,7 @@ std::int64_t MostPages(SQLite::Database& source, const std::string& src, std::ui
     bytes = ec ? 0 : bytes;
     const std::uintmax_t wal = fs::file_size(fs::u8path(Sidecar(src, "-wal")), ec);
     bytes += ec ? 0 : wal;
-    const std::uintmax_t most = std::min(maxBytes, bytes * 4 + 16u * 1024u * 1024u);
+    const std::uintmax_t most = (std::min)(maxBytes, bytes * 4 + 16u * 1024u * 1024u);
     // Before the first read SQLite answers from the header of the main file, and the WAL may hold another page size.
     (void)SQLite::Statement(source, "SELECT COUNT(*) FROM sqlite_master WHERE 1").executeStep();
     SQLite::Statement size(source, "PRAGMA page_size");
@@ -801,7 +801,7 @@ void LimitToRowsOf(const std::map<std::string, CopiedQueueRows>& present, std::v
                 it = record.Tables.erase(it);
                 continue;
             }
-            it->second.MaxId = std::min(it->second.MaxId, rows->second.MaxId);
+            it->second.MaxId = (std::min)(it->second.MaxId, rows->second.MaxId);
             if (it->second.MaxCreatedAt == 0 || it->second.MaxCreatedAt > rows->second.MaxCreatedAt) {
                 it->second.MaxCreatedAt = rows->second.MaxCreatedAt;
             }
