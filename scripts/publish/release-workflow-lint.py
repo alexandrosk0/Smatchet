@@ -444,11 +444,14 @@ def lint_release_writes(workflows, publish_dir, problems):
                 problems.append("%s: job `%s` uses `--clobber` %d time(s), %d reviewed. It replaces release "
                                 "files; see CLOBBER_USES in release-workflow-lint.py"
                                 % (file_name, job_id, clobbers, allowed))
-    try:
-        names = sorted(os.listdir(publish_dir))
-    except OSError as error:
-        problems.append("scripts/publish: cannot be listed (%s)" % error)
+    if not os.path.isdir(publish_dir):
+        problems.append("scripts/publish: cannot be listed")
         return
+    names = []  # every script below scripts/publish, by its path from there
+    for folder, folders, files in os.walk(publish_dir):
+        folders[:] = sorted(folder_name for folder_name in folders if folder_name != "__pycache__")
+        names.extend(os.path.relpath(os.path.join(folder, file_name), publish_dir).replace(os.sep, "/")
+                     for file_name in sorted(files))
     for name in names:
         path = os.path.join(publish_dir, name)
         if not name.endswith((".sh", ".py")) or name == os.path.basename(__file__) or not os.path.isfile(path):

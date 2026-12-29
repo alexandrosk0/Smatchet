@@ -1199,6 +1199,14 @@ PY
     done
 }
 
+@test "a publish script in a subfolder that deletes a release is refused (R8)" {
+    mkdir -p "$T/scripts/publish/lib"
+    printf '%s\n' '_gh_plain(["release", "delete", tag, "--yes"], 60)' > "$T/scripts/publish/lib/tidy.py"
+    _lint
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"scripts/publish/lib/tidy.py: deletes a release"* ]]
+}
+
 @test "a publish script in Python that replaces release files is refused (R8)" {
     printf '%s\n' 'run(["gh", "release", "upload", tag,' '     path, "--clobber"])' > "$T/scripts/publish/again.py"
     _lint
