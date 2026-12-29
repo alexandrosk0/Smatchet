@@ -85,6 +85,7 @@ class SmatchetUserInfoUi {
 
     // Lifecycle + fetch plumbing (SmatchetUserInfoUi.cpp).
     void adoptPendingRequest(AppController& app, UiDrawSession& d);
+    void followSite(const AppController& app, const UiDrawSession& d);
     bool isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const;
     /// Drops the person and everything loaded for them, also what is still on its way.
     void forgetTarget(AppController& app, UiDrawSession& d);

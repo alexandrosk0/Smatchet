@@ -83,7 +83,7 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     if (d.userInfoRequestPending) {
         adoptPendingRequest(app, d);
     } else {
-        onSite_ = app.PaneCacheBackendKey(paneId_) == siteKey_;
+        followSite(app, d);
         resumeInterruptedFetches(app, d);
     }
     wasOpen_ = true;
@@ -193,6 +193,14 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
         startActivityFetch(app);
         startGroupsFetch(app);
     }
+}
+
+void SmatchetUserInfoUi::followSite(const AppController& app, const UiDrawSession& d) {
+    const std::string shown = app.PaneCacheBackendKey(paneId_);
+    if (shown != siteKey_ && smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, siteKey_, shown)) {
+        siteKey_ = shown; // the same Linear user, known by now
+    }
+    onSite_ = shown == siteKey_;
 }
 
 void SmatchetUserInfoUi::startVcsFetch(UiDrawSession& d) {
