@@ -1337,6 +1337,9 @@ _dot() {
     _run --expect-latest --candidate-commit "$(_stub_commit)" --candidate-ref v1.0.0
     _passes
     [[ "$output" == *"v0.7.0 (old) against the candidate"* && "$output" == *"0 difference(s)"* ]]
+    # Printed with every report, so nobody reads the list as covering a save.
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: driven to the refusal only; the saving path is not covered"* ]]
+    [[ "$output" == *"REFUSAL ONLY  view.save_as_new: driven to the refusal only; the saving path is not covered"* ]]
     "$PY" - "$W/work" <<'PY'
 import json, os, sys
 work = sys.argv[1]
@@ -1801,7 +1804,20 @@ steps = {entry["command"]: entry for _, entry in script.all_steps()}
 for command in ("grid.column.move_left", "grid.column.move_right", "grid.column.narrow", "grid.column.widen"):
     assert re.match(r"^(id|field:[a-z]+)$", steps[command]["arguments"]["column"]) and steps[command]["expect"] == "ok", steps[command]
 for command in ("view.save_active", "view.save_as_new"):
-    assert steps[command]["expect"] == "handler-error" and steps[command]["note"], steps[command]
+    assert steps[command]["expect"] == "handler-error" and steps[command]["refusal"] == "has no unsaved query change", steps[command]
+assert script.refusal_only() == [("view.save_active", "the saving path is not covered"), ("view.save_as_new", "the saving path is not covered")]
+# The refusal itself is held: the same code with another message, a success, or another code fails the step.
+import differential
+def problems(answer):
+    record = {"meta": {"tag": "candidate"}, "steps": [{"id": "view.save_active#1", "session": "new-commands", "expect": "handler-error",
+                                                       "refusal": "has no unsaved query change", "answer": answer}]}
+    return differential.script_problems(record)
+refused = lambda code, message: {"ok": False, "command": "view.save_active", "error": {"code": code, "message": message}}  # noqa: E731
+assert problems(refused("handler-error", "The active view has no unsaved query change.")) == []
+assert "but not with 'has no unsaved query change'" in problems(refused("handler-error", "No grid pane is focused."))[0]
+assert "came to 'ok'" in problems({"ok": True, "command": "view.save_active", "data": {"requested": True}})[0]
+assert "came to 'validation-error'" in problems(refused("validation-error", "The active view has no unsaved query change."))[0]
+assert len(problems({"ok": False, "command": "view.save_active", "error": {"code": "handler-error"}})) == 1
 PY
 }
 

@@ -678,6 +678,17 @@ def script_problems(record):
         if not isinstance(expect, str) or not expect:
             raise RecordError("step %r names no expected outcome" % step.get("id"))
         outcome = outcome_of(step.get("answer"))
+        refusal = step.get("refusal")
+        if refusal is not None and (not isinstance(refusal, str) or not refusal or expect == "ok"):
+            raise RecordError("step %r names a refusal it cannot be held to" % step.get("id"))
+        if outcome == expect and refusal:
+            error = step["answer"].get("error") if isinstance(step.get("answer"), dict) else None
+            message = error.get("message") if isinstance(error, dict) else None
+            if not isinstance(message, str) or refusal not in message:
+                problems.append("step %s of session %s was refused in %s, but not with %r: another refusal says nothing "
+                                "about the one the script drives. It answered %s"
+                                % (step.get("id"), step.get("session"), record["meta"]["tag"], refusal,
+                                   short(secret_settings(step.get("answer")), 400)))
         if outcome != expect:
             problems.append("step %s of session %s came to %r in %s, and the script expects %r: fix the step or the "
                             "stand-in, or the build is broken. It answered %s"

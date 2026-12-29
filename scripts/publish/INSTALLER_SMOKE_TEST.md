@@ -233,7 +233,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
   complete only then were incomplete until then. A build that is not quiet within 60 seconds
   fails the run.
 - **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
-  act on a query typed into the grid and not saved yet, and no command types one.
+  act on a query typed into the grid and not saved yet, and no command types one. The step must
+  be refused with that reason and no other, and every report prints both as `REFUSAL ONLY`: the
+  saving path is compared by no release gate.
 - **Commands that are never sent** (they leave the machine, need a microphone or an AI provider)
   are listed with their reason by `differential-run.py coverage`.
 

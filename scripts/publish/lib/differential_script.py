@@ -41,22 +41,26 @@ VIEW_NAME = "Differential view"
 VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT
 QUEUED_SUMMARIES = ("Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
 NO_SUCH_SCRIPT = "differential-no-such-script.lua"
+NO_UNSAVED_QUERY = "has no unsaved query change"
 
 SESSIONS = ("setup", "reads", "writes", "queue", "replay", "interface")
 
 
 def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=(),
-         timings=()):
+         timings=(), refusal="", uncovered=""):
     """`shape`: the answer is compared by its keys and types (it holds a process id or a path of the run).
     `timings`: the members of the answer that are measured durations, compared by type; the rest stays exact.
-    `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command."""
+    `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command.
+    `refusal`: text the refusal's message must hold, for a step that can only be driven to a refusal; any other
+    refusal fails the step. `uncovered`: what of the command no step reaches, printed with every report."""
     assert cls in ("call", "dry-run", "unconfirmed", "shape", "listing"), cls
     if cls == "unconfirmed":
         assert expect == "ok" and not confirm
         expect = "confirm-required"
+    assert not refusal or (expect != "ok" and uncovered), command
     return {"command": command, "arguments": dict(arguments or {}), "class": cls, "expect": expect,
             "confirm": bool(confirm), "settle": bool(settle), "note": note, "shape": bool(shape or cls == "shape"),
-            "lead": list(lead), "timings": list(timings)}
+            "lead": list(lead), "timings": list(timings), "refusal": refusal, "uncovered": uncovered}
 
 
 def lua(code, expect="ok", note=""):
@@ -212,10 +216,10 @@ SWEEP = {
     "view.panel.shrink": _interface(step("view.panel.shrink", {"panel": "bottom"})),
     "view.previous": _interface(step("view.previous", settle=True)),
     # Both act on a query typed into the grid and not saved yet. No command types one, so what is driven is the refusal.
-    "view.save_active": _interface(step("view.save_active", expect="handler-error",
-                                        note="refused: the active view has no unsaved query change")),
-    "view.save_as_new": _interface(step("view.save_as_new", expect="handler-error",
-                                        note="refused: the active view has no unsaved query change")),
+    "view.save_active": _interface(step("view.save_active", expect="handler-error", refusal=NO_UNSAVED_QUERY,
+                                        uncovered="the saving path is not covered")),
+    "view.save_as_new": _interface(step("view.save_as_new", expect="handler-error", refusal=NO_UNSAVED_QUERY,
+                                        uncovered="the saving path is not covered")),
     "view.sidebar.primary": _interface(step("view.sidebar.primary")),
     "view.sidebar.secondary": _interface(step("view.sidebar.secondary")),
     "view.switcher": _interface(step("view.switcher")),
@@ -525,6 +529,11 @@ def all_steps():
     for session, entries in SEQUENCES.items():
         for entry in entries:
             yield session.replace("-end", ""), entry
+
+
+def refusal_only():
+    """(command, what is not covered) for every step that can only be driven to its refusal."""
+    return sorted({(entry["command"], entry["uncovered"]) for _, entry in all_steps() if entry["refusal"]})
 
 
 def classified_commands():

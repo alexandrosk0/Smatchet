@@ -339,6 +339,8 @@ class Driver:
         entry = {"id": self.next_id(command), "session": self.session, "command": command, "class": spec["class"],
                  "arguments": dict(spec["arguments"], **({"__confirm": True} if spec["confirm"] else {})),
                  "expect": spec["expect"]}
+        if spec.get("refusal"):
+            entry["refusal"] = spec["refusal"]
         if spec.get("shape") and spec["class"] != "shape":
             entry["shape"] = True
         if spec.get("timings"):
@@ -1056,6 +1058,8 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
             outcome = "matched" if count else "matched nothing" + (" (%s)" % cases[index] if index in cases else "")
             say("  SOMETIMES  %s (%s, %s): %s -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"], outcome,
                                                         entry[differential.SOMETIMES_KEY]))
+    for command, uncovered in script.refusal_only():
+        say("  REFUSAL ONLY  %s: driven to the refusal only; %s" % (command, uncovered))
     summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
     for item in unapproved:
         say("  NOT APPROVED  %s" % differential.describe(item))
