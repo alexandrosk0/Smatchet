@@ -28,7 +28,7 @@ public, and the "Windows x64 installer smoke" lane of `build-and-test.yml` runs 
 Upgrading from a published release is a separate check: `scripts/publish/upgrade-matrix.py`
 installs each of the newest published releases, creates data with that build, installs the new
 installer over it and checks the data, the offline queue and the layout, then uninstalls, and does
-one downgrade. It installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on
+one downgrade and, per release, a way back and forward again. It installs per-user and uses the real `%LocalAppData%\Smatchet`, so it runs only on
 a throwaway machine and refuses to start without `--disposable-machine`. The release workflow runs
 it as `verify-upgrade`, the installer lane runs it on every `develop` commit, and the workflow
 "Release upgrade matrix" runs it with the newest published installer as the candidate when the script changes
@@ -66,9 +66,14 @@ Six streams are compared, each difference at the smallest unit that can be named
 | `files` | the settings and layout files after each session, and the names of every file in the user data |
 | `images` | seven screenshot scenarios, each drawn twice by each build |
 
-Eight rules make two runs comparable, and nothing else is left out: times that fall inside the run
+Eleven rules make two runs comparable, and nothing else is left out: times that fall inside the run
 itself, the build's own version, the value of a credential setting (whether it is encrypted is
-kept), three columns of the queue tables that move with each replay tick, the tracker key a row
+kept), three columns of the queue tables that move with each replay tick, the order in which two
+threads wrote to the audit log (each source's own order is compared, a change of order between
+the two is not seen), a second read of the GitHub field catalog (a build that has one stored reads
+it again at start or not; many repeats still show, and the first GitHub session, which has none,
+is compared), the permission rows the build saves for GitHub (it makes one only if it draws a new
+issue before the next sync), the tracker key a row
 is filed under as the row's identity (it is still compared as a value), the port and the log
 path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
 the commit, build time and branch that the build's own `app.version` reports (the branch only as
@@ -110,6 +115,9 @@ one entry for each intended difference:
   When the OLD build draws a scenario in more than one way from run to run (the report's notes
   say so), the entry may list the other measured differences in `other_draws`, each a `region`
   and `pixels`; any other difference is still unapproved.
+  One whose pictures nobody has opened also says `"not_seen": true`, and the report prints
+  `(not seen by anyone)` beside `DRAWN AS` whenever that measurement is the one that matched;
+  the key is removed when someone has looked and written what the pictures show into `why`.
 - A difference that stays after later sessions is listed once, with those sessions; the entry
   repeats them in `also_in`. The same difference in one session more is another difference.
 - `*` may stand for a row key or a list position only, never for a stream, a session, a file, a
@@ -187,8 +195,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **A setting whose name ends in `token`, `pat`, `secret`, `password` or `api_key`** has its
   value replaced even when it is not a credential (a `next_page_token`); only whether it is
   empty is compared.
-- **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
-  GitHub, Linear and Plane clients are not compared.
+- **Jira and GitHub only.** The trackers are stand-ins on `127.0.0.1`; the Linear and Plane clients
+  are not compared. The GitHub sessions cover the tracker client (reads, writes, an offline queue and
+  its replay) on a profile of their own; the interface, the command line and the pictures run with Jira.
 - **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a
   1920x1009 window; on a smaller desktop both builds are clipped alike and what lies outside is
   not compared. The report prints the size drawn.
@@ -228,10 +237,11 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
   binding added in the middle is one difference. A table that holds the same pair twice is
   compared by position.
 - **After the replay the script waits for the result**, each wait bounded: the two creates at the
-  tracker and the queue empty (a failure otherwise), then every issue listed with its status, then
-  a build that has sent nothing for three seconds (a failure when that does not come within 60). A build that has not read the
-  delivered issues back after 60 seconds is compared as it is, and the report says so. The report
-  prints how long the read-back took: rows that are complete only then were incomplete until then.
+  tracker and the queue empty (a failure otherwise), then a build that has sent nothing for three
+  seconds (a failure when that does not come within 60). The session then sends a sync of its own
+  before it lists anything: the sync at start may have listed the issues before the queue
+  delivered them, and only the next sync gives the new issues their status and fields. That a
+  build reads them back with no sync asked for is therefore not compared.
 - **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
   act on a query typed into the grid and not saved yet, and no command types one. The step must
   be refused with that reason and no other, and every report prints both as `REFUSAL ONLY`: the
@@ -247,7 +257,7 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - `scripts/publish/verify-shipped-binaries.sh` (the two above, plus the command-line probes,
   scenarios and screenshots against the shipped exe on DX12)
 - `scripts/publish/package-contents.py` (file lists and their comparison)
-- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade)
+- `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade, back to each release and forward again)
 - `scripts/publish/differential-run.py` (the previous release and the candidate driven by one script and compared)
 
 ## Prerequisites

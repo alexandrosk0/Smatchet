@@ -12,7 +12,10 @@ matrix depends on:
              and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
-             imported once, and the rows are re-keyed to "Jira@site".
+             imported once, and the rows are re-keyed to "Jira@site". The queue it took is
+             moved to the failed list of the old cache, and a queue an old build adds there
+             later is named in the log. Only a current build has the draft commands and reads
+             or writes the drafts file.
   uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
              script, listed or not, and refuses to start while another process holds one.
 
@@ -35,17 +38,22 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 FAULTS = (
+    "draft-command-unknown", "draft-commands-gone", "draft-save-only", "draft-not-kept", "draft-lost", "draft-changed", "draft-lost-at-last-quit",
+    "old-empties-drafts",
     "lose-ticket", "lose-queued", "change-payload", "dead-on-import", "split-keys", "replay-differs",
-    "replay-twice", "reset-layout", "lose-view", "lose-config", "exit-nonzero", "draft-command",
+    "replay-twice", "reset-layout", "lose-view", "lose-config", "exit-nonzero",
     "install-fails", "uninstall-deletes-user-data", "uninstall-leaves-exe", "old-destroys-queue",
     "no-queue", "hooks-overwritten", "install-noop", "replay-reversed", "uninstall-leaves-shortcut",
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
     "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
+    "old-forgets-setting", "old-drops-newer-setting",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
 DB = "Smatchet_LocalCache.sqlite"
+DRAFTS = "smatchet_drafts.json"
 LOCAL = os.environ["LOCALAPPDATA"]
 INSTALL_DIR = os.path.join(LOCAL, "Programs", "Smatchet")
 USER_DATA = os.path.join(LOCAL, "Smatchet")
@@ -201,11 +209,16 @@ class App:
         self.config = read_json(self.config_path, {})
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
+        if self.current:  # a setting no older build has; one that finds it in the file leaves it there
+            self.config.setdefault("bare_duration_is_hours", False)
+        elif FAULT == "old-drops-newer-setting":
+            self.config.pop("bare_duration_is_hours", None)
         self.views = read_json(os.path.join(USER_DATA, "smatchet_views.json"),
                                [{"id": "default_view", "name": "Default View", "jql": "assignee=currentUser()",
                                  "fields": ["summary", "status"]}])
         self.panes = read_json(os.path.join(USER_DATA, "smatchet_panes.json"),
                                {"focused": "main", "panes": [{"id": "main", "title": "Main", "viewId": "default_view"}]})
+        self.drafts_path = os.path.join(USER_DATA, DRAFTS)
         self.key = "Jira"
         if self.current and self.config.get("domain"):
             self.key = "Jira@" + urllib.parse.urlsplit(self.config["domain"]).hostname
@@ -237,6 +250,20 @@ class App:
         if self.current and not os.path.exists(self.db_path) and os.path.exists(legacy):
             shutil.copyfile(legacy, self.db_path)  # the one-time import of an old build's cache
             imported = True
+        if self.current and os.path.exists(legacy):
+            older = sqlite3.connect(legacy)
+            if imported and FAULT != "older-queue-stays":  # or the old build, started again, sends them too
+                older.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                              "SELECT id, payload, backend_key, 'moved' FROM pending_creates")
+                older.execute("DELETE FROM pending_creates")
+                older.commit()
+            waiting = older.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0]
+            older.close()
+            if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
+                self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
+            elif waiting and not imported and FAULT != "older-queue-not-told":
+                self.log("t=1 level=info the older cache '%s' holds %d queued change(s) nobody took over"
+                         % (legacy, waiting))
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "
@@ -270,8 +297,16 @@ class App:
                 self.db.execute("DELETE FROM pending_creates WHERE id = ?", first)
         self.db.commit()
 
+    def drafts(self):
+        return read_json(self.drafts_path, {"drafts": []})["drafts"]
+
+    def save_drafts(self, rows):
+        write(self.drafts_path, json.dumps({"version": 1, "drafts": rows}, ensure_ascii=False))
+
     def apply_faults_on_start(self):
         if not self.current:
+            if FAULT == "old-empties-drafts" and os.path.exists(self.drafts_path):
+                self.save_drafts([])
             if FAULT == "old-destroys-queue":
                 newer = os.path.join(USER_DATA, DB)
                 if os.path.exists(newer):  # an old build "repairing" a cache it does not understand
@@ -319,6 +354,10 @@ class App:
             focused = next(p for p in self.panes["panes"] if p["id"] == self.panes["focused"])
             for pane in self.panes["panes"]:
                 pane["viewId"], pane["title"] = focused["viewId"], focused["title"]
+        if FAULT == "draft-lost" and self.drafts():
+            self.save_drafts([row for row in self.drafts() if row["surface"] != "quickcreate.summary"])
+        if FAULT == "draft-changed" and self.drafts():  # the size stays, so only the file shows it
+            self.save_drafts([dict(row, text=row["text"].replace("line", "LINE")) for row in self.drafts()])
         if FAULT == "lose-view":
             self.views = self.views[:1]
         if FAULT == "lose-config" and self.config.get("domain"):
@@ -433,12 +472,19 @@ class App:
                 self.dies_after_reply = True
             return {"version": self.version}
         if name == "config.get":
-            return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
-                    "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
-                    "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            reported = {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
+                        "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
+                        "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            if self.current:
+                reported["bareDurationIsHours"] = self.config["bare_duration_is_hours"]
+            elif FAULT == "old-forgets-setting" and "bare_duration_is_hours" in self.config:  # after a newer build
+                del reported["logMinLevel"]
+            return reported
         if name == "config.set":
             keys = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "domain": "domain", "email": "email",
                     "jqlQuery": "jql", "logMinLevel": "log_min_level"}
+            if self.current:
+                keys["bareDurationIsHours"] = "bare_duration_is_hours"
             value = args["value"]
             self.config[keys[args["key"]]] = {"true": True, "false": False}.get(value, value)
             self.save()
@@ -489,6 +535,17 @@ class App:
             return {"queued": True, "offlineId": cursor.lastrowid}
         if name == "offline.list_pending":
             return self.pending()
+        if name == "draft.save" and self.current:
+            if self.drafts():
+                raise ValueError("handler-error")
+            if FAULT != "draft-not-kept":
+                self.save_drafts([{"surface": "quickcreate." + field, "scope": "popup", "text": args[field], "updated": 1}
+                                  for field in ("description", "summary")] +
+                                 [{"surface": "quickcreate.saved_by_command", "scope": "popup", "text": "1", "updated": 1}])
+            return {"saved": True}
+        if name == "draft.list" and self.current:
+            return {"items": [{"surface": row["surface"], "scope": row["scope"], "updatedUnixMs": row["updated"],
+                               "textBytes": len(row["text"].encode("utf-8"))} for row in self.drafts()]}
         if name == "offline.prune_dead":
             dead = self.db.execute("SELECT COUNT(*) FROM pending_creates_dead").fetchone()[0]
             return {"wouldDo": {"deadCreates": dead, "deadFieldEdits": 0}}
@@ -532,6 +589,8 @@ class App:
             if settled and FAULT == "ticket-fields-dropped-at-last-quit":  # the ids stay; nothing to show for them
                 self.db.execute("DELETE FROM ticket_field_values_v2")
                 self.db.commit()
+            if settled and FAULT == "draft-lost-at-last-quit":
+                self.save_drafts([])
             if settled and FAULT == "views-emptied-at-last-quit":
                 write(os.path.join(USER_DATA, "smatchet_views.json"), "[]")
             if settled and FAULT == "requeue-at-last-quit":
@@ -576,8 +635,10 @@ def serve(app):
                 return
             names = ["app.version", "config.get", "config.set", "tickets.list_active", "view.create", "view.list",
                      "pane.new", "pane.list", "pane.rename", "ticket.create", "offline.list_pending", "app.quit"]
-            if FAULT == "draft-command":
-                names.append("draft.save")
+            if app.current and FAULT != "draft-commands-gone":
+                names += ["draft.save"] if FAULT == "draft-save-only" else ["draft.save", "draft.list"]
+            if FAULT == "draft-command-unknown":
+                names.append("draft.discard")
             self.reply(200, {"tools": [{"name": name} for name in names]})
 
         def do_POST(self):

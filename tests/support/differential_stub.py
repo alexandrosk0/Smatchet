@@ -39,13 +39,15 @@ import differential  # noqa: E402  (its PNG writer)
 FAULTS = (
     "answer-changed", "answer-key-added", "command-added", "command-removed", "command-unclassified", "param-added",
     "request-body-changed", "request-extra-write", "request-header-changed", "request-extra-read", "request-read-storm",
-    "db-value-changed", "db-row-lost", "db-schema-changed", "queue-error-set", "file-setting-changed", "file-added",
-    "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
+    "db-value-changed", "db-row-lost", "db-schema-changed", "queue-error-set", "queue-not-tried", "file-setting-changed",
+    "file-added", "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
-    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "lua-length-wrong", "lua-no-length", "lua-length-changes", "never-quiet", "replay-no-read-back",
-    "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
-    "nested-file-changed", "image-first-differs",
+    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "lua-length-wrong",
+    "lua-no-length", "lua-length-changes", "never-quiet", "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
+    "nested-file-changed", "github-body-changed", "github-read-changed", "github-write-not-sent", "github-value-changed",
+    "image-first-differs",
+    "grid-commands-added",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -168,6 +170,11 @@ class App:
         self.commands = dict(COMMANDS)
         if self.fault == "command-added":
             self.commands["sync.tracker_status"] = (False, False, ())
+        if self.fault == "grid-commands-added":
+            for name in ("pane.new", "pane.close", "pane.reopen", "grid.column.move_left", "grid.column.move_right",
+                         "grid.column.narrow", "grid.column.widen", "view.save_active", "view.save_as_new"):
+                self.commands[name] = (False, False, ())
+        self.pane_drawn_at = 0.0  # a pane draws its grid, and so has columns, a moment after it is opened
         if self.fault == "command-removed":
             del self.commands["commands.search"]
         if self.fault == "command-unclassified":
@@ -204,12 +211,18 @@ class App:
 
     # ----------------------------------------------------------------- the tracker
 
+    @property
+    def github(self):
+        return self.config.get("tracker_type") == "GitHub"
+
     def http(self, method, path, body=None):
-        domain = self.config.get("domain")
-        if not domain or self.config.get("tracker_type") != "Jira":
+        domain = self.config.get("github_base_url" if self.github else "domain")
+        if not domain or self.config.get("tracker_type") not in ("Jira", "GitHub"):
             raise OSError("no tracker configured")
-        credentials = "%s:%s" % (self.config.get("email", ""), os.environ.get("SMATCHET_TRACKER_TOKEN", ""))
-        headers = {"Authorization": "Basic " + base64.b64encode(credentials.encode()).decode(),
+        token = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
+        credentials = "%s:%s" % (self.config.get("email", ""), token)
+        headers = {"Authorization": "Bearer " + token if self.github
+                   else "Basic " + base64.b64encode(credentials.encode()).decode(),
                    "Content-Type": "application/json", "Accept": "application/json", "User-Agent": "Smatchet"}
         if self.fault == "request-header-changed":
             headers["Accept"] = "*/*"
@@ -220,7 +233,26 @@ class App:
             text = response.read().decode("utf-8")
             return json.loads(text) if text else None
 
+    def github_sync(self):
+        document = "query($q: String!) { search(query: $q, type: ISSUE) { nodes { number title state } } }"
+        if self.fault == "github-read-changed":
+            document = document.replace("state", "state body")
+        repository = "%s/%s" % (self.config["github_owner"], self.config["github_repo"])
+        try:
+            answer = self.http("POST", "/graphql", {"query": document, "variables": {"q": "repo:%s is:issue" % repository}})
+        except (OSError, ValueError):
+            return False
+        self.db.execute("DELETE FROM tickets_v2")
+        for issue in answer["data"]["search"]["nodes"]:
+            title = issue["title"] + (" (as the candidate stores it)" if self.fault == "github-value-changed" else "")
+            self.db.execute("INSERT INTO tickets_v2 VALUES ('GitHub', ?, ?, ?, ?)",
+                            ("%s#%d" % (repository, issue["number"]), title, issue["state"].lower(), now_text()))
+        self.db.commit()
+        return True
+
     def sync(self):
+        if self.github:
+            return self.github_sync()
         try:
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
             if self.fault == "request-extra-read":
@@ -243,13 +275,17 @@ class App:
             if self.fault == "db-row-lost" and issue["key"] == "UPG-3":
                 continue
             status = issue["fields"]["status"]["name"]
-            if self.fault == "replay-no-read-back" and summary.startswith("Differential queued create"):
-                status = ""  # the row the create left, never read back from the tracker
             self.db.execute("INSERT INTO tickets_v2 VALUES ('Jira', ?, ?, ?, ?)", (issue["key"], summary, status, now_text()))
         self.db.commit()
         return True
 
     def send_create(self, payload):
+        if self.github:
+            body = {"title": payload["summary"]}
+            if self.fault == "github-body-changed":
+                body["labels"] = ["added-by-the-candidate"]
+            created = self.http("POST", "/repos/%s/issues" % payload["projectKey"], body)
+            return {"key": "%s#%d" % (payload["projectKey"], created["number"])}
         body = {"fields": {"issuetype": {"name": "Task"}, "project": {"key": payload["projectKey"]},
                            "summary": payload["summary"]}}
         if self.fault == "request-body-changed":
@@ -449,7 +485,7 @@ class App:
         payload = {"projectKey": args["projectKey"], "summary": args["summary"]}
         if not args.get("offline"):
             try:
-                if self.fault != "write-not-sent":
+                if self.fault != ("github-write-not-sent" if self.github else "write-not-sent"):
                     created = self.send_create(payload)
                     self.sync()
                     return {"queued": False, "id": created["key"]}
@@ -457,9 +493,13 @@ class App:
             except (OSError, ValueError):
                 pass
         error = "left by the candidate" if self.fault == "queue-error-set" else None
-        self.db.execute("INSERT INTO pending_creates (payload, backend_key, last_error, claimed_at) VALUES (?, 'Jira', ?, ?)",
-                        (json.dumps(payload), error, now_text()))
+        self.db.execute("INSERT INTO pending_creates (payload, backend_key, last_error, claimed_at) VALUES (?, ?, ?, ?)",
+                        (json.dumps(payload), "GitHub" if self.github else "Jira", error, now_text()))
         self.db.commit()
+        # The app looks at its queue at once when the first issue is put in it, and seconds later after that.
+        if (self.fault != "queue-not-tried"
+                and self.db.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0] == 1):
+            self.replay()
         return {"queued": True}
 
     def do_tickets_get(self, args):
@@ -467,6 +507,30 @@ class App:
             if ticket["id"] == args["id"]:
                 return ticket
         raise Refused("not-found")
+
+    # The new commands answer as the app does: a column goes by its key and only once the pane has drawn it
+    # (GestureKeyCommands.cpp), and a view without an unsaved change is not saved (AppViewCommands.cpp).
+    def do_pane_new(self, args):
+        self.pane_drawn_at = time.time() + 0.02  # shorter than a settled step waits at the bats cases' speed
+        return {"requested": True}
+
+    do_pane_reopen = do_pane_new
+
+    def do_pane_close(self, args):
+        return {"requested": True}
+
+    def do_grid_column_move_left(self, args):
+        drawn = ("id", "field:summary", "field:status") if time.time() >= self.pane_drawn_at else ()
+        if args.get("column") not in drawn:
+            raise Refused("validation-error", "The focused grid pane draws no column \"%s\"." % args.get("column"))
+        return {"requested": True}
+
+    do_grid_column_move_right = do_grid_column_narrow = do_grid_column_widen = do_grid_column_move_left
+
+    def do_view_save_active(self, args):
+        raise Refused("handler-error", "The active view has no unsaved query change.")
+
+    do_view_save_as_new = do_view_save_active
 
     def do_tickets_list_active(self, args):
         return {"items": self.tickets()}

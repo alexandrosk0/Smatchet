@@ -13,12 +13,14 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
 #include <map>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace drafts {
@@ -99,6 +101,13 @@ class DraftMap {
         return entries_.count(Key(surface, scope)) != 0;
     }
 
+    /// Whether Put of this new key would drop no other entry. For a writer that is not the user.
+    bool HasRoomFor(const std::string& surface, const std::string& scope, const std::string& text) const {
+        const std::size_t bytes = EntryBytes(Key(surface, scope), text, std::string());
+        return entries_.size() < limits_.MaxEntries && totalBytes_ <= limits_.MaxTotalBytes &&
+               bytes <= limits_.MaxTotalBytes - totalBytes_;
+    }
+
     bool Erase(const std::string& surface, const std::string& scope) { return EraseKey(Key(surface, scope)); }
 
     /// Erases only while the stored text is still `text`: a post that comes back after the user typed
@@ -133,6 +142,13 @@ class DraftMap {
     std::size_t Size() const { return entries_.size(); }
     std::size_t TotalBytes() const { return totalBytes_; }
 
+    /// Calls `visit(surface, scope, entry)` for every entry, ordered by surface and scope.
+    template <typename Visitor> void ForEach(Visitor visit) const {
+        for (const auto& kv : entries_) {
+            visit(kv.first.first, kv.first.second, kv.second);
+        }
+    }
+
     /// Adds every entry of `loaded` whose key is not here yet. A draft typed in this session wins over
     /// the copy read from disk at start.
     void MergeUnder(const DraftMap& loaded) {
@@ -141,6 +157,50 @@ class DraftMap {
                 Put(kv.first.first, kv.first.second, kv.second.Text, kv.second.Base, kv.second.UpdatedUnixMs);
             }
         }
+    }
+
+    /// Three-way merge of two copies that both started from `base`: a change made on one side only is taken, an erase
+    /// included. When both sides changed a draft, the newer text wins, and text wins over an erase.
+    static DraftMap Merge(const DraftMap& base, const DraftMap& mine, const DraftMap& theirs) {
+        std::vector<std::pair<const Key*, const DraftEntry*>> kept;
+        const auto consider = [&](const Key& key) {
+            const DraftEntry* const entry = PickMerged(base.Find(key), mine.Find(key), theirs.Find(key));
+            if (entry != nullptr) {
+                kept.emplace_back(&key, entry);
+            }
+        };
+        for (const auto& kv : mine.entries_) {
+            consider(kv.first);
+        }
+        for (const auto& kv : theirs.entries_) {
+            if (mine.entries_.count(kv.first) == 0) {
+                consider(kv.first);
+            }
+        }
+        // Oldest first, so that when both sides together are over a bound the oldest drafts are the ones dropped.
+        std::stable_sort(
+            kept.begin(), kept.end(),
+            [](const std::pair<const Key*, const DraftEntry*>& a, const std::pair<const Key*, const DraftEntry*>& b) {
+                return a.second->UpdatedUnixMs < b.second->UpdatedUnixMs;
+            });
+        DraftMap merged(mine.limits_);
+        for (const auto& kv : kept) {
+            merged.Put(kv.first->first, kv.first->second, kv.second->Text, kv.second->Base, kv.second->UpdatedUnixMs);
+        }
+        return merged;
+    }
+
+    /// True when both hold the same drafts (the times are not compared).
+    bool SameDrafts(const DraftMap& other) const {
+        if (entries_.size() != other.entries_.size()) {
+            return false;
+        }
+        for (const auto& kv : entries_) {
+            if (!SameEntry(&kv.second, other.Find(kv.first))) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /// The file image. Invalid UTF-8 in a draft is written as U+FFFD instead of throwing.
@@ -193,6 +253,32 @@ class DraftMap {
 
   private:
     using Key = std::pair<std::string, std::string>;
+
+    const DraftEntry* Find(const Key& key) const {
+        const auto it = entries_.find(key);
+        return it == entries_.end() ? nullptr : &it->second;
+    }
+
+    /// Null is "no draft".
+    static bool SameEntry(const DraftEntry* a, const DraftEntry* b) {
+        if (a == nullptr || b == nullptr) {
+            return a == b;
+        }
+        return a->Text == b->Text && a->Base == b->Base;
+    }
+
+    static const DraftEntry* PickMerged(const DraftEntry* base, const DraftEntry* mine, const DraftEntry* theirs) {
+        if (SameEntry(mine, base)) {
+            return theirs;
+        }
+        if (SameEntry(theirs, base) || theirs == nullptr) {
+            return mine;
+        }
+        if (mine == nullptr) {
+            return theirs;
+        }
+        return theirs->UpdatedUnixMs > mine->UpdatedUnixMs ? theirs : mine;
+    }
 
     bool KeyFits(const std::string& surface, const std::string& scope) const {
         return !surface.empty() && surface.size() <= limits_.MaxSurfaceBytes && scope.size() <= limits_.MaxScopeBytes;

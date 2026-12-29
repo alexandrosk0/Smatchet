@@ -82,6 +82,8 @@ case "$how" in
     slowexitasan) echo "[9000] ui-monkey: completed 2500 steps without a crash"
                   echo "==1234==ERROR: AddressSanitizer: heap-use-after-free on address 0x0"
                   echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"; echo "$pass" ;;
+    refused) echo "[9000] ui-monkey: completed 2500 steps without a crash"
+             echo "[spawn] WARN: app.quit was refused (HTTP 401); stopping the ephemeral instance"; echo "$pass" ;;
     slowexit) echo "[9000] ui-monkey: completed 2500 steps without a crash"
               echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"; echo "$pass" ;;
     died3) echo '{"command":"ui_test.run","error":{"childExitCode":3,"code":"child-died","message":"exited"},"ok":false}'; exit 4 ;;
@@ -105,6 +107,8 @@ case "$how" in
           printf 'spawn: child stdout/stderr: %s\r\n' "$BATS_TEST_TMPDIR/child.log"; printf '%s\r\n' "$pass" ;;
     luaerror) echo "[9000] ui-monkey: completed 2500 steps without a crash"
               echo "lua hook failed: runtime error: attempt to index a nil value"; echo "$pass" ;;
+    renderer) printf '%s\n' 't=1.0 level=INFO other line' 't=2.0 level=WARN Standalone DX12: no new frame' 't=3.0 level=WARN MCP: auth denied remote=127.0.0.1 status=401' > "$SMATCHET_DEBUG_LOG"
+              echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
     mute) ;;
 esac
 SH
@@ -211,6 +215,16 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     run grep -q "no-home" ui.calls
     [ "$status" -ne 0 ]
     grep -q "db=.*Smatchet_LocalCache.sqlite" ui.calls
+}
+
+@test "UI monkey: the renderer's lines of the app log are shown, and change no verdict" {
+    STUB_UI=renderer run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out finding)" = "0" ]
+    grep -q "Standalone DX12: no new frame" <<<"$output"
+    grep -q "MCP: auth denied" <<<"$output"
+    run grep -q "other line" <<<"$output"
+    [ "$status" -ne 0 ]
 }
 
 @test "UI monkey: several walks get distinct non-zero seeds and fresh profiles, and steps add up" {
@@ -325,6 +339,16 @@ case "${STUB_DUMP:-refused}" in
 esac
 SH
     chmod +x "$BATS_TEST_TMPDIR/winbin/"*
+    # Stands in for the Windows SDK debugger.
+    cat > "$BATS_TEST_TMPDIR/winbin/fakecdb" <<'SH'
+#!/usr/bin/env bash
+echo "cdb args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
+echo " # Call Site"; echo "00 Smatchet!RunRenderLoop"
+echo '{"ok":false} ui-monkey: completed 0 steps'
+exit "${STUB_CDB_RC:-0}"
+SH
+    chmod +x "$BATS_TEST_TMPDIR/winbin/fakecdb"
+    export UI_MONKEY_CDB=fakecdb
     export UI_MONKEY_PYTHON=fakepython
     export PATH="$BATS_TEST_TMPDIR/winbin:$PATH"
     export UI_MONKEY_EXIT_SECS=1 UI_MONKEY_DUMP_DIR="$BATS_TEST_TMPDIR/dumps"
@@ -341,6 +365,51 @@ SH
     [ "$(_out dump)" = "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
     [[ "$(_out dump_note)" == "minidump of pid 520:"* ]]
     grep -q -- "write-minidump.py --pid 520 --out $BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" "$BATS_TEST_TMPDIR/ui.calls"
+}
+
+@test "UI monkey: an app that refused to quit and is gone passes, and is counted" {
+    STUB_UI=refused run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out finding)" = "0" ]
+    [ "$(_out refused_quits)" = "1" ]
+    [[ "$output" == *"refused app.quit in walk 1"* ]]
+}
+
+@test "UI monkey: an app that refused to quit and is still running is kind hung" {
+    _app_never_exits
+    STUB_DUMP=ok STUB_UI=refused run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "hung" ]
+    [ "$(_out refused_quits)" = "1" ]
+    [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
+}
+
+@test "UI monkey: the CLI still prints the lines the soak script looks for" {
+    local cli="$REPO_ROOT/Source/Standalone"
+    grep -q '\[spawn\] WARN: app.quit was refused (' "$cli/CliSpawn.cpp"
+    grep -q '\[spawn\] WARN: could not stop the ephemeral instance' "$cli/CliSpawn.cpp"
+    grep -q 'still shutting down after' "$cli/CliDispatch.cpp"
+}
+
+@test "UI monkey: the stacks of a hang dump are printed, and neither they nor a failing debugger change the verdict" {
+    _app_never_exits
+    for code in 0 1; do
+        : > "$GITHUB_OUTPUT"; rm -f "$BATS_TEST_TMPDIR/ps.count"
+        STUB_CDB_RC="$code" STUB_DUMP=ok STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
+        [ "$status" -eq 1 ]
+        [ "$(_out kind)" = "hung" ]
+        [[ "$output" == *"00 Smatchet!RunRenderLoop"* ]]
+    done
+    [[ "$output" == *"cdb did not finish"* ]]
+    grep -q -- "cdb args=-z .* -y .* -i .*System32 -c ~\*kc 40; q" "$BATS_TEST_TMPDIR/ui.calls"
+}
+
+@test "UI monkey: without the debugger the log says that no stacks are printed" {
+    _app_never_exits
+    UI_MONKEY_CDB="" STUB_DUMP=ok STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "hung" ]
+    [[ "$output" == *"no stacks: cdb.exe (Windows SDK debugger) is not on this machine"* ]]
 }
 
 @test "write-minidump.py: off Windows it exits 1 with the reason and leaves no file; bad arguments exit 2" {

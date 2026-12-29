@@ -40,6 +40,8 @@ tool debug.mcp_status => visible-to=every-client inputSchema={"type":"object"}
 tool debug.thread_dump => visible-to=every-client inputSchema={"type":"object"}
 tool debug.window.resize => visible-to=every-client inputSchema={"type":"object"}
 tool debug.window.screenshot => visible-to=every-client inputSchema={"type":"object"}
+tool draft.list => visible-to=every-client inputSchema={"type":"object"}
+tool draft.save => visible-to=every-client inputSchema={"type":"object"}
 tool fields.get => visible-to=every-client inputSchema={"type":"object"}
 tool fields.icon_for => visible-to=every-client inputSchema={"type":"object"}
 tool fields.list_available => visible-to=every-client inputSchema={"type":"object"}
@@ -189,6 +191,10 @@ tool-argument debug.lua_log_test code => required=yes schema={"type":"string"}
 tool-argument debug.window.resize height => required=yes schema={"default":0,"type":"integer"}
 tool-argument debug.window.resize width => required=yes schema={"default":0,"type":"integer"}
 tool-argument debug.window.screenshot path => required=yes schema={"type":"string"}
+tool-argument draft.list limit => required=no schema={"default":50,"type":"integer"}
+tool-argument draft.list offset => required=no schema={"default":0,"type":"integer"}
+tool-argument draft.save description => required=no schema={"type":"string"}
+tool-argument draft.save summary => required=no schema={"type":"string"}
 tool-argument fields.get id => required=yes schema={"type":"string"}
 tool-argument fields.icon_for field => required=yes schema={"type":"string"}
 tool-argument fields.icon_for value => required=yes schema={"type":"string"}

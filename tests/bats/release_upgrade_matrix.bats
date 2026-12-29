@@ -87,20 +87,27 @@ _fails_with() {
     [[ "$output" == *"upgrade-matrix: FAILED"* ]]
 }
 
-@test "the matrix passes: two upgrades and one downgrade, data intact, queue replayed, uninstall clean" {
+@test "the matrix passes: two upgrades, one downgrade, two ways back and forward per release, uninstall clean" {
     _matrix
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
     [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
     [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (3 rows)"* ]]
+    [[ "$output" == *"PASS  back to v0.7.0 after the upgrade delivered its queue"* ]]
+    [[ "$output" == *"PASS  back to v0.6.9 after the upgrade delivered its queue"* ]]
+    [[ "$output" == *"PASS  back to v0.7.0, queue there, upgrade again"* ]]
+    [[ "$output" == *"PASS  back to v0.6.9, queue there, upgrade again"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (7 rows)"* ]]
     "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
 import json, sys
 report = json.load(open(sys.argv[1]))
-assert report["ok"] and len(report["rows"]) == 3, report
+assert report["ok"] and len(report["rows"]) == 7, report
 for row in report["rows"]:
-    assert row["finished"] and len(row["checks"]) >= 30, (row["name"], len(row["checks"]))
+    least = 15 if row["name"].startswith("back to ") else 30
+    assert row["finished"] and len(row["checks"]) >= least, (row["name"], len(row["checks"]))
 PY
+    # The row whose data the candidate creates carries a draft; the published releases cannot make one.
+    [[ "$output" == *"candidate data: the build lists the draft it keeps"* ]]
     # Nothing is left installed, and the tracker log shows the replays went over HTTP.
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     grep -q '"path": "/rest/api/3/issue"' "$W/work/row-1-upgrade-from-v0.7.0/tracker-requests.jsonl"
@@ -117,6 +124,30 @@ PY
     [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
     # The old build sent both creates, and the candidate had nothing left to send.
     [ "$(grep -c '"path": "/rest/api/3/issue"' "$W/work/row-2-downgrade-to-v0.6.9/tracker-requests.jsonl")" -eq 3 ]
+}
+
+@test "a published release from before the rollback fix gets no rollback rows, a build to be published always does" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    _matrix --candidate-is-published --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: no rollback rows: v0.7.0 was published before the fix of #3454 and #3460"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+}
+
+# ---- going back to an older build and forward again ------------------------------------------------
+
+@test "an older build that sends what the candidate had delivered fails (#3454)" {
+    _fails_with older-queue-stays "the old build sends no create the candidate had delivered -- "
+    [[ "$output" == *"FAIL  back to v0.7.0 after the upgrade delivered its queue"* ]]
+}
+
+@test "a candidate that says nothing of the queue in the older cache fails (#3460)" {
+    _fails_with older-queue-not-told "the creates queued during the rollback are listed, or the user is told of the older cache file -- "
+    [[ "$output" == *"FAIL  back to v0.6.9, queue there, upgrade again"* ]]
+}
+
+@test "a candidate that names the older cache file without its queued creates fails (#3460)" {
+    _fails_with older-queue-unreadable "the creates queued during the rollback are listed, or the user is told of the older cache file -- "
 }
 
 # ---- what an upgrade must not do to the user's data ------------------------------------------------
@@ -193,8 +224,39 @@ PY
     [[ "$output" != *"PASS  "* ]]
 }
 
-@test "a build with a draft command fails until drafts are in the data set" {
-    _fails_with draft-command "this build can create drafts (draft.save); add them to the data set"
+@test "a build with a draft command the data set does not use fails" {
+    _fails_with draft-command-unknown "no draft command the data set leaves out -- this build has the draft commands draft.discard and the data set uses draft.list, draft.save"
+}
+
+@test "a candidate that lost the draft commands fails: comparing no drafts proves nothing" {
+    _fails_with draft-commands-gone "candidate: the build has the commands that keep a draft -- without them no row carries a draft"
+}
+
+@test "a build that can save a draft and not list it fails: nothing could be compared" {
+    _fails_with draft-save-only "no draft command the data set leaves out -- this build has the draft commands draft.save and"
+}
+
+@test "a build that says it saved a draft and keeps none fails: no data is not a pass" {
+    _fails_with draft-not-kept "candidate data: the build lists the draft it keeps -- it lists {}"
+}
+
+@test "an upgrade that loses a kept draft fails" {
+    _fails_with draft-lost "candidate -> v0.7.0 -> candidate: every draft is listed with the same size -- the old build's data differs: quickcreate.summary / popup is gone"
+    [[ "$output" == *"every draft is in the drafts file with the same text -- the old build's data differs: quickcreate.summary / popup is gone"* ]]
+}
+
+@test "an upgrade that changes the text of a kept draft and not its size fails" {
+    _fails_with draft-changed "candidate -> v0.7.0 -> candidate: every draft is in the drafts file with the same text -- the old build's data differs: quickcreate.description / popup changed from"
+    [[ "$output" != *"FAIL: candidate -> v0.7.0 -> candidate: every draft is listed with the same size"* ]]
+}
+
+@test "a downgrade after which the candidate's drafts are gone fails, though the file is still there" {
+    _fails_with old-empties-drafts "candidate -> v0.7.0: every draft is in the drafts file with the same text -- the candidate's data differs: quickcreate.description / popup is gone"
+    [[ "$output" != *"FAIL: candidate -> v0.7.0: no user-data file is gone"* ]]
+}
+
+@test "a candidate that drops the kept drafts as its last session quits fails: no session follows" {
+    _fails_with draft-lost-at-last-quit "candidate again: the last quit left every draft in the drafts file with the same text -- the last session's data differs: quickcreate.description / popup is gone"
 }
 
 @test "an upgrade that adds a queued create fails" {
@@ -344,6 +406,22 @@ PY
 
 @test "a downgrade after which a saved view is gone fails" {
     _fails_with old-drops-view "candidate -> v0.7.0: every view is listed with the same name, query and fields -- the candidate's data differs: upgrade_matrix_view is gone"
+}
+
+@test "a setting the older release never had is noted, not counted as lost, on the way back to it" {
+    _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: v0.7.0 does not have the candidate's setting(s) bareDurationIsHours"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+}
+
+@test "a downgrade after which the older release no longer reports a setting it has fails" {
+    _fails_with old-forgets-setting "candidate -> v0.7.0: every setting keeps its value -- the candidate's data differs: logMinLevel is gone (was debug)"
+}
+
+@test "a downgrade that drops a setting only the candidate has fails once the candidate is back" {
+    _fails_with old-drops-newer-setting "candidate -> v0.7.0 -> candidate: every setting keeps its value -- the old build's data differs: bareDurationIsHours changed from true to false"
+    [[ "$output" == *"candidate -> v0.7.0: every setting the candidate saved is still in the settings file -- gone: bare_duration_is_hours"* ]] || { echo "$output"; false; }
 }
 
 @test "a downgrade that deletes the candidate's cache database fails" {
@@ -543,9 +621,10 @@ PY
 }
 
 @test "a candidate installer changed after its last install fails, though every row passed" {
-    # The candidate is installed four times (two upgrades, and twice in the downgrade row); it changes itself after the fourth.
+    # The candidate is installed ten times (two upgrades, twice in the downgrade row, three times per release in
+    # the rollback rows); it changes itself after the tenth.
     # shellcheck disable=SC2016
-    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 4 ] || printf "# touched\\n" >> "$0"\n' \
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 10 ] || printf "# touched\\n" >> "$0"\n' \
         "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
     _matrix
     [ "$status" -eq 1 ] || { echo "$output"; false; }
@@ -598,7 +677,7 @@ PY
     _matrix --candidate-tag v0.7.0 --baseline-tag v0.6.9 --releases 1 --min-releases 1
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" == *"upgrading from v0.6.9; downgrading to v0.6.9"* ]]
-    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (4 rows)"* ]]
     [[ "$output" != *"upgrade from v0.7.0"* ]]
     # On the way back 0.6.9's installer replaces the edited hooks script; that is said, and fails nothing.
     [[ "$output" == *"note: v0.6.9 replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"* ]]

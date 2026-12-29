@@ -276,10 +276,14 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         return;
     }
 
-    const std::shared_ptr<LocalCacheManager> cachedRows = std::atomic_load(&Cache);
-    const ViewsStore views = !droppedFieldId.empty() && cachedRows
-                                 ? ViewOfCachedColumns(*cachedRows, cacheBackendKey, toFetch, droppedFieldId)
-                                 : ConfigManager::LoadViewsOrBootstrap(cfg);
+    const auto viewsToAskFor = [&]() {
+        // Holds the cache only while it reads: a rebuild waits for every holder, and the request below can take long.
+        const std::shared_ptr<LocalCacheManager> cachedRows = std::atomic_load(&Cache);
+        return !droppedFieldId.empty() && cachedRows
+                   ? ViewOfCachedColumns(*cachedRows, cacheBackendKey, toFetch, droppedFieldId)
+                   : ConfigManager::LoadViewsOrBootstrap(cfg);
+    };
+    const ViewsStore views = viewsToAskFor();
 
     TrackerError err;
 

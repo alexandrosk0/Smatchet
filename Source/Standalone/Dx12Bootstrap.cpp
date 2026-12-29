@@ -1,4 +1,5 @@
 #include "Dx12Bootstrap.h"
+#include "Dx12GpuWaitPure.h"
 
 #if SMATCHET_STANDALONE_HAS_DX12
 
@@ -13,6 +14,7 @@
 #include "TunableLimits.h"
 #include "imgui_impl_dx12.h"
 
+#include <chrono>
 #include <cstring>
 #include <mutex>
 
@@ -155,6 +157,7 @@ struct Dx12Bootstrap::Impl {
     HANDLE FenceEvent = nullptr;
     HANDLE SwapChainWaitableObject = nullptr; // owned by the swapchain
     UINT64 FenceLastSignaledValue = 0;
+    UINT64 FenceEventTarget = 0; // the fence value FenceEvent was last registered for
     UINT FrameIndex = 0;
 
     FrameContext Frames[NUM_FRAMES_IN_FLIGHT];
@@ -166,6 +169,15 @@ struct Dx12Bootstrap::Impl {
     UINT CurrentBackBufferIdx = 0;
     int LastRenderedBackBufferIdx = 0;
     FrameContext* PendingFrameCtx = nullptr;
+    int SkippedFrames = 0; // in a row
+    int SkippedFramesTotal = 0;
+    bool ResizePending = false;
+    bool PresentedThisPass = false; // since the last NewFrame()
+    bool HoldsPacingSignal = false; // taken from the frame-latency object, and its Present failed
+    bool LoggedPresentFailure = false;
+    bool SignalFailed = false; // FenceLastSignaledValue is not on the queue yet
+    bool DeviceLost = false;
+    ComPtr<ID3D12Resource> CaptureReadback; // the copy target; kept until the GPU is done with it
     std::string AdapterDesc;
     bool Warp = false;
     bool ImguiBackendReady = false;
@@ -174,8 +186,16 @@ struct Dx12Bootstrap::Impl {
     bool CreateSwapChain(IDXGIFactory4* factory, HWND hwnd, std::string& err);
     void CreateRenderTargets();
     void CleanupRenderTargets();
-    void FlushGpu();
-    FrameContext* WaitForNextFrameResources();
+    bool CheckDeviceLost();
+    void SignalQueue();
+    bool WaitForFence(UINT64 target, std::uint32_t limitMs);
+    bool WaitForIdle(std::uint32_t limitMs) { return WaitForFence(FenceLastSignaledValue, limitMs); }
+    FrameContext* WaitForNextFrameResources(std::uint32_t limitMs);
+
+    // What dx12wait::WaitForGpu asks of a GPU.
+    UINT64 CompletedValue() const { return Fence->GetCompletedValue(); }
+    static std::uint64_t NowMs();
+    bool WaitForEvent(UINT64 target, std::uint32_t limitMs);
 };
 
 bool Dx12Bootstrap::Impl::CreateDevice(HWND hwnd, std::string& err) {
@@ -306,37 +326,105 @@ void Dx12Bootstrap::Impl::CleanupRenderTargets() {
     }
 }
 
-void Dx12Bootstrap::Impl::FlushGpu() {
-    if (!CommandQueue || !Fence || !FenceEvent) {
-        return;
+// A removed device (driver reset, adapter gone) never comes back: every later call on it fails and nothing runs.
+bool Dx12Bootstrap::Impl::CheckDeviceLost() {
+    if (DeviceLost || !Device) {
+        return DeviceLost;
     }
-    const UINT64 fenceValue = FenceLastSignaledValue + 1;
-    if (FAILED(CommandQueue->Signal(Fence.Get(), fenceValue))) {
-        return;
+    const HRESULT reason = Device->GetDeviceRemovedReason();
+    if (FAILED(reason)) {
+        DeviceLost = true;
+        LOG_ERROR("Standalone DX12: the graphics device was lost (0x%08lx). The window is no longer drawn; close and "
+                  "restart the app.",
+                  static_cast<unsigned long>(reason));
     }
-    FenceLastSignaledValue = fenceValue;
-    if (Fence->GetCompletedValue() < fenceValue) {
-        Fence->SetEventOnCompletion(fenceValue, FenceEvent);
-        WaitForSingleObject(FenceEvent, INFINITE);
-    }
+    return DeviceLost;
 }
 
-Dx12Bootstrap::Impl::FrameContext* Dx12Bootstrap::Impl::WaitForNextFrameResources() {
-    const UINT nextFrameIndex = FrameIndex + 1;
-    FrameIndex = nextFrameIndex;
+// Marks the end of the work submitted so far. The value advances even when Signal fails, so nothing takes that work
+// for finished; WaitForFence tries the signal again.
+void Dx12Bootstrap::Impl::SignalQueue() {
+    ++FenceLastSignaledValue;
+    SignalFailed = FAILED(CommandQueue->Signal(Fence.Get(), FenceLastSignaledValue));
+}
 
-    HANDLE waitableObjects[] = {SwapChainWaitableObject, nullptr};
-    DWORD numWaitableObjects = 1;
+std::uint64_t Dx12Bootstrap::Impl::NowMs() {
+    return static_cast<std::uint64_t>(
+        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch())
+            .count());
+}
 
-    FrameContext* frameCtx = &Frames[nextFrameIndex % NUM_FRAMES_IN_FLIGHT];
-    const UINT64 fenceValue = frameCtx->FenceValue;
-    if (fenceValue != 0) {
-        frameCtx->FenceValue = 0;
-        Fence->SetEventOnCompletion(fenceValue, FenceEvent);
-        waitableObjects[1] = FenceEvent;
-        numWaitableObjects = 2;
+bool Dx12Bootstrap::Impl::WaitForEvent(UINT64 target, std::uint32_t limitMs) {
+    // Once per value: a GPU that is stuck is asked again every frame, and each registration would add an entry.
+    if (FenceEventTarget != target) {
+        if (FAILED(Fence->SetEventOnCompletion(target, FenceEvent))) {
+            return false;
+        }
+        FenceEventTarget = target;
     }
-    WaitForMultipleObjects(numWaitableObjects, waitableObjects, TRUE, INFINITE);
+    return WaitForSingleObject(FenceEvent, limitMs) != WAIT_FAILED;
+}
+
+// False: the GPU may still use what was submitted up to `target`, so nothing of it may be reused or released.
+// True also when the device is lost, which can happen during the wait: check that again before the next GPU call.
+bool Dx12Bootstrap::Impl::WaitForFence(UINT64 target, std::uint32_t limitMs) {
+    if (CheckDeviceLost()) {
+        return true;
+    }
+    if (SignalFailed) {
+        SignalFailed = FAILED(CommandQueue->Signal(Fence.Get(), FenceLastSignaledValue));
+    }
+    return dx12wait::WaitForGpu(*this, target, limitMs);
+}
+
+// The next free frame slot, or nullptr when this frame has to be skipped. A skipped frame changes nothing here, so
+// the next call waits for the same slot again.
+Dx12Bootstrap::Impl::FrameContext* Dx12Bootstrap::Impl::WaitForNextFrameResources(std::uint32_t limitMs) {
+    FrameContext* frameCtx = &Frames[(FrameIndex + 1) % NUM_FRAMES_IN_FLIGHT];
+    const ImDrawData* drawData = ImGui::GetDrawData();
+    bool textureWorkPending = false;
+    if (drawData && drawData->Textures) {
+        for (const ImTextureData* tex : *drawData->Textures) {
+            textureWorkPending = textureWorkPending || tex->Status != ImTextureStatus_OK;
+        }
+    }
+
+    const std::uint64_t start = NowMs();
+    const UINT64 target = dx12wait::FrameFenceTarget(frameCtx->FenceValue, FenceLastSignaledValue, textureWorkPending);
+    // Resize() has used up this frame's wait when it is pending.
+    const bool slotFree = !ResizePending && WaitForFence(target, limitMs);
+    // After the fence, never together with it: a signal taken from the frame-latency object is gone, and only a
+    // frame that is drawn and presented gives it back.
+    dx12wait::PacingWait pacing = HoldsPacingSignal ? dx12wait::PacingWait::Signaled : dx12wait::PacingWait::TimedOut;
+    if (slotFree && !CheckDeviceLost() && !HoldsPacingSignal) {
+        const std::uint64_t waited = NowMs() - start;
+        const DWORD left = waited < limitMs ? static_cast<DWORD>(limitMs - waited) : 0;
+        const DWORD result = WaitForSingleObject(SwapChainWaitableObject, left);
+        pacing = result == WAIT_OBJECT_0  ? dx12wait::PacingWait::Signaled
+                 : result == WAIT_TIMEOUT ? dx12wait::PacingWait::TimedOut
+                                          : dx12wait::PacingWait::Failed;
+    }
+
+    if (dx12wait::DecideFrame(DeviceLost, ResizePending, slotFree, pacing) == dx12wait::FrameAction::Skip) {
+        ++SkippedFrames;
+        ++SkippedFramesTotal;
+        if (!DeviceLost && dx12wait::ShouldLogStall(SkippedFrames)) {
+            LOG_WARN("Standalone DX12: no new frame for %d attempts (GPU %s). Drawing waits; the app keeps running.",
+                     SkippedFrames, slotFree ? "idle, the swap chain takes no frame" : "still busy");
+        }
+        // A skip that did not wait would let the frame loop spin.
+        const std::uint64_t waited = NowMs() - start;
+        if (waited < 16) {
+            Sleep(static_cast<DWORD>(16 - waited));
+        }
+        return nullptr;
+    }
+    if (SkippedFrames >= dx12wait::kSkippedFramesBeforeLog) {
+        LOG_INFO("Standalone DX12: drawing again after %d skipped frames.", SkippedFrames);
+    }
+    SkippedFrames = 0;
+    HoldsPacingSignal = false;
+    ++FrameIndex;
     return frameCtx;
 }
 
@@ -401,14 +489,19 @@ void Dx12Bootstrap::NewFrame() {
     if (!d || !d->ImguiBackendReady) {
         return;
     }
+    d->PresentedThisPass = false;
     ImGui_ImplDX12_NewFrame();
 }
 
-void Dx12Bootstrap::BeginFrame(const ImVec4& clearColor) {
+bool Dx12Bootstrap::BeginFrame(const ImVec4& clearColor, bool frameIsCaptured) {
     if (!d || !d->SwapChain) {
-        return;
+        return false;
     }
-    Impl::FrameContext* frameCtx = d->WaitForNextFrameResources();
+    Impl::FrameContext* frameCtx =
+        d->WaitForNextFrameResources(frameIsCaptured ? dx12wait::kFlushWaitMs : dx12wait::kFrameWaitMs);
+    if (!frameCtx) {
+        return false;
+    }
     const UINT backBufferIdx = d->SwapChain->GetCurrentBackBufferIndex();
     d->PendingFrameCtx = frameCtx;
     d->CurrentBackBufferIdx = backBufferIdx;
@@ -433,10 +526,11 @@ void Dx12Bootstrap::BeginFrame(const ImVec4& clearColor) {
     d->CommandList->OMSetRenderTargets(1, &d->RtvHandles[backBufferIdx], FALSE, nullptr);
     ID3D12DescriptorHeap* heaps[] = {d->SrvHeap.Get()};
     d->CommandList->SetDescriptorHeaps(1, heaps);
+    return true;
 }
 
 void Dx12Bootstrap::RenderDrawData(ImDrawData* drawData) {
-    if (!d || !drawData || !d->CommandList) {
+    if (!d || !drawData || !d->CommandList || !d->PendingFrameCtx) {
         return;
     }
     ImGui_ImplDX12_RenderDrawData(drawData, d->CommandList.Get());
@@ -459,16 +553,25 @@ void Dx12Bootstrap::Present(int syncInterval) {
     ID3D12CommandList* lists[] = {d->CommandList.Get()};
     d->CommandQueue->ExecuteCommandLists(1, lists);
 
-    d->SwapChain->Present(static_cast<UINT>(syncInterval), 0);
+    const HRESULT hr = d->SwapChain->Present(static_cast<UINT>(syncInterval), 0);
+    if (FAILED(hr)) {
+        // No frame was queued, so the frame-latency object gets no signal back: keep the one this frame took. A lost
+        // device is handled by the check before the next wait.
+        d->HoldsPacingSignal = true;
+        if (!d->LoggedPresentFailure) {
+            d->LoggedPresentFailure = true;
+            LOG_ERROR("Standalone DX12: Present failed (0x%08lx).", static_cast<unsigned long>(hr));
+        }
+        Sleep(16); // nothing else paces a loop whose every Present fails
+    }
+    d->PresentedThisPass = true;
 
-    const UINT64 fenceValue = d->FenceLastSignaledValue + 1;
-    d->CommandQueue->Signal(d->Fence.Get(), fenceValue);
-    d->FenceLastSignaledValue = fenceValue;
-    d->PendingFrameCtx->FenceValue = fenceValue;
+    d->SignalQueue();
+    d->PendingFrameCtx->FenceValue = d->FenceLastSignaledValue;
     d->PendingFrameCtx = nullptr;
 }
 
-void Dx12Bootstrap::Resize(int width, int height) {
+void Dx12Bootstrap::Resize(int width, int height, bool frameIsCaptured) {
     if (!d || !d->SwapChain) {
         return;
     }
@@ -476,9 +579,14 @@ void Dx12Bootstrap::Resize(int width, int height) {
         return;
     }
     if (width == d->Width && height == d->Height) {
+        d->ResizePending = false;
         return;
     }
-    d->FlushGpu();
+    // Busy: keep the old size and draw nothing until it can change. The caller passes the new size every frame.
+    d->ResizePending = !d->WaitForIdle(frameIsCaptured ? dx12wait::kFlushWaitMs : dx12wait::kFrameWaitMs);
+    if (d->ResizePending || d->CheckDeviceLost()) {
+        return;
+    }
     d->CleanupRenderTargets();
     const HRESULT hr =
         d->SwapChain->ResizeBuffers(Impl::NUM_BACK_BUFFERS, static_cast<UINT>(width), static_cast<UINT>(height),
@@ -496,7 +604,11 @@ bool Dx12Bootstrap::CaptureBackbuffer(std::vector<uint8_t>& rgba, int& width, in
     if (!d || !d->Device || !d->SwapChain) {
         return false;
     }
-    d->FlushGpu();
+    // Without a frame in this pass (skipped, or the window is minimised) the back buffer shows an older one. A bug
+    // report must not get that: it was drawn before the text was redacted.
+    if (!d->PresentedThisPass || !d->WaitForIdle(dx12wait::kFlushWaitMs) || d->CheckDeviceLost()) {
+        return false;
+    }
     ID3D12Resource* src = d->RenderTargets[d->LastRenderedBackBufferIdx].Get();
     if (!src) {
         return false;
@@ -522,9 +634,10 @@ bool Dx12Bootstrap::CaptureBackbuffer(std::vector<uint8_t>& rgba, int& width, in
     bufDesc.Format = DXGI_FORMAT_UNKNOWN;
     bufDesc.SampleDesc.Count = 1;
     bufDesc.Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR;
-    ComPtr<ID3D12Resource> readback;
+    ComPtr<ID3D12Resource>& readback = d->CaptureReadback;
     if (FAILED(d->Device->CreateCommittedResource(&heapProps, D3D12_HEAP_FLAG_NONE, &bufDesc,
-                                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr, IID_PPV_ARGS(&readback)))) {
+                                                  D3D12_RESOURCE_STATE_COPY_DEST, nullptr,
+                                                  IID_PPV_ARGS(readback.ReleaseAndGetAddressOf())))) {
         return false;
     }
 
@@ -556,7 +669,10 @@ bool Dx12Bootstrap::CaptureBackbuffer(std::vector<uint8_t>& rgba, int& width, in
 
     ID3D12CommandList* lists[] = {d->CommandList.Get()};
     d->CommandQueue->ExecuteCommandLists(1, lists);
-    d->FlushGpu();
+    d->SignalQueue();
+    if (!d->WaitForIdle(dx12wait::kFlushWaitMs) || d->CheckDeviceLost()) {
+        return false; // the copy may still be writing; the next capture waits for it before it replaces the buffer
+    }
 
     void* mapped = nullptr;
     const D3D12_RANGE readRange = {0, static_cast<SIZE_T>(totalBytes)};
@@ -572,17 +688,32 @@ bool Dx12Bootstrap::CaptureBackbuffer(std::vector<uint8_t>& rgba, int& width, in
     }
     const D3D12_RANGE noWrite = {0, 0};
     readback->Unmap(0, &noWrite);
+    readback.Reset();
     width = w;
     height = h;
     return true;
 }
 
-void Dx12Bootstrap::Shutdown() {
+bool Dx12Bootstrap::Shutdown() {
     if (!d) {
-        return;
+        return true;
     }
     if (d->CommandQueue && d->Fence && d->FenceEvent) {
-        d->FlushGpu();
+        d->SignalQueue();
+        if (!d->WaitForIdle(dx12wait::kFlushWaitMs)) {
+            LOG_ERROR(
+                "Standalone DX12: the GPU is still busy at exit (fence %llu of %llu, %d frames skipped). Its memory "
+                "is left to the end of the process.",
+                static_cast<unsigned long long>(d->CompletedValue()),
+                static_cast<unsigned long long>(d->FenceLastSignaledValue), d->SkippedFramesTotal);
+            // The caller cannot destroy the ImGui context now, which is what writes the last layout changes.
+            if (ImGui::GetCurrentContext() && ImGui::GetFrameCount() > 0) {
+                ImGui::SaveIniSettingsToDisk(ImGui::GetIO().IniFilename);
+            }
+            (void)d.release(); // deliberately never freed: the GPU may still read and write it
+            return false;
+        }
+        LOG_INFO("Standalone DX12: the GPU is idle at exit (%d frames skipped).", d->SkippedFramesTotal);
     }
     if (d->ImguiBackendReady) {
         ImGui_ImplDX12_Shutdown();
@@ -592,6 +723,7 @@ void Dx12Bootstrap::Shutdown() {
         CloseHandle(d->FenceEvent);
         d->FenceEvent = nullptr;
     }
+    return true;
 }
 
 std::string Dx12Bootstrap::AdapterDescription() const { return d ? d->AdapterDesc : std::string(); }
@@ -620,12 +752,12 @@ bool Dx12Bootstrap::Init(void*, int, int, std::string& err) {
     return false;
 }
 void Dx12Bootstrap::NewFrame() {}
-void Dx12Bootstrap::BeginFrame(const ImVec4&) {}
+bool Dx12Bootstrap::BeginFrame(const ImVec4&, bool) { return false; }
 void Dx12Bootstrap::RenderDrawData(ImDrawData*) {}
 void Dx12Bootstrap::Present(int) {}
-void Dx12Bootstrap::Resize(int, int) {}
+void Dx12Bootstrap::Resize(int, int, bool) {}
 bool Dx12Bootstrap::CaptureBackbuffer(std::vector<uint8_t>&, int&, int&) { return false; }
-void Dx12Bootstrap::Shutdown() {}
+bool Dx12Bootstrap::Shutdown() { return true; }
 std::string Dx12Bootstrap::AdapterDescription() const { return std::string(); }
 bool Dx12Bootstrap::IsWarp() const { return false; }
 
