@@ -19,6 +19,7 @@
 #include "Persistence/ISyncCache.h"
 #include "Sync/TicketSyncService.h"
 #include "TicketSyncMeta.h"
+#include "Ui/GroupReloadMarks.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
@@ -742,7 +743,7 @@ std::string OnlyMember(const Result<std::vector<TrackerUser>>& r) {
 
 } // namespace
 
-TEST_CASE("group members: a pane asks its tracker once and keeps the answer") {
+TEST_CASE("group members: a pane asks its tracker once and keeps the answer for that site only (#2990)") {
     Rig rig;
     GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
     REQUIRE(pane != nullptr);
@@ -753,18 +754,39 @@ TEST_CASE("group members: a pane asks its tracker once and keeps the answer") {
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
     CHECK(first->Lookups == 1);
 
-    // Known bug #2990: the names of the first site also answer for the second one.
     const auto second = std::make_shared<GroupClient>("Bo");
     const std::string secondKey = UseSite("second.atlassian.net");
     REQUIRE(secondKey != firstKey);
+    // Preferences names the new site while the pane still shows the old one: neither may be asked for the other.
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "team", true).has_value());
+    CHECK(first->Lookups == 1);
     (void)pane->InstallBackend(second, secondKey);
     REQUIRE(pane->LatchBackend().CacheKey == secondKey);
-    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
     CHECK(first->Lookups == 1);
-    CHECK(second->Lookups == 0);
+    CHECK(second->Lookups == 1);
 }
 
-TEST_CASE("group members: an answer that arrives after a site switch") {
+TEST_CASE("group members: a reload asks the tracker again and keeps the new answer (#2990)") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto client = std::make_shared<GroupClient>("Ana");
+    (void)pane->InstallBackend(client, UseSite("first.atlassian.net"));
+    REQUIRE(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    client->SetGroupMembers("team", {Member("Cy")});
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team", true)) == "Cy");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Cy");
+    CHECK(client->Lookups == 2);
+
+    // A reload that fails keeps the last known names.
+    client->Down = true;
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "team", true).has_value());
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Cy");
+}
+
+TEST_CASE("group members: an answer that arrives after a site switch is not kept for the new site (#2990)") {
     Rig rig;
     GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
     REQUIRE(pane != nullptr);
@@ -772,12 +794,12 @@ TEST_CASE("group members: an answer that arrives after a site switch") {
     const auto second = std::make_shared<GroupClient>("Bo");
     (void)pane->InstallBackend(first, UseSite("first.atlassian.net"));
     first->OnFetch = [&]() { (void)pane->InstallBackend(second, UseSite("second.atlassian.net")); };
-    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    (void)rig.App.FetchPaneGroupMembers("p", "team");
+    REQUIRE(pane->LatchBackend().Backend == second);
 
-    // Known bug #2990: the late answer of the first site is kept for the second one.
-    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
     CHECK(first->Lookups == 1);
-    CHECK(second->Lookups == 0);
+    CHECK(second->Lookups == 1);
 }
 
 TEST_CASE("group members: a failed lookup is reported and asked again") {
@@ -936,4 +958,28 @@ TEST_CASE("pane roster: a pane gets the ticket it asked for although another pan
         return !rig.StatusOf("A-3").empty();
     }));
     CHECK(rig.StatusOf("A-3") == "Done");
+}
+
+TEST_CASE("User Info: a member reload that the window's close cut short is asked for again") {
+    smatchet::ui::GroupReloadMarks marks;
+    CHECK_FALSE(marks.Begin("devs")); // the first read may use the names the pane knows
+    marks.Finish();
+    CHECK_FALSE(marks.IsAsked("devs"));
+
+    marks.Ask("devs");
+    CHECK(marks.IsAsked("devs"));
+    CHECK(marks.Begin("devs"));
+    CHECK_FALSE(marks.IsAsked("devs")); // one press, one read
+    marks.CutShort();                   // the close drops the answer
+    marks.Finish();
+    CHECK(marks.IsAsked("devs"));
+    CHECK(marks.Begin("devs")); // the next open asks the tracker
+    marks.Finish();
+    marks.CutShort(); // nothing was running
+    CHECK_FALSE(marks.IsAsked("devs"));
+
+    marks.Begin("devs");
+    marks.Clear(); // another user: a read left over from the last one marks nothing
+    marks.CutShort();
+    CHECK_FALSE(marks.IsAsked("devs"));
 }
