@@ -210,6 +210,33 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         CloseQuickCreate(ctx);
     };
 
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_LateDraftShowsInTheOpenWindow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // The drafts file could be read only after the window was open: yesterday's draft turns up under it.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        smatchet::drafts::Put("quickcreate.summary", "popup", "Yesterday");
+        smatchet::drafts::Put("quickcreate.description", "popup", "Its text");
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "Yesterday");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Its text");
+        CloseQuickCreate(ctx);
+
+        // It turns up under typed text, and that text is then removed: only what the window showed may go.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("x");
+        ctx->Yield(3);
+        smatchet::drafts::Put("quickcreate.description", "popup", "Never shown");
+        smatchet::drafts::Put("quickcreate.maybe_created", "popup", "1");
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "Never shown");
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.maybe_created").c_str(), "1");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Never shown");
+        CloseQuickCreate(ctx);
+    };
+
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftIsNotSentUnseen");
     t->TestFunc = [](ImGuiTestContext* ctx) {
         // The key goes down in the frame the draft comes up, first in an open window, then as the window opens.

@@ -14,6 +14,7 @@
 
 #include <ghc/filesystem.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <condition_variable>
 #include <cstdint>
@@ -35,6 +36,8 @@ using Clock = std::chrono::steady_clock;
 
 // After a failed write, wait this long before trying again so a full disk is not retried every pause.
 constexpr std::chrono::seconds kRetryAfterFailedWrite(5);
+/// While the file was there at the start and could not be read: how often the worker looks again.
+constexpr std::chrono::seconds kRetryFirstRead(1);
 // How long the start, and the last save, wait for a file another program (a virus scanner, a backup, a second window)
 // holds just now.
 constexpr std::chrono::milliseconds kBusyFileWait(1500);
@@ -213,13 +216,30 @@ void LoadOnWorker(StoreState& s, const std::string& path) {
     DraftMap disk(s.map.Limits());
     const FileRead read = ReadDraftFileWaiting(s, path, false, disk);
     if (read == FileRead::Unreadable) {
-        LOG_WARN("DraftStore: '%s' cannot be read now; it is read again before the first save", path.c_str());
+        LOG_WARN("DraftStore: '%s' cannot be read now; the worker keeps trying", path.c_str());
     }
     std::lock_guard<std::mutex> lk(s.mu);
     if (read != FileRead::Unreadable) {
         ApplyFirstReadLocked(s, disk);
     }
     s.loaded = true;
+}
+
+// Tries once more to read the file that could not be read at the start. Called with the lock released.
+void RetryFirstReadOnWorker(StoreState& s, const std::string& path) {
+    std::unique_ptr<persistence::FileLease> lease; // without it, another instance could be replacing the file now
+    if (persistence::FileLease::TryAcquire(path + ".lock", lease) == persistence::FileLease::Result::InUse) {
+        return;
+    }
+    DraftMap disk(s.map.Limits());
+    if (ReadDraftFile(path, disk) == FileRead::Unreadable) {
+        return;
+    }
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!s.fileKnown) {
+        ApplyFirstReadLocked(s, disk);
+        LOG_INFO("DraftStore: '%s' can be read now", path.c_str());
+    }
 }
 
 // Serializes this window's saves with those of any other window on the same file. Null when the folder has no locks.
@@ -303,6 +323,7 @@ void WorkerMain(const std::string& path) {
     for (;;) {
         DraftMap snapshot;
         bool finalWrite = false;
+        bool readAgain = false;
         {
             std::unique_lock<std::mutex> lk(s.mu);
             for (;;) {
@@ -314,7 +335,13 @@ void WorkerMain(const std::string& path) {
                     break;
                 }
                 if (s.dirty) {
-                    s.cv.wait_until(lk, NextWakeLocked(s));
+                    s.cv.wait_until(lk, NextWakeLocked(s)); // the save reads the file first
+                } else if (!s.fileKnown) {
+                    // Nothing to save, so no save will read the file: until it is known, draft commands are refused.
+                    readAgain = s.cv.wait_for(lk, kRetryFirstRead) == std::cv_status::timeout;
+                    if (readAgain) {
+                        break;
+                    }
                 } else {
                     s.cv.wait(lk);
                 }
@@ -322,9 +349,16 @@ void WorkerMain(const std::string& path) {
             if (s.stopRequested && !s.dirty) {
                 return;
             }
-            finalWrite = s.stopRequested;
-            snapshot = s.map;
-            s.dirty = false;
+            readAgain = readAgain && !s.stopRequested && !s.dirty;
+            if (!readAgain) {
+                finalWrite = s.stopRequested;
+                snapshot = s.map;
+                s.dirty = false;
+            }
+        }
+        if (readAgain) {
+            RetryFirstReadOnWorker(s, path);
+            continue;
         }
         WriteOnWorker(s, path, snapshot, finalWrite);
         if (finalWrite) {
@@ -473,7 +507,36 @@ void EraseAll(const std::string& scope, const std::vector<std::string>& surfaces
         std::lock_guard<std::mutex> lk(s.mu);
         bool changed = false;
         for (const std::string& surface : surfaces) {
+            EarlyErase early;
+            early.Surface = surface;
+            early.Scope = scope;
+            const bool remembered = RememberEraseLocked(s, std::move(early));
+            changed = s.map.Erase(surface, scope) || remembered || changed;
+        }
+        if (!changed) {
+            return;
+        }
+        MarkChangedLocked(s);
+    }
+    s.cv.notify_one();
+}
+
+void EraseShown(const std::string& scope, const std::vector<std::string>& shown, const std::vector<std::string>& texts,
+                const std::vector<std::string>& notes) {
+    StoreState& s = State();
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        bool changed = false;
+        for (const std::string& surface : shown) {
             changed = s.map.Erase(surface, scope) || changed;
+        }
+        const bool textLeft = std::any_of(texts.begin(), texts.end(), [&s, &scope](const std::string& surface) {
+            return s.map.Contains(surface, scope);
+        });
+        if (!textLeft) {
+            for (const std::string& surface : notes) {
+                changed = s.map.Erase(surface, scope) || changed;
+            }
         }
         if (!changed) {
             return;
@@ -520,7 +583,8 @@ void EraseSurface(const std::string& surface) {
 namespace {
 
 // The file was read and the worker will write the next change. Caller holds the lock.
-bool ReadyLocked(const StoreState& s) { return s.running && !s.stopRequested && s.loaded; }
+// `loaded` alone is not enough: it is also set when the file is there and could not be read.
+bool ReadyLocked(const StoreState& s) { return s.running && !s.stopRequested && s.loaded && s.fileKnown; }
 
 // Stores every row that has text, or none of them, and drops no other draft for it. None of the keys is in `map`.
 PutIfNoneResult PutAllLocked(DraftMap& map, const std::string& scope, const DraftTexts& texts,
@@ -602,10 +666,15 @@ void ResetForTests() {
     StoreState& s = State();
     {
         std::lock_guard<std::mutex> lk(s.mu);
-        if (s.map.Size() == 0) {
+        const bool wasEmpty = s.map.Size() == 0;
+        s.map.Clear();
+        if (!s.running) {
+            s.dirty = false; // or the next Start would have a save waiting that no test asked for
             return;
         }
-        s.map.Clear();
+        if (wasEmpty) {
+            return;
+        }
         MarkChangedLocked(s);
     }
     s.cv.notify_one();

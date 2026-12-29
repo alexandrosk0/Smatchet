@@ -30,6 +30,17 @@ inline const std::vector<std::string>& QuickCreateSurfaces() {
     return surfaces;
 }
 
+/// The entries that hold the user's text, and those that say something about it.
+inline const std::vector<std::string>& QuickCreateTextSurfaces() {
+    static const std::vector<std::string> surfaces = {kQuickCreateSummarySurface, kQuickCreateDescriptionSurface};
+    return surfaces;
+}
+inline const std::vector<std::string>& QuickCreateNoteSurfaces() {
+    static const std::vector<std::string> surfaces = {kQuickCreateMaybeCreatedSurface, kQuickCreateMentionSiteSurface,
+                                                      kQuickCreateSavedByCommandSurface};
+    return surfaces;
+}
+
 /// The fields' buffer sizes, the ending NUL included.
 constexpr std::size_t kQuickCreateSummaryBufBytes = 1024u;
 constexpr std::size_t kQuickCreateDescriptionBufBytes = 64u * 1024u;

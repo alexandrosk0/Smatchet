@@ -353,6 +353,12 @@ SEQUENCES = {
         step("app.set_readonly", {"on": True}, confirm=True),
         step("ticket.create", {"projectKey": PROJECT, "summary": "Differential refused"}, confirm=True, expect="backend-error"),
         step("app.set_readonly", {"on": False}, confirm=True),
+        # An unsent issue, kept on disk: the settings files after this session hold it. The second save must be
+        # refused, because a kept draft is never replaced. The sweep then opens the Create issue window on it.
+        step("draft.list"),
+        step("draft.save", {"summary": "Differential draft", "description": "Kept, never sent \u2014 \u00e9\u00f1\u00fc"}),
+        step("draft.save", {"summary": "Differential second draft"}, expect="handler-error"),
+        step("draft.list"),
     ],
     # After the interface sweep: an image of the window through the command, then the state read back.
     "interface-end": [

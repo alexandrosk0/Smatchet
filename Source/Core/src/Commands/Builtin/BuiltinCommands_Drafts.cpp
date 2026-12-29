@@ -36,7 +36,8 @@ bool FitsField(const std::string& text, std::size_t bufBytes) {
 
 CommandResult NotReady() {
     return CommandResult::Failure(ErrorCode::HandlerError,
-                                  "Drafts are not available: the app is still starting, or it runs without a UI.",
+                                  "Drafts are not available: the app is still starting, it runs without a UI, or its "
+                                  "drafts file could not be read yet.",
                                   "Try again once the app's window is up.");
 }
 

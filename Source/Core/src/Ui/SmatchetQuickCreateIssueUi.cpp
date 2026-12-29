@@ -124,12 +124,32 @@ bool CommandDraftKept() {
     return smatchet::drafts::Get(kQuickCreateSavedByCommandSurface, kQuickCreateDraftScope, note);
 }
 
-// Everything the store keeps for this window, in one step.
-void EraseQuickCreateEntries() {
+void ForgetSyncedQuickCreateText() {
     s_quickCreateShowsCommandDraft = false;
-    smatchet::drafts::EraseAll(kQuickCreateDraftScope, smatchet::drafts::QuickCreateSurfaces());
     s_quickCreateSyncedSummary.clear();
     s_quickCreateSyncedDescription.clear();
+}
+
+// Everything the store keeps for this window, in one step.
+void EraseQuickCreateEntries() {
+    smatchet::drafts::EraseAll(kQuickCreateDraftScope, smatchet::drafts::QuickCreateSurfaces());
+    ForgetSyncedQuickCreateText();
+}
+
+// The fields were only emptied: what they showed goes. A kept text that this window never showed (the drafts file could
+// be read only after the window was open) stays, and comes up in the empty fields.
+void EraseShownQuickCreateEntries() {
+    std::vector<std::string> shown;
+    if (!s_quickCreateSyncedSummary.empty()) {
+        shown.push_back(kQuickCreateSummaryDraftSurface);
+    }
+    if (!s_quickCreateSyncedDescription.empty()) {
+        shown.push_back(kQuickCreateDescriptionDraftSurface);
+        shown.push_back(kQuickCreateMentionSiteSurface);
+    }
+    smatchet::drafts::EraseShown(kQuickCreateDraftScope, shown, smatchet::drafts::QuickCreateTextSurfaces(),
+                                 smatchet::drafts::QuickCreateNoteSurfaces());
+    ForgetSyncedQuickCreateText();
 }
 
 void SyncQuickCreateDraft(const UiDrawSession& d) {
@@ -146,8 +166,9 @@ void SyncQuickCreateDraft(const UiDrawSession& d) {
         EraseQuickCreateEntries();
     }
     if (summary[0] == '\0' && editedDescription[0] == '\0') {
-        // Nothing kept any more, so no note either: a later draft could be mistaken for the one it was about.
-        EraseQuickCreateEntries();
+        // Usually nothing is kept any more then, so no note either: a later draft could be mistaken for the one it was
+        // about.
+        EraseShownQuickCreateEntries();
         return;
     }
     if (s_quickCreateSyncedSummary != summary) {
@@ -218,19 +239,20 @@ void RestoreQuickCreateDraft(const AppController& app, UiDrawSession& d, bool op
     s_quickCreateSyncedDescription = d.quickCreateDescUserEdited ? BufCStr(d.quickCreateDescBuf) : "";
 }
 
-// draft.save can write while the window is open. With nothing typed, the draft comes up at once: kept unseen, it
-// would be lost to the next text typed here. True in the frame in which it comes up.
+// A draft can turn up while the window is open: draft.save wrote it, or the drafts file could be read only now. With
+// nothing typed it comes up at once: kept unseen, it would be lost to the next text typed here. True in the frame in
+// which it comes up.
 bool ShowDraftSavedWhileOpen(const AppController& app, UiDrawSession& d) {
     // The texts themselves, not "was edited" or "was restored": those stay set when the user empties a field by hand.
     const bool anyText = BufCStr(d.quickCreateSummaryBuf)[0] != '\0' ||
                          (d.quickCreateDescUserEdited && BufCStr(d.quickCreateDescBuf)[0] != '\0');
-    if (anyText || d.quickCreateInFlight || s_quickCreateSyncSuspended || !CommandDraftKept()) {
+    if (anyText || d.quickCreateInFlight || s_quickCreateSyncSuspended) {
         return false;
     }
     smatchet::drafts::DraftEntry kept;
     if (!smatchet::drafts::Get(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope, kept) &&
         !smatchet::drafts::Get(kQuickCreateDescriptionDraftSurface, kQuickCreateDraftScope, kept)) {
-        return false; // a note whose text a full store dropped: nothing to show, and the caret must stay in its field
+        return false; // nothing kept, or a note whose text a full store dropped: the caret must stay in its field
     }
     // The caret may be in a field: ImGui's own copy would write its old text over the new one.
     SmatchetInput::DropFieldEdit(s_summaryInputId);
@@ -277,7 +299,7 @@ void DrawQuickCreateDraftNotice(AppController& app, UiDrawSession& d) {
         AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, std::string());
         d.quickCreateDescUserEdited = false;
         s_quickCreateDraftRestored = false;
-        EraseQuickCreateEntries();
+        EraseShownQuickCreateEntries();
         LaunchContextPrefill(app, d);
     }
 }

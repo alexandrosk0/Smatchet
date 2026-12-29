@@ -48,6 +48,11 @@ void Erase(const std::string& surface, const std::string& scope);
 /// writer's entries are seen, or go, together and never in part.
 std::map<std::string, std::string> GetAll(const std::string& scope, const std::vector<std::string>& surfaces);
 void EraseAll(const std::string& scope, const std::vector<std::string>& surfaces);
+/// The user emptied fields that held the entries `shown`: drops those, and `notes` too once none of `texts` is left,
+/// in one step. Entries the user never saw stay: the ones not in `shown`, and, unlike EraseAll, whatever a drafts file
+/// holds that was not read yet.
+void EraseShown(const std::string& scope, const std::vector<std::string>& shown, const std::vector<std::string>& texts,
+                const std::vector<std::string>& notes);
 /// Erases only while the stored text is `text` (see DraftMap::EraseIfText).
 void EraseIfText(const std::string& surface, const std::string& scope, const std::string& text);
 void EraseSurface(const std::string& surface);
@@ -64,8 +69,9 @@ enum class PutIfNoneResult : unsigned char {
 using DraftTexts = std::vector<std::pair<std::string, std::string>>;
 
 /// For a writer other than the user: stores `texts` under `scope`, all or none, and only when no surface among them
-/// holds a draft. Never replaces or drops a draft. `notes` are entries that describe the texts: each is replaced, an
-/// empty one is removed.
+/// holds a draft. Never replaces or drops a draft this process keeps; another process's draft for the same surface is
+/// met only when the files are merged, and there the later one stays. `notes` are entries that describe the texts: each
+/// is replaced, an empty one is removed.
 PutIfNoneResult PutIfNone(const std::string& scope, const DraftTexts& texts, const DraftTexts& notes);
 
 /// A kept draft without its text.
