@@ -150,11 +150,13 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     std::unordered_map<std::string, TicketSyncMeta> GetTicketSyncMeta(const std::string& backendKey) override;
     void SaveTicketsWithSyncMeta(const std::string& backendKey, const std::vector<CachedTicket>& tickets,
                                  const std::vector<TicketSyncMeta>& metas, bool overwriteOlder = false) override;
-    /** Saves one pane's locally edited copy of a row. Over a stored row of the same tracker version the sync meta
-     *  stays and the stored row's other columns are kept, so the next delta sync need not refetch the ticket. Over
-     *  another version the row is replaced and its meta dropped, so it is refetched. Off-interface (not on
-     *  ISyncCache). */
-    void SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket);
+    /** Saves one pane's copy of a row: a local field edit or enrichment of the same remote copy. Over a stored row of
+     *  the same tracker version the sync meta stays and the stored row's other columns are kept, so the next delta
+     *  sync need not refetch the ticket. Over another version (a sync stored a newer copy meanwhile) the row is
+     *  replaced and its meta dropped, so it is refetched. `keepOtherVersion`: that other copy stays instead and
+     *  nothing is written, for a row that holds no user edit. Off-interface (not on ISyncCache). */
+    void SaveTicketKeepingSyncMeta(const std::string& backendKey, const CachedTicket& ticket,
+                                   bool keepOtherVersion = false);
     /** Drops the tracker version recorded for a row and keeps the row: the next delta sync downloads the ticket even
      *  when the tracker has not changed it. For a row that holds a value the tracker never got. Off-interface. */
     void ForgetTicketVersion(const std::string& backendKey, const std::string& ticketId);

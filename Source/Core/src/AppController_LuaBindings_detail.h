@@ -13,6 +13,7 @@
 // (smatchet::lua::ImCmd etc.). After hardening #19c, sol2 + the recorder value types no longer
 // live on AppController.h, so include the Impl header to get the full Lua surface.
 #include "AppControllerImpl.h"
+#include "AppController_LuaBindings_UiApi.h" // LuaDrawList and the UI glue functions, ImGui-free
 #include <nlohmann/json.hpp>
 #include "Json/LuaJsonConvert.h" // JsonToLua / LuaToJson — shared inline leaf
 #include "Lua/LuaArgCheck.h"
@@ -78,45 +79,6 @@ struct LuaImmediateModeGuard {
 using smatchet::lua::LuaHookGuard;
 
 // ---------------------------------------------------------------------------
-// LuaDrawList class declaration
-// Method bodies live in AppController_LuaBindings_Draw.cpp's anonymous namespace.
-// ---------------------------------------------------------------------------
-class LuaDrawList {
-  public:
-    LuaDrawList() = default;
-    LuaDrawList(const LuaDrawList&) = delete;
-    LuaDrawList& operator=(const LuaDrawList&) = delete;
-    LuaDrawList(LuaDrawList&&) = delete;
-    LuaDrawList& operator=(LuaDrawList&&) = delete;
-
-    void Text(std::string s);
-    void TextUnformatted(std::string s);
-    void Image(std::string path, float w, float h);
-    void ProgressBar(float frac, float w, float h, sol::optional<std::string> overlay);
-    void SameLine(sol::optional<float> offset, sol::optional<float> spacing);
-    void Separator();
-    void Dummy(float w, float h);
-    void PushColor(int idx, float r, float g, float b, float a);
-    void PopColor(sol::optional<int> count);
-    void SetTooltip(std::string s);
-    void Button(std::string label, sol::protected_function onClick);
-    void InputText(std::string label, std::string initial, int maxLen, sol::protected_function onCommit);
-    void OnDeactivated(sol::protected_function fn);
-    void OnDeactivatedAfterEdit(sol::protected_function fn);
-
-    void Deactivate() { active_ = false; }
-    std::vector<smatchet::lua::ImCmd> Take() { return std::move(cmds_); }
-
-  private:
-    void RequireActive(const char* method) const;
-    smatchet::lua::ImCmd* LastInteractive();
-
-    std::vector<smatchet::lua::ImCmd> cmds_;
-    int interactiveIndex_ = 0;
-    bool active_ = true;
-};
-
-// ---------------------------------------------------------------------------
 // Shared free functions (defined at file scope in AppController_LuaBindings.cpp)
 // ---------------------------------------------------------------------------
 
@@ -129,37 +91,8 @@ std::string TruncateForTrace(const std::string& s, std::size_t maxLen = 480);
 using smatchet::lua::CreateSandboxEnvironment;
 using smatchet::lua::kLuaSourceTextOnly;
 
-// smatchet_lua_init_detail — Lua binding glue entry points and the host resolver.
-// The god-file-split moved these definitions out of AppController_LuaBindings.cpp into
-// the per-domain registrar TUs (_Ui.cpp / _Ai.cpp); they are declared here so
-// AppController::Impl::InitLuaUi (which stays in the spine) can register them into the
-// sol state by address, and so the AI/UI glues can reach the shared ResolveApp.
-// LuaTableToAiContextBlock stays file-local to _Ai.cpp (single-TU use) and is NOT here.
+// The host resolver the UI and AI glues share. The glue functions themselves are declared in
+// AppController_LuaBindings_UiApi.h.
 namespace smatchet_lua_init_detail {
 AppController::Impl* ResolveApp(sol::this_state L);
-void ImGuiSameLineGlue(sol::this_state L);
-void ImGuiSeparatorGlue(sol::this_state L);
-void ImGuiProgressBarGlue(sol::this_state L, float fraction, float width, float height);
-std::tuple<float, float> ImGuiGetContentRegionAvailGlue(sol::this_state L);
-bool ImGuiButtonGlue(sol::this_state L, const std::string& label);
-void LuaRegisterFieldDisplayCachedGlue(sol::this_state L, const std::string& fieldId, sol::function fn);
-void LuaUnregisterFieldDisplayCachedGlue(sol::this_state L, const std::string& fieldId);
-void LuaRegisterFieldDisplayCachedByNameGlue(sol::this_state L, const std::string& displayName, sol::function fn);
-void LuaUnregisterFieldDisplayCachedByNameGlue(sol::this_state L, const std::string& displayName);
-void LuaUiInvalidateWindowGlue(sol::this_state L, const std::string& name);
-void LuaUiInvalidateFieldCacheGlue(sol::this_state L, sol::optional<std::string> ticketId,
-                                   sol::optional<std::string> fieldId);
-void LuaUiUnregisterWindowGlue(sol::this_state L, const std::string& name);
-void LuaRegisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::object map,
-                                 sol::optional<bool> byName);
-void LuaUnregisterFieldIconMapGlue(sol::this_state L, const std::string& fieldKey, sol::optional<bool> byName);
-void LuaImGuiTextGlue(sol::this_state L, const std::string& s);
-void LuaImGuiTextUnformattedGlue(sol::this_state L, const std::string& s);
-bool LuaImGuiImageGlue(sol::this_state L, const std::string& path, float w, float h);
-void LuaUiRegisterWindowGlue(sol::this_state L, const std::string& name, sol::function drawFn);
-void LuaUiRegisterTicketActionGlue(sol::this_state L, const std::string& name, const std::string& cb);
-void LuaUiRegisterGlobalActionGlue(sol::this_state L, const std::string& name, const std::string& cb);
-void LuaAiAddContextGlue(sol::this_state L, sol::object block);
-void LuaAiClearContextGlue(sol::this_state L);
-void LuaAiPromptGlue(sol::this_state L, const std::string& prompt, sol::object extraBlocks);
 } // namespace smatchet_lua_init_detail

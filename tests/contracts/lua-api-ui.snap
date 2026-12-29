@@ -1,0 +1,33 @@
+# Smatchet contract snapshot: lua-api-ui
+# Profile: SmatchetLuaTests; what smatchet_lua_init_detail::RegisterLuaUiApi adds to or changes in lua-api.snap (the app's own state only)
+# Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
+# A change to this file is a contract change. Rule: tests/contracts/README.md
+global SmatchetDrawList => table sandbox=blocked
+global ai => table sandbox=visible
+global imgui => table sandbox=visible
+member SmatchetDrawList.button => function
+member SmatchetDrawList.dummy => function
+member SmatchetDrawList.image => function
+member SmatchetDrawList.input_text => function
+member SmatchetDrawList.new => function
+member SmatchetDrawList.on_deactivated => function
+member SmatchetDrawList.on_deactivated_after_edit => function
+member SmatchetDrawList.pop_color => function
+member SmatchetDrawList.progress_bar => function
+member SmatchetDrawList.push_color => function
+member SmatchetDrawList.same_line => function
+member SmatchetDrawList.separator => function
+member SmatchetDrawList.set_tooltip => function
+member SmatchetDrawList.text => function
+member SmatchetDrawList.text_unformatted => function
+member ai.add_context => function
+member ai.clear_context => function
+member ai.prompt => function
+member imgui.button => function
+member imgui.get_content_region_avail => function
+member imgui.image => function
+member imgui.progress_bar => function
+member imgui.same_line => function
+member imgui.separator => function
+member imgui.text => function
+member imgui.text_unformatted => function

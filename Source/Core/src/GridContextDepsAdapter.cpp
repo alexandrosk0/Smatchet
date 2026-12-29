@@ -346,6 +346,14 @@ void GridContextDepsAdapter::NoteSyncAppliedIds(const std::vector<std::string>& 
     c.syncAppliedIds_.insert(ids.begin(), ids.end());
 }
 
+std::uint64_t GridContextDepsAdapter::MarkLocalEdits() { return ctx().localRefreshGate_.Begin(); }
+
+bool GridContextDepsAdapter::LocallyEditedSince(const std::string& id, std::uint64_t mark) const {
+    return ctx().localRefreshGate_.EditedSince(id, mark);
+}
+
+void GridContextDepsAdapter::ResaveShownRows(const std::vector<std::string>& ids) { app_.ResaveShownRows_(ctx(), ids); }
+
 void GridContextDepsAdapter::PublishViewListedIds(const std::vector<std::string>& ids) {
     ctx().monitorState.SetViewListing(ids); // UI thread, same discipline as the other monitor bookkeeping
 }
