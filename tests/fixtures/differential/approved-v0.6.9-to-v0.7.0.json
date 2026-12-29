@@ -1290,7 +1290,18 @@
         "code-syntax-coloring",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: cause not separated: the scenario's capture was reworked (#1952) and the Scripting window may be part of the picture. Held as a regression until someone looks at the difference picture of the run; nobody has."
+      "why": "Two causes; a third is not found. (1) Up to v0.6.9 a --spawn run ticks the scenario twice in one drawn frame (#1952 removed the second tick), so each code sample is drawn twice, one copy below the other, or once when the last frame got a single tick. Seen on Linux: v0.6.9 draws the second copies, v0.7.0 does not. The two measurements fit a frame with the copies (they start at 16, 126) and, in `other_draws`, one without; the lane's pictures were not opened. (2) v0.6.9 leaves the notification toast in the picture, bottom right (its own tests/golden picture shows it), and #1952 dismisses it. (3) Most of the 69935 pixels are not explained: one toast is at most about 29000. Linux screen grabs of both builds differ only by the second copies. The published v0.7.0 packages contain no Lua scripts, which opens the Scripting window, so the entry stays a regression until someone opens the difference picture of a run; nobody has.",
+      "other_draws": [
+        {
+          "region": [
+            140,
+            206,
+            1007,
+            704
+          ],
+          "pixels": 69935
+        }
+      ]
     },
     {
       "kind": "regression",
