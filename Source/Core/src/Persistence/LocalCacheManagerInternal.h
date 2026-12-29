@@ -5,6 +5,7 @@
 
 #include "Logger.h"
 #include "Persistence/LocalCacheManager.h"
+#include "Persistence/LocalCacheQueueCopy.h"
 #include "Persistence/SqliteOpenRecoveryPure.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
@@ -19,6 +20,15 @@
 #include <type_traits>
 #include <utility>
 
+/// A working copy ready to be read, and what is known about earlier copies of its rows.
+struct LocalCacheManager::WorkingQueues {
+    std::unique_ptr<SQLite::Database> Db;                         ///< null: nothing in it can be read
+    std::unique_ptr<smatchet::persistence::StatementLimit> Limit; ///< goes before Db
+    const std::atomic<bool>* Abort = nullptr;
+    std::vector<smatchet::persistence::QueueCopyRecord> Recorded;
+    std::vector<smatchet::persistence::QueueCopyRecord> Copies; ///< without those that were never made
+};
+
 namespace lcm_detail {
 
 /// Oldest SQLite the cache runs on (`INSERT ... RETURNING`, see StepReturningId). Checked against the library the
@@ -30,6 +40,21 @@ static_assert(SQLITE_VERSION_NUMBER >= kMinSqliteVersionNumber, "LocalCacheManag
 /// count alone bounds nothing a user can feel: each attempt may sit for the whole armed busy_timeout (5 s) before
 /// SQLite hands back BUSY.
 constexpr long long kWriteRetryBudgetMs = 500;
+
+/// The interruptible open's busy handler state (OpenOptions::Abort).
+struct OpenBusyState {
+    const std::atomic<bool>* Abort = nullptr;
+    std::chrono::steady_clock::time_point Start = std::chrono::steady_clock::now();
+    bool AbortRequested() const { return Abort != nullptr && Abort->load(std::memory_order_acquire); }
+};
+
+/// Before `dbPath` is opened: when an earlier process stopped between moving a damaged database aside and moving its
+/// WAL, moves the WAL too. Throws when that cannot be done, because opening the path would then destroy it.
+void FinishInterruptedQuarantine(const std::string& dbPath);
+
+/// Before every open of the cache file for writing: refuses one with a journal this app cannot have written, and
+/// creates a missing file readable for its user only.
+void PrepareDatabaseFile(const std::string& dbPath);
 
 /// Milliseconds since `start` on the steady clock, for the `cache.db:` / `cache.retention:` trace lines.
 inline long long MsSince(std::chrono::steady_clock::time_point start) {
@@ -116,16 +141,6 @@ class ReadSnapshot {
     SQLite::Transaction txn_;
 };
 
-/// The offline queue's error contract: log the failure with its row id, then rethrow for the caller to count.
-template <typename Fn> auto LoggedQueueOp(const char* op, std::int64_t id, Fn&& fn) -> decltype(fn()) {
-    try {
-        return fn();
-    } catch (const std::exception& ex) {
-        LOG_ERROR("LocalCacheManager::%s failed id=%lld err=%s", op, static_cast<long long>(id), ex.what());
-        throw;
-    }
-}
-
 } // namespace lcm_detail
 
 /// Runs `body(guard, db)` inside one transaction on the shared connection and returns its value (or nothing for a
@@ -178,5 +193,16 @@ auto LocalCacheManager::RunTxn_(const char* op, Body&& body)
             NoteIfCorruption_(op, ex);
             throw;
         }
+    }
+}
+
+template <typename Fn>
+auto LocalCacheManager::LoggedQueueOp_(const char* op, std::int64_t id, Fn&& fn) -> decltype(fn()) {
+    try {
+        return fn();
+    } catch (const std::exception& ex) {
+        NoteIfCorruption_(op, ex);
+        LOG_ERROR("LocalCacheManager::%s failed id=%lld err=%s", op, static_cast<long long>(id), ex.what());
+        throw;
     }
 }

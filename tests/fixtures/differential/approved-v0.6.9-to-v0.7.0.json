@@ -1352,7 +1352,18 @@
         "user-info-desktop-separate",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario in another way in some runs, as it does the three other user-info scenarios; that larger measurement is listed as the other draw.",
+      "other_draws": [
+        {
+          "region": [
+            0,
+            95,
+            1027,
+            673
+          ],
+          "pixels": 205709
+        }
+      ]
     },
     {
       "kind": "regression",

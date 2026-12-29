@@ -34,6 +34,26 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-29 · PR #3467 · post-merge break: the upgrade matrix fails for every candidate with a new setting
+
+### What escaped
+`Windows x64 installer smoke`, step "Upgrade from the published releases". #3467 added the setting `bareDurationIsHours` to `config.get`. The row "downgrade to v0.7.0" compared every setting the candidate lists with what v0.7.0 lists, and v0.7.0 cannot list a setting it never had. The release job runs the same matrix, so no release could have been published. No user data was at risk: v0.7.0 saves on top of the whole settings file and keeps keys it does not know.
+
+### Root cause
+The matrix was first tried between two published releases that list the same settings, so its rule "every setting keeps its value" had never met a new one. The job runs only after a merge. For #3467 (`99a6f6e88`, run 52447056318) it stopped at the installer build, which was broken on `develop` from #3443 to #3490 (see the entry below), so the matrix did not run. It was found by a manual run on the branch of #3487 (run 52494048070), the first one with a working build.
+
+### Preventing gate
+The matrix takes the settings of an older release from that release: what it listed itself on its own data in its upgrade row. A setting it has must keep its value; a newer one is noted. In place of the old rule for newer settings, every setting the candidate saved must still be in the settings file after the older release ran, and the data set gives the new setting a value that is not its default, so that a loss shows once the candidate is back. The bats suite, which runs on pull requests, now has a stand-in candidate with a setting the older release lacks.
+
+### Eval case
+none — not agent-reviewable (the diff of #3467 does not show that a release script compares the settings of two versions).
+
+### Second finding of the same kind
+With the matrix green, the next step of the job failed, the draft differential run of #3475. Its six steps for the grid column and save-view commands had never been sent to a build that has these commands: v0.7.0, the newest release it was tried with, has none of them (run 52521548866). The steps named the columns `status` and `summary` instead of `field:status` and `field:summary`, and expected a save to succeed with nothing to save. The stand-in app of the bats suite now answers these commands as the app does.
+
+### Filed as
+Fixed in the PR that adds this entry (#3487).
+
 ## 2026-12-28 · PR #3443 · post-merge break: `develop` does not compile for the DX12 host
 
 ### What escaped
@@ -49,7 +69,7 @@ Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches t
 none — not agent-reviewable (a missing include is for the compiler to find; the diff does not show which jobs compile the file).
 
 ### Filed as
-The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md)
+The missing compile: fixed in the PR that adds this entry. The failing sweep: [`categories/infra/2026-12-29-develop-red-sweep-stops-at-the-first-failed-read.md`](categories/applied.md)
 
 ## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
 

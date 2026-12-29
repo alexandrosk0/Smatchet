@@ -97,6 +97,8 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Safe to call from replay workers: retired contexts park as defer-free husks in
     /// AppController::retiredContexts_ until ~AppController, so ctx_ never dangles.
     void RefreshLocalData(std::uint64_t capturedBackendGeneration) override;
+    void NoteFieldEditSent(const std::string& backendKey, const std::string& issueKey,
+                           const std::string& fieldId) override;
     void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override;
     void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
@@ -135,6 +137,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void NoteSyncAppliedIds(const std::vector<std::string>& ids) override;
     std::uint64_t MarkLocalEdits() override;
     bool LocallyEditedSince(const std::string& id, std::uint64_t mark) const override;
+    void KeepRecentEdits(std::vector<CachedTicket>& rows) const override;
     void ResaveShownRows(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
     void OnRosterClearedByBackendSwap() override;
@@ -190,7 +193,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     PendingActionTarget LatchFocusedPaneTarget() const override;
     std::shared_ptr<const std::vector<CachedTicket>>
     TicketsSnapshotFor(const PendingActionTarget& target) const override;
-    void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) override;
+    void UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) override;
     std::int64_t EnqueueOfflineFieldEdit(const PendingFieldEditRecord& edit, std::string& outError) override;
     bool HasQueuedFieldEdit(const std::string& backendKey, const std::string& issueKey,
                             const std::string& fieldId) const override;
