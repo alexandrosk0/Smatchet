@@ -671,7 +671,7 @@ _nightly_size_run() { # <lane> <id> <conclusion>
 }
 
 @test "soak: a failed soak is not repaired by a newer nightly-size pass" {
-    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .conclusion) = "failure"' 
+    _edit '(.runs[] | select(.path | endswith("/fuzz-smoke.yml")) | .conclusion) = "failure"'
     _nightly_size_run fuzz-smoke 990002 success < "$W/case.json" > "$W/case2.json"
     _eval "$W/case2.json"
     [ "$status" -eq 1 ]

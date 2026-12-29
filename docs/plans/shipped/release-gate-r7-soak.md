@@ -132,7 +132,7 @@ N/A — two inline workflow scripts move to `scripts/ci/`, but no file under a s
 Revised 2026-12-28, after the first run of the UI sanitizer jobs: the diff now touches two files under `Source/Core/src/` (`AppController_HostIntegration.cpp`, `Ui/SmatchetPreferencesUi_General.cpp`), so this section applies.
 
 - **What changes on a hot path**: nothing. `AppController::RequestAppQuit` runs once in a process's life; the Preferences restart button runs on a click. Neither is per-frame or per-row.
-- **Shipped build**: the seam is inside `#if defined(SMATCHET_BUILD_UI_TESTS)`, which only the UI-test presets define (`ninja-ui-test-*` and `ninja-publish-ui-test-msvc`, none of them shipped). A shipped build gains `#include <atomic>`, a file-local function that returns `false`, and one branch on it in the Preferences restart button that is never taken.
+- **Shipped build**: the seam is inside `#if defined(SMATCHET_BUILD_UI_TESTS)`, which only the UI-test presets define (`ninja-ui-test-*` and `ninja-publish-ui-test-msvc`, none of them shipped). A shipped build gains a file-local function that returns `false`, and one branch on it in the Preferences restart button that is never taken.
 - **Scenarios**: `scripts/dev/perf-scenario-map.json` maps `Ui/SmatchetPreferencesUi*.cpp` to `preferences-slider-drag`; `AppController_HostIntegration.cpp` has no row. The PR's Perf PR-fast lane runs that scenario and must stay green; no local Windows perf run was possible from this session.
 - **Budget**: no new `SMATCHET_UI_PERF_SCOPE`, no baseline change.
 
@@ -187,6 +187,7 @@ None for the owner. Settled by measurement during implementation: whether each o
 - `9efc66219`, `d69dbac87`, `dc4a41fe9` · finding kinds `quit` and `hung`; second clang-cl fix; `-k 0` on the UI sanitizer builds.
 - `bca0ad4e5`, `127874de9`, `feac9e6eb` · a minidump of an app that does not exit or whose walk timed out, taken from outside the process (`scripts/ci/write-minidump.ps1`).
 - `751aa28f3`, `c44e6cf77` · merge of `develop` with R4 (#3466); `prove-commit` digest updated; the MSVC rig timeouts are `develop`'s.
+- `bd4b21d71` · merge of `develop` with R5 (#3475) and #3467; the branch's own quit hold is replaced by `SmatchetUiTestHoldQuitRequests`, with `SmatchetUiTestQuitRequestsHeld` added for the Preferences restart button.
 
 ## Deviations from plan
 - **Quit hold in product source.** The plan touched no file under `Source/`. The first release-size UI monkey run ended with the app quitting mid-walk (Issue #3469), so the walk now holds app-quit requests through a seam compiled only into UI-test builds. Held quits are input the monkey no longer exercises; the run summary counts them.
@@ -194,7 +195,7 @@ None for the owner. Settled by measurement during implementation: whether each o
 - **Finding kinds `quit` and `hung`, and the minidump.** Not planned; added because the first run (the app quit, Issue #3469) and the second (the app did not exit, Issue #3479) ended in ways the `crash` kind described wrongly. The third was a walk that timed out, which stays `crash`; it prompted the dump on a timeout.
 - **MSVC rig timeout.** Planned here, landed on `develop` first (#3465); this branch no longer changes it.
 - **Clang UI sanitizer job is red.** It builds, and the app stops at start on a UBSan report inside sol2 (Issue #3481). The job stays required by the gate; nothing was suppressed.
-- **Deferred to one follow-up PR** ([backlog entry](../../self-improvement/categories/test/2026-12-28-release-soak-gate-follow-ups.md)): a gate snapshot without `open_issues` reads as none; the waiver sentence rule is loose; a deterministic UI test for the quit hold; the updater path launching the installer before a held quit; bats for the exit-code dump triggers; a dump line in the crash issue body; a note when the process list is unknown.
+- **Deferred to one follow-up PR** ([backlog entry](../../self-improvement/categories/test/2026-12-28-release-soak-gate-follow-ups.md)): a gate snapshot without `open_issues` reads as none; the waiver sentence rule is loose; a UI test that the Preferences restart button launches nothing under a quit hold; one atomic step for the held-quit count; the updater path launching the installer before a held quit; bats for the exit-code dump triggers; a dump line in the crash issue body; a note when the process list is unknown.
 - **Parked**: the plan-lock claim (push to `refs/locks/` answered HTTP 403).
 
 ## Verification (actual)
