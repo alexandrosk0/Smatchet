@@ -148,3 +148,19 @@ TEST_CASE("AppQuitRefusal: only an answer that says no is a refusal") {
     CHECK(AppQuitRefusal(200, none).empty());
     CHECK(AppQuitRefusal(200, {{"ok", "yes"}}).empty());
 }
+
+TEST_CASE("NextSpawnQuitStep: a refusal ends the child, a rate limit gets one more try") {
+    using smatchet::cli::detail::NextSpawnQuitStep;
+    using smatchet::cli::detail::SpawnQuitStep;
+    CHECK(NextSpawnQuitStep("HTTP 401", false, false) == SpawnQuitStep::Stop);
+    CHECK(NextSpawnQuitStep("rate-limited", false, false) == SpawnQuitStep::AskAgain);
+    CHECK(NextSpawnQuitStep("rate-limited", true, false) == SpawnQuitStep::Stop); // never a second wait
+    CHECK(NextSpawnQuitStep("HTTP 401", true, false) == SpawnQuitStep::Stop);
+
+    // It took the request or did not answer: a child that hangs must still be reported as not exiting.
+    CHECK(NextSpawnQuitStep("", false, false) == SpawnQuitStep::Leave);
+    CHECK(NextSpawnQuitStep("", true, false) == SpawnQuitStep::Leave);
+    // One that ended by itself may have crashed: its exit code has to be looked at.
+    CHECK(NextSpawnQuitStep("HTTP 401", false, true) == SpawnQuitStep::Leave);
+    CHECK(NextSpawnQuitStep("rate-limited", false, true) == SpawnQuitStep::Leave);
+}

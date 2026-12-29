@@ -66,6 +66,16 @@ code() { sed 's://.*::' "$1" | tr -s ' \n' ' '; }
     grep -q 'DecideFrame(DeviceLost, ResizePending, slotFree, pacing)' <<<"$all"
 }
 
+@test "a failed resize never leaves a frame without render targets" {
+    local all
+    all="$(code "$BOOTSTRAP")"
+    # Asked for again after ResizeBuffers, whatever that said, and nothing is drawn when there are none.
+    grep -qE 'd->CleanupRenderTargets\(\); const HRESULT hr = d->SwapChain->ResizeBuffers\([^;]*; d->ResizePending = !d->CreateRenderTargets\(\);' <<<"$all"
+    grep -q 'NeedsResize(width == d->Width && height == d->Height, d->HasRenderTargets)' <<<"$all"
+    [ "$(grep -o 'HasRenderTargets = true' <<<"$all" | wc -l)" -eq 1 ]
+    grep -q '::CleanupRenderTargets() { HasRenderTargets = false;' <<<"$all"
+}
+
 @test "a failed Present keeps its frame-latency signal, and a failed Signal is tried again" {
     # Without them the pacing object or the fence stays unsignalled for good, and nothing is drawn any more.
     local all
