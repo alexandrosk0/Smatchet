@@ -285,6 +285,7 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
 
     std::vector<CachedTicket> tickets;
 
+    const std::vector<HeldEditMark> editMarks = HoldEditsOfSite_(cacheBackendKey);
     auto fetchResult = target.Backend->Reader().FetchIssuesForKeys(cfg, toFetch, views);
     const bool ok = static_cast<bool>(fetchResult);
     if (ok) {
@@ -325,12 +326,54 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         return;
     }
 
+    // Among the saves of the edits, in their order: an edit made before this task runs is seen by its check, and the
+    // save of a later one follows it.
+    const std::weak_ptr<LocalCacheManager> queuedCache = cache;
+    const std::string launchError = ticketSaves_.Post([this, queuedCache, target, purpose, droppedFieldId, toFetch,
+                                                       editMarks, tickets = std::move(tickets)]() mutable {
+        const std::shared_ptr<LocalCacheManager> current = queuedCache.lock();
+        if (!current || current != std::atomic_load(&Cache)) {
+            LOG_DEBUG("AppController: %zu re-read ticket(s) not stored: the local cache was replaced", tickets.size());
+            return; // it resyncs from the tracker
+        }
+        const std::size_t count = tickets.size();
+        try {
+            SaveAndShowPrefetchedRows_(*current, target, purpose, droppedFieldId, toFetch, editMarks,
+                                       std::move(tickets));
+        } catch (const std::exception& ex) {
+            LOG_ERROR("AppController: could not store %zu re-read ticket(s) key='%s': %s", count,
+                      target.BackendKey.c_str(), ex.what());
+        }
+    });
+    if (!launchError.empty()) {
+        // It stays queued and runs with the next save.
+        LOG_ERROR("AppController: could not start the cache write of re-read tickets: %s", launchError.c_str());
+    }
+}
+
+void AppController::SaveAndShowPrefetchedRows_(LocalCacheManager& cache, const PendingActionTarget& target,
+                                               PrefetchPurpose purpose, const std::string& droppedFieldId,
+                                               const std::vector<std::string>& toFetch,
+                                               const std::vector<HeldEditMark>& editMarks,
+                                               std::vector<CachedTicket> tickets) {
+    const std::string& cacheBackendKey = target.BackendKey;
+    std::vector<std::string>
+        ids; // before the drop: a pane that asks for a row edited in another one gets the cached copy
+    if (purpose == PrefetchPurpose::FillMissing) { // a re-read after a write must not add an issue to the view
+        ids.reserve(tickets.size());
+        std::transform(tickets.begin(), tickets.end(), std::back_inserter(ids),
+                       [](const CachedTicket& ticket) { return ticket.id; });
+    }
+    DropRowsEditedSince_(cacheBackendKey, editMarks, tickets);
     if (!droppedFieldId.empty()) {
-        KeepCachedColumns(*cache, cacheBackendKey, droppedFieldId, tickets);
+        KeepCachedColumns(cache, cacheBackendKey, droppedFieldId, tickets);
     }
     // Fetched from the tracker just now: store each row with the version it carries (a plain SaveTicket would
     // drop the sync meta and make the next delta sync refetch the ticket).
-    smatchet::sync::SaveFetchedRows(*cache, cacheBackendKey, tickets);
+    smatchet::sync::SaveFetchedRows(cache, cacheBackendKey, tickets);
+    if (shuttingDown_.load()) {
+        return; // the tail flush at quit: the rows are stored, and nothing is left to show them
+    }
 
     if (!droppedFieldId.empty()) {
         for (const std::string& key : toFetch) { // the version may have moved: what may be edited can differ now
@@ -342,32 +385,70 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
             }
         }
         // Read back: a sync may have saved a newer copy meanwhile, which the save above keeps.
-        ShowRowsInPanesOfCacheKey_(cacheBackendKey, cache->GetTicketsByIds(cacheBackendKey, toFetch));
+        ShowRowsInPanesOfCacheKey_(cacheBackendKey, cache.GetTicketsByIds(cacheBackendKey, toFetch));
         return;
     }
-    std::vector<std::string> ids;
-    if (purpose == PrefetchPurpose::FillMissing) { // a re-read after a write must not add an issue to the view
-        ids.reserve(tickets.size());
-        std::transform(tickets.begin(), tickets.end(), std::back_inserter(ids),
-                       [](const CachedTicket& ticket) { return ticket.id; });
+    // Reads the whole namespace: on its own worker, so the saves behind this one do not wait for it.
+    try {
+        LaunchBackgroundTask([this, target, ids]() { ShowSavedTicketsInPane_(target, ids); });
+    } catch (const std::exception& ex) {
+        // The rows are stored: the next refresh shows those the pane has.
+        LOG_ERROR("AppController: could not show %zu re-read ticket(s): %s", tickets.size(), ex.what());
     }
-    ShowSavedTicketsInPane_(target, ids);
+}
+
+std::vector<std::pair<GridLiveContext*, std::uint64_t>>
+AppController::PanesOfCacheKey_(const std::string& cacheBackendKey) {
+    std::vector<std::pair<GridLiveContext*, std::uint64_t>> panes;
+    std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
+    for (const auto& entry : gridContexts_) {
+        // The generation is read before the key: a swap after it makes the apply drop its rows.
+        const std::uint64_t generation = entry.second->backendGeneration_.load();
+        if (entry.second->CacheBackendKeyCopy() == cacheBackendKey) {
+            panes.emplace_back(entry.second.get(), generation);
+        }
+    }
+    return panes;
+}
+
+std::vector<AppController::HeldEditMark> AppController::HoldEditsOfSite_(const std::string& cacheBackendKey) {
+    std::vector<HeldEditMark> marks;
+    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : PanesOfCacheKey_(cacheBackendKey)) {
+        std::lock_guard<std::mutex> lock(pane.first->activeTicketsMutex_);
+        marks.emplace_back(pane.first, pane.first->localRefreshGate_.HoldEdits());
+    }
+    return marks;
+}
+
+void AppController::DropRowsEditedSince_(const std::string& cacheBackendKey, const std::vector<HeldEditMark>& marks,
+                                         std::vector<CachedTicket>& rows) {
+    const std::size_t fetched = rows.size();
+    const auto dropEdited = [&rows](GridLiveContext& pane, std::uint64_t mark) {
+        std::lock_guard<std::mutex> lock(pane.activeTicketsMutex_);
+        const smatchet::sync::LocalRefreshGate& gate = pane.localRefreshGate_;
+        rows.erase(std::remove_if(rows.begin(), rows.end(),
+                                  [&](const CachedTicket& row) { return gate.EditedSince(row.id, mark); }),
+                   rows.end());
+    };
+    for (const HeldEditMark& mark : marks) {
+        dropEdited(*mark.first, *mark.second);
+    }
+    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : PanesOfCacheKey_(cacheBackendKey)) {
+        const bool marked = std::any_of(marks.begin(), marks.end(),
+                                        [&pane](const HeldEditMark& mark) { return mark.first == pane.first; });
+        if (!marked) {
+            dropEdited(*pane.first, 0); // it came to the site during the read, and so did every edit made in it
+        }
+    }
+    if (rows.size() != fetched) {
+        LOG_DEBUG("AppController: %zu of %zu re-read ticket(s) not stored: edited here since the read began",
+                  fetched - rows.size(), fetched);
+    }
 }
 
 void AppController::ShowRowsInPanesOfCacheKey_(const std::string& cacheBackendKey,
                                                const std::vector<CachedTicket>& rows) {
-    std::vector<std::pair<GridLiveContext*, std::uint64_t>> panes; // contexts are never freed while the app runs
-    {
-        std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
-        for (const auto& entry : gridContexts_) {
-            // The generation is read before the key: a swap after it makes the apply drop its rows.
-            const std::uint64_t generation = entry.second->backendGeneration_.load();
-            if (entry.second->CacheBackendKeyCopy() == cacheBackendKey) {
-                panes.emplace_back(entry.second.get(), generation);
-            }
-        }
-    }
-    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : panes) {
+    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : PanesOfCacheKey_(cacheBackendKey)) {
         for (const CachedTicket& row : rows) {
             ApplySavedRowToPane_(*pane.first, pane.second, cacheBackendKey, row, /*edit=*/0, /*onlyIfShown=*/true);
         }
