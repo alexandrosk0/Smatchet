@@ -365,6 +365,12 @@ void AppController::SaveAndShowPrefetchedRows_(LocalCacheManager& cache, const P
                        [](const CachedTicket& ticket) { return ticket.id; });
     }
     DropRowsEditedSince_(cacheBackendKey, editMarks, tickets);
+    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : PanesOfCacheKey_(cacheBackendKey)) {
+        std::lock_guard<std::mutex> lock(pane.first->activeTicketsMutex_);
+        // A save made shortly before the read may be missing from the tracker's search (#3497).
+        (void)pane.first->localRefreshGate_.KeepRecentEdits(pane.first->ActiveTickets, tickets,
+                                                            std::chrono::steady_clock::now());
+    }
     if (!droppedFieldId.empty()) {
         KeepCachedColumns(cache, cacheBackendKey, droppedFieldId, tickets);
     }

@@ -198,11 +198,16 @@ class ITicketSyncDeps {
 
     // ---- Local edits made while a session runs -----------------------------------------
     /// A number that is lower than that of every local edit made from here on. Taken when a session starts: the tracker
-    /// may answer it before such an edit was saved there. UI thread. Defaulted, like the two below, for the test fakes.
+    /// may answer it before such an edit was saved there. UI thread. Defaulted, like the three below, for the test
+    /// fakes.
     virtual std::uint64_t MarkLocalEdits() { return 0; }
     /// Whether ticket `id` was edited in this pane after `mark` was taken, so a row the session fetched may be the one
     /// from before the edit. Any thread; the caller holds `ActiveTicketsMutex`.
     virtual bool LocallyEditedSince(const std::string& /*id*/, std::uint64_t /*mark*/) const { return false; }
+    /// Puts the fields edited in this pane shortly before back into each of `rows` that is still the version from
+    /// before the edit: the tracker's search can lag behind a save (LocalRefreshGate::KeepRecentEdit). Any thread; the
+    /// caller holds `ActiveTicketsMutex`.
+    virtual void KeepRecentEdits(std::vector<CachedTicket>& /*rows*/) const {}
     /// Saves the pane's shown copies of `ids` to the cache again, after the local edits already queued there: the
     /// session may have stored an older copy over an edit. The rows lose their stored tracker version, so the next
     /// delta session reads them again. Any thread, called without `ActiveTicketsMutex` held; the write runs on a
