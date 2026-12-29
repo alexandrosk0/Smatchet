@@ -11,6 +11,7 @@
 #include "Tracker/IssueDraft.h" // IssueCreateResult
 #include "Ui/BulkImportStatusPure.h"
 #include "Ui/PendingActionSubmitAsync.h" // WaitsForSiteText
+#include "Ui/SmatchetToast.h"
 
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -285,12 +286,45 @@ void BrowsedFileIsPreviewed(ImGuiTestContext* ctx) {
     IM_CHECK(g_ui.bulkImportError.empty());
 }
 
+bool TooltipOpen() {
+    for (const ImGuiWindow* w : ImGui::GetCurrentContext()->Windows) {
+        if (w->Active && !w->Hidden && (w->Flags & ImGuiWindowFlags_Tooltip) != 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// A status too long for its column can be read in a tooltip; one that fits opens none.
+void ClippedStatusShowsATooltip(ImGuiTestContext* ctx) {
+    ImportWindow window(ctx);
+    if (!window.Ready()) {
+        return;
+    }
+    window.Paste(kOneRow);
+    const auto tooltipFor = [ctx](const std::string& status) {
+        g_ui.bulkImportStatus.assign(1, status);
+        ctx->MouseMoveToPos(ImVec2(0.0f, 0.0f));
+        SmatchetToastManager::Instance().DismissAllLive(); // one can cover the cell
+        IM_CHECK_SILENT_RETV(YieldUntil(ctx, [] { return !TooltipOpen(); }), -1);
+        ctx->Yield(30); // the toasts fade out
+        const ImGuiTable* const table = ImGui::TableFindByID(ctx->GetID("bulkImportPreview"));
+        IM_CHECK_SILENT_RETV(table != nullptr, -1);
+        // The import's only row was the last one drawn.
+        ctx->MouseMoveToPos(ImVec2(table->Columns[4].WorkMinX + 10.0f, (table->RowPosY1 + table->RowPosY2) * 0.5f));
+        return YieldUntil(ctx, TooltipOpen, 120) ? 1 : 0;
+    };
+    IM_CHECK_EQ(tooltipFor(smatchet::ui::bulkimport::QueuedOfflineStatus(12, smatchet::ui::WaitsForSiteText())), 1);
+    IM_CHECK_EQ(tooltipFor("ok TEST-1"), 0);
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterBulkImportSourceTests(ImGuiTestEngine* engine) {
     IM_REGISTER_TEST(engine, "BulkImport", "Source_PasteIsPreviewed")->TestFunc = PasteIsPreviewed;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_PastedDuringARunWaits")->TestFunc = PastedDuringARunWaits;
     IM_REGISTER_TEST(engine, "BulkImport", "Run_HeldRowSaysWhatItWaitsFor")->TestFunc = HeldRowSaysWhatItWaitsFor;
+    IM_REGISTER_TEST(engine, "BulkImport", "Run_ClippedStatusShowsATooltip")->TestFunc = ClippedStatusShowsATooltip;
     IM_REGISTER_TEST(engine, "BulkImport", "Source_EditMarksThePreviewStale")->TestFunc = EditMarksThePreviewStale;
 #if defined(SMATCHET_WITH_WHISPER)
     IM_REGISTER_TEST(engine, "BulkImport", "Source_DictationMarksThePreviewStale")->TestFunc =
