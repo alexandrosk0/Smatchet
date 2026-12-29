@@ -418,6 +418,14 @@ struct StoringRig {
         Tracker->Store(StatusRow(id, status, kStampSaved));
         Base.App.UpdateTicket(StatusRow(id, status, kStampHeld));
     }
+    /// A save the tracker took but does not return from a read yet.
+    void SaveNotYetSearchable(const std::string& id, const std::string& status) {
+        Base.App.UpdateTicket(StatusRow(id, status, kStampHeld));
+    }
+    /// What an edit does that only went into the offline queue: the pane shows it, the tracker does not have it.
+    void ShowQueued(const std::string& id, const std::string& status) {
+        Base.Adapter.UpdateTicketFor(Base.Adapter.LatchFocusedPaneTarget(), StatusRow(id, status, kStampHeld), true);
+    }
     std::string FieldOf(const std::string& id, const char* field) const {
         const std::shared_ptr<const std::vector<CachedTicket>> rows = Base.App.GetActiveTicketsSnapshot();
         for (const CachedTicket& t : *rows) {
@@ -487,6 +495,54 @@ TEST_CASE("pane roster: a sync the tracker answered before a save does not put t
     REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
     CHECK(rig.StatusOf("A-1") == "Done");
     CHECK(rig.FieldOf("A-1", "updated") == kStampSaved);
+}
+
+// The tracker took the save, but its search still answers with the row from before it, under the stamp from before it
+// (#3497). Unlike above, the read starts after the save, so nothing says it was on its way.
+TEST_CASE("pane roster: a change probe a lagging search answers does not put the old value back") {
+    StoringRig rig;
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved)); // how the test sees that the answer has been applied
+    rig.SaveNotYetSearchable("A-1", "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    REQUIRE(rig.StatusOf("A-2") == "To Do");
+    const std::chrono::system_clock::time_point anchor = rig.Pane->changeSinceAnchor;
+    rig.Probe();
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        CHECK(rig.StatusOf("A-1") == "Done");
+        return rig.StatusOf("A-2") == "Done";
+    }));
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-2") == "Done"; })); // what the probe took is stored
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+    CHECK(rig.Pane->changeSinceAnchor == anchor); // the version with the edit is still to be read
+
+    rig.Tracker->Store(StatusRow("A-1", "Done", kStampSaved)); // the search has caught up
+    rig.Probe();
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.FieldOf("A-1", "updated") == kStampSaved;
+    }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a sync a lagging search answers does not put the old value back") {
+    smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta;
+    SUBCASE("a refresh") {}
+    SUBCASE("a full refresh") { mode = smatchet::sync::SyncMode::Full; }
+    StoringRig rig;
+    rig.SaveNotYetSearchable("A-1", "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    rig.Sync(mode);
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+
+    rig.Tracker->Store(StatusRow("A-1", "In Review", "2026-01-02T03:10:05.000+0000")); // a colleague's later change
+    rig.Sync(mode);
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "In Review");
+    CHECK(rig.CachedStatusOf("A-1") == "In Review");
 }
 
 TEST_CASE("pane roster: storing the shown rows again does nothing once the pane or the database was replaced") {
@@ -880,6 +936,74 @@ TEST_CASE("pane roster: a ticket re-read the tracker answered before a save does
         return rig.FieldOf("A-1", "updated") == kStampSaved;
     }));
     CHECK(rig.StatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a ticket re-read a lagging search answers does not put the old value back (#3497)") {
+    StoringRig rig;
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved)); // how the test sees that the answer has been applied
+    rig.SaveNotYetSearchable("A-1", "Done");
+    rig.Base.App.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.StatusOf("A-2") == "Done";
+    }));
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a full refresh replaces the value of an edit the tracker does not have") {
+    StoringRig rig;
+    SUBCASE("the only edit") {}
+    SUBCASE("made over a saved one") { rig.SaveNotYetSearchable("A-1", "In Review"); }
+    rig.ShowQueued("A-1", "Done");
+    REQUIRE(rig.StatusOf("A-1") == "Done");
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    rig.Sync(smatchet::sync::SyncMode::Full);
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "To Do");
+    CHECK(rig.CachedStatusOf("A-1") == "To Do");
+}
+
+TEST_CASE("pane roster: a queued edit that was just sent is kept when a lagging search answers") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    // Another pane of the site shows the ticket as it was: it must not protect that value.
+    GridLiveContext* const second = app.EnsurePaneContextLive("pane-2", "Jira");
+    REQUIRE(second != nullptr);
+    (void)second->InstallBackend(std::make_shared<smatchet_tests::FakeTrackerClient>("Jira"), kKey);
+    REQUIRE(second->CacheBackendKeyCopy() == kKey);
+    {
+        std::lock_guard<std::mutex> lock(second->activeTicketsMutex_);
+        second->ActiveTickets = {StatusRow("A-1", "To Do", kStampHeld)};
+        second->activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(second->ActiveTickets);
+    }
+    rig.ShowQueued("A-1", "Done");
+    std::string error;
+    REQUIRE(app.QueueFieldEditOffline("A-1", "status", R"({"status":"Done"})", error, std::string()) > 0);
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        app.TickOfflineFieldEdits();
+        return rig.Base.Adapter.CacheShared()->LoadPendingFieldEdits().empty();
+    }));
+    REQUIRE(rig.Tracker->UpdateIssueFieldsCallCount() == 1);
+    // The row leaves the queue a moment before the pane hears of it. The end of the pass publishes the emptied queue.
+    REQUIRE(WaitUntil([&]() { return app.GetOfflineQueueSnapshot()->PendingEdits.empty(); }));
+    SUBCASE("a full refresh") {
+        rig.Sync(smatchet::sync::SyncMode::Full);
+        REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    }
+    SUBCASE("a re-read of the ticket") {
+        rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved)); // how the test sees that the answer was applied
+        app.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+        REQUIRE(WaitUntil([&]() {
+            rig.Pump();
+            return rig.StatusOf("A-2") == "Done";
+        }));
+    }
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
 }
 
 TEST_CASE("pane roster: the re-read after a dropped edit does not undo a newer edit of the ticket (#3485)") {

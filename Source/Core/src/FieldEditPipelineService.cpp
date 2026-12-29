@@ -835,6 +835,7 @@ FieldEditCommitOutcome FieldEditPipelineService::QueuePreparedEdit(const FieldEd
     }
     out.Kind = FieldEditCommitKind::QueuedOffline;
     out.Apply = std::move(prepared);
+    out.Apply.Queued = true;
     out.QueueId = queueId;
     out.QueuedAfterTransportFailure = afterTransportFailure;
     out.Error.clear();
@@ -887,7 +888,7 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
             updatedTicket.fieldRichValues.erase(pair.first);
         }
     }
-    deps_.UpdateTicketFor(bound, updatedTicket);
+    deps_.UpdateTicketFor(bound, updatedTicket, result.Queued);
     return VoidOk();
 }
 

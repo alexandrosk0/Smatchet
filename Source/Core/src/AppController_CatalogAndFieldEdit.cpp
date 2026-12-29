@@ -596,7 +596,7 @@ void AppController::UpdateTicket(const CachedTicket& ticket) {
 }
 
 void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                           const CachedTicket& ticket, bool userEdit) {
+                                           const CachedTicket& ticket, bool userEdit, bool queued) {
     const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
     if (!cache) {
         return;
@@ -618,7 +618,8 @@ void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t c
     // Pillar 2: callers run on the UI thread, so the grid shows the change now and the SQLite write plus
     // the in-memory apply of the saved row run on a worker, in call order (two quick edits of one ticket never
     // land reversed).
-    const std::uint64_t edit = PatchActiveTicketInPlace_(ctx, capturedGeneration, capturedKey, ticket, userEdit);
+    const std::uint64_t edit =
+        PatchActiveTicketInPlace_(ctx, capturedGeneration, capturedKey, ticket, userEdit, queued);
     // A context is never freed while the app runs (retired ones become husks), and the queued cache is
     // held weakly so a queued save never keeps a replaced database file open.
     GridLiveContext* const ctxPtr = &ctx;
@@ -639,7 +640,7 @@ void AppController::UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t c
 
 std::uint64_t AppController::PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
                                                        const std::string& capturedKey, const CachedTicket& ticket,
-                                                       bool userEdit) {
+                                                       bool userEdit, bool queued) {
     std::uint64_t edit = 0;
     {
         std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
@@ -651,6 +652,11 @@ std::uint64_t AppController::PatchActiveTicketInPlace_(GridLiveContext& ctx, std
                                      [&ticket](const CachedTicket& row) { return row.id == ticket.id; });
         if (it == ctx.ActiveTickets.end()) {
             return edit; // not shown in this pane (any more): the queued refresh admits it if it belongs here
+        }
+        if (queued) {
+            ctx.localRefreshGate_.NoteQueuedEdit(*it, ticket);
+        } else if (userEdit) {
+            ctx.localRefreshGate_.NoteSavedEdit(*it, ticket, std::chrono::steady_clock::now());
         }
         *it = ticket;
         ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
@@ -873,7 +879,7 @@ AppController::TicketsSnapshotForTarget_(const PendingActionTarget& target) cons
     return ctx != nullptr ? ctx->ActiveTicketsSnapshot() : nullptr;
 }
 
-void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket) {
+void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) {
     GridLiveContext* ctx = liveContextForTarget_(target);
     if (ctx == nullptr) {
         LOG_INFO("AppController::UpdateTicketForTarget_ pane '%s' was closed or switched tracker; ticket='%s' not "
@@ -881,7 +887,7 @@ void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, co
                  target.PaneId.c_str(), ticket.id.c_str());
         return;
     }
-    UpdateTicketInContext_(*ctx, target.BackendGeneration, ticket);
+    UpdateTicketInContext_(*ctx, target.BackendGeneration, ticket, /*userEdit=*/true, queued);
 }
 
 void AppController::ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids) {
