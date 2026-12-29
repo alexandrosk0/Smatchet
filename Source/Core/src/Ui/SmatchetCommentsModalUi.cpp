@@ -251,7 +251,7 @@ void ApplyCommentsLoadUpdate(AppController& app, const std::string& issueId, Com
         // post-success re-fetch. Pushes the observed thread into the cached ticket (count, tooltip
         // blob and the structured thread shown offline) so the grid Comments cell and its tooltip
         // reflect a just-posted comment without a full re-sync. UI thread (post-back).
-        app.UpdateCachedCommentsFromThread(issueId, st.Comments, st.PostedSinceLoad);
+        app.UpdateCachedCommentsFromThread(st.PaneKey, issueId, st.Comments, st.PostedSinceLoad);
         st.PostedSinceLoad = false;
         return;
     case CommentsLoadUpdate::Kind::Failed:

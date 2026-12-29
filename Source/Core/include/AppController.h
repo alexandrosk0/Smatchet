@@ -1609,10 +1609,13 @@ class AppController : public IAppThreading,
     /// built HERE, once per fetch — the grid cell only references the stored string per
     /// frame. UI-thread only (mirrors the optimistic-update path). No-op when both values
     /// are unchanged, unless `afterOwnPost`.
+    /// `paneKey`: the cache key of the pane the thread was read for. Once the focused pane shows another site's or
+    /// another Linear user's rows, the thread is dropped: the same issue key can be another issue there, and one user's
+    /// answer is not saved among another's rows.
     /// `afterOwnPost`: the thread was read again because the user posted to it, so a sync or change check answered
     /// before the post does not take the comment away again.
-    void UpdateCachedCommentsFromThread(const std::string& issueId, const std::vector<TrackerIssueComment>& comments,
-                                        bool afterOwnPost = false);
+    void UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
+                                        const std::vector<TrackerIssueComment>& comments, bool afterOwnPost = false);
 
     /// Group names for `accountId` via the focused backend's ITrackerActivity. `error()` carries the
     /// user-facing message on no backend / no activity support / backend error. Off-UI (blocks on HTTP).

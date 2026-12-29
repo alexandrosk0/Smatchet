@@ -518,7 +518,7 @@ TEST_CASE("pane roster: a comment thread read during a sync does not keep the sy
     TrackerIssueComment comment;
     comment.Id = "1";
     comment.Body = "hello";
-    rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment});
+    rig.Base.App.UpdateCachedCommentsFromThread(kKey, "A-1", {comment});
     REQUIRE(rig.FieldOf("A-1", "comments") == "1");
     if (savedFirst) {
         REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
@@ -542,7 +542,7 @@ TEST_CASE("pane roster: the late save of a comment thread does not bring back a 
     TrackerIssueComment comment;
     comment.Id = "1";
     comment.Body = "hello";
-    rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment});
+    rig.Base.App.UpdateCachedCommentsFromThread(kKey, "A-1", {comment});
     {
         std::lock_guard<std::mutex> lock(rig.Pane->activeTicketsMutex_);
         std::vector<CachedTicket>& rows = rig.Pane->ActiveTickets;
@@ -564,12 +564,69 @@ TEST_CASE("pane roster: a sync answered before the user's own comment does not t
     comment.Id = "1";
     comment.Body = "hello";
     SUBCASE("the read after the post brings it") {}
-    SUBCASE("an earlier read already brought it") { rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment}); }
-    rig.Base.App.UpdateCachedCommentsFromThread("A-1", {comment}, /*afterOwnPost=*/true);
+    SUBCASE("an earlier read already brought it") {
+        rig.Base.App.UpdateCachedCommentsFromThread(kKey, "A-1", {comment});
+    }
+    rig.Base.App.UpdateCachedCommentsFromThread(kKey, "A-1", {comment}, /*afterOwnPost=*/true);
     rig.Tracker->ReleaseReads();
     REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
     CHECK(rig.FieldOf("A-1", "comments") == "1");
     CHECK_FALSE(rig.FieldOf("A-1", "comment").empty());
+}
+
+TEST_CASE("pane roster: a late comment thread is kept for the Linear user it was read for only") {
+    Rig rig;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "key-1";
+    std::string askedFor;
+    bool kept = true;
+    SUBCASE("the pane still shows this user's rows") {
+        cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key-1", "org-1", "user-1")};
+        askedFor = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    }
+    SUBCASE("this user became known since") {
+        askedFor = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+        cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key-1", "org-1", "user-1")};
+        REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) != askedFor);
+    }
+    SUBCASE("the pane shows another user's rows by now") {
+        cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key-1", "org-1", "user-1"),
+                              smatchet_tests::KnownLinearAccount("key-2", "org-1", "user-2")};
+        askedFor = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+        cfg.LinearApiKey = "key-2";
+        kept = false;
+    }
+    SUBCASE("another user's rows by now, and the first user was never known") {
+        askedFor = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+        cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key-2", "org-1", "user-2")};
+        cfg.LinearApiKey = "key-2";
+        kept = false;
+    }
+    ConfigManager::Save(cfg);
+    for (const smatchet::linear_account::LinearAccount& account : cfg.LinearAccounts) {
+        REQUIRE(ConfigManager::RememberLinearAccount(account)); // Save leaves them out
+    }
+    const std::string shown = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const std::shared_ptr<ISyncCache> cache = rig.Adapter.CacheShared();
+    cache->SaveTickets(shown, {Row("ENG-1", "one")});
+    rig.Adapter.SetCacheBackendKey(shown);
+    rig.Adapter.PublishOwnedTicketIds({"ENG-1"});
+    rig.App.RefreshLocalData();
+    REQUIRE(SortedIds(rig.App.GetActiveTicketsSnapshot()) == std::vector<std::string>{"ENG-1"});
+
+    TrackerIssueComment comment;
+    comment.Id = "1";
+    comment.Body = "hello";
+    rig.App.UpdateCachedCommentsFromThread(askedFor, "ENG-1", {comment});
+    REQUIRE(rig.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+
+    const std::string count = kept ? "1" : "";
+    CHECK(rig.App.GetActiveTicketsSnapshot()->front().GetFieldValue("comments") == count);
+    const std::vector<CachedTicket> stored = cache->GetTicketsByIds(shown, {"ENG-1"});
+    REQUIRE(stored.size() == 1);
+    CHECK(stored.front().GetFieldValue("comments") == count);
 }
 
 TEST_CASE("pane roster: storing the shown rows again replaces an older copy and forgets its version") {

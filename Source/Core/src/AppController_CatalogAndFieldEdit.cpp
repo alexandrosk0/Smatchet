@@ -2049,7 +2049,7 @@ AppController::FetchIssueCommentsTyped(const std::string& issueKey) {
         [&issueKey](ITrackerCollaboration& collab) { return collab.FetchIssueComments(issueKey); });
 }
 
-void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
+void AppController::UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
                                                    const std::vector<TrackerIssueComment>& comments,
                                                    bool afterOwnPost) {
     // issue-comments fix (#1291, extended) — after a comment-thread fetch (comments modal open,
@@ -2060,6 +2060,14 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
     // uses), never per frame. Called on the UI thread from a main-thread post-back (mirrors the
     // optimistic-update pattern: mutate a ticket copy → UpdateTicket → SaveTicket + grid refresh).
     // Skips when both values are unchanged, so a routine modal-open fetch causes no grid churn.
+    GridLiveContext& ctx = focusedContext();
+    const LatchedBackend shown = ctx.LatchBackend(); // before the rows: a later swap is refused by its generation
+    if (shown.CacheKey != paneKey && // the same user may have become known since the thread was asked for
+        !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), paneKey, shown.CacheKey)) {
+        LOG_INFO("Comments of '%s' arrived after the pane switched tracker, site or account; not stored",
+                 issueId.c_str());
+        return;
+    }
     std::shared_ptr<const std::vector<CachedTicket>> snapshot = GetActiveTicketsSnapshot();
     if (!snapshot) {
         return;
@@ -2090,8 +2098,7 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& issueId,
         } else {
             updated.fieldRichValues[kCommentThreadRichKey] = newThread;
         }
-        GridLiveContext& ctx = focusedContext();
-        UpdateTicketInContext_(ctx, ctx.backendGeneration_.load(), updated, /*userEdit=*/afterOwnPost);
+        UpdateTicketInContext_(ctx, shown.Generation, updated, /*userEdit=*/afterOwnPost);
         return;
     }
 }
