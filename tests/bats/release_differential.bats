@@ -522,6 +522,53 @@ for kept in ("3.31", "19", "3.31.x", "v3.31.6", "3.31.6 (preview)", ""):
     assert differential.normalise({"build": {"cmakeVersion": kept}}, context) == {"build": {"cmakeVersion": kept}}, kept
 assert differential.normalise({"other": dict(versions)}, context) == {"other": versions}
 assert differential.normalise({"build": {"version": "3.31.6"}}, context) == {"build": {"version": "3.31.6"}}
+# A list of events (the audit file's lines): one event more is one difference, and nothing after it moves.
+line = lambda action, **more: dict({"action": action}, **more)  # noqa: E731
+def differences(old, new):
+    found = []
+    differential.diff_values(old, new, [], [], found)
+    return [(d["where"], d["from"], d["to"]) for d in found]
+events = [line("create", n=1), line("replay", n=2), line("create", n=3)]
+assert differences(events, [line("create", n=1), line("edit", n=9), line("replay", n=2), line("create", n=3)]) == [
+    (["edit#1"], differential.ABSENT, line("edit", n=9))]
+# What the keys must not hide: an event that is gone, one that changed, and two that changed places.
+assert differences(events, events[:1] + events[2:]) == [(["replay#1"], line("replay", n=2), differential.ABSENT)]
+assert differences(events, events[:2]) == [(["create#2"], line("create", n=3), differential.ABSENT)]
+assert differences(events, [line("create", n=1), line("replay", n=7), line("create", n=3)]) == [(["replay#1", "n"], 2, 7)]
+assert differences(events, [line("replay", n=2), line("create", n=1), line("create", n=3)]) == [
+    ([differential.ORDER], ["create#1", "replay#1", "create#2"], ["replay#1", "create#1", "create#2"])]
+assert differences(events, [line("create", n=3), line("replay", n=2), line("create", n=1)]) == [
+    (["create#1", "n"], 1, 3), (["create#2", "n"], 3, 1)]
+# Events without a kind in either build are found by position, as before.
+assert differences([{"action": ""}, {"n": 1}], [{"action": ""}, {"n": 2}]) == [(["1", "n"], 1, 2)]
+assert differences([line("a"), "text"], [line("b"), "text"]) == [(["0", "action"], "a", "b")]
+# Key bindings are told apart by their command. One added in the middle is one difference; one that is gone, one
+# moved to another chord, and a chord that now belongs to another command are each named.
+bind = lambda command, key: {"command_id": command, "hotkey": key}  # noqa: E731
+keys = [bind("a", "F1"), bind("c", "F3")]
+assert differences(keys, [bind("a", "F1"), bind("b", "F2"), bind("c", "F3")]) == [(["b"], differential.ABSENT, bind("b", "F2"))]
+assert differences(keys, [bind("c", "F3")]) == [(["a"], bind("a", "F1"), differential.ABSENT)]
+assert differences(keys, [bind("a", "F9"), bind("c", "F3")]) == [(["a", "hotkey"], "F1", "F9")]
+assert differences(keys, [bind("a", "F3"), bind("c", "F1")]) == [(["a", "hotkey"], "F1", "F3"), (["c", "hotkey"], "F3", "F1")]
+assert differences(keys, [bind("d", "F1"), bind("c", "F3")]) == [(["a"], bind("a", "F1"), differential.ABSENT), (["d"], differential.ABSENT, bind("d", "F1"))]
+# One command bound several times is told apart by its arguments, as the product tells bindings apart.
+focus = lambda index, key: {"command_id": "pane.focus", "args_json": '{"index":%d}' % index, "hotkey": key}  # noqa: E731
+table = [bind("a", "F1"), focus(1, "Alt+1"), focus(2, "Alt+2"), dict(bind("c", "F3"), args_json="{}")]
+assert differences(table, table[:1] + [bind("b", "F2")] + table[1:2] + [focus(2, "Alt+9")] + table[3:]) == [
+    (['pane.focus {"index":2}', "hotkey"], "Alt+2", "Alt+9"), (["b"], differential.ABSENT, bind("b", "F2"))]
+# The same command with the same arguments twice, or an element without a command (a toolbar's separator): by
+# position, nothing is guessed and no key is empty.
+assert differences([bind("a", "F1"), bind("a", "F2")], [bind("a", "F2"), bind("a", "F1")]) == [(["0", "hotkey"], "F1", "F2"), (["1", "hotkey"], "F2", "F1")]
+assert differences([bind("a", "F1"), bind("", "")], [bind("a", "F1"), bind("", "x")]) == [(["1", "hotkey"], "", "x")]
+# A write is recorded when it begins and with its result: a begin line more does not move the results.
+phase = lambda action, name, n: {"action": action, "phase": name, "n": n}  # noqa: E731
+assert differences([phase("edit", "result", 1), phase("edit", "result", 2)],
+                   [phase("edit", "begin", 0), phase("edit", "result", 1), phase("edit", "result", 2)]) == [
+    (["edit.begin#1"], differential.ABSENT, phase("edit", "begin", 0))]
+# A line found by its kind can still be written as `*` in an entry: it is an element of a list.
+found = []
+differential.diff_values([line("create", n=1)], [line("create", n=2)], [], [], found)
+assert found[0]["keyed"] == [True, False], found
 # Where an unmatched old-build-defect entry is read in the candidate's answer: by the names a difference has.
 answers = {"s": {"step": {"rows": [{"id": "A", "v": 1}, {"id": "B", "v": 2}], "twice": ["x", "x", "y"], "*": 3, "1": [{"id": "1", "v": 9}, {"id": "0", "v": 8}]}}}
 at = lambda *path: differential.value_at(answers, ["s", "step"] + list(path))  # noqa: E731
@@ -1311,6 +1358,14 @@ for side in ("old", "new"):
     assert sent == ["Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c"], sent
     text = json.dumps(record)
     assert "AQAAANCMnd8" not in text and "differential-run-fixture-token" not in text
+    # The Lua listing is whole: past a name of several bytes a character, past the first slice, and with what
+    # the state offers by lookup only. A name that holds a comma, a dot or an equals sign stays one name.
+    for state in ("lua_main", "lua_core"):
+        names = record["surface"][state]
+        assert names.get("zz_filler_59") == "function" and names.get("tracker.get_type") == "function", sorted(names)
+        assert names.get("sol.\u2622\u2622") == "userdata" and names.get("a,b=c") == "number", sorted(names)
+        assert names.get("error") == "function (by lookup, not listed)" and names.get("print") == "function", sorted(names)
+        assert len(names) == 71, len(names)
 PY
     [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
     [ ! -e "$LOCALAPPDATA/Smatchet" ]
@@ -1680,6 +1735,68 @@ d["schema"]["table tickets_v3"] = d["schema"].pop("table tickets_v2")'
     _builds
     DIFF_STUB_FAULT=lua-refused DIFF_STUB_FAULT_VERSION=all _run
     _fails "the Lua state lua_main could not be walked" "the Lua state lua_core could not be walked" "COULD NOT BE DRIVEN"
+    rm -rf "$W/work"
+    # Listed and reachable are two facts. A function a script can still call but no longer list is not printed as
+    # removed; one that is gone by lookup too is.
+    _fault lua-listed-now-by-lookup "surface / lua_main / print: function -> function (by lookup, not listed)"
+    rm -rf "$W/work"
+    _fault lua-lookup-removed "surface / lua_main / error: function (by lookup, not listed) -> <absent>" \
+        "surface / lua_core / error: function (by lookup, not listed) -> <absent>"
+    rm -rf "$W/work"
+    # A listing that is not as long as the build said it is: the run stops, it does not compare what it got.
+    _builds
+    DIFF_STUB_FAULT=lua-length-wrong _run
+    [ "$status" -ne 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"the Lua walk through debug.lua_eval gave "*" characters"* ]] || { echo "$output"; false; }
+    # Nor one without its length, nor one whose length is another with the next slice.
+    local fault
+    for fault in lua-no-length lua-length-changes; do
+        rm -rf "$W/work"
+        _builds
+        DIFF_STUB_FAULT="$fault" _run --draft
+        [ "$status" -ne 0 ] || { echo "$output"; false; }
+        [[ "$output" == *"the Lua walk through debug.lua_eval answered "* ]] || { echo "$output"; false; }
+    done
+}
+
+@test "run fault: a build that never goes quiet after the replay fails the run by name; a quiet one prints how long it took" {
+    _builds
+    _run
+    _passes
+    [[ "$output" == *"session replay of v0.7.0: the last request came "*" s after the queue was empty"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"session replay of candidate: the last request came "*" s after the queue was empty"* ]] || { echo "$output"; false; }
+    rm -rf "$W/work"
+    _builds
+    DIFF_STUB_FAULT=never-quiet _run --draft
+    _fails "session replay of candidate: sync did not go idle within 60 s of the queue being empty"
+}
+
+@test "script: the Lua walk asks for every contract global by name, and reads only what a walk can have written" {
+    "$PY" - "$REPO_ROOT" <<'PY'
+import os, re, sys
+sys.path.insert(0, os.path.join(sys.argv[1], "scripts", "publish", "lib"))
+import differential_script as script
+probed = script.lua_probed_names()
+# Every global of the Lua contract is looked up by name: a sandbox offers them without listing them.
+contract = [line.split()[1] for line in open(os.path.join(sys.argv[1], "tests", "contracts", "lua-api.snap"), encoding="utf-8")
+            if line.startswith("global ")]
+assert len(contract) > 30 and not sorted(set(contract) - set(probed)), sorted(set(contract) - set(probed))
+code = script.lua_walk_code(701, 1400)
+assert "'%s'" % " ".join(probed) in code and code.endswith("string.sub(s, 701, 1400)"), code
+assert "string.format('%%%02X', string.byte(c))" in code and "'[^%w_]'" in code and "_ENV[n] ~= nil" in code, code
+assert len(code) < 2000, len(code)
+names = script.lua_walk_names("a%2Cb%3Dc=number,error=function*,smatchet=table,smatchet.get_ticket=function,sol%2E%E2%98%A2=userdata")
+assert names == {"a,b=c": "number", "error": "function (by lookup, not listed)", "smatchet": "table",
+                 "smatchet.get_ticket": "function", "sol.\u2622": "userdata"}, names
+assert script.lua_walk_names("") == {}
+for wrong in ("a", "a=", "=function", "a=Function", "a b=function", "a%2=function", "a%2g=function",
+              "\u2622=function", "a=function**", "a=*", "a=function,a=table", "a%2Eb=function,a.b=function"):
+    try:
+        script.lua_walk_names(wrong)
+    except ValueError:
+        continue
+    raise AssertionError("read as a listing: %r" % wrong)
+PY
 }
 
 @test "run fault: the OLD build fails a session; the run fails as a draft too" {

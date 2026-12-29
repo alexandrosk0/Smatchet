@@ -474,9 +474,32 @@ def _segment(key):
     return "\\*" if text == "*" else text
 
 
+def _binding_key(item):
+    """A key binding's identity, as the product has it: its command and the arguments it is bound with."""
+    if not (isinstance(item, dict) and isinstance(item.get("command_id"), str) and item["command_id"]
+            and isinstance(item.get("args_json", "{}"), str)):
+        return None
+    arguments = item.get("args_json", "{}").strip()
+    return item["command_id"] if arguments in ("", "{}") else "%s %s" % (item["command_id"], arguments)
+
+
+def _event_key(item):
+    """An audit line's kind: its action and, when it has one, its phase (a write is recorded when it begins and
+    again with its result, under one action)."""
+    if not (isinstance(item, dict) and isinstance(item.get("action"), str) and item["action"]):
+        return None
+    return "%s.%s" % (item["action"], item["phase"]) if isinstance(item.get("phase"), str) and item["phase"] else item["action"]
+
+
 def _list_keys(items):
     """How the elements of a list are told apart: by themselves (distinct strings), by an id-like member
-    every element has with a distinct value, or else by position. Returns the keys, or None for position."""
+    every element has with a distinct value, as key bindings by command and arguments, as events by their kind,
+    or else by position. Returns the keys, or None for position.
+
+    A list of events (every element has an `action`, as a line of the audit file has) is keyed "<kind>#<n>": the
+    n-th event of its kind. A build that records an event of a kind the other never records differs in that event
+    alone, and the order of the events both builds recorded is still compared. An event more in the middle of
+    its own kind still moves the later ones of that kind."""
     if not items:
         return []
     if all(isinstance(item, str) for item in items):
@@ -487,6 +510,16 @@ def _list_keys(items):
             keys = [str(item[name]) for item in items]
             if len(set(keys)) == len(keys):
                 return keys
+    keys = [_binding_key(item) for item in items]
+    if None not in keys and len(set(keys)) == len(keys):
+        return keys
+    kinds = [_event_key(item) for item in items]
+    if None not in kinds:
+        seen, keys = {}, []
+        for kind in kinds:
+            seen[kind] = seen.get(kind, 0) + 1
+            keys.append("%s#%d" % (kind, seen[kind]))
+        return keys
     return None
 
 

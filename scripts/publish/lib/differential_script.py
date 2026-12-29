@@ -32,6 +32,9 @@ Tracker data is the stand-in's (scripts/publish/lib/recording_jira.py): project 
 UPG-1 to UPG-3. Nothing here names a real tracker, account or token.
 """
 
+import re
+import urllib.parse
+
 PROJECT = "UPG"
 FIRST, SECOND = "UPG-1", "UPG-2"
 VIEW_NAME = "Differential view"
@@ -447,13 +450,62 @@ LUA_BINDINGS = {
     "unregister_field_display_cached_by_name": "unregister_field_display_cached_by_name(",
     "unregister_field_icon_map": "unregister_field_icon_map(",
 }
-# The walk that lists a state's globals and the members of its tables, as "name=type" joined by commas. A
-# result is cut at 800 characters by debug.lua_eval, so the driver asks for it a slice at a time.
+# Globals asked for by name besides the ones above: a sandbox reaches what it lets a script use through a lookup
+# that `pairs` does not list, and holds `false` for what it blocks.
+LUA_PROBED_ALSO = ("debug", "dofile", "io", "loadfile", "loadstring", "os", "package", "require")
+
+
+LUA_BY_LOOKUP = " (by lookup, not listed)"
+
+
+def lua_probed_names():
+    """Every top-level name the walk looks up: Lua's own, and the first part of each binding this file names."""
+    names = set(LUA_STANDARD) | set(LUA_PROBED_ALSO)
+    for binding in list(LUA_BINDINGS) + list(LUA_EXCLUDED):
+        names.add(binding.split(".")[0])
+    assert all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name) for name in names), sorted(names)
+    return sorted(names)
+
+
+# The walk that lists a state's globals and the members of its tables, as "name=type" joined by commas, after
+# its length in bytes and a colon. A name is listed when `pairs` finds it, or when lua_probed_names() has it and
+# it holds a value: then its type ends in `*`, read as LUA_BY_LOOKUP, because a script that lists the globals
+# does not see it and a script that calls it does. Every byte of a name outside [A-Za-z0-9_] is written as a percent sign and two hex digits, so a slice never ends inside
+# a character and a name may hold a comma, a dot or an equals sign. A result is cut at 800 characters by
+# debug.lua_eval, so the driver asks for it a slice at a time, until it holds the length the build stated.
 LUA_WALK = (
-    "local out = {} for k, v in pairs(_G) do if type(k) == 'string' then out[#out + 1] = k .. '=' .. type(v) "
+    "local function e(n) return (string.gsub(n, '[^%%w_]', function(c) return string.format('%%%%%%02X', string.byte(c)) "
+    "end)) end local g, h, out = {}, {}, {} for k, v in pairs(_G) do if type(k) == 'string' then g[k] = v end end "
+    "for n in string.gmatch('%(probed)s', '[^ ]+') do if g[n] == nil and _ENV[n] ~= nil then g[n] = _ENV[n] "
+    "h[n] = '*' end end for k, v in pairs(g) do out[#out + 1] = e(k) .. '=' .. type(v) .. (h[k] or '') "
     "if type(v) == 'table' and k ~= '_G' and k ~= 'base' then for m, mv in pairs(v) do if type(m) == 'string' then "
-    "out[#out + 1] = k .. '.' .. m .. '=' .. type(mv) end end end end end table.sort(out) "
-    "return string.sub(table.concat(out, ','), %d, %d)")
+    "out[#out + 1] = e(k) .. '.' .. e(m) .. '=' .. type(mv) end end end end table.sort(out) "
+    "local s = table.concat(out, ',') return #s .. ':' .. string.sub(s, %(first)d, %(last)d)")
+
+
+def lua_walk_code(first, last):
+    return LUA_WALK % {"probed": " ".join(lua_probed_names()), "first": first, "last": last}
+
+
+_LUA_NAME_PART = r"(?:[A-Za-z0-9_]|%[0-9A-F]{2})+"
+_LUA_LISTED_NAME = re.compile(r"^%s(?:\.%s)?$" % (_LUA_NAME_PART, _LUA_NAME_PART))
+
+
+def lua_walk_names(text):
+    """name -> Lua type from the walk's whole text. Raises ValueError for text the walk cannot have written."""
+    names = {}
+    for pair in filter(None, text.split(",")):
+        name, sep, kind = pair.partition("=")
+        if not sep or not name or not re.match(r"^[a-z]+\*?$", kind) or not _LUA_LISTED_NAME.match(name):
+            raise ValueError("not a name and its type: %r" % pair[:60])
+        top, dot, member = name.partition(".")
+        decoded = ".".join(urllib.parse.unquote(part, errors="replace") for part in ((top, member) if dot else (top,)))
+        if decoded in names:
+            raise ValueError("listed twice: %r" % decoded[:60])
+        names[decoded] = kind[:-1] + LUA_BY_LOOKUP if kind.endswith("*") else kind
+    return names
+
+
 LUA_WALK_SLICE = 700
 LUA_WALK_MAX_SLICES = 60
 

@@ -43,7 +43,9 @@ FAULTS = (
     "secret-in-clear", "stale-time", "image-changed", "image-size-changed", "image-unstable", "image-noise",
     "exit-nonzero", "exit-crash", "step-fails", "no-start", "install-fails", "cli-exit-changed", "cli-output-changed",
     "tool-schema-changed", "rpc-changed", "write-not-sent", "replay-reordered", "scenario-removed",
-    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "request-head", "nested-file-changed", "image-first-differs",
+    "dock-changed", "cli-warning", "tool-summary-schema", "lua-binding-removed", "lua-refused", "lua-length-wrong", "lua-no-length", "lua-length-changes", "never-quiet",
+    "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
+    "nested-file-changed", "image-first-differs",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -349,19 +351,47 @@ class App:
     def do_offline_prune_dead(self, args):
         return {"pruned": 0}
 
-    LUA_GLOBALS = ("print=function,smatchet=table,smatchet.get_active_tickets=function,smatchet.get_ticket=function,"
-                   "string=table,string.sub=function,tracker=table,tracker.get_type=function")
+    # Longer than one slice of the walk, with names of several bytes a character in the first slice, as a sol
+    # state has them. `error` is reached by lookup only, the way a sandbox offers it.
+    LUA_GLOBALS = dict([("print", "function"), ("smatchet", "table"), ("smatchet.get_active_tickets", "function"),
+                        ("smatchet.get_ticket", "function"), ("sol.\u2622\u2622", "userdata"), ("a,b=c", "number"),
+                        ("string", "table"), ("string.sub", "function"), ("tracker", "table"),
+                        ("tracker.get_type", "function")]
+                       + [("zz_filler_%02d" % index, "function") for index in range(60)])
+    LUA_BY_LOOKUP = {"error": "function"}
+
+    @staticmethod
+    def lua_escaped(name):
+        return "".join(chr(byte) if chr(byte).isalnum() and byte < 128 or byte == 0x5F else "%%%02X" % byte
+                       for byte in name.encode("utf-8"))
 
     def lua(self, code):
-        """What the stub knows of Lua: the walk of the globals (cut the way the driver asks), one failing call."""
+        """What the stub knows of Lua: the walk of the globals (cut by bytes, the way Lua cuts), one failing call."""
         if self.fault == "lua-refused":
             raise Refused("forbidden", "Lua over the endpoint is off")
         walk = re.search(r"pairs\(_G\).*, (\d+), (\d+)\)$", code, re.DOTALL)
         if walk:
-            names = self.LUA_GLOBALS
+            names = dict(self.LUA_GLOBALS)
+            probed = re.search(r"string\.gmatch\('([A-Za-z0-9_ ]+)'", code)
+            for name in (probed.group(1).split() if probed else ()):
+                if name in self.LUA_BY_LOOKUP and not (self.fault == "lua-lookup-removed" and name == "error"):
+                    names[name] = self.LUA_BY_LOOKUP[name] + ("*" if "h[n] = '*'" in code else "")
+            if self.fault == "lua-listed-now-by-lookup" and probed and "print" in probed.group(1).split():
+                names["print"] += "*"
             if self.fault == "lua-binding-removed":
-                names = names.replace("smatchet.get_ticket=function,", "")
-            return names[int(walk.group(1)) - 1:int(walk.group(2))]
+                del names["smatchet.get_ticket"]
+            escaped = "string.format('%%%02X'" in code
+            pairs = []
+            for name, kind in names.items():
+                top, dot, member = name.partition(".") if name.split(".")[0] in names and "." in name else (name, "", "")
+                shown = (self.lua_escaped(top) + dot + self.lua_escaped(member)) if escaped else name
+                pairs.append(shown + "=" + kind)
+            listing = ",".join(sorted(pairs)).encode("utf-8")
+            piece = listing[int(walk.group(1)) - 1:int(walk.group(2))].decode("utf-8", errors="replace")
+            stated = len(listing) + (5 if self.fault == "lua-length-wrong" else 0)
+            if self.fault == "lua-length-changes":
+                stated += int(walk.group(1)) // 700
+            return ("%d:%s" % (stated, piece)) if "return #s .. ':'" in code and self.fault != "lua-no-length" else piece
         if "undefined_differential_function" in code:
             raise Refused("handler-error", "attempt to call a nil value")
         return "stub"
@@ -491,7 +521,19 @@ class App:
 # --------------------------------------------------------------------------- the endpoint
 
 
+def keep_reading(app):
+    """The never-quiet fault: a build that asks the tracker something all the time, for as long as it runs."""
+    while True:
+        try:
+            app.http("GET", "/rest/api/3/myself")
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.02)
+
+
 def serve(app):
+    if app.fault == "never-quiet":
+        threading.Thread(target=keep_reading, args=(app,), daemon=True).start()
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *args):
             pass

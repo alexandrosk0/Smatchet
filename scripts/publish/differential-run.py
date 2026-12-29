@@ -83,6 +83,7 @@ DB_NAME = capture.DB_NAME
 ON_WINDOWS = os.name == "nt"
 # Waits that let a build finish something it does on a timer; the bats cases, whose stub has no timers, shorten them.
 SETTLE = 1.0 if ON_WINDOWS else float(os.environ.get("DIFFERENTIAL_SETTLE", "1"))
+REPLAY_QUIET_SECONDS, REPLAY_LIMIT_SECONDS = 6.0, 60.0
 # The endpoint allows a burst of 20 calls and then 5 a second; the script stays under that.
 PACE_S = 0.22 if ON_WINDOWS else float(os.environ.get("DIFFERENTIAL_PACE", "0"))
 CALL_TIMEOUT_S = 90
@@ -367,17 +368,20 @@ class Driver:
 
     def settle(self, quiet=1.5, limit=30.0):
         """Waits until the build has sent the tracker nothing for `quiet` seconds: a write is asynchronous, and
-        the next step must not overtake it. Bounded; a build that never goes quiet is noted, not waited for."""
+        the next step must not overtake it. Bounded. Returns how long after the call the last request came, or
+        None for a build that never went quiet within `limit` seconds (noted here; the caller decides what it means)."""
         quiet, limit = quiet * SETTLE, max(2.0, limit * SETTLE)
-        deadline, seen, since = time.time() + limit, self.tracker.request_count(), time.time()
+        started = time.time()
+        deadline, seen, since = started + limit, self.tracker.request_count(), started
         while time.time() < deadline:
             time.sleep(min(0.25, quiet))
             now = self.tracker.request_count()
             if now != seen:
                 seen, since = now, time.time()
             elif time.time() - since >= quiet:
-                return
+                return since - started
         self.notes.append("session %s of %s: the build was still sending requests after %d s" % (self.session, self.build.tag, limit))
+        return None
 
     # ----------------------------------------------------------------- waits on state
 
@@ -444,9 +448,9 @@ class Driver:
     def lua_walk(self, through):
         """name -> Lua type for every global of a Lua state and every member of its tables, or one entry that
         says why the state cannot be walked (a build that does not allow Lua over the endpoint)."""
-        text = ""
+        text, total = "", None
         for index in range(script.LUA_WALK_MAX_SLICES):
-            code = script.LUA_WALK % (index * script.LUA_WALK_SLICE + 1, (index + 1) * script.LUA_WALK_SLICE)
+            code = script.lua_walk_code(index * script.LUA_WALK_SLICE + 1, (index + 1) * script.LUA_WALK_SLICE)
             if through == "run_lua":
                 answer = self.post("run_lua", {"mode": "snippet", "code": code})
                 piece = answer.get("data") if differential.outcome_of(answer) == "ok" else None
@@ -456,16 +460,23 @@ class Driver:
                 piece = data.get("result") if isinstance(data, dict) else None
             if not isinstance(piece, str):
                 return {"<cannot be walked>": differential.outcome_of(answer)}
-            text += piece
-            if len(piece) < script.LUA_WALK_SLICE:
+            # The build states the listing's length with every slice: a short slice alone does not end the walk.
+            stated, colon, part = piece.partition(":")
+            if not colon or not stated.isdigit() or (total is not None and int(stated) != total):
+                raise DriveError("%s: the Lua walk through %s answered %r" % (self.build.tag, through, piece[:60]))
+            total = int(stated)
+            text += part
+            if len(text) >= total or not part:
                 break
         else:
             raise DriveError("%s: the Lua globals did not end after %d slices" % (self.build.tag, script.LUA_WALK_MAX_SLICES))
-        names = {}
-        for pair in text.split(","):
-            name, _, kind = pair.partition("=")
-            if name and kind:
-                names[name.strip()] = kind.strip()
+        if len(text) != total or not text.isascii():
+            raise DriveError("%s: the Lua walk through %s gave %d of %d characters"
+                             % (self.build.tag, through, len(text), total))
+        try:
+            names = script.lua_walk_names(text)
+        except ValueError as error:
+            raise DriveError("%s: the Lua walk through %s: %s" % (self.build.tag, through, error))
         return names or {"<cannot be walked>": "empty"}
 
     # ----------------------------------------------------------------- JSON-RPC and the command line
@@ -709,7 +720,16 @@ class Driver:
                             lambda: len(self.tracker.creates_since(0)) >= self.creates_before_queue + 2
                             and not capture.items_of((self.data("offline.list_pending", {"limit": 200}) or {}).get("creates")),
                             240)
-            self.settle()
+            # Longer than after a step: a build may read the issues it has just created back a little later, and
+            # what it then stores is part of the result of the replay.
+            took = self.settle(quiet=REPLAY_QUIET_SECONDS, limit=REPLAY_LIMIT_SECONDS)
+            if took is None:
+                self.fail("session replay of %s: sync did not go idle within %d s of the queue being empty"
+                          % (self.build.tag, REPLAY_LIMIT_SECONDS))
+            else:
+                # Printed with the result: rows that are complete only after this long were incomplete until then.
+                self.notes.append("session replay of %s: the last request came %.1f s after the queue was empty"
+                                  % (self.build.tag, took))
         for part in ("head", "sweep", "tail"):
             for spec in plan[name][part]:
                 self.send(spec)

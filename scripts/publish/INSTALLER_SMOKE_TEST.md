@@ -213,6 +213,25 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **Guards for a local user are off.** The builds run with `--ephemeral`, as every scripted run does.
 - **Scenarios that write no image are listed, not run**, and the `imgui.*` and `ai.*` Lua
   bindings are compared by name only.
+- **The Lua globals are the ones a script can list or that the gate asks for by name.** A sandbox
+  offers what it allows (`error`, `pairs`, `print`, ...) through a lookup that `pairs` does not
+  list, and holds `false` for what it blocks. So the listing also asks for every global of
+  `tests/contracts/lua-api.snap` and Lua's own by name, and prints such a name's type with
+  `(by lookup, not listed)`: listed and reachable are two facts, and a function that moves from
+  one to the other is a difference of its own, not a removal. A global outside that list that is
+  reachable by lookup only is not seen. The listing ends at the length the build states with it.
+- **The audit file is compared kind by kind.** Each line of an append-only `.jsonl` file is found
+  as `<action>.<phase>#<n>`, the n-th line of its kind. A line of a kind the other build never
+  writes is one difference and moves nothing; a line more in the middle of its own kind still
+  moves the later lines of that kind. The order of the lines both builds wrote is compared.
+- **Key bindings are found by command and arguments**, as the product tells them apart, so a
+  binding added in the middle is one difference. A table that holds the same pair twice is
+  compared by position.
+- **After the replay the script waits until the build has sent nothing for six seconds** before
+  it asks for the tickets: a build may read the issues it has just created back a little later.
+  The report prints how long after the queue was empty the last request came; rows that are
+  complete only then were incomplete until then. A build that is not quiet within 60 seconds
+  fails the run.
 - **Commands that are never sent** (they leave the machine, need a microphone or an AI provider)
   are listed with their reason by `differential-run.py coverage`.
 

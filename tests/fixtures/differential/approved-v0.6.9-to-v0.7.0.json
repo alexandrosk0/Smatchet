@@ -233,7 +233,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "0",
+        "view.sidebar.primary {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -260,7 +260,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "1",
+        "view.sidebar.secondary {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -287,7 +287,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "2",
+        "view.panel.bottom {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -314,7 +314,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "3",
+        "view.assistant {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -341,7 +341,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "4",
+        "view.toggle.performance {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -368,7 +368,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "5",
+        "view.toggle.plan_doc_viewer {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -395,7 +395,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "6",
+        "view.toggle.bulk_import {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -422,7 +422,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "7",
+        "view.toggle.bulk_export {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -449,7 +449,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "8",
+        "view.toggle.mcp_server {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -476,7 +476,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "9",
+        "view.toggle.scripts {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -503,7 +503,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "10",
+        "view.toggle.preferences {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -530,7 +530,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "11",
+        "app.dock_debug.toggle",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -557,7 +557,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "12",
+        "app.fullscreen.toggle",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -584,7 +584,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "13",
+        "ui.command_palette",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -611,7 +611,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "14",
+        "app.bug_report.open",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -640,7 +640,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "15",
+        "ui.zoom.in",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -668,7 +668,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "16",
+        "ui.zoom.out",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -696,7 +696,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "17",
+        "ui.zoom.reset",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -723,7 +723,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "18",
+        "ui.open_view",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -750,7 +750,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "19",
+        "grid.clear_selection",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -777,7 +777,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "20",
+        "view.toggle.views_dashboard {\"action\":\"show\",\"via\":\"open_project_view\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -804,7 +804,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "21",
+        "view.toggle.views_dashboard {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -831,7 +831,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "22",
+        "view.toggle.log {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -858,7 +858,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "23",
+        "view.toggle.backend_audit {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -885,7 +885,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "24",
+        "view.toggle.source_annotate {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -912,7 +912,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "25",
+        "view.toggle.notifications {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
@@ -939,7 +939,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "26",
+        "issue.quick_create.open",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran."
