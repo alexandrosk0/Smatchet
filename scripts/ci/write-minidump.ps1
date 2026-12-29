@@ -7,7 +7,10 @@
 # The dump type is the one the app's crash handler writes (MiniDumpNormal with
 # MiniDumpFilterModulePaths): every thread's stack and the module list, no heap.
 #
-# Exit: 0 the dump was written · 1 it was not (the reason is on stderr; no file is left behind).
+# Exit: 0 the dump was written, 1 it was not (the reason is on stderr; no file is left behind).
+#
+# ASCII only, no BOM, LF: Windows PowerShell 5.1 reads a file without a BOM as ANSI.
+# SMATCHET_DEVIATION(rule=no-new-ps1; reason=calls dbghelp MiniDumpWriteDump on another process, proven on the windows-2022 runner in run 52409595290, a Python ctypes port is in the R7 follow-up backlog entry; owner=release-gates; revisit=2027-02-28)
 param(
     [Parameter(Mandatory = $true)][int]$ProcessId,
     [Parameter(Mandatory = $true)][string]$Path
