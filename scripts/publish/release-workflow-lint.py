@@ -21,6 +21,15 @@ telling the truth:
     * every action is pinned by a full commit id, no expression is written into a `run:` script
       (values reach a script through `env:`), and no job has more than read access by default.
 
+  release-promote.yml and everything that can change a release (R8, staged exposure)
+    * the `publish` job is pinned whole: it makes a prerelease unless the gate script recorded a
+      written reason;
+    * the promotion workflow is pinned whole, starts by hand only, has the one job, and writes
+      nothing but `contents`;
+    * no workflow and no script under scripts/publish deletes a release or one of its files; only
+      release.yml and release-promote.yml change a release; files are replaced (`--clobber`) only
+      at the reviewed places, and release-github.sh replaces them only for a draft.
+
   CMakePresets.json
     * `ninja-publish-test-msvc` (unit-test rigs) and `ninja-publish-ui-test-msvc` (UI test
       engine) exist, are Release + LTO, keep their test code on and apart, and do not turn on
@@ -61,6 +70,29 @@ PR_ONLY_CANCEL = "${{ github.event_name == 'pull_request' }}"
 STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(", re.IGNORECASE)  # GitHub ignores case here
 PINNED_ACTION = re.compile(r"^[^@\s]+@[0-9a-f]{40}$")
 UNDRAFT = re.compile(r"--draft=false|\"draft\"\s*:\s*false|-[fF]\s+draft=false")
+# R8, staged exposure. The two workflows that may change a release, and what no workflow or publish
+# script may do at all: delete a release or one of its files.
+PROMOTE_FILE = "release-promote.yml"
+RELEASE_WRITERS = ("release.yml", PROMOTE_FILE)
+_WRITE_VERB = r"(?:-X\s*|--method[ =])(?:PATCH|POST|PUT|DELETE)\b"
+_DELETE_VERB = r"(?:-X\s*|--method[ =])DELETE\b"
+RELEASE_CHANGE = re.compile(
+    r"gh\s+release\s+(?:create|edit|upload|delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s"
+    % (_WRITE_VERB, _WRITE_VERB), re.IGNORECASE)
+RELEASE_DELETE = re.compile(
+    r"gh\s+release\s+(?:delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s"
+    % (_DELETE_VERB, _DELETE_VERB), re.IGNORECASE)
+# Each `--clobber` in release.yml, by job: replacing the files of a draft that a failed run left, and
+# adding the checksum list to the draft this run made. One more would be a new way to replace files.
+CLOBBER_USES = {"release": 2}
+# scripts/publish/release-github.sh, in this order: the replacement of files is reached only for a draft.
+RELEASE_SCRIPT = "release-github.sh"
+CLOBBER_GUARD = (
+    'is_draft="$(gh release view "$EFFECTIVE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"',
+    '[ "$is_draft" = "true" ] || die "Release \'$EFFECTIVE_TAG\' is public (or its state could not be read). '
+    'The files of a public release are never replaced: publish the fix as a higher version."',
+    'gh release upload "$EFFECTIVE_TAG" "${ASSET_PATHS[@]}" --clobber',
+)
 # job -> lines that must be in one of its `run:` scripts, whole (indentation aside) and in this
 # order. An edit that neuters one of them (`|| true`, `if true`, another mode) no longer matches.
 # (step of prove-commit, env name, value): where the override and its reason may come from. A tag
@@ -143,16 +175,33 @@ PINNED_LINES = {
     ],
 }
 
+# R8: job `promote` of the promotion workflow. The checks and the one write go through the gate script,
+# and a real change needs the exact word.
+PROMOTE_LINES = [
+    "set -euo pipefail",
+    'if [ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]; then',
+    "exit 1",
+    "fi",
+    'if [ "$INPUT_DRY_RUN" = "false" ]; then promote_args+=(--apply); fi',
+    'python3 scripts/publish/release-gate.py "${promote_args[@]}"',
+]
+
 # job -> digest_of() what was reviewed. For the jobs where any added line, key, variable or output can matter: the
 # one that decides whether a release may be built, the capture, whose uploads are public, and the one that pushes
 # with a write token. The lint prints the new value when one changes.
 WHOLE_PINS = {
-    "prove-commit": "dfd62e5e19cf5e4c6b82be1203195824aa2e71bc8462a942fe6650437754f1be",
+    "prove-commit": "5c38d0f2ee6df9a9f4134b05ef5519c5cc1210064c12f648d09075e7b76b125c",
+    # R8: the job that makes the release public decides there whether it is a prerelease.
+    "publish": "5bec51e9f0c0e438b1726147f27b34dd38f63b8bef895d4933d850c8f8f6b728",
     "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
     STORE_JOB: "279436fd06b1db9adf7e509dd03124c7cee3589b3f419e3d62e309fa621c2156",
     # A step before the comparison could rewrite the script or the approved-changes file it reads.
     "verify-differential": "e503633b5df40c297ec9b1270bccd90a3f5850a3c2b9fe88fa4b5c707b714a6c",
 }
+
+# R8: digest_of() the whole promotion workflow, triggers and permissions included. It holds a write
+# token for releases and runs outside the `release` environment, so nothing in it changes unreviewed.
+PROMOTE_PIN = "c1bac018dfc149cef2fa0a2d93a80aa80c49fdcf45e9b5236f6f96426fc6c5e8"
 
 # The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its
 # script that is not a comment. A matcher that only looks for the pinned lines accepts what is added around
@@ -293,6 +342,115 @@ def lint_whole_pins(jobs, problems):
             problems.append("release.yml: job `%s` is not the reviewed one. It is pinned whole; if the change is "
                             "meant, set its entry in WHOLE_PINS of release-workflow-lint.py to %s in the same pull "
                             "request" % (name, found))
+
+
+def _code_lines(text):
+    """The lines of a script that are not comments, so a sentence about deleting is not a deletion."""
+    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+
+
+def lint_promote(workflow, problems):
+    """R8: the promotion workflow is the reviewed one, started by hand only, with one job."""
+    found = digest_of(workflow)
+    if found != PROMOTE_PIN:
+        problems.append("%s: the workflow is not the reviewed one. It is pinned whole; if the change is meant, "
+                        "set PROMOTE_PIN in release-workflow-lint.py to %s in the same pull request"
+                        % (PROMOTE_FILE, found))
+    if triggers(workflow) != ["workflow_dispatch"]:
+        problems.append("%s: it must start by hand only (`workflow_dispatch`); another trigger would promote "
+                        "a release nobody decided to promote" % PROMOTE_FILE)
+    if workflow.get("permissions") != {"contents": "read"}:
+        problems.append("%s: the workflow-level permissions must be exactly `contents: read`" % PROMOTE_FILE)
+    jobs = workflow.get("jobs") or {}
+    if list(jobs) != ["promote"]:
+        problems.append("%s: it must have the one job `promote`" % PROMOTE_FILE)
+        return
+    job = jobs["promote"]
+    job_permissions = job.get("permissions")
+    if not isinstance(job_permissions, dict):
+        problems.append("%s: job `promote` must list its permissions one by one (found `%s`)"
+                        % (PROMOTE_FILE, job_permissions))
+        job_permissions = {}
+    writes = sorted(scope for scope, level in job_permissions.items() if level == "write")
+    if writes != ["contents"]:
+        problems.append("%s: job `promote` may write `contents` and nothing else (found %s)"
+                        % (PROMOTE_FILE, ", ".join(writes) or "no write scope"))
+    scripts = [step.get("run") for step in steps_of(job) if isinstance(step.get("run"), str)]
+    for step in steps_of(job):
+        uses = step.get("uses")
+        if isinstance(uses, str) and not PINNED_ACTION.match(uses):
+            problems.append("%s: action `%s` is not pinned by a full commit id" % (PROMOTE_FILE, uses))
+    for script in scripts:
+        if "${{" in script:
+            problems.append("%s: an expression is written into the script; pass it through `env:`" % PROMOTE_FILE)
+    lines = [line.strip() for script in scripts for line in script.splitlines()]
+    position = 0
+    for wanted in PROMOTE_LINES:
+        try:
+            position = lines.index(wanted, position) + 1
+        except ValueError:
+            problems.append("%s: job `promote` no longer has the line `%s` (or it moved before an earlier pinned "
+                            "line). It is part of a release gate: see PROMOTE_LINES in release-workflow-lint.py"
+                            % (PROMOTE_FILE, wanted))
+            break
+
+
+def lint_release_writes(workflows, publish_dir, problems):
+    """R8: no workflow or publish script deletes a release or one of its files, only the two release
+    workflows change a release at all, and files are replaced only where a draft is known."""
+    for file_name, workflow in sorted(workflows.items()):
+        jobs = workflow.get("jobs") if isinstance(workflow, dict) else None
+        for job_id, job in (jobs if isinstance(jobs, dict) else {}).items():
+            if not isinstance(job, dict):
+                continue
+            clobbers = 0
+            for step in steps_of(job):
+                script = _code_lines(str(step.get("run") or ""))
+                label = "%s: job `%s`, step `%s`" % (file_name, job_id, step.get("name", "?"))
+                if RELEASE_DELETE.search(script):
+                    problems.append(label + ": deletes a release or one of its files. A published release and "
+                                    "its installer stay available; a bad one is withdrawn by hand (SIGNING.md)")
+                elif RELEASE_CHANGE.search(script) and file_name not in RELEASE_WRITERS:
+                    problems.append(label + ": changes a release. Only %s may" % " and ".join(RELEASE_WRITERS))
+                clobbers += script.count("--clobber")
+            allowed = CLOBBER_USES.get(job_id, 0) if file_name == "release.yml" else 0
+            if clobbers > allowed:
+                problems.append("%s: job `%s` uses `--clobber` %d time(s), %d reviewed. It replaces release "
+                                "files; see CLOBBER_USES in release-workflow-lint.py"
+                                % (file_name, job_id, clobbers, allowed))
+    try:
+        names = sorted(os.listdir(publish_dir))
+    except OSError as error:
+        problems.append("scripts/publish: cannot be listed (%s)" % error)
+        return
+    for name in names:
+        path = os.path.join(publish_dir, name)
+        if not name.endswith((".sh", ".py")) or name == os.path.basename(__file__) or not os.path.isfile(path):
+            continue
+        with open(path, "r", encoding="utf-8", errors="replace") as handle:
+            text = _code_lines(handle.read())
+        if RELEASE_DELETE.search(text):
+            problems.append("scripts/publish/%s: deletes a release or one of its files. A published release and "
+                            "its installer stay available (SIGNING.md, 'Staged exposure')" % name)
+        if name != RELEASE_SCRIPT:
+            if "--clobber" in text and re.search(r"gh\s+release\s+upload", text):
+                problems.append("scripts/publish/%s: replaces release files (`--clobber`); only %s may, and "
+                                "only for a draft" % (name, RELEASE_SCRIPT))
+            continue
+        lines = [line.strip() for line in text.splitlines()]
+        if sum("--clobber" in line and "gh release upload" in line for line in lines) != 1:
+            problems.append("scripts/publish/%s: it must replace release files in exactly one place" % name)
+        position = 0
+        for wanted in CLOBBER_GUARD:
+            try:
+                position = lines.index(wanted, position) + 1
+            except ValueError:
+                problems.append("scripts/publish/%s: no longer has the line `%s` in its place. The files of a "
+                                "public release are never replaced: see CLOBBER_GUARD in release-workflow-lint.py"
+                                % (name, wanted))
+                break
+    if RELEASE_SCRIPT not in names:
+        problems.append("scripts/publish/%s is missing" % RELEASE_SCRIPT)
 
 
 def lint_release(workflow, problems):
@@ -699,6 +857,12 @@ def main(argv):
         problems.append("release.yml: the file is missing")
     else:
         lint_release(workflows["release.yml"], problems)
+    if PROMOTE_FILE not in workflows:
+        problems.append("%s: the file is missing, so a prerelease could not be promoted by the checked "
+                        "procedure" % PROMOTE_FILE)
+    else:
+        lint_promote(workflows[PROMOTE_FILE], problems)
+    lint_release_writes(workflows, os.path.join(options.root, "scripts", "publish"), problems)
     lint_presets(presets, problems)
     lint_lanes(workflows, manifest, problems)
 
