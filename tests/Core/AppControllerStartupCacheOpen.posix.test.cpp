@@ -7,11 +7,13 @@
 #include <doctest/doctest.h>
 
 #include "../support/FakeTicketSyncDeps.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
 #include "Commands/BuiltinCommands.h"
 #include "Commands/CommandRegistry.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
@@ -208,6 +210,21 @@ TEST_CASE("startup cache open: an older cache file is copied to the new location
 
 TEST_CASE("startup cache open: changes an older version queued later are announced and taken over on request (#3460)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::string focusedKey = kKey;
+    std::string takenKey = kKey;
+    SUBCASE("the focused site") {}
+    SUBCASE("a known Linear user: whose changes they are is not known, so they do not get that user's key") {
+        TrackerConfig cfg = ConfigManager::Load();
+        cfg.TrackerType = "Linear";
+        cfg.LinearTeamId = "team";
+        cfg.LinearApiKey = "lin_api_first_user";
+        ConfigManager::Save(cfg);
+        smatchet_tests::RememberTwoLinearUsers();
+        cfg = ConfigManager::Load();
+        focusedKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+        takenKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, focusedKey);
+        REQUIRE(takenKey != focusedKey);
+    }
     TempDb legacy("startup_older_queue_source.sqlite");
     TempDb target("startup_older_queue_target.sqlite");
     { LocalCacheManager planned(target.Path); }
@@ -223,7 +240,7 @@ TEST_CASE("startup cache open: changes an older version queued later are announc
         REQUIRE(raw.execAndGet("SELECT backend_key FROM pending_creates").getString().empty());
     }
     AppController app;
-    app.StartStartupCacheOpenForTest(target.Path, kKey, {legacy.Path});
+    app.StartStartupCacheOpenForTest(target.Path, focusedKey, {legacy.Path});
     REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
     REQUIRE(app.GetLocalCacheStatus().OlderQueues.size() == 1);
     CHECK(app.GetLocalCacheStatus().OlderQueues[0].Rows == 1);
@@ -238,7 +255,7 @@ TEST_CASE("startup cache open: changes an older version queued later are announc
     CHECK(cache->LoadPendingCreates().size() == 1);
     CHECK_FALSE(app.StartTakeOverOlderQueues().has_value()); // nothing is left
     SQLite::Database taken(target.Path, SQLite::OPEN_READONLY);
-    CHECK(taken.execAndGet("SELECT backend_key FROM pending_creates").getString() == kKey); // or it is never sent
+    CHECK(taken.execAndGet("SELECT backend_key FROM pending_creates").getString() == takenKey); // or it is never sent
 }
 
 TEST_CASE("startup cache open: another process holding the import lock defers: session-only, nothing created") {
