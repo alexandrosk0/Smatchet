@@ -82,6 +82,8 @@ to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else 
 work="$(mktemp -d)" || { echo "ui-fixture-suite: mktemp -d failed" >&2; exit 1; }
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
 SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
+# What the CLI (CliDispatch.cpp) says when an app that had come up gives no result.
+NO_RESULT='scenario did not finish within expected time|no answer within [0-9]+ s|command dispatch failed after launch'
 
 # run_driver <attempt dir> <driver> <fixture> <filter>
 # The app writes its log to the temp folder, so each attempt gets one of its own.
@@ -140,10 +142,10 @@ for entry in "${DRIVERS[@]}"; do
             status=hung
             break
         fi
-        # The CLI ran out of time in a test, or the driver's outer limit ended the CLI.
-        if grep -aqF 'scenario did not finish within expected time' "$dir/cli.out" \
+        # The app came up and then did not answer or finish, or the outer limit ended the CLI.
+        if grep -aqE "$NO_RESULT" "$dir/cli.out" \
             || grep -aqE 'WARN: hard timeout — .* was killed' "$dir/driver.out"; then
-            echo "::error::ui-fixture: $name: a run did not finish within its limit; the end of the app's log:" >&2
+            echo "::error::ui-fixture: $name: a run gave no result; the end of the app's log:" >&2
             tail -q -n 40 "${logs[@]}" >&2 || true
             status="timeout"
             break

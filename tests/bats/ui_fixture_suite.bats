@@ -161,14 +161,18 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
     [[ "$output" == *"FAILED: test-ui-grid-search-apply [hung]"* ]]
 }
 
-@test "an app that hangs in a test is a timeout, and is not tried again" {
-    stub test-ui-grid-search-apply \
-        '[ "$(grep -c "^test-ui-grid-search-apply " "$CALLS")" -gt 1 ] || echo "{\"code\":\"timeout\",\"message\":\"--spawn: scenario did not finish within expected time.\"}"' \
-        '! grep -q "did not finish" <<<"$UI_TEST_OUTPUT"'
-    run_suite
-    [ "$status" -eq 1 ]
-    [[ "$output" == *"FAILED: test-ui-grid-search-apply [timeout]"* ]]
-    [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
+@test "an app that came up and gives no result is a timeout, and is not tried again" {
+    local said
+    for said in "scenario did not finish within expected time." "no answer within 365 s" "command dispatch failed after launch."; do
+        : > "$CALLS"
+        stub test-ui-grid-search-apply \
+            "[ \"\$(grep -c '^test-ui-grid-search-apply ' \"\$CALLS\")\" -gt 1 ] || echo 'message: --spawn: $said'" \
+            '! grep -q "message:" <<<"$UI_TEST_OUTPUT"'
+        run_suite
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"FAILED: test-ui-grid-search-apply [timeout]"* ]]
+        [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
+    done
 }
 
 @test "a CLI that the driver's outer limit ends is a timeout, and is not tried again" {
@@ -197,7 +201,9 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
     [[ "$output" == *"FAILED: test-ui-grid-search-apply [hung]"* ]]
 }
 
-@test "the two timeout messages the verdict tells apart are the ones the CLI prints" {
+@test "the messages the timeout verdict tells apart are the ones the CLI prints" {
+    grep -qF 'command dispatch failed after launch' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
+    grep -qF 'no answer within ' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
     grep -qF 'scenario did not finish within expected time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
     grep -qF 'did not become reachable in time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
 }
