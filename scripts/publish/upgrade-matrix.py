@@ -905,19 +905,24 @@ def check_intact(row, label, before, before_disk, after, after_disk, log_text):
     row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
 
 
+def wait_listed(current, ticket_count):
+    """A build opens its cache in the background, and until then lists nothing and may refuse to queue. Gives
+    it time to list the rows. A build that lost rows never lists them all: the wait ends, and the caller's
+    next check reports it."""
+    deadline = time.time() + max(2.0, 45 * SETTLE)
+    while time.time() < deadline:
+        listed = capture.items_of(current.instance.call("tickets.list_active", {"limit": 200}, record=False))
+        if len(listed) >= ticket_count:
+            return
+        time.sleep(1)
+
+
 def offline_session(row, machine, label, backend, renderer, expect_version, ticket_count, known=None):
     """Starts the installed build with the tracker out of reach and reads back what it kept. `known`: the
     exit defect accepted for this build, if it is a published one that has it."""
     backend.down()
     with session(row, machine, label + " offline", renderer) as current:
-        # A build opens its cache in the background; give it time to list the rows before reading them. A
-        # build that lost rows never lists them all: the wait ends and the comparison below reports it.
-        deadline = time.time() + max(2.0, 45 * SETTLE)
-        while time.time() < deadline:
-            listed = capture.items_of(current.instance.call("tickets.list_active", {"limit": 200}, record=False))
-            if len(listed) >= ticket_count:
-                break
-            time.sleep(1)
+        wait_listed(current, ticket_count)
         state = read_state(current)
         if expect_version:
             row.check("%s reports version %s" % (label, expect_version), state["version"].lstrip("v") == expect_version,
@@ -1458,6 +1463,7 @@ def rollback_row(row, machine, options, old_tag, old_installer):
         # The old build still works as a build: a create queued now is delivered, once, as it always sent one.
         backend.down()
         with session(row, machine, old_tag + " queue", options.renderer) as current:
+            wait_listed(current, len(before["tickets"]))  # a cache still opening refuses a queued create
             queue_create(current, ROLLBACK_SUMMARY)
             current.quit(known_exit_defect(options, old_tag, False))
         backend.up()

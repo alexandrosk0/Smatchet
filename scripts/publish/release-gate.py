@@ -1080,7 +1080,7 @@ def cmd_exposure(options):
     run that says why in writing; main() has refused every other combination by now."""
     full = bool(options.allow_full_release)
     if options.repo:
-        refusals = _publication_refusals(options.repo, options.tag, options.run_id)
+        refusals = _publication_refusals(options.repo, options.tag)
         if refusals:
             emit("**Refused:** `%s` cannot be published.\n\n%s"
                  % (options.tag, "\n".join("- " + refusal for refusal in refusals)), options.summary_file)
@@ -1118,14 +1118,16 @@ def _not_newest(releases, tag, own_id=None):
                   and _version_of(release.get("tag_name")) is not None and _version_of(release["tag_name"]) >= own)
 
 
-def _published_by(repo, tag, except_run=None):
-    """The release workflow's runs for this tag whose publish job succeeded: a list of
-    {run_id, head_sha, completed}. A tag is published once; this is the record that it was."""
+def _published_by(repo, tag):
+    """The release workflow's runs for this tag whose publish job succeeded, in any attempt: a list
+    of {run_id, head_sha, completed}. A tag is published once; this is the record that it was. The
+    run that asks is not left out: while it publishes, its own publish job has not succeeded yet,
+    and when an earlier attempt of it did, a re-run of all its jobs must not publish again."""
     published = []
     for run in gh_pages("repos/%s/actions/workflows/release.yml/runs" % repo, "workflow_runs"):
         if not isinstance(run, dict) or not isinstance(run.get("id"), int):
             raise GateError("the release workflow's run list holds an entry without an id")
-        if run.get("head_branch") != tag or str(run["id"]) == str(except_run):
+        if run.get("head_branch") != tag:
             continue
         for job in gh_pages("repos/%s/actions/runs/%d/jobs?filter=all" % (repo, run["id"]), "jobs"):
             if not isinstance(job, dict):
@@ -1136,11 +1138,11 @@ def _published_by(repo, tag, except_run=None):
     return published
 
 
-def _publication_refusals(repo, tag, own_run):
+def _publication_refusals(repo, tag):
     """Why this tag may not be made public by this run. Read before anything is built, and
     again right before the release is made public."""
     refusals = []
-    for earlier in _published_by(repo, tag, except_run=own_run):
+    for earlier in _published_by(repo, tag):
         refusals.append("run %s already made %s public. A version is published once: if that release was "
                         "withdrawn, ship the fix as a higher version (SIGNING.md, \"Withdrawing a prerelease\")"
                         % (earlier["run_id"], tag))
@@ -1295,7 +1297,8 @@ def _same_binaries(repo, tag, commit, release, work):
 def _version_pattern(version):
     """`1.2.3`, `v1.2.3` or the four-part `1.2.3.0` Windows shows, as a whole version: not part
     of a longer number or of another version."""
-    return re.compile(r"(?<![0-9A-Za-z.])v?%s(?:\.0)?(?![0-9])(?!\.[0-9])" % re.escape(version), re.IGNORECASE)
+    return re.compile(r"(?<![0-9A-Za-z])(?<![0-9]\.)v?\.?%s(?:\.0)?(?![0-9])(?!\.[0-9])" % re.escape(version),
+                      re.IGNORECASE)
 
 
 def _unnamed(reason, numbers):
@@ -1472,10 +1475,18 @@ def cmd_promote(options):
     except GateError as error:
         print("release-gate: the PATCH did not answer cleanly (%s); reading the release to see what happened"
               % error, file=sys.stderr)
-    after = _release_state(gh_json("repos/%s/releases/%d" % (repo, release_id)))
+    try:
+        after = _release_state(gh_json("repos/%s/releases/%d" % (repo, release_id)))
+        changed = _others_changed(before, repo, release_id)
+        tag_moved = _peel_tag(repo, tag) != commit
+    except GateError as error:
+        # The write was sent and what it did cannot be read. Nothing more is written blind.
+        lines.append("- The change was sent, and the release could not be read back: %s" % error)
+        return finish(EXIT_ERROR, "**The promotion was sent and its result is unknown. Look at the releases "
+                      "page now:** `%s` (release %d) is either a full release or still a prerelease. Run this "
+                      "workflow again as a dry run to see which." % (tag, release_id))
     expected_after = dict(checked, prerelease=False)
-    changed = _others_changed(before, repo, release_id)
-    if after != expected_after or changed or _peel_tag(repo, tag) != commit:
+    if after != expected_after or changed or tag_moved:
         lines.append("- After the change things are not as expected: %s"
                      % ("; ".join(changed) if changed else "the release's own state or its tag differs"))
         # Back to what users of the stable channel had: the flag only, by id, once.
@@ -1539,8 +1550,6 @@ def build_parser():
     exposure_parser.add_argument("--repo", default=None,
                                  help="owner/name. Given for a publishing run: the tag must not have been "
                                       "published before and must be above every public release")
-    exposure_parser.add_argument("--run-id", default=os.environ.get("GITHUB_RUN_ID"),
-                                 help="this run, which is not an earlier publication of the tag")
     exposure_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
     exposure_parser.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR"))
     exposure_parser.set_defaults(handler=cmd_exposure)

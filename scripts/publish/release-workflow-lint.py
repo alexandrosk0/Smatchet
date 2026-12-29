@@ -74,14 +74,19 @@ UNDRAFT = re.compile(r"--draft=false|\"draft\"\s*:\s*false|-[fF]\s+draft=false")
 # script may do at all: delete a release or one of its files.
 PROMOTE_FILE = "release-promote.yml"
 RELEASE_WRITERS = ("release.yml", PROMOTE_FILE)
-_WRITE_VERB = r"(?:-X\s*|--method[ =])(?:PATCH|POST|PUT|DELETE)\b"
-_DELETE_VERB = r"(?:-X\s*|--method[ =])DELETE\b"
+# Read on one line per command (`_code_lines` joins a backslash continuation). A field (`-f`, `-F`,
+# `--field`, `--raw-field`, `--input`) makes `gh api` a POST without any `-X`.
+_WRITE_VERB = r"(?:-X\s*|--method[ =])[\"']?(?:PATCH|POST|PUT|DELETE)\b"
+_DELETE_VERB = r"(?:-X\s*|--method[ =])[\"']?DELETE\b"
+_GH_RELEASE = r"gh\s+(?:(?:-R|--repo)[ =]\S+\s+)?release\s+"
+_IMPLICIT_POST = (r"gh\s+api\b(?![^\n]*(?:-X\s*|--method[ =])[\"']?GET\b)(?=[^\n]*/releases\b)"
+                  r"[^\n]*\s(?:-[fF]|--field|--raw-field|--input)\b")
 RELEASE_CHANGE = re.compile(
-    r"gh\s+release\s+(?:create|edit|upload|delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s"
-    % (_WRITE_VERB, _WRITE_VERB), re.IGNORECASE)
+    r"%s(?:create|edit|upload|delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s|%s"
+    % (_GH_RELEASE, _WRITE_VERB, _WRITE_VERB, _IMPLICIT_POST), re.IGNORECASE)
 RELEASE_DELETE = re.compile(
-    r"gh\s+release\s+(?:delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s"
-    % (_DELETE_VERB, _DELETE_VERB), re.IGNORECASE)
+    r"%s(?:delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s"
+    % (_GH_RELEASE, _DELETE_VERB, _DELETE_VERB), re.IGNORECASE)
 # Each `--clobber` in release.yml, by job: replacing the files of a draft that a failed run left, and
 # adding the checksum list to the draft this run made. One more would be a new way to replace files.
 CLOBBER_USES = {"release": 2}
@@ -190,9 +195,9 @@ PROMOTE_LINES = [
 # one that decides whether a release may be built, the capture, whose uploads are public, and the one that pushes
 # with a write token. The lint prints the new value when one changes.
 WHOLE_PINS = {
-    "prove-commit": "5c38d0f2ee6df9a9f4134b05ef5519c5cc1210064c12f648d09075e7b76b125c",
+    "prove-commit": "741ae69541af191ddd53231db2d8c106c16d7a55057d77b2afd8abd5c9b3682a",
     # R8: the job that makes the release public decides there whether it is a prerelease.
-    "publish": "5bec51e9f0c0e438b1726147f27b34dd38f63b8bef895d4933d850c8f8f6b728",
+    "publish": "d951e4e166d89728ba982ace271b31f0f6b5e33fc2bd54174074d914025512e3",
     "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
     STORE_JOB: "279436fd06b1db9adf7e509dd03124c7cee3589b3f419e3d62e309fa621c2156",
     # A step before the comparison could rewrite the script or the approved-changes file it reads.
@@ -345,8 +350,10 @@ def lint_whole_pins(jobs, problems):
 
 
 def _code_lines(text):
-    """The lines of a script that are not comments, so a sentence about deleting is not a deletion."""
-    return "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    """The lines of a script that are not comments, so a sentence about deleting is not a deletion, with
+    each command on one line: a backslash at the end of a line continues it."""
+    code = "\n".join(line for line in text.splitlines() if not line.lstrip().startswith("#"))
+    return re.sub(r"\\\n[ \t]*", " ", code)
 
 
 def lint_promote(workflow, problems):

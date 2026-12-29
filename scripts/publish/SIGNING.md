@@ -315,8 +315,10 @@ has no inputs, so a tag push always makes a prerelease. Use it for a fix that ev
 
 Two more refusals at publication, both in `release-gate.py exposure`:
 
-- A tag that an earlier run of the release workflow already made public is not published again.
-  This holds also after the release was made a draft again or deleted (see "Withdrawing" below).
+- A tag that a run of the release workflow already made public is not published again. This holds
+  also after the release was made a draft again or deleted (see "Withdrawing" below), and for a
+  re-run of the very run that published it: "Re-run all jobs" on that run is refused in
+  `prove-commit`, before anything is built.
 - The version must be above every public release. The updater judges only the newest entry of the
   list, so a lower version published later would hide the newer one or never be offered.
 

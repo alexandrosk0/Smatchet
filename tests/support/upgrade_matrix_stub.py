@@ -513,6 +513,8 @@ class App:
             if self.config["read_only_mode"] or FAULT == "no-queue" or \
                     FAULT == "rollback-old-cannot-queue" and self.rolled_back():
                 raise ValueError("Failed to queue offline create.")
+            if self.opening:
+                raise ValueError("Failed to queue offline create: the cache is still opening.")
             payload = {"attachments": [], "fields": {"summary": args["summary"]}, "issueTypeId": "",
                        "issueTypeName": "Task", "parentKey": "", "projectKey": args["projectKey"]}
             cursor = self.db.execute(

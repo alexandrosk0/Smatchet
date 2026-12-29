@@ -28,7 +28,7 @@ setup() {
     chmod +x "$W/bin/gh"
     export FAKE_GH_STATE="$W/state" FAKE_GH_WORLD="$W/world.json"
     export RELEASE_GATE_GH="$W/bin/gh" RELEASE_GATE_API_RETRY_SECONDS=0 RELEASE_GATE_API_ATTEMPTS=1
-    unset GITHUB_STEP_SUMMARY GITHUB_ACTOR GITHUB_RUN_ID FAKE_GH_AFTER FAKE_GH_PATCH FAKE_GH_FAIL_ON
+    unset GITHUB_STEP_SUMMARY GITHUB_ACTOR GITHUB_RUN_ID FAKE_GH_AFTER FAKE_GH_PATCH FAKE_GH_FAIL_ON FAKE_GH_DOWN_AFTER_PATCH
     _world 8 > "$W/world.json"
 }
 
@@ -298,7 +298,7 @@ _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4
 # ---------------------------------------------------------------- promote: regression reports
 
 @test "promote: an open issue that names the version is refused, however it writes it" {
-    for text in "0.8.0 crashes on start" "Crash in v0.8.0" "V0.8.0: no tickets" "version 0.8.0.0 shows nothing" "(0.8.0)"; do
+    for text in "0.8.0 crashes on start" "Crash in v0.8.0" "V0.8.0: no tickets" "version 0.8.0.0 shows nothing" "(0.8.0)" "v.0.8.0 hangs" "ver.0.8.0 hangs"; do
         _edit '.issues = []'
         _issue 31 "$text"
         _promote --apply
@@ -401,6 +401,15 @@ _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4
     [[ "$output" == *"Promoted"* ]]
 }
 
+@test "promote: a release that cannot be read back after the write is an error that says so, with no second write" {
+    GITHUB_STEP_SUMMARY="$W/summary.md" FAKE_GH_DOWN_AFTER_PATCH=1 _promote --apply
+    [ "$status" -eq 3 ]
+    [[ "$output" == *"was sent and its result is unknown"* ]]
+    [[ "$output" != *"Promoted:"* ]]
+    [ "$(_patches | wc -l)" -eq 1 ]
+    grep -q "was sent and its result is unknown" "$W/summary.md"
+}
+
 @test "promote: an older release that lost a file is an error, and the flag is put back" {
     jq '.releases[0].prerelease = false | .releases[1].assets = []' "$W/world.json" > "$W/damaged.json"
     FAKE_GH_PATCH="damage=$W/damaged.json" _promote --apply
@@ -496,31 +505,39 @@ _exposure() { run python3 "$GATE" exposure --tag v0.9.0 --actor owner --decision
 
 @test "exposure: a tag an earlier run made public is refused, also after the release was withdrawn" {
     _edit '.runs += [{id: 600, head_branch: "v0.9.0", head_sha: "x"}] | .jobs["600"] = [{name: "Make the release public", conclusion: "success", completed_at: "2026-12-01T00:00:00Z"}]'
-    _exposure --event push --repo o/r --run-id 601
+    _exposure --event push --repo o/r
     [ "$status" -eq 1 ]
     [ ! -e "$W/decision" ]
     [[ "$output" == *"run 600 already made v0.9.0 public"* ]]
 }
 
-@test "exposure: the run's own earlier attempt and a run that never published do not refuse it" {
-    _edit '.runs += [{id: 600, head_branch: "v0.9.0", head_sha: "x"}, {id: 599, head_branch: "v0.9.0", head_sha: "x"}]
-           | .jobs["600"] = [{name: "Make the release public", conclusion: "success", completed_at: "2026-12-01T00:00:00Z"}]
-           | .jobs["599"] = [{name: "Make the release public", conclusion: "skipped", completed_at: "2026-12-01T00:00:00Z"}]'
-    _exposure --event push --repo o/r --run-id 600
+@test "exposure: a re-run of the run that published is refused too, so a withdrawn version is not rebuilt" {
+    _edit '.runs += [{id: 600, head_branch: "v0.9.0", head_sha: "x"}] | .jobs["600"] = [{name: "Make the release public", conclusion: "success", completed_at: "2026-12-01T00:00:00Z"}]'
+    GITHUB_RUN_ID=600 _exposure --event push --repo o/r
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"run 600 already made v0.9.0 public"* ]]
+}
+
+@test "exposure: runs that never published, and one publishing now, do not refuse it" {
+    _edit '.runs += [{id: 600, head_branch: "v0.9.0", head_sha: "x"}, {id: 599, head_branch: "v0.9.0", head_sha: "x"}, {id: 598, head_branch: "v0.9.0", head_sha: "x"}]
+           | .jobs["600"] = [{name: "Make the release public", conclusion: null, status: "in_progress", completed_at: null}]
+           | .jobs["599"] = [{name: "Make the release public", conclusion: "skipped", completed_at: "2026-12-01T00:00:00Z"}]
+           | .jobs["598"] = [{name: "Make the release public", conclusion: "failure", completed_at: "2026-12-01T00:00:00Z"}]'
+    _exposure --event push --repo o/r
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 @test "exposure: a version that is not above every public release is refused" {
-    run python3 "$GATE" exposure --tag v0.8.0 --event push --repo o/r --run-id 1 --decision-file "$W/decision"
+    run python3 "$GATE" exposure --tag v0.8.0 --event push --repo o/r --decision-file "$W/decision"
     [ "$status" -eq 1 ]
     [[ "$output" == *"v0.8.0 is not above every public release (v0.8.0)"* ]]
-    run python3 "$GATE" exposure --tag v0.7.5 --event push --repo o/r --run-id 1 --decision-file "$W/decision"
+    run python3 "$GATE" exposure --tag v0.7.5 --event push --repo o/r --decision-file "$W/decision"
     [ "$status" -eq 1 ]
     [ ! -e "$W/decision" ]
 }
 
 @test "exposure: this run's own draft does not count as a public release" {
     _edit '.releases = [{id: 5, tag_name: "v0.9.0", draft: true, prerelease: true, assets: []}] + .releases'
-    _exposure --event push --repo o/r --run-id 1
+    _exposure --event push --repo o/r
     [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
