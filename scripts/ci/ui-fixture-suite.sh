@@ -6,13 +6,15 @@
 # runs the drivers that build-and-test.yml's "Bucket-E Jira fixture-backend" job runs, on the
 # app it is given. tests/bats/ui_fixture_suite.bats holds DRIVERS to that job's list.
 #
-# A driver passes when it exits 0 and no app it started printed a sanitizer report. A driver that
-# fails is tried once more, for the same reason as in that job (software GL can lose its first
-# frame); a report is never tried again, because a clean second run would hide it.
+# A driver passes when it exits 0, neither the apps it started nor the CLI printed a sanitizer
+# report, and every app ended by itself. A failed driver is tried once more, for the same reason
+# as in that job (software GL can lose its first frame). A report, a crash and an app that does
+# not exit are never tried again, because a clean second run would hide them.
 #
 # Usage: bash scripts/ci/ui-fixture-suite.sh --exe <path/to/Smatchet.exe>
 # Env:   UI_FIXTURE_DRIVER_DIR (tests only: where the drivers are; default scripts/dev)
-# Exit:  0 every driver passed · 1 one failed, reported or left no app log · 2 bad usage
+#        UI_TEST_EXIT_SECS (how long an app may take to shut down; default 120)
+# Exit:  0 every driver passed · 1 at least one did not · 2 bad usage
 
 set -uo pipefail
 
@@ -73,6 +75,7 @@ to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else 
 
 work="$(mktemp -d)" || { echo "ui-fixture-suite: mktemp -d failed" >&2; exit 1; }
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
+SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
 
 # run_driver <attempt dir> <driver> <fixture> <filter>
 # The app writes its log to the temp folder, so each attempt gets one of its own.
@@ -80,7 +83,7 @@ run_driver() {
     local tmp
     tmp="$(to_native "$1")"
     (
-        export TMP="$tmp" TEMP="$tmp" TMPDIR="$tmp" SMATCHET_EXE="$EXE"
+        export TMP="$tmp" TEMP="$tmp" TMPDIR="$tmp" SMATCHET_EXE="$EXE" UI_TEST_CAPTURE_DIR="$1/captures"
         unset SMATCHET_TEST_JIRA_BACKEND_FIXTURE UI_TEST_FILTER SMATCHET_UI_TEST_HOME UI_TEST_STDERR_FILE
         if [ -n "$3" ]; then export SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE_DIR/$3"; fi
         if [ -n "$4" ]; then export UI_TEST_FILTER="$4"; fi
@@ -97,26 +100,39 @@ for entry in "${DRIVERS[@]}"; do
     status=fail
     for ((attempt = 1; attempt <= ATTEMPTS; ++attempt)); do
         dir="$work/$driver-$filter-$attempt"
-        mkdir -p "$dir" || exit 1
+        mkdir -p "$dir/captures" || exit 1
         echo "ui-fixture: $name: attempt $attempt/$ATTEMPTS"
         before="$(pids_started_from "$EXE")"
         rc=0
         run_driver "$dir" "$driver" "${fixture:-}" "${filter:-}" || rc=$?
         # An app that outlived its driver must not answer the next one.
         kill_started_from "$EXE" "$before"
+        # A driver prints only the tail of what the CLI said; the captures have all of it.
+        cat "$dir"/captures/capture-* >"$dir/cli.out" 2>/dev/null || true
         logs=("$dir"/Smatchet-spawn-*.log)
+        launches="$(grep -ac '^\[spawn\] launching ephemeral instance on port ' "$dir/cli.out")"
         # With `abort_on_error=0` an app can report and still end with a clean count.
-        reports="$(cat "$dir/driver.out" "${logs[@]}" 2>/dev/null \
-            | grep -a -A 30 -E 'ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: ' \
-            | head -n 80 || true)"
+        reports="$(cat "$dir/driver.out" "$dir/cli.out" "${logs[@]}" 2>/dev/null \
+            | grep -a -A 30 -E "$SANITIZER_REPORT" | head -n 80 || true)"
         if [ -n "$reports" ]; then
             echo "::error::ui-fixture: $name: a sanitizer report:" >&2
             printf '%s\n' "$reports" >&2
             status=sanitizer
             break
         fi
-        if [ ! -f "${logs[0]}" ]; then
-            echo "::error::ui-fixture: $name: no app log in its temp folder, so a report could go unseen." >&2
+        if grep -aqE '"code" *: *"child-died"' "$dir/cli.out"; then
+            echo "::error::ui-fixture: $name: an app died (exit $rc); the end of what the CLI said and of the app's log:" >&2
+            tail -q -n 40 "$dir/cli.out" "${logs[@]}" >&2 || true
+            status=crash
+            break
+        fi
+        if grep -aq '^\[ui-test\] the app had not exited' "$dir/cli.out"; then
+            echo "::error::ui-fixture: $name: $(grep -a '^\[ui-test\] the app had not exited' "$dir/cli.out" | head -n 1)" >&2
+            status=hung
+            break
+        fi
+        if [ ! -f "${logs[0]}" ] || [ "${#logs[@]}" -ne "$launches" ]; then
+            echo "::error::ui-fixture: $name: $launches app launches, and their logs are not all in its temp folder: a report could go unseen." >&2
             status=nolog
             break
         fi

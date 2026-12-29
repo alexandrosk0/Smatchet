@@ -3,8 +3,9 @@
 # ui_fixture_suite.bats — the verdict of scripts/ci/ui-fixture-suite.sh, which runs the UI tests
 # that need a fixture on the sanitizer builds (sanitizer-nightly.yml).
 #
-# The drivers here are stubs. Each writes an app log into its temp folder, as `--spawn` does, and
-# appends its name and fixture to $CALLS. No app and no GL context is needed.
+# The drivers here are stubs, but they launch through the real ui_test_capture. The stub app says
+# what `--spawn` says and writes an app log into the temp folder. Each driver appends its name and
+# fixture to $CALLS. No app and no GL context is needed.
 
 setup() {
     REPO_ROOT="$(git rev-parse --show-toplevel)"
@@ -16,7 +17,7 @@ setup() {
     : > "$CALLS"
     touch "$BATS_TEST_TMPDIR/Smatchet.exe"
     local driver
-    for driver in $(suite_drivers); do stub "$driver" 'exit 0'; done
+    for driver in $(suite_drivers); do stub "$driver" :; done
 }
 
 # The driver names in the script's DRIVERS list, one per line, each once.
@@ -24,14 +25,33 @@ suite_drivers() {
     sed -n '/^DRIVERS=(/,/^)/p' "$SUITE" | grep -oE 'test-[a-z-]+' | sort -u
 }
 
-# stub <driver> <what it does after it wrote a clean app log>
+# stub <driver> <what the CLI does after its app wrote a clean log> [<what the driver does then>]
+# $log is the app's log in both.
 stub() {
-    cat > "$UI_FIXTURE_DRIVER_DIR/$1.sh" <<STUB
-log="\$TMPDIR/Smatchet-spawn-1-1-x.log"
+    cat > "$UI_FIXTURE_DRIVER_DIR/$1.app" <<STUB
+log="\$TMPDIR/Smatchet-spawn-\$\$-1-x.log"
+echo "[spawn] launching ephemeral instance on port 1 ..."
 echo "[ui_test] run complete" > "\$log"
-echo "$1 \${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-none} \${UI_TEST_FILTER:-none}" >> "\$CALLS"
 $2
 STUB
+    cat > "$UI_FIXTURE_DRIVER_DIR/$1.sh" <<STUB
+. "$REPO_ROOT/scripts/dev/lib/ui-test-driver.sh"
+echo "$1 \${SMATCHET_TEST_JIRA_BACKEND_FIXTURE:-none} \${UI_TEST_FILTER:-none}" >> "\$CALLS"
+ui_test_capture 30 bash "$UI_FIXTURE_DRIVER_DIR/$1.app"
+tail -n 2 <<<"\$UI_TEST_OUTPUT"
+${3:-exit 0}
+STUB
+}
+
+# A tasklist that shows the app for the first $1 calls.
+fake_tasklist() {
+    mkdir -p "$BATS_TEST_TMPDIR/bin"
+    cat > "$BATS_TEST_TMPDIR/bin/tasklist" <<STUB
+echo x >> "$BATS_TEST_TMPDIR/asked"
+[ "\$(wc -l < "$BATS_TEST_TMPDIR/asked")" -gt $1 ] || echo "Smatchet.exe 1"
+STUB
+    chmod +x "$BATS_TEST_TMPDIR/bin/tasklist"
+    PATH="$BATS_TEST_TMPDIR/bin:$PATH"
 }
 
 calls_of() { grep -c "^$1 " "$CALLS" || true; }
@@ -48,7 +68,7 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
 }
 
 @test "a driver that fails twice fails the run, and the others still run" {
-    stub test-ui-grid-search-apply 'exit 1'
+    stub test-ui-grid-search-apply : 'exit 1'
     run_suite
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAILED: test-ui-grid-search-apply [fail]"* ]]
@@ -57,14 +77,14 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
 }
 
 @test "a driver that fails once and then passes is a pass" {
-    stub test-ui-grid-search-apply '[ "$(grep -c "^test-ui-grid-search-apply " "$CALLS")" -gt 1 ]'
+    stub test-ui-grid-search-apply : '[ "$(grep -c "^test-ui-grid-search-apply " "$CALLS")" -gt 1 ]'
     run_suite
     [ "$status" -eq 0 ]
     [ "$(calls_of test-ui-grid-search-apply)" -eq 2 ]
 }
 
 @test "a report in the app's log fails the run although the driver passed, and is not tried again" {
-    stub test-ui-grid-search-apply 'echo "sol.hpp:7210:66: runtime error: applying non-zero offset 8 to null pointer" >> "$log"; exit 0'
+    stub test-ui-grid-search-apply 'echo "sol.hpp:7210:66: runtime error: applying non-zero offset 8 to null pointer" >> "$log"'
     run_suite
     [ "$status" -eq 1 ]
     [[ "$output" == *"applying non-zero offset 8"* ]]
@@ -73,7 +93,7 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
 }
 
 @test "an ASan report of a failing driver is not hidden by a second try" {
-    stub test-ui-grid-search-apply 'echo "==1==ERROR: AddressSanitizer: heap-use-after-free" >> "$log"; exit 1'
+    stub test-ui-grid-search-apply 'echo "==1==ERROR: AddressSanitizer: heap-use-after-free" >> "$log"' 'exit 1'
     run_suite
     [ "$status" -eq 1 ]
     [[ "$output" == *"[sanitizer]"* ]]
@@ -81,14 +101,68 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
 }
 
 @test "a driver that leaves no app log is refused: a report could go unseen" {
-    stub test-ui-grid-search-apply 'rm "$log"; exit 0'
+    stub test-ui-grid-search-apply 'rm "$log"'
     run_suite
     [ "$status" -eq 1 ]
     [[ "$output" == *"FAILED: test-ui-grid-search-apply [nolog]"* ]]
 }
 
+@test "one of two launches without an app log is refused" {
+    stub test-ui-grid-search-apply 'echo "[spawn] launching ephemeral instance on port 2 ..."'
+    run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [nolog]"* ]]
+}
+
+@test "a report of the CLI itself is found, also above the lines the driver prints" {
+    stub test-ui-grid-search-apply 'echo "==1==ERROR: AddressSanitizer: heap-buffer-overflow"; printf "%s\n" 1 2 3 4 5'
+    run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [sanitizer]"* ]]
+}
+
+@test "an app that died without a report is a crash, and is not tried again" {
+    stub test-ui-grid-search-apply \
+        '[ "$(grep -c "^test-ui-grid-search-apply " "$CALLS")" -gt 1 ] || echo "{\"code\":\"child-died\",\"childExitCode\":3}"' \
+        '! grep -q child-died <<<"$UI_TEST_OUTPUT"'
+    run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [crash]"* ]]
+    [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
+}
+
+@test "an app that is slow to exit is waited for, and its late report is found" {
+    fake_tasklist 3
+    stub test-ui-grid-search-apply 'echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"
+(sleep 1; echo "==1==ERROR: AddressSanitizer: heap-use-after-free" >> "$log") >/dev/null 2>&1 &'
+    run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [sanitizer]"* ]]
+}
+
+@test "an app that is slow to exit and then exits cleanly is a pass" {
+    fake_tasklist 1
+    stub test-ui-grid-search-apply 'echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"'
+    run_suite
+    [ "$status" -eq 0 ]
+}
+
+@test "an app that never exits is a failure, also when it cannot be watched" {
+    stub test-ui-grid-search-apply 'echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"'
+    if ! command -v tasklist >/dev/null 2>&1; then
+        run_suite
+        [ "$status" -eq 1 ]
+        [[ "$output" == *"FAILED: test-ui-grid-search-apply [hung]"* ]]
+    fi
+    fake_tasklist 999
+    UI_TEST_EXIT_SECS=1 run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"had not exited 1 s after"* ]]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [hung]"* ]]
+}
+
 @test "exit 2 (exe, feature or fixture missing) fails without a second try" {
-    stub test-ui-grid-search-apply 'exit 2'
+    stub test-ui-grid-search-apply : 'exit 2'
     run_suite
     [ "$status" -eq 1 ]
     [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
@@ -107,15 +181,43 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
     [ "$status" -eq 2 ]
 }
 
+# Every driver call in the fixture lane's job text on stdin, one line each, in any shape: a name
+# in the middle of another word (ninja-ui-test-msvc, ui-test-records) is none.
+lane_calls() {
+    sed -n '/^  bucket-e-jira-fixture-mesa-gl:/,/^  ui-test-coverage:/p' | grep -vE '^ *#' \
+        | grep -oP '(?<![\w-])test-[a-z]+(-[a-z]+)*' | sort
+}
+
+suite_calls() { sed -n '/^DRIVERS=(/,/^)/p' "$SUITE" | grep -oE 'test-[a-z-]+' | sort; }
+
 # A driver added to the fixture lane has to be added here too, or its tests skip on the sanitizer
 # builds without a word. The two left out test the --spawn command line, one with a deliberate crash.
 @test "the list is the fixture lane's of build-and-test.yml, without the two --spawn checks" {
-    local lane
-    lane="$(sed -n '/^  bucket-e-jira-fixture-mesa-gl:/,/^  ui-test-coverage:/p' "$WORKFLOW" | grep -vE '^ *#' \
-        | grep -oE '(scripts/dev/|for driver in |[a-z] )test-[a-z -]+' | grep -oE 'test-[a-z]+(-[a-z]+)+' | sort -u)"
-    [ "$(wc -l <<<"$lane")" -ge 20 ]
-    run diff <(grep -vxE 'test-spawn-outcome|test-spawn-mcp-default-auth' <<<"$lane") <(suite_drivers)
+    run diff <(lane_calls < "$WORKFLOW" | grep -vxE 'test-spawn-outcome|test-spawn-mcp-default-auth') <(suite_calls)
     echo "$output"
     [ "$status" -eq 0 ]
-    grep -qx test-spawn-outcome <<<"$lane"
+    [ "$(lane_calls < "$WORKFLOW" | grep -cE '^test-spawn-(outcome|mcp-default-auth)$')" -eq 2 ]
+    local filter count=0
+    for filter in $(sed -n '/^  bucket-e-jira-fixture-mesa-gl:/,/^  ui-test-coverage:/p' "$WORKFLOW" \
+        | sed -nE 's/^ *UI_TEST_FILTER: *//p'); do
+        grep -qF "|$filter\"" "$SUITE"
+        count=$((count + 1))
+    done
+    [ "$count" -ge 1 ]
+}
+
+@test "the lane's drivers are read in every shape: a call, a second call, a loop over lines, quotes" {
+    run lane_calls <<'JOB'
+  bucket-e-jira-fixture-mesa-gl:
+      # test-ui-comment
+          key: sccache-ui-test-x
+          bash scripts/dev/test-ui-a.sh
+          bash "scripts/dev/test-ui-a.sh"
+          for driver in \
+            test-ui-b \
+            "test-ui-c"; do
+  ui-test-coverage:
+          bash scripts/dev/test-ui-d.sh
+JOB
+    [ "$output" = "$(printf 'test-ui-a\ntest-ui-a\ntest-ui-b\ntest-ui-c')" ]
 }

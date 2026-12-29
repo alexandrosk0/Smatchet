@@ -75,6 +75,11 @@
 #       2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child).
 #       With UI_TEST_STDERR_FILE set, stderr goes to that file instead, so the
 #       `[spawn] ...` lines cannot land inside the one-line JSON envelope.
+#       With UI_TEST_CAPTURE_DIR set (scripts/ci/ui-fixture-suite.sh), the whole output is also
+#       kept as a file in that folder, because a driver prints only its tail. And when the CLI
+#       says the app is still shutting down, the call waits for the app to go, at most
+#       UI_TEST_EXIT_SECS (default 120), before the driver may kill it: a sanitizer can still
+#       report. An app that stays adds a `[ui-test] the app had not exited` line to the file.
 #   ui_test_capture_or_fail <timeout-secs> <cmd> [args...]
 #       ui_test_capture for a driver with nothing to salvage from a killed run:
 #       on a timeout it prints the output's tail, a FAIL line and
@@ -230,6 +235,27 @@ ui_test_isolate_home() {
     fi
 }
 
+_ui_test_keep_capture() {
+    local kept waited=0
+    kept="$(mktemp "$UI_TEST_CAPTURE_DIR/capture-XXXXXX")" || return 0
+    cat "$1" >"$kept" 2>/dev/null || true
+    if [ -n "${UI_TEST_STDERR_FILE:-}" ]; then cat "$UI_TEST_STDERR_FILE" >>"$kept" 2>/dev/null || true; fi
+    grep -aq 'still shutting down after' "$kept" || return 0
+    if ! command -v tasklist >/dev/null 2>&1; then
+        echo "[ui-test] the app had not exited when the CLI returned, and there is no tasklist to wait with" >>"$kept"
+        return 0
+    fi
+    while _ui_test_smatchet_running; do
+        if [ "$waited" -ge "${UI_TEST_EXIT_SECS:-120}" ]; then
+            echo "[ui-test] the app had not exited ${waited} s after the CLI returned" >>"$kept"
+            return 0
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    return 0
+}
+
 # shellcheck disable=SC2034 # UI_TEST_OUTPUT is this function's result, read by the sourcing driver
 ui_test_capture() {
     local secs="$1" out_file
@@ -255,6 +281,7 @@ ui_test_capture() {
         echo "[$(_ui_test_tag)] WARN: hard timeout — '$*' ran past ${secs}s and was killed (exit $UI_TEST_RC)." >&2
     fi
     UI_TEST_OUTPUT="$(cat "$out_file" 2>/dev/null || true)"
+    if [ -n "${UI_TEST_CAPTURE_DIR:-}" ]; then _ui_test_keep_capture "$out_file"; fi
     # An orphaned grandchild may still hold the file open (Windows refuses the
     # delete then); a leftover temp file is harmless, a failed driver is not.
     rm -f "$out_file" 2>/dev/null || true
