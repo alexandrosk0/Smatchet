@@ -18,7 +18,7 @@ The selection survives the edit. When the grid re-sorts after the first save, th
 | Single choice | Assignee, Priority, Status, single-select custom fields | One value from a searchable list |
 | Multi choice | Components, Versions, multi-select custom fields | Tick-box list with **Replace / Add / Remove** |
 | Labels | Labels | Tick-box list with **Replace / Add / Remove** |
-| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates |
+| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates. A duration typed as a number alone is minutes, or hours when **Preferences > Editing > Time estimates** says so |
 
 Rich-text (ADF), cascading and special columns are not offered; the menu item does not appear for them.
 

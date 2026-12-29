@@ -1388,7 +1388,8 @@ struct UiDrawSession {
 
     /// Installer-download worker state for `DrawAppUpdateModal` (Pillar 2 — finding #4).
     /// `installerDownloadInFlight` gates re-issue while the worker is running; `installerDownloadCancel`
-    /// is checked by the cpr write callback so closing the modal aborts the download.
+    /// is checked while the transfer runs and again before the installer is launched, so closing the modal or
+    /// quitting the app aborts the update.
     bool installerDownloadInFlight = false;
     std::shared_ptr<std::atomic<bool>> installerDownloadCancel;
 
