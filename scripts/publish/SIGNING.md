@@ -381,8 +381,9 @@ would add such a step (`gh release delete`, `delete-asset`, a `DELETE` on a rele
 `--clobber`, a release change outside the two release workflows). `release-github.sh --clobber`
 replaces files only on a draft. Promotion compares every other public release before and after
 its one change. A user whom an update failed installs the previous release's installer over it;
-the upgrade matrix's rollback row runs exactly that with real installers
-(`upgrade-matrix.py`, row "rollback to ...").
+the upgrade matrix runs exactly that with real installers, for each published release it covers
+(`upgrade-matrix.py`, rows "back to ... after the upgrade delivered its queue" and "back to ...,
+queue there, upgrade again").
 
 **Withdrawing a bad prerelease, by hand.** No workflow does this.
 

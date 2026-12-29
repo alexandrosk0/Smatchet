@@ -23,7 +23,7 @@ Facts read from the tree (commit 4a1b596b) that shape the design:
 - Prereleases already count as published in every gate (R3 matrix, R4 fixture rule, R5 baseline, package-contents baseline).
 - The `release` job writes `SHA256SUMS.txt` and a build-provenance attestation for every file it lists (`actions/attest-build-provenance`, `subject-checksums`). v0.7.0 has neither (published before those steps existed).
 - No workflow or script deletes a release or an asset. `--clobber` is passed only while the release is a draft.
-- Issue #3454 (open, P2): a rollback to an older build may send again the queued creates a newer build delivered. Suspected by reading only.
+- Issue #3454 (open when this plan was written; fixed and closed by #3487 before this work merged): a rollback to an older build could send again the queued creates a newer build delivered.
 
 ## Approach
 
@@ -165,7 +165,8 @@ The diff touches `Source/Core/src/AttachmentAppUpdateService.cpp` and its header
 1. Minimum age before promotion: **7 days**.
 2. The regression rule (label `bug` plus the version named in title or body).
 3. Whether promotion should need a reviewer: a new environment (for example `release-promote`) with a required reviewer, added to the workflow's job in one line.
-4. What to do about #3454 if the rollback row confirms it.
+4. ~~What to do about #3454 if the rollback row confirms it.~~ Settled: #3487 fixed it and its rows guard it.
+5. The prerelease step and the seven days: confirmed by the owner on 2026-12-29, as relayed by the coordinating session (this session did not see the answer itself).
 
 ## Out of scope (flagged, not designed)
 
