@@ -94,7 +94,7 @@ while [ "$attempt" -lt "$ATTEMPTS" ]; do
         echo "release-ui: attempt $attempt hit the ${ATTEMPT_SECS}s bound; its process tree was killed."
     fi
     exit_hung=""
-    if printf '%s\n' "$out" | grep -a -q '^\[spawn\] WARN: '; then
+    if grep -a -q '^\[spawn\] WARN: ' <<<"$out"; then
         # The CLI left the app running. Let it finish before the kill below.
         left="$(wait_started_from_gone "$EXE" "$before" "$EXIT_SECS")" || exit_hung="$left"
     fi
