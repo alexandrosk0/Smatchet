@@ -12,7 +12,9 @@ matrix depends on:
              and a SQLite cache. A version below 1.0 is an OLD build: its cache sits in the
              working directory under the tracker key "Jira". From 1.0 on it is a CURRENT
              build: the cache is in the user-data directory, an old cache beside the exe is
-             imported once, and the rows are re-keyed to "Jira@site".
+             imported once, and the rows are re-keyed to "Jira@site". The queue it took is
+             moved to the failed list of the old cache, and a queue an old build adds there
+             later is named in the log.
   uninstall  removes what the installers listed, and nothing else. A current uninstaller leaves every Lua
              script, listed or not, and refuses to start while another process holds one.
 
@@ -42,8 +44,8 @@ FAULTS = (
     "uninstall-leaves-registration", "uninstall-deletes-legacy-cache", "stamp-changed", "focus-changed",
     "add-queued", "lose-user-file", "old-drops-view", "old-deletes-cache", "old-sends-queue-changed", "no-log",
     "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
-    # R8, the rollback row.
-    "legacy-queue-left-pending", "rollback-old-cannot-queue", "rollback-old-sends-twice", "rollback-candidate-resends",
+    "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
+    "old-forgets-setting", "old-drops-newer-setting",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -203,6 +205,10 @@ class App:
         self.config = read_json(self.config_path, {})
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
+        if self.current:  # a setting no older build has; one that finds it in the file leaves it there
+            self.config.setdefault("bare_duration_is_hours", False)
+        elif FAULT == "old-drops-newer-setting":
+            self.config.pop("bare_duration_is_hours", None)
         self.views = read_json(os.path.join(USER_DATA, "smatchet_views.json"),
                                [{"id": "default_view", "name": "Default View", "jql": "assignee=currentUser()",
                                  "fields": ["summary", "status"]}])
@@ -239,6 +245,20 @@ class App:
         if self.current and not os.path.exists(self.db_path) and os.path.exists(legacy):
             shutil.copyfile(legacy, self.db_path)  # the one-time import of an old build's cache
             imported = True
+        if self.current and os.path.exists(legacy):
+            older = sqlite3.connect(legacy)
+            if imported and FAULT != "older-queue-stays":  # or the old build, started again, sends them too
+                older.execute("INSERT INTO pending_creates_dead (original_id, payload, backend_key, terminal_reason) "
+                              "SELECT id, payload, backend_key, 'moved' FROM pending_creates")
+                older.execute("DELETE FROM pending_creates")
+                older.commit()
+            waiting = older.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0]
+            older.close()
+            if FAULT == "older-queue-unreadable" and not imported:  # names the file, and says nothing of the queue
+                self.log("t=1 level=warn the older cache '%s' cannot be looked at now" % legacy)
+            elif waiting and not imported and FAULT != "older-queue-not-told":
+                self.log("t=1 level=info the older cache '%s' holds %d queued change(s) nobody took over"
+                         % (legacy, waiting))
         self.db = sqlite3.connect(self.db_path, check_same_thread=False)
         self.db.executescript(
             "CREATE TABLE IF NOT EXISTS tickets_v2 (backend_key TEXT NOT NULL, id TEXT NOT NULL, "
@@ -381,8 +401,7 @@ class App:
             if self.current and FAULT == "replay-differs":
                 body["fields"]["labels"] = ["added-by-the-new-build"]
             try:
-                twice = self.current and FAULT == "replay-twice" or self.rolled_back() and FAULT == "rollback-old-sends-twice"
-                for _ in range(2 if twice else 1):
+                for _ in range(2 if self.current and FAULT == "replay-twice" else 1):
                     self.http("POST", "/rest/api/3/issue", body)
                 self.last_sent = body
             except (OSError, ValueError) as error:
@@ -391,19 +410,7 @@ class App:
                 continue
             self.db.execute("DELETE FROM pending_creates WHERE id = ?", (row_id,))
             self.delivered = getattr(self, "delivered", []) + [payload]
-            self.settle_legacy(payload)
         self.db.commit()
-        marker = os.path.join(USER_DATA, "stub-rolled-back")
-        if FAULT == "rollback-candidate-resends":
-            if self.rolled_back() and rows and getattr(self, "last_sent", None):
-                write(marker, json.dumps(self.last_sent))
-            elif self.current and not rows and os.path.exists(marker):
-                again = read_json(marker, None)
-                os.remove(marker)
-                try:  # a newer build that sends again what the old build delivered after the rollback
-                    self.http("POST", "/rest/api/3/issue", again)
-                except (OSError, ValueError):
-                    pass
         downgraded = not self.current and os.path.exists(os.path.join(USER_DATA, DB))  # a newer build's cache is there
         if FAULT == "old-edits-online" and downgraded or \
                 self.current and (FAULT == "replay-also-edits" and rows or FAULT == "edit-at-second-start" and not rows):
@@ -411,23 +418,6 @@ class App:
                 self.http("PUT", "/rest/api/3/issue/UM-1", {"fields": {"summary": "changed by the new build"}})
             except (OSError, ValueError):
                 pass
-
-    def rolled_back(self):
-        """An old build running where a newer build's cache exists: the user went back to it."""
-        return not self.current and os.path.exists(os.path.join(USER_DATA, DB))
-
-    def settle_legacy(self, payload):
-        """A current build that delivered a row it imported takes the same row out of the old build's cache,
-        so an old build installed again does not send it a second time. STUB_FAULT=legacy-queue-left-pending
-        leaves it there: the old file then still lists a delivered create as queued."""
-        legacy = os.path.join(INSTALL_DIR, DB)
-        if not self.current or FAULT == "legacy-queue-left-pending" or not os.path.exists(legacy):
-            return
-        other = sqlite3.connect(legacy)
-        other.execute("DELETE FROM pending_creates WHERE id = (SELECT MIN(id) FROM pending_creates WHERE payload = ?)",
-                      (payload,))
-        other.commit()
-        other.close()
 
     def opened(self, looks=2):
         """Ends the opening window (see __init__) once it has been looked at often enough; True when it is over."""
@@ -465,12 +455,19 @@ class App:
                 self.dies_after_reply = True
             return {"version": self.version}
         if name == "config.get":
-            return {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
-                    "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
-                    "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            reported = {"readOnlyMode": self.config["read_only_mode"], "trackerType": self.config.get("tracker_type", "Jira"),
+                        "domain": self.config.get("domain", ""), "email": self.config.get("email", ""),
+                        "jqlQuery": self.session_jql, "logMinLevel": self.config.get("log_min_level", "info")}
+            if self.current:
+                reported["bareDurationIsHours"] = self.config["bare_duration_is_hours"]
+            elif FAULT == "old-forgets-setting" and "bare_duration_is_hours" in self.config:  # after a newer build
+                del reported["logMinLevel"]
+            return reported
         if name == "config.set":
             keys = {"readOnlyMode": "read_only_mode", "trackerType": "tracker_type", "domain": "domain", "email": "email",
                     "jqlQuery": "jql", "logMinLevel": "log_min_level"}
+            if self.current:
+                keys["bareDurationIsHours"] = "bare_duration_is_hours"
             value = args["value"]
             self.config[keys[args["key"]]] = {"true": True, "false": False}.get(value, value)
             self.save()
@@ -510,11 +507,8 @@ class App:
         if name == "ticket.create":
             if args.get("__confirm") is not True:
                 raise ValueError("confirm-required")
-            if self.config["read_only_mode"] or FAULT == "no-queue" or \
-                    FAULT == "rollback-old-cannot-queue" and self.rolled_back():
+            if self.config["read_only_mode"] or FAULT == "no-queue":
                 raise ValueError("Failed to queue offline create.")
-            if self.opening:
-                raise ValueError("Failed to queue offline create: the cache is still opening.")
             payload = {"attachments": [], "fields": {"summary": args["summary"]}, "issueTypeId": "",
                        "issueTypeName": "Task", "parentKey": "", "projectKey": args["projectKey"]}
             cursor = self.db.execute(

@@ -2,7 +2,7 @@
 // and docs/plans/input-ux-w2-drafts-undo.md for the design.
 //
 // Threading: `State().mu` guards the map and the flags. The UI thread holds it only for a map update or
-// a lookup. The worker holds it to copy the map and clear the dirty flag, then serializes and writes
+// a lookup. The worker holds it to copy the map and clear the dirty flag, then reads, merges and writes
 // with the lock released, so a slow disk never reaches the frame (Pillar 2; Persistence/AGENTS.md —
 // all persistence I/O off the UI thread).
 
@@ -10,6 +10,7 @@
 
 #include "Config/ConfigManager.h" // GetUserDataDirectory, AtomicWriteTextFile (temp + fsync + rename, 0600)
 #include "Logger.h"
+#include "Persistence/LocalCacheQueueLedger.h" // FileLease
 
 #include <ghc/filesystem.hpp>
 
@@ -17,11 +18,13 @@
 #include <condition_variable>
 #include <cstdint>
 #include <exception>
+#include <memory>
 #include <mutex>
 #include <string>
 #include <system_error>
 #include <thread>
 #include <utility>
+#include <vector>
 
 namespace smatchet {
 namespace drafts {
@@ -32,12 +35,30 @@ using Clock = std::chrono::steady_clock;
 
 // After a failed write, wait this long before trying again so a full disk is not retried every pause.
 constexpr std::chrono::seconds kRetryAfterFailedWrite(5);
+// How long the start, and the last save, wait for a file another program (a virus scanner, a backup, a second window)
+// holds just now.
+constexpr std::chrono::milliseconds kBusyFileWait(1500);
+constexpr std::chrono::milliseconds kBusyFilePoll(50);
+constexpr std::size_t kMaxEarlyErases = 1000;
+
+/// An erase asked for before the drafts file could be read: the draft may be in the file.
+struct EarlyErase {
+    std::string Surface;
+    std::string Scope;
+    std::string Text;
+    bool WholeSurface = false;
+    bool OnlyIfText = false;
+};
 
 struct StoreState {
     std::mutex mu;
     std::condition_variable cv;
     DraftMap map;
-    std::string path;
+    /// What the file held when it was last read or written: tells an erase in the other window from a draft that was
+    /// only typed here. Worker only, once `fileKnown`.
+    DraftMap onDisk;
+    bool fileKnown = true; ///< false from Start until the file was read once
+    std::vector<EarlyErase> earlyErases;
     std::thread worker;
     bool running = false;
     bool stopRequested = false;
@@ -84,57 +105,183 @@ void MarkChangedLocked(StoreState& s) {
     s.lastChange = now;
 }
 
-// Reads the drafts file, at most kMaxDraftFileBytes. False when there is nothing usable to read.
-bool ReadDraftFile(const std::string& path, std::string& out) {
+// Caller holds the lock. True when the erase has to wait for the file, so there is something to save.
+bool RememberEraseLocked(StoreState& s, EarlyErase erase) {
+    if (s.fileKnown || s.earlyErases.size() >= kMaxEarlyErases) {
+        return false;
+    }
+    s.earlyErases.push_back(std::move(erase));
+    return true;
+}
+
+enum class FileRead {
+    Read,
+    Missing,    ///< there is no file, or an empty one
+    Unreadable, ///< it is there and cannot be read now
+    Unusable    ///< it is not a drafts file this build reads
+};
+
+FileRead ReadDraftFile(const std::string& path, DraftMap& out) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - one small file read, on the draft store worker
+    out.Clear();
     std::error_code ec;
     const fs::path p = fs::u8path(path);
-    if (!fs::exists(p, ec) || ec) {
-        return false;
+    const fs::file_status status = fs::status(p, ec);
+    if (status.type() == fs::file_type::not_found) {
+        return FileRead::Missing;
     }
-    const std::uintmax_t size = fs::file_size(p, ec);
-    if (ec || size == 0) {
-        return false;
+    const std::uintmax_t size = ec ? 0 : fs::file_size(p, ec);
+    if (ec || status.type() == fs::file_type::directory) {
+        return FileRead::Unreadable;
+    }
+    if (size == 0) {
+        return FileRead::Missing;
     }
     if (size > kMaxDraftFileBytes) {
-        LOG_WARN("DraftStore: '%s' is %llu bytes, over the %llu byte cap; not loaded", path.c_str(),
+        LOG_WARN("DraftStore: '%s' is %llu bytes, over the %llu byte cap", path.c_str(),
                  static_cast<unsigned long long>(size), static_cast<unsigned long long>(kMaxDraftFileBytes));
-        return false;
+        return FileRead::Unusable;
     }
     fs::ifstream in(p, std::ios::binary);
     if (!in.is_open()) {
-        LOG_WARN("DraftStore: could not open '%s' for reading", path.c_str());
+        return FileRead::Unreadable;
+    }
+    std::string text(static_cast<std::size_t>(size), '\0');
+    in.read(&text[0], static_cast<std::streamsize>(size));
+    if (static_cast<std::uintmax_t>(in.gcount()) != size) {
+        return FileRead::Unreadable;
+    }
+    std::string err;
+    if (!DraftMap::FromJson(text, out.Limits(), out, err)) {
+        LOG_WARN("DraftStore: '%s' is not a usable drafts file (%s)", path.c_str(), err.c_str());
+        out.Clear();
+        return FileRead::Unusable;
+    }
+    return FileRead::Read;
+}
+
+bool StopRequested(StoreState& s) {
+    std::lock_guard<std::mutex> lk(s.mu);
+    return s.stopRequested;
+}
+
+// Reads the file, waiting a moment for one that is held by another program.
+FileRead ReadDraftFileWaiting(StoreState& s, const std::string& path, bool evenWhenStopping, DraftMap& out) {
+    const Clock::time_point deadline = Clock::now() + kBusyFileWait;
+    for (;;) {
+        const FileRead read = ReadDraftFile(path, out);
+        if (read != FileRead::Unreadable || Clock::now() >= deadline || (!evenWhenStopping && StopRequested(s))) {
+            return read;
+        }
+        std::this_thread::sleep_for(kBusyFilePoll);
+    }
+}
+
+// Caller holds the lock. The file was read for the first time: takes over its drafts, except those erased or typed
+// again before that.
+void ApplyFirstReadLocked(StoreState& s, const DraftMap& disk) {
+    DraftMap kept = disk;
+    for (const EarlyErase& erase : s.earlyErases) {
+        if (erase.WholeSurface) {
+            kept.EraseSurface(erase.Surface);
+        } else if (erase.OnlyIfText) {
+            kept.EraseIfText(erase.Surface, erase.Scope, erase.Text);
+        } else {
+            kept.Erase(erase.Surface, erase.Scope);
+        }
+    }
+    s.earlyErases.clear();
+    s.map.MergeUnder(kept);
+    s.onDisk = disk;
+    s.fileKnown = true;
+}
+
+// Keeps a file nobody here can use, under another name, so the next save does not destroy it.
+bool MoveDraftFileAside(const std::string& path) {
+    const std::string aside = path + ".unreadable-" + std::to_string(static_cast<long long>(NowUnixMs()));
+    std::error_code ec;
+    fs::rename(fs::u8path(path), fs::u8path(aside), ec);
+    if (ec) {
+        LOG_WARN("DraftStore: could not move '%s' aside: %s", path.c_str(), ec.message().c_str());
         return false;
     }
-    out.assign(static_cast<std::size_t>(size), '\0');
-    in.read(&out[0], static_cast<std::streamsize>(size));
-    out.resize(static_cast<std::size_t>(in.gcount()));
-    return !out.empty();
+    LOG_WARN("DraftStore: kept the drafts file that could not be read as '%s'", aside.c_str());
+    return true;
 }
 
 void LoadOnWorker(StoreState& s, const std::string& path) {
-    std::string text;
-    DraftMap loaded(s.map.Limits());
-    if (ReadDraftFile(path, text)) {
-        std::string err;
-        if (!DraftMap::FromJson(text, loaded.Limits(), loaded, err)) {
-            LOG_WARN("DraftStore: '%s' could not be read (%s); it is replaced on the next save", path.c_str(),
-                     err.c_str());
-        }
+    DraftMap disk(s.map.Limits());
+    const FileRead read = ReadDraftFileWaiting(s, path, false, disk);
+    if (read == FileRead::Unreadable) {
+        LOG_WARN("DraftStore: '%s' cannot be read now; it is read again before the first save", path.c_str());
     }
     std::lock_guard<std::mutex> lk(s.mu);
-    s.map.MergeUnder(loaded);
+    if (read != FileRead::Unreadable) {
+        ApplyFirstReadLocked(s, disk);
+    }
     s.loaded = true;
 }
 
-// Writes `snapshot` and records the outcome. Called with the lock released.
-void WriteOnWorker(StoreState& s, const std::string& path, const DraftMap& snapshot) {
-    /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - serialize and atomically replace one small file, on the worker
-    const bool ok = ConfigManager::AtomicWriteTextFile(path, snapshot.ToJson());
-    if (ok) {
+// Serializes this window's saves with those of any other window on the same file. Null when the folder has no locks.
+bool LockDraftFile(const std::string& path, std::unique_ptr<persistence::FileLease>& lease) {
+    const Clock::time_point deadline = Clock::now() + kBusyFileWait;
+    for (;;) {
+        const persistence::FileLease::Result result = persistence::FileLease::TryAcquire(path + ".lock", lease);
+        if (result != persistence::FileLease::Result::InUse) {
+            return true;
+        }
+        if (Clock::now() >= deadline) {
+            return false;
+        }
+        std::this_thread::sleep_for(kBusyFilePoll);
+    }
+}
+
+// Merges `snapshot` with what the file holds now and writes the result. Called with the lock released.
+bool SaveOnWorker(StoreState& s, const std::string& path, DraftMap snapshot, bool finalWrite) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 10ms - read, merge and atomically replace one small file, on the worker
+    std::unique_ptr<persistence::FileLease> lease;
+    if (!LockDraftFile(path, lease)) {
+        LOG_WARN("DraftStore: another window is still saving '%s'", path.c_str());
+        if (!finalWrite) {
+            return false;
+        }
+    }
+    DraftMap disk(snapshot.Limits());
+    const FileRead read = ReadDraftFileWaiting(s, path, finalWrite, disk);
+    if (read == FileRead::Unreadable && !finalWrite) {
+        LOG_WARN("DraftStore: '%s' cannot be read now, so it is not written over", path.c_str());
+        return false;
+    }
+    if ((read == FileRead::Unreadable || read == FileRead::Unusable) && !MoveDraftFileAside(path)) {
+        return false;
+    }
+    DraftMap merged(snapshot.Limits());
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (!s.fileKnown) {
+            ApplyFirstReadLocked(s, disk);
+            snapshot = s.map;
+        }
+        // Without a file nothing says what the other window did: nothing changed there.
+        merged = DraftMap::Merge(s.onDisk, snapshot, read == FileRead::Read ? disk : s.onDisk);
+    }
+    const bool alreadyThere = read == FileRead::Read && merged.SameDrafts(disk);
+    if (!alreadyThere && !ConfigManager::AtomicWriteTextFile(path, merged.ToJson())) {
+        return false;
+    }
+    std::lock_guard<std::mutex> lk(s.mu);
+    s.map = DraftMap::Merge(snapshot, s.map, merged); // keeps what was typed since the snapshot
+    s.onDisk = merged;
+    return true;
+}
+
+// Saves `snapshot` and records the outcome. Called with the lock released.
+void WriteOnWorker(StoreState& s, const std::string& path, const DraftMap& snapshot, bool finalWrite) {
+    if (SaveOnWorker(s, path, snapshot, finalWrite)) {
         return;
     }
-    LOG_WARN("DraftStore: could not save drafts to '%s'; retrying later", path.c_str());
+    LOG_WARN("DraftStore: could not save drafts to '%s'%s", path.c_str(), finalWrite ? "" : "; retrying later");
     std::lock_guard<std::mutex> lk(s.mu);
     if (!s.dirty) {
         s.dirty = true;
@@ -179,7 +326,7 @@ void WorkerMain(const std::string& path) {
             snapshot = s.map;
             s.dirty = false;
         }
-        WriteOnWorker(s, path, snapshot);
+        WriteOnWorker(s, path, snapshot, finalWrite);
         if (finalWrite) {
             return;
         }
@@ -227,9 +374,11 @@ void Start(const std::string& path) {
     if (s.running || s.worker.joinable()) {
         return; // another Start won while this one reaped the old worker (its worker may even have ended already)
     }
-    s.path = path;
     s.stopRequested = false;
     s.loaded = false;
+    s.fileKnown = false;
+    s.onDisk.Clear();
+    s.earlyErases.clear();
     s.notBefore = Clock::time_point{};
     try {
         s.worker = std::thread(WorkerEntry, path);
@@ -271,6 +420,7 @@ bool Put(const std::string& surface, const std::string& scope, const std::string
         std::lock_guard<std::mutex> lk(s.mu);
         const bool had = s.map.Contains(surface, scope);
         result = s.map.Put(surface, scope, text, base, NowUnixMs());
+        // Not an early erase: a box emptied before the file was read never showed the saved draft, which stays.
         const bool changed =
             result == PutResult::Stored || ((result == PutResult::Erased || result == PutResult::Rejected) && had);
         if (!changed) {
@@ -292,7 +442,11 @@ void Erase(const std::string& surface, const std::string& scope) {
     StoreState& s = State();
     {
         std::lock_guard<std::mutex> lk(s.mu);
-        if (!s.map.Erase(surface, scope)) {
+        EarlyErase early;
+        early.Surface = surface;
+        early.Scope = scope;
+        const bool remembered = RememberEraseLocked(s, std::move(early));
+        if (!s.map.Erase(surface, scope) && !remembered) {
             return;
         }
         MarkChangedLocked(s);
@@ -304,7 +458,13 @@ void EraseIfText(const std::string& surface, const std::string& scope, const std
     StoreState& s = State();
     {
         std::lock_guard<std::mutex> lk(s.mu);
-        if (!s.map.EraseIfText(surface, scope, text)) {
+        EarlyErase early;
+        early.Surface = surface;
+        early.Scope = scope;
+        early.Text = text;
+        early.OnlyIfText = true;
+        const bool remembered = RememberEraseLocked(s, std::move(early));
+        if (!s.map.EraseIfText(surface, scope, text) && !remembered) {
             return;
         }
         MarkChangedLocked(s);
@@ -316,7 +476,11 @@ void EraseSurface(const std::string& surface) {
     StoreState& s = State();
     {
         std::lock_guard<std::mutex> lk(s.mu);
-        if (s.map.EraseSurface(surface) == 0) {
+        EarlyErase early;
+        early.Surface = surface;
+        early.WholeSurface = true;
+        const bool remembered = RememberEraseLocked(s, std::move(early));
+        if (s.map.EraseSurface(surface) == 0 && !remembered) {
             return;
         }
         MarkChangedLocked(s);

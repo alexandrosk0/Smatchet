@@ -313,6 +313,7 @@ void TicketSyncService::CancelAndJoinActiveStreamingSync() {
 }
 
 std::thread TicketSyncService::BeginCacheTeardown() {
+    teardownCutSessionOff_ = teardownCutSessionOff_ || IsSessionRunning(); // called twice: the first call saw it run
     startsBlocked_.store(true);
     hasFoldedMode_ = false; // a fold left by an earlier recreate whose follow-up never ran must not ride on this one
     if (hasPendingSyncRequest_) {
@@ -327,15 +328,17 @@ std::thread TicketSyncService::BeginCacheTeardown() {
     return std::move(activeStreamingSync_.WorkerThread);
 }
 
-void TicketSyncService::EndCacheTeardown(bool foldIntoFollowUp) {
+bool TicketSyncService::EndCacheTeardown(bool foldIntoFollowUp) {
     if (!startsBlocked_.load()) {
-        return; // the gate is not up (the same service listed twice): do not cancel a session started since
+        return false; // the gate is not up (the same service listed twice): do not cancel a session started since
     }
     CancelAndJoinActiveStreamingSync(); // the worker was handed out and joined: nothing left to wait for
     DropSessionState_();
     startsBlocked_.store(false);
+    const bool cutSessionOff = teardownCutSessionOff_;
+    teardownCutSessionOff_ = false;
     if (!blockedRequest_.Has) {
-        return;
+        return cutSessionOff;
     }
     // A request arrived while the gate was up (a pane opened mid-recreate, a views load that finished meanwhile):
     // run it now, with the mode it asked for, instead of losing it.
@@ -348,12 +351,13 @@ void TicketSyncService::EndCacheTeardown(bool foldIntoFollowUp) {
         LOG_INFO("TicketSyncService: the sync requested during the cache recreate rides on the follow-up sync "
                  "(mode=%s).",
                  request.Mode == smatchet::sync::SyncMode::Full ? "full" : "delta");
-        return;
+        return false;
     }
     LOG_INFO("TicketSyncService: replaying the sync requested during the cache recreate (mode=%s).",
              request.Mode == smatchet::sync::SyncMode::Full ? "full" : "delta");
     SyncWithBackend(request.HasConfig ? &request.Config : nullptr, request.HasViews ? &request.Views : nullptr,
                     request.Mode);
+    return false;
 }
 
 void TicketSyncService::RecordBlockedSyncRequest_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,

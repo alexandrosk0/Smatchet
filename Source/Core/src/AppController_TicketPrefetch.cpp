@@ -276,10 +276,14 @@ void AppController::FetchAndCachePrefetchedTickets(const std::vector<std::string
         return;
     }
 
-    const std::shared_ptr<LocalCacheManager> cachedRows = std::atomic_load(&Cache);
-    const ViewsStore views = !droppedFieldId.empty() && cachedRows
-                                 ? ViewOfCachedColumns(*cachedRows, cacheBackendKey, toFetch, droppedFieldId)
-                                 : ConfigManager::LoadViewsOrBootstrap(cfg);
+    const auto viewsToAskFor = [&]() {
+        // Holds the cache only while it reads: a rebuild waits for every holder, and the request below can take long.
+        const std::shared_ptr<LocalCacheManager> cachedRows = std::atomic_load(&Cache);
+        return !droppedFieldId.empty() && cachedRows
+                   ? ViewOfCachedColumns(*cachedRows, cacheBackendKey, toFetch, droppedFieldId)
+                   : ConfigManager::LoadViewsOrBootstrap(cfg);
+    };
+    const ViewsStore views = viewsToAskFor();
 
     TrackerError err;
 
@@ -357,8 +361,8 @@ void AppController::SaveAndShowPrefetchedRows_(LocalCacheManager& cache, const P
                                                const std::vector<HeldEditMark>& editMarks,
                                                std::vector<CachedTicket> tickets) {
     const std::string& cacheBackendKey = target.BackendKey;
-    std::vector<std::string>
-        ids; // before the drop: a pane that asks for a row edited in another one gets the cached copy
+    // Taken before the drop: a pane that asks for a row edited in another one gets the cached copy.
+    std::vector<std::string> ids;
     if (purpose == PrefetchPurpose::FillMissing) { // a re-read after a write must not add an issue to the view
         ids.reserve(tickets.size());
         std::transform(tickets.begin(), tickets.end(), std::back_inserter(ids),
@@ -393,7 +397,7 @@ void AppController::SaveAndShowPrefetchedRows_(LocalCacheManager& cache, const P
         LaunchBackgroundTask([this, target, ids]() { ShowSavedTicketsInPane_(target, ids); });
     } catch (const std::exception& ex) {
         // The rows are stored: the next refresh shows those the pane has.
-        LOG_ERROR("AppController: could not show %zu re-read ticket(s): %s", tickets.size(), ex.what());
+        LOG_ERROR("AppController: could not show re-read tickets (%zu stored): %s", tickets.size(), ex.what());
     }
 }
 

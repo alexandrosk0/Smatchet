@@ -170,7 +170,8 @@
       "locks-render.yml": {"reason": "Renders the plan-lock table."},
       "plan-lock-gate.yml": {"reason": "Checks a pull request against plan locks; does not test the commit."},
       "plan-lock-gate-recheck.yml": {"reason": "Re-runs the plan-lock gate on open pull requests."},
-      "release-fixtures-capture.yml": {"reason": "Runs builds that are already published to record the data they write; does not test the commit."}
+      "release-fixtures-capture.yml": {"reason": "Runs builds that are already published to record the data they write; does not test the commit."},
+      "stale-contract-snapshots.yml": {"reason": "Judges open pull requests against develop; does not test the commit."}
     }
   }
 }
