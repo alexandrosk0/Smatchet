@@ -26,6 +26,14 @@ struct PendingActionTarget;
 void QueueEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
                std::vector<PendingFieldEdit>& pendingEdits, const std::string& originalValue);
 
+// Defined in TicketFieldEditor.cpp: queues the edit of a cell editor that stayed open over frames. The base is the
+// value it opened on (SpreadsheetState::EditInitialValue), so an offline replay asks about a value that arrived
+// meanwhile; `liveValue`, what the cell holds now, is recorded as the value the edit replaces, which an undo puts back.
+// Call it before ClearEditing.
+void QueueOpenedEdit(const std::string& issueId, const TrackerField& field, const std::vector<std::string>& values,
+                     std::vector<PendingFieldEdit>& pendingEdits, const SpreadsheetState& state,
+                     const std::string& liveValue);
+
 // Defined in TicketFieldEditor_InlineText.cpp: draws the editor of the text or duration cell being edited, and commits,
 // cancels or ends the edit.
 void RenderTextInlineEdit(const CachedTicket& ticket, const TrackerField& field, SpreadsheetState& state,

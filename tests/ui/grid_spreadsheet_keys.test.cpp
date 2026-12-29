@@ -49,6 +49,7 @@
 #include "CachedTicketTypes.h"
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "GridPane.h"
+#include "Json/BoundedJsonParse.h"
 #include "SmatchetGridUiSupport.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
@@ -196,6 +197,9 @@ bool PrepareGrid(ImGuiTestContext* ctx, AppController** app) {
     if (*app == nullptr) {
         return false;
     }
+    // The fixture accepts an edit but keeps answering with its own rows. The change check comes due after two minutes,
+    // which this group reaches on a slow runner, and would put the old value back over an edit a test waits for.
+    g_ui.cfg.TicketChangeMonitorEnabled = false;
     (*app)->SyncWithBackend();
     ctx->SetRef(kGridWindow);
     // The rows of an earlier test are on screen already, so the row count alone does not say this sync has ended. One
@@ -1834,6 +1838,160 @@ static void RegisterBulkConfirm(ImGuiTestEngine* engine) {
     };
 }
 
+// GridSpreadsheet/Bulk_ConfirmThatClearsOpensOnCancel (#3302): Enter straight away in a confirm that empties cells, or
+// that Ctrl+Z could not take back, must change nothing. A confirm that only sets values still opens on Apply.
+static void RegisterBulkConfirmSafeDefault(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Bulk_ConfirmThatClearsOpensOnCancel");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        BucketE::UiTestWriteScope writeScope;
+        ctx->SetRef(kGridWindow);
+        SmatchetToastManager::Instance().DismissAllLive();
+        constexpr int kRows = 11;
+        const int priorityCol = ColumnOf("priority");
+        SPREADSHEET_REQUIRE(priorityCol == 3);
+        const auto confirmUp = [] { return g_ui.pendingBulkConfirm.Active; };
+        const auto pressEnter = [&] {
+            ctx->Yield(10);
+            ctx->KeyPress(ImGuiKey_Enter);
+            ctx->Yield(30);
+        };
+
+        // Delete over eleven priorities, then Enter: cancelled, every value kept.
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 0));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 0, 2));
+        IM_CHECK_NO_RET(PressMoves(ctx, ImGuiKey_RightArrow, 0, priorityCol));
+        ctx->KeyPress(ImGuiKey_DownArrow | ImGuiMod_Shift, kRows - 1);
+        ctx->Yield(2);
+        const std::vector<std::string> ids = IdsFrom(0, kRows);
+        std::vector<std::string> before;
+        for (const std::string& id : ids) {
+            before.push_back(ValueOf(*app, id, "priority"));
+        }
+        SPREADSHEET_REQUIRE(std::none_of(before.begin(), before.end(), [](const std::string& v) { return v.empty(); }));
+        const auto kept = [&] {
+            for (std::size_t i = 0; i < ids.size(); ++i) {
+                if (ValueOf(*app, ids[i], "priority") != before[i]) {
+                    return false;
+                }
+            }
+            return true;
+        };
+        ctx->KeyPress(ImGuiKey_Delete);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, confirmUp));
+        pressEnter();
+        IM_CHECK_NO_RET(!confirmUp());
+        IM_CHECK_NO_RET(kept());
+
+        // One cell that Ctrl+Z could not restore: the same.
+        TrackerField priority;
+        priority.Id = "priority";
+        priority.Name = "Priority";
+        smatchet::grid::bulk::BulkColumnWrite write;
+        write.Field = priority;
+        smatchet::grid::bulk::BulkRowInput row;
+        row.IssueId = ids[0];
+        row.Values.push_back(before[0] == "Low" || before[0] == "4" ? "High" : "Low");
+        write.Rows.push_back(row);
+        RequestBulkFieldEdit(*app, g_ui, Pane().id, std::vector<smatchet::grid::bulk::BulkColumnWrite>{write}, 0, false,
+                             /*notUndoable=*/1);
+        SPREADSHEET_REQUIRE(confirmUp());
+        pressEnter();
+        IM_CHECK_NO_RET(!confirmUp());
+        IM_CHECK_NO_RET(kept());
+
+        // Eleven summaries set to a value: Enter applies.
+        ctx->SetRef(kGridWindow);
+        const ImGuiTable* table = GridTable();
+        SPREADSHEET_REQUIRE(table != nullptr);
+        ImGui::SetScrollY(table->InnerWindow, 0.0f);
+        ctx->Yield(10);
+        SPREADSHEET_REQUIRE(SelectSummaryRange(ctx, 0, kRows));
+        ImGui::SetClipboardText("Enter applies this");
+        ctx->KeyPress(ImGuiKey_V | ImGuiMod_Ctrl);
+        SPREADSHEET_REQUIRE(StepUntil(ctx, 60, confirmUp));
+        pressEnter();
+        IM_CHECK_NO_RET(!confirmUp());
+        IM_CHECK_NO_RET(StepUntil(ctx, 1500, [&] { return AllSummariesAre(*app, ids, "Enter applies this"); }));
+        SmatchetToastManager::Instance().DismissAllLive();
+    };
+}
+
+// Presses "Copy to clipboard" in the Bulk export window and returns how many tickets it wrote; -1 when the clipboard
+// holds no list. The window is closed and the grid is in front again afterwards.
+static int ExportedTickets(ImGuiTestContext* ctx) {
+    const int formatBefore = g_ui.bulkExportFormatSel;
+    g_ui.bulkExportFormatSel = 2; // JSON: one object per ticket, whatever the values hold
+    ImGui::SetClipboardText("");
+    g_ui.showBulkExport = true;
+    g_ui.requestBulkExportFocus = true;
+    ctx->Yield(4);
+    ctx->ItemClick("//Bulk export tickets/Copy to clipboard");
+    ctx->Yield(2);
+    g_ui.showBulkExport = false;
+    g_ui.bulkExportFormatSel = formatBefore;
+    g_ui.requestActiveProjectFocus = true;
+    ctx->Yield(4);
+    ctx->SetRef(kGridWindow);
+    const char* const text = ImGui::GetClipboardText();
+    std::string parseErr;
+    const nlohmann::json doc = smatchet::json_safe::ParseBounded(text != nullptr ? text : "", parseErr);
+    return doc.is_array() ? static_cast<int>(doc.size()) : -1;
+}
+
+// GridSpreadsheet/Export_WritesTheSelectedRowsOrAll: every row with nothing selected, else the rows of a cell range or
+// the whole-row picks.
+static void RegisterExportSelection(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Export_WritesTheSelectedRowsOrAll");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        SPREADSHEET_REQUIRE(!State().RectSel.HasAnySelection());
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), kFixtureRows);
+
+        SPREADSHEET_REQUIRE(SelectSummaryRange(ctx, 1, 3));
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), 3);
+
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 4));
+        ctx->KeyPress(ImGuiKey_Space | ImGuiMod_Shift);
+        ctx->Yield(2);
+        SPREADSHEET_REQUIRE(State().RectSel.Rows.size() == 1);
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), 1);
+        State().RectSel.Clear();
+    };
+}
+
+// GridSpreadsheet/Export_OneCellIsTheCursorNotASelection (#3238): a clicked cell is a one-cell range, which only shows
+// the focus ring, so the bulk export still writes every row. The window says how many tickets it wrote.
+static void RegisterExportOneCell(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridSpreadsheet", "Export_OneCellIsTheCursorNotASelection");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = nullptr;
+        if (!PrepareGrid(ctx, &app)) {
+            return;
+        }
+        const auto feedbackNames = [](const char* tickets) {
+            return g_ui.bulkExportFeedback.find(tickets) != std::string::npos;
+        };
+        SPREADSHEET_REQUIRE(ActivateSummaryCell(ctx, 2));
+        SPREADSHEET_REQUIRE(State().RectSel.Active && !State().RectSel.RangeMulti);
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), kFixtureRows);
+        IM_CHECK_NO_RET(feedbackNames(" 60 tickets "));
+
+        ctx->KeyPress(ImGuiKey_Space | ImGuiMod_Shift);
+        ctx->Yield(2);
+        SPREADSHEET_REQUIRE(State().RectSel.Rows.size() == 1);
+        IM_CHECK_EQ_NO_RET(ExportedTickets(ctx), 1);
+        IM_CHECK_NO_RET(feedbackNames(" 1 ticket "));
+        State().RectSel.Clear();
+    };
+}
+
 static std::size_t CountToasts(const std::string& title, const std::string& message, ToastType type) {
     std::size_t count = 0;
     for (const ToastHistoryEntry& entry : SmatchetToastManager::Instance().History()) {
@@ -3062,6 +3220,9 @@ extern "C" void SmatchetRegisterGridSpreadsheetKeysTests(ImGuiTestEngine* engine
     RegisterPaste(engine);
     RegisterFillDown(engine);
     RegisterBulkConfirm(engine);
+    RegisterBulkConfirmSafeDefault(engine);
+    RegisterExportSelection(engine);
+    RegisterExportOneCell(engine);
     RegisterBulkConfirmSingleCellSkip(engine);
     RegisterPasteOverUpwardRange(engine);
     RegisterApplyToHiddenCell(engine);

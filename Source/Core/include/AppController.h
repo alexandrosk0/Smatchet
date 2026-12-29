@@ -2560,7 +2560,8 @@ class AppController : public IAppThreading,
     /// Any thread, before a read: marks the edits of every pane on `cacheBackendKey` for DropRowsEditedSince_.
     std::vector<HeldEditMark> HoldEditsOfSite_(const std::string& cacheBackendKey);
     /// Drops the rows edited since `marks` were taken, in a marked pane or in one that came to the site later: the
-    /// tracker may have answered before the edit. An edit is not known any more once its pane was closed.
+    /// tracker may have answered before the edit. An edit is not known any more once its pane was closed or given a new
+    /// backend. A dropped row is not read again here: the next sync brings it.
     void DropRowsEditedSince_(const std::string& cacheBackendKey, const std::vector<HeldEditMark>& marks,
                               std::vector<CachedTicket>& rows);
     /// Worker (`ticketSaves_`): stores the prefetched `tickets` that were not edited since `editMarks`, then shows
