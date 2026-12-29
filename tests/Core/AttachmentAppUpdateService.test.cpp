@@ -7,7 +7,8 @@
 //
 // Scope note: the network paths (CheckForAppUpdate, DownloadAndLaunchInstallerUpdate, and the
 // download step inside OpenAttachment / OpenAttachmentInSystemViewer / DownloadAttachmentForPreview)
-// make live cpr calls and cannot run in a hermetic unit. These tests cover
+// make live cpr calls and are not run here; the update check and the download guards have their own
+// file, AppUpdateCheck.test.cpp. These tests cover
 // the deterministic, pre-download decision logic that is reachable without a network: the collection-handler dispatch,
 // the no-handler URL fallback, and the preview-handler early-rejection branches. The compile-time
 // version helpers are covered too (non-empty contract).
