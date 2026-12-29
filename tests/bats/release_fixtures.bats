@@ -582,7 +582,8 @@ print("rc=%d" % code)
 write_releases() {
     "$PY" - "$WORK/releases.json" "$@" <<'PY'
 import json, sys
-json.dump([{"tag_name": a.split(":")[0], "draft": a.endswith(":draft")} for a in sys.argv[2:]], open(sys.argv[1], "w"))
+json.dump([{"tag_name": a.split(":")[0], "draft": a.endswith(":draft"), "prerelease": a.endswith(":prerelease")}
+           for a in sys.argv[2:]], open(sys.argv[1], "w"))
 PY
 }
 
@@ -602,6 +603,25 @@ published() { run "$PY" "$SCRIPT" published --root "$WORK/out" --releases "$WORK
     [[ "$output" == *"v9.9.9 is published but has no fixture set"* ]]
     [[ "$output" == *"release-fixtures/v9.9.9"* ]]
     [[ "$output" != *"v9.9.8 is published"* ]]
+}
+
+# R8, staged exposure: a prerelease was installed by the users who asked for prereleases, so its data
+# format is on their disks whatever happens to the release afterwards.
+@test "published: a prerelease needs its set like any published release (R8)" {
+    write_index '"v9.9.8"'
+    write_releases v9.9.9:prerelease v9.9.8
+    published
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"v9.9.9 is published but has no fixture set"* ]]
+}
+
+@test "published: the set of a prerelease that was withdrawn stays, and blocks nothing (R8)" {
+    write_index '"v9.9.7", "v9.9.8", "v9.9.9"'
+    # v9.9.9 was made a draft again; v9.9.8 was deleted by hand. Their sets are still stored.
+    write_releases v9.9.9:draft v9.9.7
+    published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"every published release has a fixture set: v9.9.7"* ]]
 }
 
 @test "published: a draft and the release being made need no set yet" {

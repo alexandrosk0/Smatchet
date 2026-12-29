@@ -1,0 +1,111 @@
+# Release gate R8, staged exposure: turn a published prerelease into a full release.
+#
+# The release workflow (release.yml) makes a release public as a prerelease, so
+# only users who turned on prerelease updates are offered it. This workflow is
+# the second step, started by hand once the prerelease has been public long
+# enough without a regression report. It changes the prerelease flag of that
+# one release, by its id, and nothing else: no build, no upload, no other
+# release. Before the change it proves, and refuses otherwise
+# (scripts/publish/release-gate.py promote; SIGNING.md, "Staged exposure"):
+#
+#   - one release exists for the tag, it is public and still a prerelease, and
+#     no public release has the same or a higher version;
+#   - a run of the release workflow made it public, for the commit the tag
+#     points at now;
+#   - no file was added or changed since that run finished, the files are the
+#     ones SHA256SUMS.txt lists, and each carries build provenance from the
+#     release workflow at that tag and commit;
+#   - it has been public for the minimum number of days;
+#   - no open issue names the version;
+#   - no issue filed by a scheduled lane is open.
+#
+# The last three have a waiver each: a written reason, recorded in the run
+# summary. The values (days, which issues count) are in
+# scripts/publish/release-gate.json, not here.
+#
+# dry_run is on unless switched off: a dry run makes every check and changes
+# nothing. Start it from the default branch; another ref is refused, so that
+# the checks and their values are the reviewed ones and not a tag's old copy.
+#
+# This file is pinned whole by scripts/publish/release-workflow-lint.py: a
+# change needs the new digest in the same pull request.
+name: Promote a prerelease
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Tag of the prerelease to promote, for example v1.2.3."
+        required: true
+      dry_run:
+        description: "Make every check and change nothing. Switch off to promote."
+        type: boolean
+        required: false
+        default: true
+      allow_early_promotion:
+        description: "Promote before the minimum age. Leave empty to keep the check. To waive it, write the reason: one sentence of 15 to 500 characters saying why the release cannot wait. Recorded in the run summary."
+        type: string
+        required: false
+        default: ""
+      allow_open_regressions:
+        description: "Promote although an open issue names this version. Leave empty to keep the check. To waive it, write one sentence of 15 to 500 characters that names every such issue as #N and says why it does not concern this version. Recorded in the run summary."
+        type: string
+        required: false
+        default: ""
+      allow_open_findings:
+        description: "Promote although an issue filed by a scheduled lane is open. Leave empty to keep the check. To waive it, write one sentence of 15 to 500 characters that names every such issue as #N and says why it does not concern this release. Recorded in the run summary."
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+# One promotion at a time, for any tag: each compares every other release before and after.
+concurrency:
+  group: release-promote
+  cancel-in-progress: false
+
+jobs:
+  promote:
+    name: Promote the prerelease to a full release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      # The one write: the prerelease flag of the release.
+      contents: write
+      issues: read
+      actions: read
+      attestations: read
+    steps:
+      # The commit the run was started on, not a branch name that may have moved since.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Check the prerelease and promote it
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+          # Typed by the person starting the run: read only through the environment.
+          INPUT_TAG: ${{ github.event.inputs.tag }}
+          INPUT_DRY_RUN: ${{ github.event.inputs.dry_run }}
+          REASON_EARLY: ${{ github.event.inputs.allow_early_promotion }}
+          REASON_REGRESSIONS: ${{ github.event.inputs.allow_open_regressions }}
+          REASON_FINDINGS: ${{ github.event.inputs.allow_open_findings }}
+        run: |
+          set -euo pipefail
+          if [ "$GITHUB_REF" != "refs/heads/${DEFAULT_BRANCH}" ]; then
+            echo "::error::Started from '${GITHUB_REF}'. Start the promotion from '${DEFAULT_BRANCH}': the checks and their values must be the reviewed ones (gh workflow run release-promote.yml --ref ${DEFAULT_BRANCH} -f tag=<tag>)."
+            exit 1
+          fi
+          promote_args=(promote --repo "$GITHUB_REPOSITORY" --tag "$INPUT_TAG"
+            --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}"
+            "--allow-early-promotion=$REASON_EARLY" "--allow-open-regressions=$REASON_REGRESSIONS"
+            "--allow-open-findings=$REASON_FINDINGS")
+          # Only an exact "false" switches the dry run off.
+          if [ "$INPUT_DRY_RUN" = "false" ]; then promote_args+=(--apply); fi
+          python3 scripts/publish/release-gate.py "${promote_args[@]}"
