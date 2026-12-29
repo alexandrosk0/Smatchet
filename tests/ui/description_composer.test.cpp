@@ -235,6 +235,20 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.maybe_created").c_str(), "1");
         IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "Never shown");
         CloseQuickCreate(ctx);
+
+        // The same with a draft a command saved.
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyChars("x");
+        ctx->Yield(3);
+        smatchet::drafts::Put("quickcreate.description", "popup", "From a command");
+        smatchet::drafts::Put("quickcreate.saved_by_command", "popup", "1");
+        ctx->KeyPress(ImGuiKey_Backspace);
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.description").c_str(), "From a command");
+        IM_CHECK_STR_EQ_NO_RET(DescText().c_str(), "From a command");
+        CloseQuickCreate(ctx);
     };
 
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_CommandDraftIsNotSentUnseen");

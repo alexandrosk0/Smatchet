@@ -1952,12 +1952,14 @@ class AppController : public IAppThreading,
     /// UpdateTicket's body for `ctx`, gated on `capturedGeneration` (the #1081 capture-then-check). Patches
     /// the row in memory at once and queues the SQLite save (then the saved row's apply to the grid) on `ticketSaves_`.
     /// `userEdit` false: `ticket` only gained what was read from the tracker, so a sync's newer row still replaces it.
+    /// `queued`: the edit waits in the offline queue, so the tracker does not have it yet.
     void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket,
-                                bool userEdit = true);
+                                bool userEdit = true, bool queued = false);
     /// Replace the row with `ticket.id` in ctx's grid, unless the pane switched tracker or the row is gone.
     /// Records the edit in ctx's refresh gate and returns its number there (0: nothing recorded).
     std::uint64_t PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                            const std::string& capturedKey, const CachedTicket& ticket, bool userEdit);
+                                            const std::string& capturedKey, const CachedTicket& ticket, bool userEdit,
+                                            bool queued);
     /// What ReadPaneRosterFromCache_ read: the pane's rows, and whether the pane had a recorded owned-id set.
     struct PaneRosterReadResult {
         std::vector<CachedTicket> Rows;
@@ -2003,7 +2005,7 @@ class AppController : public IAppThreading,
     void ShowSavedTicketsInPane_(const PendingActionTarget& target, const std::vector<std::string>& ids);
     /// IFieldEditDeps backing (via GridContextDepsAdapter): `target`'s pane tickets / optimistic update.
     std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForTarget_(const PendingActionTarget& target) const;
-    void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket);
+    void UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued);
     /// SubmitFieldEditOrQueue / QueueFieldEditWithoutSending body: build the request from `target`'s pane, commit or
     /// (queueOnly) only queue it, then apply a saved or queued edit locally on the UI thread.
     PendingActionSubmitResult SubmitFieldEdit_(const PendingActionTarget& target, const std::string& issueId,

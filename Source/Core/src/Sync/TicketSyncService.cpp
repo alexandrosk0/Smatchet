@@ -1366,6 +1366,7 @@ bool TicketSyncService::QueueBatch(std::uint64_t reqId, std::vector<CachedTicket
             const std::unordered_set<std::string> edited = EditedRowIds(deps_, sessionEditMark_, rows);
             keepOnlyIds.assign(edited.begin(), edited.end());
             DropRows(rows, edited);
+            deps_.KeepRecentEdits(rows); // one made shortly before may be missing from the tracker's search (#3497)
         }
         const std::size_t dropped = fullSync ? 0 : DropRowsOlderThanCached(rows, sessionMeta_, keepOnlyIds);
         if (dropped > 0) {

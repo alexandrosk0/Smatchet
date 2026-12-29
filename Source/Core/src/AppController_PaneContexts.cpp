@@ -184,7 +184,7 @@ struct ProbeMergeResult {
     std::vector<std::string> movedKeys;       // resident rows whose tracker version moved
     std::vector<std::string> addedKeys;       // rows the roster path added to the grid
     std::set<std::string> rejectedKeys;       // fetched rows older than what the grid shows: not merged, not announced
-    bool skippedLocalEdit = false;            // one of them was edited here after the probe was issued
+    bool skippedLocalEdit = false;            // the tracker's version with an edit made here is still to be read
 };
 
 // Merges one fetched row over its resident twin. Never replaces a resident row with one the tracker stamped OLDER
@@ -222,8 +222,9 @@ void MergeProbeRow(const CachedTicket& t, CachedTicket& resident, ProbeMergeResu
 // be found and re-added by the merge loop - prevents orphan cache entries), then the fetched rows, then ONE
 // republish + revision bump when anything changed. Mirrors TicketSyncService::DrainPendingStreamingBatches.
 // A row edited here after `editMark` (taken when the probe was issued) keeps the edit: the probe's copy may be the row
-// as it was before it, under the same tracker stamp (#3151).
-ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::vector<CachedTicket>& fetched,
+// as it was before it, under the same tracker stamp (#3151). One edited shortly before it may be answered from a search
+// that lags behind: such a copy in `fetched` gets the edited fields back (#3497).
+ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, std::vector<CachedTicket>& fetched,
                                              const smatchet::MembershipReconcilePlan& plan, bool addNewRows,
                                              std::uint64_t editMark) {
     ProbeMergeResult out;
@@ -234,7 +235,8 @@ ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::ve
                                                [&key](const CachedTicket& t) { return t.id == key; }),
                                 ctx.ActiveTickets.end());
     }
-    for (const auto& t : fetched) {
+    const std::chrono::steady_clock::time_point now = std::chrono::steady_clock::now();
+    for (CachedTicket& t : fetched) {
         if (ctx.localRefreshGate_.EditedSince(t.id, editMark)) {
             out.rejectedKeys.insert(t.id);
             out.skippedLocalEdit = true;
@@ -251,6 +253,10 @@ ProbeMergeResult MergeProbeIntoActiveTickets(GridLiveContext& ctx, const std::ve
                 out.anyFieldUpdated = true;
             }
             continue;
+        }
+        if (ctx.localRefreshGate_.KeepRecentEdit(*it, t, now)) {
+            LOG_DEBUG("Change check: '%s' is the version from before a recent edit; the edit is kept", t.id.c_str());
+            out.skippedLocalEdit = true; // the version with the edit is still to be read
         }
         MergeProbeRow(t, *it, out);
     }

@@ -161,15 +161,15 @@ void SyncQuickCreateDraft(const UiDrawSession& d) {
     if (s_quickCreateSyncedSummary == summary && s_quickCreateSyncedDescription == editedDescription) {
         return;
     }
-    if (!s_quickCreateShowsCommandDraft && CommandDraftKept()) {
-        // Saved in the very frame the user began to type: never on screen, and it must not mix with their text.
-        EraseQuickCreateEntries();
-    }
     if (summary[0] == '\0' && editedDescription[0] == '\0') {
         // Usually nothing is kept any more then, so no note either: a later draft could be mistaken for the one it was
         // about.
         EraseShownQuickCreateEntries();
         return;
+    }
+    if (!s_quickCreateShowsCommandDraft && CommandDraftKept()) {
+        // Saved in the very frame the user began to type: never on screen, and it must not mix with their text.
+        EraseQuickCreateEntries();
     }
     if (s_quickCreateSyncedSummary != summary) {
         s_quickCreateSyncedSummary = summary;
