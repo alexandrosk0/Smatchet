@@ -1069,7 +1069,10 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
         LOG_INFO("TicketSyncService: Switched backend to %s.", createKind.c_str());
     }
     refusedKeys_.Clear(); // another tracker or site: what the old one refused says nothing about this one
-    if (!firstClientOfSite) {
+    if (firstClientOfSite) {
+        // The grid reads revision 0 as "the first load still runs": a first sync that brings no rows would leave it so.
+        deps_.BumpActiveTicketsRevision();
+    } else {
         DropRowsOfPreviousSite_(cfgCopy, previousKey);
     }
     deps_.OnRosterClearedByBackendSwap(); // the new site's or account's saved rows come back in, off this thread
