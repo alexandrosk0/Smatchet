@@ -674,7 +674,7 @@ jobs:
             for log in ui-suite-ninja-ui-test-asan-clang.log ui-fixture-ninja-ui-test-asan-clang.log ui-monkey-ninja-ui-test-asan-clang.log; do
               [ -f "$log" ] || continue
               grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' "$log" | head -120 || true
-              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of)|ui-monkey-soak: walks passed' "$log" | tail -25 || true
+              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of|.*status=(fail|sanitizer|crash|hung|timeout|nolog))|ui-monkey-soak: walks passed' "$log" | tail -25 || true
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
@@ -826,7 +826,7 @@ jobs:
             for log in ui-suite-ninja-ui-test-asan-msvc.log ui-fixture-ninja-ui-test-asan-msvc.log ui-monkey-ninja-ui-test-asan-msvc.log; do
               [ -f "$log" ] || continue
               grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' "$log" | head -120 || true
-              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of)|ui-monkey-soak: walks passed' "$log" | tail -25 || true
+              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of|.*status=(fail|sanitizer|crash|hung|timeout|nolog))|ui-monkey-soak: walks passed' "$log" | tail -25 || true
             done
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

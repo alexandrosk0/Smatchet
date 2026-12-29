@@ -13,4 +13,4 @@
 
 ## Proposed change
 
-Wait for the app's exit in `run-release-ui-suite.sh` too, and move the wait and the sanitizer pattern into one shared file, so the three runners cannot differ. Cover it in `tests/bats/release_ui_suite.bats`.
+Wait for the app's exit in `run-release-ui-suite.sh` too, and move the wait and the sanitizer pattern into one shared file, so the three runners cannot differ. The rule for which CLI results may be tried again belongs there too. Cover it in `tests/bats/release_ui_suite.bats`.

@@ -43,12 +43,12 @@ ${3:-exit 0}
 STUB
 }
 
-# A tasklist that shows the app for the first $1 calls.
+# A tasklist that shows the app for the first $1 calls, or does $2 instead.
 fake_tasklist() {
     mkdir -p "$BATS_TEST_TMPDIR/bin"
     cat > "$BATS_TEST_TMPDIR/bin/tasklist" <<STUB
 echo x >> "$BATS_TEST_TMPDIR/asked"
-[ "\$(wc -l < "$BATS_TEST_TMPDIR/asked")" -gt $1 ] || echo "Smatchet.exe 1"
+[ "\$(wc -l < "$BATS_TEST_TMPDIR/asked")" -gt $1 ] || ${2:-echo "Smatchet.exe 1"}
 STUB
     chmod +x "$BATS_TEST_TMPDIR/bin/tasklist"
     PATH="$BATS_TEST_TMPDIR/bin:$PATH"
@@ -161,6 +161,47 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
     [[ "$output" == *"FAILED: test-ui-grid-search-apply [hung]"* ]]
 }
 
+@test "an app that hangs in a test is a timeout, and is not tried again" {
+    stub test-ui-grid-search-apply \
+        '[ "$(grep -c "^test-ui-grid-search-apply " "$CALLS")" -gt 1 ] || echo "{\"code\":\"timeout\",\"message\":\"--spawn: scenario did not finish within expected time.\"}"' \
+        '! grep -q "did not finish" <<<"$UI_TEST_OUTPUT"'
+    run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [timeout]"* ]]
+    [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
+}
+
+@test "a CLI that the driver's outer limit ends is a timeout, and is not tried again" {
+    stub test-ui-grid-search-apply 'sleep 20' 'exit 1'
+    sed -i 's/ui_test_capture 30/ui_test_capture 1/' "$UI_FIXTURE_DRIVER_DIR/test-ui-grid-search-apply.sh"
+    run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [timeout]"* ]]
+    [ "$(calls_of test-ui-grid-search-apply)" -eq 1 ]
+}
+
+@test "an app that did not come up in time gets its second try" {
+    stub test-ui-grid-search-apply \
+        '[ "$(grep -c "^test-ui-grid-search-apply " "$CALLS")" -gt 1 ] || echo "{\"code\":\"timeout\",\"message\":\"--spawn: ephemeral instance did not become reachable in time.\"}"' \
+        '! grep -q "become reachable" <<<"$UI_TEST_OUTPUT"'
+    run_suite
+    [ "$status" -eq 0 ]
+    [ "$(calls_of test-ui-grid-search-apply)" -eq 2 ]
+}
+
+@test "a tasklist that fails does not count as an app that has gone" {
+    fake_tasklist 999 'exit 1'
+    stub test-ui-grid-search-apply 'echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s"'
+    UI_TEST_EXIT_SECS=1 run_suite
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAILED: test-ui-grid-search-apply [hung]"* ]]
+}
+
+@test "the two timeout messages the verdict tells apart are the ones the CLI prints" {
+    grep -qF 'scenario did not finish within expected time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
+    grep -qF 'did not become reachable in time' "$REPO_ROOT/Source/Standalone/CliDispatch.cpp"
+}
+
 @test "exit 2 (exe, feature or fixture missing) fails without a second try" {
     stub test-ui-grid-search-apply : 'exit 2'
     run_suite
@@ -181,7 +222,7 @@ run_suite() { run bash "$SUITE" --exe "$BATS_TEST_TMPDIR/Smatchet.exe"; }
         while IFS= read -r name; do
             grep -qE "export .*\b$name=" "$SUITE" || missing+=" $driver:$name"
         done < <(grep -oE '\$\{[A-Z_]*TIMEOUT[A-Z_]*:-' "$real/$driver.sh" | tr -d '${:-' | sort -u)
-        if grep -qE -- '--timeout=["$]*[0-9]|ui_test_capture(_or_fail)? [0-9]' "$real/$driver.sh"; then missing+=" $driver:fixed"; fi
+        if grep -qE -- '--timeout=["$]*[0-9]|ui_test_capture(_or_fail)? "?[0-9]|TIMEOUT[A-Z_]*="?[0-9]' "$real/$driver.sh"; then missing+=" $driver:fixed"; fi
     done
     [ -z "$missing" ] || { echo "limits the suite does not set:$missing"; false; }
 }

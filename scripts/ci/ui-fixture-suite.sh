@@ -8,8 +8,9 @@
 #
 # A driver passes when it exits 0, neither the apps it started nor the CLI printed a sanitizer
 # report, and every app ended by itself. A failed driver is tried once more, for the same reason
-# as in that job (software GL can lose its first frame). A report, a crash and an app that does
-# not exit are never tried again, because a clean second run would hide them.
+# as in that job (software GL can lose its first frame). A report, a crash and an app that hangs
+# in a test or does not exit are never tried again, because a clean second run would hide them.
+# An app that did not come up in time is: a slow runner does that too.
 #
 # Usage: bash scripts/ci/ui-fixture-suite.sh --exe <path/to/Smatchet.exe>
 # Env:   UI_FIXTURE_DRIVER_DIR (tests only: where the drivers are; default scripts/dev)
@@ -137,6 +138,14 @@ for entry in "${DRIVERS[@]}"; do
         if grep -aq '^\[ui-test\] the app had not exited' "$dir/cli.out"; then
             echo "::error::ui-fixture: $name: $(grep -a '^\[ui-test\] the app had not exited' "$dir/cli.out" | head -n 1)" >&2
             status=hung
+            break
+        fi
+        # The CLI ran out of time in a test, or the driver's outer limit ended the CLI.
+        if grep -aqF 'scenario did not finish within expected time' "$dir/cli.out" \
+            || grep -aqE 'WARN: hard timeout — .* was killed' "$dir/driver.out"; then
+            echo "::error::ui-fixture: $name: a run did not finish within its limit; the end of the app's log:" >&2
+            tail -q -n 40 "${logs[@]}" >&2 || true
+            status="timeout"
             break
         fi
         if [ ! -f "${logs[0]}" ] || [ "${#logs[@]}" -ne "$launches" ]; then

@@ -245,7 +245,7 @@ _ui_test_keep_capture() {
         echo "[ui-test] the app had not exited when the CLI returned, and there is no tasklist to wait with" >>"$kept"
         return 0
     fi
-    while _ui_test_smatchet_running; do
+    while ! _ui_test_smatchet_gone; do
         if [ "$waited" -ge "${UI_TEST_EXIT_SECS:-120}" ]; then
             echo "[ui-test] the app had not exited ${waited} s after the CLI returned" >>"$kept"
             return 0
@@ -322,6 +322,12 @@ ui_test_probe() {
 }
 
 _ui_test_smatchet_running() { grep -qi 'smatchet\.exe' <<<"$(tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null)"; }
+# A tasklist that fails says nothing about the app, so it counts as still there.
+_ui_test_smatchet_gone() {
+    local tasks
+    tasks="$(tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null)" || return 1
+    ! grep -qi 'smatchet\.exe' <<<"$tasks"
+}
 
 ui_test_reap_lingering() {
     local grace="${1:-10}" waited=0
