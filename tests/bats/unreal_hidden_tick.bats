@@ -69,7 +69,7 @@ write_hook() {
     run hook_ticks "$MODULE"
     echo "$output"
     [ "$status" -eq 0 ]
-    [[ "$output" == "direct=1 enqueued="[1-9]* ]]
+    [ "$output" = "direct=1 enqueued=2" ]
 }
 
 @test "checker: a tick after a finished EnqueueLambda call is direct" {
