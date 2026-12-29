@@ -336,6 +336,25 @@ TEST_CASE("LinearClient::FetchIssuesStreamed — the class shim posts each page 
     }
 }
 
+TEST_CASE("Linear fetch — an exhausted request limit is not a rejected query (#3008)") {
+    JiraCatalogHttpFixture fx;
+    std::string code = "RATELIMITED";
+    TrackerErrorKind expected = TrackerErrorKind::RateLimited;
+    SUBCASE("the limit") {}
+    SUBCASE("a query Linear does not accept") {
+        code = "INVALID_INPUT";
+        expected = TrackerErrorKind::InvalidRequest;
+    }
+    const nlohmann::json error = {{"message", "refused"}, {"extensions", {{"code", code}}}};
+    fx.ScriptRaw(kGraphQlPath, 400, nlohmann::json{{"errors", {error}}}.dump(), "application/json", "POST");
+    std::string fetchError;
+    TrackerError classified;
+    smatchet::linear::FetchIssuesViaGraphQl(LoopbackUrl(fx), "k", "", "", "", nullptr, &fetchError, nullptr, nullptr,
+                                            &classified);
+    CHECK(fetchError == "refused");
+    CHECK(classified.Kind == expected);
+}
+
 TEST_CASE("Linear fetch — repeated and either-or conditions are sent beside the team scope") {
     JiraCatalogHttpFixture fx;
     smatchet_tests::HttpRequestCapture capture;

@@ -435,16 +435,16 @@ TEST_CASE("Linear workspace (#3421): the change monitor takes a new API key over
     TrackerConfig saved = LinearConfig("key");
     saved.LinearAccounts = {Known("old key", "org-1", "acme"), Known("key", "org-1", "acme")};
 
-    const TrackerConfig rotated = smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "");
+    const TrackerConfig rotated = smatchet::sync::ChooseMonitorProbeConfig(saved, session);
     CHECK(rotated.LinearApiKey == "key");
     CHECK(smatchet::cache_keys::ConfigNamesCacheKeySite(rotated, shown)); // so the pane's client accepts it
 
     saved.LinearAccounts[1] = smatchet_tests::KnownLinearAccount("key", "org-1", "user-2");
-    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "").LinearApiKey == "old key");
+    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, session).LinearApiKey == "old key");
     saved.LinearAccounts[1] = Known("key", "org-9", "nine");
-    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "").LinearApiKey == "old key");
+    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, session).LinearApiKey == "old key");
     saved.LinearAccounts.pop_back(); // not known yet
-    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, true, session, "").LinearApiKey == "old key");
+    CHECK(smatchet::sync::ChooseMonitorProbeConfig(saved, session).LinearApiKey == "old key");
 }
 
 TEST_CASE("Linear workspace (#3421): a sync queued behind a running one shows no rows of the older key either") {

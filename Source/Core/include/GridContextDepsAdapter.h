@@ -97,7 +97,6 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     /// Safe to call from replay workers: retired contexts park as defer-free husks in
     /// AppController::retiredContexts_ until ~AppController, so ctx_ never dangles.
     void RefreshLocalData(std::uint64_t capturedBackendGeneration) override;
-    void RereadPaneRows() override;
     void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) override;
     void RequestDeferredLiveTrackerBackendSuccessNotify() override;
     bool OpenStagedAttachment(const std::string& stagedId, std::uint64_t expectedSize,
@@ -129,17 +128,15 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     void SetCacheBackendKey(const std::string& key) override;
     bool IdentifyTrackerAccount(TrackerConfig& cfg) override;
     void AdoptProvenQueuedWrites(const TrackerConfig& cfg) override;
-    /// Sibling-pane retention set — forwards to AppController, which walks the other live
-    /// contexts sharing this cache namespace (see ITicketSyncDeps for why).
-    std::vector<std::string> TicketIdsRetainedByOtherContexts() const override;
-    /// False until the controller has restored the owned id sets saved before the restart (RP-4).
-    bool StaleDeleteRetentionReady() const override;
-    /// Records THIS pane's kept ids under (cache backend key, pane id) so a sibling pane's sweep
-    /// can subtract them even after the hidden-pane LRU has evicted this context's rows.
+    bool IsTrackerKnownDown() const override;
+    void RequestConnectivityProbe() override;
+    /// Records THIS pane's kept ids under (cache backend key, pane id). They stay after the hidden-pane LRU has
+    /// evicted this context's rows.
     void PublishOwnedTicketIds(const std::vector<std::string>& ids) override;
     void ResetSyncAppliedIds() override;
     void NoteSyncAppliedIds(const std::vector<std::string>& ids) override;
     void PublishViewListedIds(const std::vector<std::string>& ids) override;
+    void OnRosterClearedByBackendSwap() override;
     void OnViewListingCompleted(ViewListingCompletion completion) override;
     /// Tracker HTTP counters from the process-wide NetworkUsageTracker (delta-sync session stats).
     smatchet::sync::TrackerTrafficSample SampleTrackerTraffic() const override;
@@ -153,7 +150,7 @@ class GridContextDepsAdapter : public IOfflineQueueDeps,
     // the next pane focus switch retries instead of suppressing the re-sync forever
     // UI thread (TickStreamingApply) — same single-thread
     // discipline as the latch itself.
-    void OnStreamingSyncSessionFinished(bool fetchOk) override;
+    void OnStreamingSyncSessionFinished(TrackerErrorKind errorKind) override;
     // RequestDeferredLiveTrackerBackendSuccessNotify shared with IOfflineQueueDeps.
     std::mutex& ActiveTicketsMutex() override;
     std::vector<CachedTicket>& ActiveTickets() override;

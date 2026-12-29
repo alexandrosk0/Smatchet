@@ -704,12 +704,10 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
     };
     if (app.ConsumeTrackerConnectivityRecovery()) {
         g_ui.triggerCatalogRefetch = true;
-        // A live ticket sync already refreshes the grid; queueing resync here while streaming runs
-        // caused a second "Syncing" toast after the first session finished.
-        if (!app.IsStreamingSyncActive()) {
-            g_ui.connectivityRecoveryTicketResyncPending = true;
-        }
         clearStaleQueuedOfflineGridBanner();
+    }
+    if (app.TakeRecoveryResync()) {
+        g_ui.connectivityRecoveryTicketResyncPending = true;
     }
     if (app.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny()) {
         clearStaleQueuedOfflineGridBanner();
@@ -891,6 +889,8 @@ void SmatchetUI::drawSecondaryWindows(AppController& app, UiDrawSession& d) {
                 userInfoAddToQuery(*appPtr, g_ui, paneId, issueKey);
             };
         }
+        // Before the window is prepared: size and dock settings nobody takes would go to the next window drawn.
+        userInfoUi_.CloseForAnotherLinearUser(app, g_ui, g_ui.showUserInfo);
         const bool wantUserInfoFocus = g_ui.requestUserInfoFocus;
         // Hidden window: nothing to focus, so the latch is simply consumed below.
         bool userInfoFocusResolved = true;

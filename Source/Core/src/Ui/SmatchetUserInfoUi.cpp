@@ -71,12 +71,6 @@ void SmatchetUserInfoUi::Open(UiDrawSession& d, const std::string& sourcePaneId,
 void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* open) {
     // Always poll, even hidden: in-flight workers must drain (and relaunch
     // flags fire) regardless of window visibility.
-    if (isForAnotherLinearUser(app, d)) {
-        forgetTarget(app, d); // before the poll: an answer for that user is dropped with it
-        if (open != nullptr) {
-            *open = false;
-        }
-    }
     pollFutures(app, d);
     if (open == nullptr || !*open) {
         if (wasOpen_) {
@@ -112,6 +106,13 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     if (!*open) {
         closeCleanup(app);
         wasOpen_ = false;
+    }
+}
+
+void SmatchetUserInfoUi::CloseForAnotherLinearUser(AppController& app, UiDrawSession& d, bool& open) {
+    if (isForAnotherLinearUser(app, d)) {
+        forgetTarget(app, d);
+        open = false;
     }
 }
 

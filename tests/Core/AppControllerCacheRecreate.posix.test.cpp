@@ -28,6 +28,7 @@
 #include <chrono>
 #include <cstdio>
 #include <fstream>
+#include <future>
 #include <functional>
 #include <memory>
 #include <sqlite3.h>
@@ -693,6 +694,73 @@ TEST_CASE("AppController cache recreate: shutting down with a parked gate joins 
         REQUIRE_FALSE(app.StartRecreateLocalCacheDatabase(nullptr).has_value());
         REQUIRE(app.IsCacheGateParkedForTest());
     } // a hang or std::terminate here fails the test: the destructor joins the parked threads
+}
+
+TEST_CASE("AppController cache recreate: a background task that does not use the cache is waited for (today, #3012)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db;
+    std::promise<void> download;
+    const std::shared_future<void> downloaded = download.get_future().share();
+    AppController app;
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    app.LaunchBackgroundTask([downloaded]() { (void)downloaded.wait_for(std::chrono::seconds(60)); });
+    int doneCalls = 0;
+    const VoidResult started = app.StartRecreateLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& o) {
+        ++doneCalls;
+        CHECK(o.Ok);
+    });
+    CHECK(started.has_value());
+    const std::chrono::steady_clock::time_point until =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(1000);
+    (void)PumpUntil(app, [&]() { return doneCalls > 0 || std::chrono::steady_clock::now() > until; });
+    CHECK(doneCalls == 0);
+    download.set_value();
+    CHECK(PumpUntil(app, [&]() { return doneCalls > 0; }));
+}
+
+TEST_CASE("AppController cache repair: a queued row still under an old site key keeps that key (today, #3062)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.Domain = "https://team.example.test";
+    cfg.Email = "user@example.test";
+    ConfigManager::Save(cfg);
+    const std::vector<std::pair<std::string, std::string>> rekeys =
+        smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
+    REQUIRE_FALSE(rekeys.empty());
+    REQUIRE(rekeys.front().first == "Jira");
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    {
+        std::shared_ptr<ISyncCache> original = adapter.CacheShared();
+        REQUIRE(original);
+        REQUIRE(original->EnqueuePendingCreate("Jira", "{\"summary\":\"queued by an older version\"}") > 0);
+        std::shared_ptr<LocalCacheManager> manager = std::dynamic_pointer_cast<LocalCacheManager>(original);
+        REQUIRE(manager);
+        LocalCacheManagerTestAccess::WithGuard(*manager, [&](const LocalCacheManager::ConnGuard& guard) {
+            LocalCacheManagerTestAccess::Conn(*manager, guard)
+                .exec("DELETE FROM cache_meta WHERE key = 'cache_identity_rekey_v1'"); // that version had no such step
+        });
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    }
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    std::remove(outcome.QuarantinedPath.c_str());
+    const std::shared_ptr<ISyncCache> repaired = adapter.CacheShared();
+    REQUIRE(repaired);
+    const std::vector<PendingCreate> rows = repaired->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].BackendKey == rekeys.front().first);
 }
 
 TEST_CASE("AppController: an undo is told that an earlier edit may wait when the queue cannot be read") {

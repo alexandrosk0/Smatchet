@@ -41,7 +41,7 @@ Three things in a set do not come from the build alone. The manifest records the
 |---|---|
 | `schema` | Manifest format, `1`. |
 | `version` | The release tag; equals the directory name. |
-| `asset` | The published file the build came from: name, download URL, SHA-256, size. |
+| `asset` | The published file the build came from: name, SHA-256, size, and `source`: the download URL, or `local-zip` for the zip a release run captured before it was published. |
 | `captured` | When, by what (the workflow run URL), on which runner image, with which input (path and SHA-256) and which seed config. |
 | `steps` | Every command sent to the build, with its arguments and whether it succeeded. |
 | `files` | Each captured file: name, size, SHA-256, and where the build had put it. |
@@ -58,17 +58,18 @@ Three things in a set do not come from the build alone. The manifest records the
 3. sends it commands through its local command endpoint: waits until it lists the input's issues (the sync wrote them to the cache), creates a view, changes a setting (`logMinLevel` to `debug`), queues an issue create offline, then `app.quit`;
 4. requires a clean exit, copies the files, checks them (the tickets and a queued create are in the database, the set is under 2 MiB, no machine or credential data), and writes the manifest.
 
-A Linux machine cannot do step 2, so the capture runs in [`.github/workflows/release-fixtures-capture.yml`](../../../.github/workflows/release-fixtures-capture.yml) on a Windows runner, which uploads the sets as the artifact `release-fixtures-<run id>`.
+A Linux machine cannot do step 2, so the capture runs on a Windows runner: in the release run itself (below), or for a release that is already public in [`.github/workflows/release-fixtures-capture.yml`](../../../.github/workflows/release-fixtures-capture.yml), which uploads the sets as the artifact `release-fixtures-<run id>`.
 
 ## Adding the set for a new release
 
-1. Run the workflow for the new tag: **Actions → Release fixtures capture → Run workflow**, `versions` = `vX.Y.Z`.
-2. Download the artifact and copy its `vX.Y.Z/` directory here, unchanged.
-3. Add `"vX.Y.Z"` to `index.json`.
-4. `python3 scripts/publish/capture-release-fixtures.py verify --root tests/fixtures/releases` and the unit tests.
-5. Commit with the workflow run URL in the message.
+The release workflow captures it. Its job `capture-fixtures` runs the capture on the zip that run built, before anything is public, so a build whose data cannot be captured stays a draft. The same capture runs on every develop commit (`windows-x64-installer` in `build-and-test.yml`), where a command that changed shows first. After the release is public, `store-fixtures` pushes the set and its `index.json` entry to the branch `release-fixtures/vX.Y.Z`. **Open the pull request from the link in the run summary, read the files once (rule 3), and merge it.** The next release is refused until then.
 
-Until the release workflow does this by itself (a step after the publish step; tracked in [`docs/self-improvement/categories/test/2026-12-26-release-fixtures-capture-at-release.md`](../../../docs/self-improvement/categories/test/2026-12-26-release-fixtures-capture-at-release.md)), it is a manual step, and nothing fails if it is skipped.
+By hand, when that branch is missing:
+
+1. Run the workflow for the new tag: **Actions → Release fixtures capture → Run workflow**, `versions` = `vX.Y.Z`.
+2. Download the artifact, then `python3 scripts/publish/capture-release-fixtures.py add --root tests/fixtures/releases --from <the artifact's directory> --version vX.Y.Z`. It checks the set, copies it unchanged and adds it to `index.json`.
+3. Run the unit tests.
+4. Commit with the workflow run URL in the message.
 
 The two sets here were captured by workflow run [51953414497](https://github.com/alexandrosk0/Smatchet/actions/runs/51953414497); each manifest's `captured.by` names its run.
 

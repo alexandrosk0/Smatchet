@@ -138,6 +138,19 @@ TEST_CASE("Saved issue: a created issue shows at once in the pane it was created
     CHECK_FALSE(Shows(*rig.Pane, "B-1"));
 }
 
+// Such a pane has no recorded ids to add the issue to, and starts from what the other panes of its site hold (#3169).
+TEST_CASE("Saved issue: a created issue shows in a pane that has not synced yet") {
+    Rig rig;
+    GridLiveContext* const fresh = rig.Open("fresh", rig.Client);
+    rig.App.SetFocusedPane("fresh");
+    rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+    REQUIRE(rig.App.CreateIssueAsync(Draft()).get().Ok);
+    CHECK(Shows(*fresh, "PROJ-9"));
+    rig.App.RefreshLocalData();
+    CHECK(Shows(*fresh, "PROJ-9"));
+    CHECK_FALSE(Shows(*rig.Other, "PROJ-9"));
+}
+
 TEST_CASE("Saved issue: an offline create sent later shows in the pane that replayed it (#2982)") {
     Rig rig;
     rig.Client->EnqueueCreateIssueSuccess("PROJ-9");

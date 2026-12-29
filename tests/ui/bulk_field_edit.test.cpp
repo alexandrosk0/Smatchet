@@ -602,6 +602,9 @@ bool Setup(ImGuiTestContext* ctx, Env* env) {
     }
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
     g_ui.bulkEditPopupRequest = BulkEditPopupRequest();
+    // The fake tracker accepts an edit but keeps answering with the fixture's rows, so the change check (first after
+    // two minutes, which a slow run reaches) would put the old values back in the middle of a test.
+    g_ui.cfg.TicketChangeMonitorEnabled = false;
     const bool ready = PrepareGrid(ctx, env->App);
     IM_CHECK_NO_RET(ready);
     return ready;

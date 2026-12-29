@@ -608,7 +608,7 @@ smatchet::sync::CacheRecreateOutcome AppController::RecreateCacheFilesOnWorker_(
 void AppController::FinishCacheRecreate_(
     const smatchet::sync::CacheRecreateOutcome& outcome,
     const std::function<void(const smatchet::sync::CacheRecreateOutcome&)>& onDone) {
-    // The worker threads are joined and the cache is swapped: drop the cancelled sessions' batches and stale-deletion
+    // The worker threads are joined and the cache is swapped: drop the cancelled sessions' batches and
     // state, and let syncs start again.
     // On success this function itself starts the full re-fetch of the focused pane (below), so the focused pane's
     // held request rides on that follow-up instead of being replayed first: one session runs, not a replay the
@@ -728,33 +728,44 @@ void AppController::LaunchPaneReread_(GridLiveContext& ctx) {
     }
 }
 
-void AppController::LaunchRereadAfterSiteChange_(GridLiveContext& ctx) {
-    GridLiveContext* const ctxPtr = &ctx;
-    const std::uint64_t generation = ctx.backendGeneration_.load();
-    try {
-        LaunchBackgroundTask([this, ctxPtr, generation]() {
-            bool landed = false;
-            // A sync that ends during a read makes it stale. One end is what to expect; the bound is for safety.
-            for (int attempt = 0; attempt < 3 && !landed; ++attempt) {
-                std::uint64_t rosters = 0;
-                {
-                    std::lock_guard<std::mutex> lock(ctxPtr->activeTicketsMutex_);
-                    rosters = ctxPtr->syncRostersRecorded_;
-                }
-                landed = RefreshLocalDataCheckedImpl_(*ctxPtr, &generation, std::string(), &rosters);
-            }
-        });
-    } catch (const std::exception& ex) {
-        LOG_WARN("AppController: reading the saved rows of pane '%s' did not start: %s", ctx.PaneId.c_str(), ex.what());
-    }
-}
-
 void AppController::RereadOtherPanesFromCache_() {
     GridLiveContext* const focused = &focusedContext();
     for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
          it != gridContexts_.end(); ++it) {
         if (it->second && it->second.get() != focused) {
             LaunchPaneReread_(*it->second);
+        }
+    }
+}
+
+namespace {
+
+// Re-arms the pane's first-sync latch (UI thread, like every write of these fields): a visible pane runs
+// EnsurePaneLiveSyncStarted each frame, so it syncs against the new database without being refocused. A pane whose
+// service already replayed a request held back by the gate (opened mid-recreate) is syncing: left alone.
+void RearmFirstSync(GridLiveContext& ctx) {
+    if (!ctx.ticketSync_ || !ctx.ticketSync_->HasPendingWork()) {
+        ctx.RearmFirstSync();
+    }
+}
+
+} // namespace
+
+void AppController::KeepPaneRowsAndResyncAfterReopen_() {
+    GridLiveContext* const focused = &focusedContext();
+    for (std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.begin();
+         it != gridContexts_.end(); ++it) {
+        GridLiveContext& ctx = *it->second;
+        bool empty = false;
+        {
+            std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+            empty = ctx.ActiveTickets.empty();
+        }
+        if (&ctx != focused) {
+            RearmFirstSync(ctx); // the caller starts the focused pane's sync itself
+        }
+        if (empty) {
+            LaunchPaneReread_(ctx); // nothing on screen to keep: show what the file has
         }
     }
 }
@@ -768,14 +779,7 @@ void AppController::RefreshOtherPanesAfterCacheWipe_() {
         if (&ctx == focused) {
             continue;
         }
-        // Re-arm the pane's first-sync latch (UI thread, like every write of these fields): a visible pane runs
-        // EnsurePaneLiveSyncStarted each frame, so it syncs against the new database without being refocused. A pane
-        // whose service already replayed a request held back by the gate (opened mid-recreate) is syncing: left alone.
-        if (!ctx.ticketSync_ || !ctx.ticketSync_->HasPendingWork()) {
-            ctx.initialSyncKicked = false;
-            ctx.lastSyncedJql.clear();
-            ctx.syncRetryAfter = std::chrono::steady_clock::time_point();
-        }
+        RearmFirstSync(ctx);
         if (haveCache) {
             LaunchPaneReread_(ctx);
             continue;

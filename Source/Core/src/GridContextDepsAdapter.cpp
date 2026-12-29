@@ -18,6 +18,7 @@
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "NetworkUsageTracker.h"
+#include "OfflineFirstPure.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 
@@ -185,8 +186,6 @@ void GridContextDepsAdapter::RefreshLocalData(std::uint64_t capturedBackendGener
     app_.RefreshLocalDataCheckedImpl_(ctx(), &capturedBackendGeneration);
 }
 
-void GridContextDepsAdapter::RereadPaneRows() { app_.LaunchRereadAfterSiteChange_(ctx()); }
-
 void GridContextDepsAdapter::ShowCreatedIssues(const LatchedReplayBackend& latched,
                                                const std::vector<std::string>& issueKeys) {
     PendingActionTarget pane;
@@ -321,24 +320,11 @@ void GridContextDepsAdapter::AdoptProvenQueuedWrites(const TrackerConfig& cfg) {
 
 void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().SetCacheBackendKey(key); }
 
-std::vector<std::string> GridContextDepsAdapter::TicketIdsRetainedByOtherContexts() const {
-    return app_.CollectTicketIdsRetainedByOtherContexts(ctx());
+bool GridContextDepsAdapter::IsTrackerKnownDown() const {
+    return smatchet::offline::IsOfflineState(app_.GetLastTrackerConnectivityState());
 }
 
-bool GridContextDepsAdapter::StaleDeleteRetentionReady() const {
-    if (app_.PaneOwnedStaleDeleteReady_()) {
-        return true;
-    }
-    // A restore whose read failed stays unsettled (RP-4): this deferred stale delete is the moment to try again. No
-    // SQLite here; the restore runs on a worker, one at a time.
-    // Asked on every fetch pack, full or not, so this line says only that the check failed; the callers log the
-    // deferral itself when a stale delete was actually due.
-    LOG_TRACE("cache.paneowned: retention check for pane '%s': the saved owned id sets are not restored yet; "
-              "restore relaunched",
-              ctx().PaneId.c_str());
-    app_.LaunchPaneOwnedRestore_();
-    return false;
-}
+void GridContextDepsAdapter::RequestConnectivityProbe() { app_.RequestTrackerProbeNow(); }
 
 smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffic() const {
     const NetworkUsageSnapshot snap = NetworkUsageTracker::Instance().GetSnapshot();
@@ -351,7 +337,14 @@ smatchet::sync::TrackerTrafficSample GridContextDepsAdapter::SampleTrackerTraffi
 
 void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string>& ids) {
     GridLiveContext& c = ctx();
-    app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
+    // A restore whose read failed stays unsettled (RP-4) and nothing is saved until it settles: a finished sync is the
+    // moment to try again. On a worker, one at a time; once settled this only posts the pending saves.
+    app_.LaunchPaneOwnedRestore_();
+    if (ids.empty()) {
+        app_.RecordPaneOwnsNothing_(c.CacheBackendKeyCopy(), c.PaneId);
+    } else {
+        app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
+    }
     std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
     ++c.syncRostersRecorded_;
 }
@@ -432,24 +425,35 @@ void GridContextDepsAdapter::NotifySyncStatus(const std::string& title, const st
     SmatchetToastManager::Instance().Push(title, message, type, durationMs);
 }
 
-void GridContextDepsAdapter::OnStreamingSyncSessionFinished(bool fetchOk) {
-    if (fetchOk) {
+void GridContextDepsAdapter::OnRosterClearedByBackendSwap() { app_.seedRosterAfterBackendSwap_(ctx()); }
+
+void GridContextDepsAdapter::OnStreamingSyncSessionFinished(TrackerErrorKind errorKind) {
+    // UI thread: same single-thread discipline as the latches below.
+    GridLiveContext& c = ctx();
+    const smatchet::PaneSyncFailure failure = smatchet::ClassifyPaneSyncFailure(errorKind);
+    c.lastSyncFailure = failure;
+    c.syncRetryAfter = std::chrono::steady_clock::time_point();
+    if (failure == smatchet::PaneSyncFailure::None) {
         // A finished reload may have changed the view's size and the tracker's answers: the change monitor tries the
-        // roster again and forgets the keys it saw refused (UI thread, same discipline as the latches below).
-        ctx().monitorState.ResetForReload();
+        // roster again and forgets the keys it saw refused.
+        c.monitorState.ResetForReload();
+        return;
     }
-    if (!fetchOk) {
-        // Failed session: re-arm so the next focus switch / visibility kick retries the
-        // sync instead of treating the pane as sync-live forever.
-        // UI thread — same single-thread discipline as the latch.
-        ctx().initialSyncKicked = false;
-        ctx().lastSyncedJql.clear();
+    // Failed session: re-arm so the next focus switch / visibility kick retries the sync instead of treating the pane
+    // as sync-live forever.
+    c.initialSyncKicked = false;
+    c.lastSyncedJql.clear();
+    if (failure == smatchet::PaneSyncFailure::MayPass) {
         // Storm damping (issue #1081): the re-arm above + the per-frame kick site retried a
         // fast-failing backend at FRAME RATE. Open a 30 s retry window instead — the kick
-        // site bails while now < syncRetryAfter (PaneSyncKickPolicy.h; same 30 s as the lookup
-        // backoff). UI thread — same discipline as the latch.
-        ctx().syncRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        // site bails while now < syncRetryAfter (PaneSyncKickPolicy.h; same 30 s as the lookup backoff).
+        c.syncRetryAfter = std::chrono::steady_clock::now() + std::chrono::seconds(30);
+        return;
     }
+    c.syncRetryAfter = std::chrono::steady_clock::now() + smatchet::kRefusedSyncRetry;
+    LOG_INFO("GridContextDepsAdapter: the tracker refused the sync of pane '%s' (%s); it is sent again in 15 minutes, "
+             "or once the tracker settings or (with a sign-in) the query or the view change, or on a refresh.",
+             c.PaneId.c_str(), ToString(errorKind));
 }
 
 std::mutex& GridContextDepsAdapter::ActiveTicketsMutex() { return ctx().activeTicketsMutex_; }

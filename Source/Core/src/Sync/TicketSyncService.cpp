@@ -195,6 +195,13 @@ bool TicketSyncService::ShouldSkipMassDeletionOnEmptyFullSync(std::size_t keepCo
 }
 
 void TicketSyncService::NoteFullSyncEmptiness(bool fullSyncCompleted, bool keptNothing) {
+    // An empty answer is repeated only by the same question: another site, account or query starts its own streak.
+    std::string scope = deps_.CacheBackendKey() + '\n' + sessionViewId_ + '\n' + sessionQuery_;
+    if (scope != emptyStreakScope_) {
+        emptyStreakScope_ = std::move(scope);
+        consecutiveEmptyFullSyncs_ = 0;
+        firstEmptyFullSyncAt_ = std::chrono::steady_clock::time_point{};
+    }
     if (fullSyncCompleted && keptNothing) {
         ++consecutiveEmptyFullSyncs_;
         if (consecutiveEmptyFullSyncs_ == 1) {
@@ -220,18 +227,11 @@ std::chrono::milliseconds TicketSyncService::EmptyStreakElapsed() const {
                                                                  firstEmptyFullSyncAt_);
 }
 
-std::vector<std::string>
-TicketSyncService::FilterStaleIdsRetainedElsewhere(const std::vector<std::string>& staleIds,
-                                                   const std::vector<std::string>& retainedElsewhere) {
-    if (retainedElsewhere.empty()) {
-        return staleIds;
-    }
-    std::unordered_set<std::string> retained(retainedElsewhere.begin(), retainedElsewhere.end());
-    std::vector<std::string> kept;
-    kept.reserve(staleIds.size());
-    std::copy_if(staleIds.begin(), staleIds.end(), std::back_inserter(kept),
-                 [&retained](const std::string& id) { return retained.find(id) == retained.end(); });
-    return kept;
+bool TicketSyncService::EmptyAnswerTrusted() const {
+    // One listed row stands for "there is something to lose": whether there is does not matter to this question.
+    return !ShouldSkipMassDeletionOnEmptyFullSync(/*keepCount=*/0, /*cachedRowCount=*/1, consecutiveEmptyFullSyncs_,
+                                                  kEmptyFullSyncWipeThreshold, EmptyStreakElapsed(),
+                                                  EmptyFullSyncMinStreakElapsed());
 }
 
 void TicketSyncService::RequestCancel() {
@@ -269,7 +269,6 @@ void TicketSyncService::CancelAndJoinActiveStreamingSync() {
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         activeStreamingSync_.PendingBatches.clear();
-        activeStreamingSync_.BackgroundStaleIds.clear();
     }
 }
 
@@ -293,7 +292,7 @@ void TicketSyncService::EndCacheTeardown(bool foldIntoFollowUp) {
         return; // the gate is not up (the same service listed twice): do not cancel a session started since
     }
     CancelAndJoinActiveStreamingSync(); // the worker was handed out and joined: nothing left to wait for
-    ResetStaleDeletionState();
+    DropSessionState_();
     startsBlocked_.store(false);
     if (!blockedRequest_.Has) {
         return;
@@ -374,68 +373,11 @@ void TicketSyncService::ApplyIssueFetchPack(TrackerIssueFetchPack pack) {
     SaveRowsWithMeta(*deps_.Cache(), backendKey, freshTickets, /*overwriteOlder=*/false);
     const size_t saved = freshTickets.size();
 
-    size_t deleted = 0;
-    // Empty-fetch guard: a full-sync that returns zero tickets cannot prove the cache is
-    // stale — treating it as authoritative would wipe every row silently (e.g. a 200-with-
-    // empty-body network glitch). Once the empty result has repeated kEmptyFullSyncWipeThreshold
-    // times AND persisted EmptyFullSyncMinStreakElapsed() we trust it, so genuinely-empty projects
-    // converge eventually without a burst of back-to-back empties qualifying (#2143).
+    // Rows the pack does not name stay cached: they age out 30 days after the tracker last listed them (#3169).
     NoteFullSyncEmptiness(fullSyncCompleted, freshTickets.empty());
-    // The owned id sets saved before the restart are not restored yet (RP-4): the retention set below would miss the
-    // rows a pane that has not synced this session still owns. Defer the delete to a later full sync.
-    const bool retentionReady = deps_.StaleDeleteRetentionReady();
-    if (fullSyncCompleted && !retentionReady) {
-        LOG_INFO("TicketSyncService::ApplyIssueFetchPack deferred the stale delete: the saved pane-owned id sets are "
-                 "not restored yet.");
-    }
-    if (fullSyncCompleted && retentionReady) {
-        std::unordered_set<std::string> keepIds;
-        keepIds.reserve(freshTickets.size());
-        for (const auto& t : freshTickets) {
-            if (!t.id.empty()) {
-                keepIds.insert(t.id);
-            }
-        }
-        // Ids only: the sweep needs no row bodies, and one DeleteTickets call removes the stale set in bounded
-        // transactions.
-        const std::vector<std::string> existingIds = deps_.Cache()->GetAllTicketIds(backendKey);
-        // Single source of truth for the wipe decision — the same helper the streaming path uses,
-        // so the empty-full-sync data-loss guard can never drift between the two apply paths.
-        if (!ShouldSkipMassDeletionOnEmptyFullSync(keepIds.size(), existingIds.size(), consecutiveEmptyFullSyncs_,
-                                                   kEmptyFullSyncWipeThreshold, EmptyStreakElapsed(),
-                                                   EmptyFullSyncMinStreakElapsed())) {
-            // Rows a sibling pane is displaying are not stale — this session's query simply does
-            // not cover them (see FilterStaleIdsRetainedElsewhere). Same subtraction as the
-            // streaming path, applied here as a set membership test to keep the single pass.
-            const std::vector<std::string> retainedElsewhereVec = deps_.TicketIdsRetainedByOtherContexts();
-            const std::unordered_set<std::string> retainedElsewhere(retainedElsewhereVec.begin(),
-                                                                    retainedElsewhereVec.end());
-            std::size_t retainedSkipped = 0;
-            std::vector<std::string> staleIds;
-            for (const std::string& id : existingIds) {
-                if (keepIds.find(id) != keepIds.end()) {
-                    continue;
-                }
-                if (retainedElsewhere.find(id) != retainedElsewhere.end()) {
-                    ++retainedSkipped;
-                    continue;
-                }
-                staleIds.push_back(id);
-            }
-            if (!staleIds.empty()) {
-                deps_.Cache()->DeleteTickets(backendKey, staleIds);
-                deleted = staleIds.size();
-            }
-            if (retainedSkipped > 0) {
-                LOG_INFO("TicketSyncService::ApplyIssueFetchPack kept %zu stale-marked row(s) retained by other live "
-                         "pane(s).",
-                         retainedSkipped);
-            }
-        }
-    }
 
-    LOG_INFO("TicketSyncService::ApplyIssueFetchPack finished fetched=%zu saved=%zu deleted=%zu fullSync=%d",
-             freshTickets.size(), saved, deleted, fullSyncCompleted ? 1 : 0);
+    LOG_INFO("TicketSyncService::ApplyIssueFetchPack finished fetched=%zu saved=%zu fullSync=%d", freshTickets.size(),
+             saved, fullSyncCompleted ? 1 : 0);
 
     // Coalesce Lua window dirty-bumps to once-per-session: many ApplyIssueFetchPack calls
     // can run during a single streaming fetch. NotifyLuaTicketDataChanged fires once at
@@ -449,10 +391,9 @@ void TicketSyncService::TickStreamingApply() {
         return; // the cache is being recreated: nothing may start, and nothing may touch it
     }
     // 1. Drain a superseded session, else start a pending request once the previous session
-    //    (worker + apply queue + stale cleanup) is fully drained.
+    //    (worker + apply queue) is fully drained.
     const bool isWorkerActive = activeStreamingSync_.Active.load();
-    const bool isSessionBusy = isWorkerActive || activeStreamingSync_.ActiveSessionRunning || isDeletingStale_.load() ||
-                               deleteInFlight_->load();
+    const bool isSessionBusy = isWorkerActive || activeStreamingSync_.ActiveSessionRunning;
 
     if (activeStreamingSync_.Superseded.load()) {
         if (DiscardSupersededSessionIfNeeded()) {
@@ -466,21 +407,14 @@ void TicketSyncService::TickStreamingApply() {
         }
     }
 
-    // 2. Progressive, budgeted stale ticket deletion over multiple frames to avoid UI hitches.
-    if (isDeletingStale_.load()) {
-        if (DrainStaleDeletionBudget()) {
-            return;
-        }
-    }
-
     if (!activeStreamingSync_.ActiveSessionRunning) {
         return;
     }
 
-    // 3. Merge incoming streaming ticket batches in memory, row-capped per frame (the worker persisted them).
+    // 2. Merge incoming streaming ticket batches in memory, row-capped per frame (the worker persisted them).
     DrainPendingStreamingBatches();
 
-    // 4. When the worker finished and the queue is drained, finalise the session.
+    // 3. When the worker finished and the queue is drained, finalise the session.
     FinalizeStreamingSessionIfDone();
 }
 
@@ -489,12 +423,7 @@ bool TicketSyncService::DiscardSupersededSessionIfNeeded() {
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         activeStreamingSync_.PendingBatches.clear();
-        activeStreamingSync_.BackgroundStaleIds.clear();
     }
-    staleIdsToDelete_.clear();
-    isDeletingStale_.store(false);
-    totalStaleToDelete_ = 0;
-    staleDeletedSoFar_ = 0;
 
     if (isWorkerActive) {
         return true;
@@ -520,9 +449,7 @@ bool TicketSyncService::DiscardSupersededSessionIfNeeded() {
 
     LOG_INFO("TicketSyncService::TickStreamingApply discarded superseded streaming sync session.");
 
-    // Same gate as the normal path (TickStreamingApply): a stale-row DELETE still in flight would race the
-    // new session's saves, so the request stays pending until StartPendingSyncIfIdle sees the service idle.
-    if (hasPendingSyncRequest_ && !deleteInFlight_->load()) {
+    if (hasPendingSyncRequest_) {
         hasPendingSyncRequest_ = false;
         StartStreamingSync(pendingConfig_, pendingViews_, pendingMode_);
         pendingMode_ = smatchet::sync::SyncMode::Delta;
@@ -541,69 +468,6 @@ bool TicketSyncService::StartPendingSyncIfIdle(bool /*isSessionBusy*/) {
         return true;
     }
     return false;
-}
-
-bool TicketSyncService::DrainStaleDeletionBudget() {
-    // The in-memory roster drops every stale row at once (one pass, one republish); the SQLite rows go in ONE
-    // worker-side transaction. Nothing here touches SQLite on the UI thread.
-    std::vector<std::string> ids;
-    ids.swap(staleIdsToDelete_);
-    if (!ids.empty()) {
-        const std::unordered_set<std::string> stale(ids.begin(), ids.end());
-        {
-            std::lock_guard<std::mutex> lock(deps_.ActiveTicketsMutex());
-            std::vector<CachedTicket>& active = deps_.ActiveTickets();
-            active.erase(std::remove_if(active.begin(), active.end(),
-                                        [&stale](const CachedTicket& t) { return stale.find(t.id) != stale.end(); }),
-                         active.end());
-            deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>(active));
-            deps_.BumpActiveTicketsRevision();
-        }
-        // Stale-deletion shrinks visible state - windows that show ticket lists / counts must re-record.
-        deps_.SetPendingLuaWindowBump(true);
-
-        const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
-        if (cache) {
-            const std::string backendKey = deps_.CacheBackendKey();
-            const std::shared_ptr<std::atomic<bool>> inFlight = deleteInFlight_;
-            inFlight->store(true);
-            try {
-                deps_.LaunchBackgroundTask([cache, backendKey, ids, inFlight]() {
-                    /* PILLAR2_WORKER_ONLY */ // est-latency: one batched delete transaction - off the UI thread
-                    // Clears the busy flag on every exit, including a non-std exception: a flag left set would
-                    // block every later sync for good.
-                    struct ClearOnExit {
-                        std::atomic<bool>& Flag;
-                        ~ClearOnExit() { Flag.store(false); }
-                    } clearOnExit{*inFlight};
-                    try {
-                        cache->DeleteTickets(backendKey, ids);
-                    } catch (const std::exception& ex) {
-                        LOG_ERROR("TicketSyncService: stale-row delete of %zu row(s) failed: %s", ids.size(),
-                                  ex.what());
-                    } catch (...) {
-                        LOG_ERROR("TicketSyncService: stale-row delete of %zu row(s) threw a non-std exception.",
-                                  ids.size());
-                    }
-                });
-            } catch (...) {
-                inFlight->store(false); // the task never started
-                LOG_ERROR("TicketSyncService: stale-row delete of %zu row(s) could not be started.", ids.size());
-            }
-        }
-    }
-    staleDeletedSoFar_ = totalStaleToDelete_;
-    isDeletingStale_.store(false);
-    LOG_INFO("TicketSyncService::TickStreamingApply finished stale deletion. total_deleted=%zu", totalStaleToDelete_);
-    // Trigger editmeta warmup after cleanup completes
-    deps_.WarmIssueTypeEditMetaAtStartAsync(ConfigManager::Load());
-    // Flush coalesced Lua window bump now that stale deletion finished. The session-end flush can't see this
-    // because stale deletion runs after the session-end block has already fired.
-    if (deps_.GetPendingLuaWindowBump()) {
-        deps_.NotifyLuaTicketDataChanged();
-        deps_.SetPendingLuaWindowBump(false);
-    }
-    return true;
 }
 
 void TicketSyncService::DrainPendingStreamingBatches() {
@@ -730,6 +594,9 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
         deps_.PushOfflineReplayTimersDuringTransportOutage(nowProbe);
         deps_.NotifySyncStatus("Sync Failed", fetchError, ITicketSyncDeps::SyncNotifyLevel::Error, 5000);
     } else if (!fetchError.empty()) {
+        // A refused sync is not repeated by itself (#3008), so the banner says that the rows are the saved ones.
+        deps_.SetLastTrackerTicketSyncWarning("Showing cached issues — live refresh did not complete: " + fetchError,
+                                              /*transient=*/false);
         deps_.NotifySyncStatus("Sync Warning", fetchError, ITicketSyncDeps::SyncNotifyLevel::Warning, 5000);
     } else {
         // Soft warnings: data is good, just partial — still notify success but surface
@@ -750,38 +617,30 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     // Session-end deps hook (review MEDIUM-1): a failed session re-arms the owning pane
     // context's initial-sync latch so the next focus switch retries instead of adopting
     // the failed result forever. UI thread (TickStreamingApply), once per session.
-    deps_.OnStreamingSyncSessionFinished(fetchError.empty());
-
-    totalStaleToDelete_ = 0;
-    staleDeletedSoFar_ = 0;
-    staleIdsToDelete_.clear();
+    deps_.OnStreamingSyncSessionFinished(smatchet::sync::KindOfFetchError(fetchError, fetchErrorKind));
 
     // Track consecutive zero-keep full syncs (UI thread only), mirroring ApplyIssueFetchPack.
     // A full sync that kept at least one ticket resets the streak; a partial fetch leaves it
-    // untouched. The streak feeds the empty-full-sync wipe guard below.
+    // untouched. The streak decides whether an empty answer may empty the pane (EmptyAnswerTrusted).
     const std::size_t keptThisSession = activeStreamingSync_.KeepIds.size();
     NoteFullSyncEmptiness(fullSyncCompleted, keptThisSession == 0);
 
     mergeIndex_.Release();
     RecordSessionStats(fetchError, fetchErrorTransient, fetchErrorKind, fullSyncCompleted);
-    SeedStaleDeletionForSession(fullSyncCompleted, keptThisSession);
     std::vector<std::string> listed; // taken before the roster lock
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         listed.swap(activeStreamingSync_.ViewListedIds);
     }
-    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted, keptThisSession, listed);
+    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted && (keptThisSession != 0 || EmptyAnswerTrusted()), listed);
     PublishViewListing(fullSyncCompleted, std::move(listed));
 
-    LOG_INFO("TicketSyncService::TickStreamingApply finished sync session. saved_or_kept=%zu total_stale=%zu "
-             "fullSync=%d err=%s",
-             activeStreamingSync_.KeepIds.size(), totalStaleToDelete_, fullSyncCompleted ? 1 : 0, fetchError.c_str());
+    LOG_INFO("TicketSyncService::TickStreamingApply finished sync session. saved_or_kept=%zu fullSync=%d err=%s",
+             activeStreamingSync_.KeepIds.size(), fullSyncCompleted ? 1 : 0, fetchError.c_str());
 
-    if (!isDeletingStale_.load()) {
-        deps_.WarmIssueTypeEditMetaAtStartAsync(ConfigManager::Load());
-    }
+    deps_.WarmIssueTypeEditMetaAtStartAsync(ConfigManager::Load());
 
-    // Session-end Lua window bump: emit exactly once if any apply-pack, stale-deletion,
+    // Session-end Lua window bump: emit exactly once if any apply-pack, roster-convergence
     // or streaming-batch scope set the flag during this session. Skipping when no flag
     // was set avoids needless re-records when nothing actually changed.
     if (deps_.GetPendingLuaWindowBump()) {
@@ -846,73 +705,12 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
     lastStats_ = std::move(stats);
 }
 
-void TicketSyncService::SeedStaleDeletionForSession(bool fullSyncCompleted, std::size_t keptThisSession) {
-    if (!fullSyncCompleted) {
-        return;
-    }
-    if (!deps_.StaleDeleteRetentionReady()) {
-        // The owned id sets saved before the restart are not restored yet (RP-4), so the retention set would miss
-        // rows a pane that has not synced this session still owns. Nothing is seeded: a later full sync marks them
-        // again once the restore has settled.
-        std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
-        LOG_INFO("TicketSyncService::TickStreamingApply deferred the stale delete of %zu row(s): the saved "
-                 "pane-owned id sets are not restored yet.",
-                 activeStreamingSync_.BackgroundStaleIds.size());
-        activeStreamingSync_.BackgroundStaleIds.clear();
-        return;
-    }
-
-    // Ids sibling panes are displaying, collected BEFORE QueueMutex is taken: the collector locks
-    // gridContextsMutex_ then a per-context activeTicketsMutex_, and DrainPendingStreamingBatches
-    // already takes activeTicketsMutex_ -> QueueMutex, so collecting under QueueMutex would invert
-    // that order.
-    const std::vector<std::string> retainedElsewhere = deps_.TicketIdsRetainedByOtherContexts();
-
-    std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
-    // Empty-full-sync guard (finding DR4, hardened for #2143): a completed full sync that kept
-    // zero tickets marks every cached row stale, which would wipe the entire offline cache. Treat
-    // a zero-keep full sync as suspect and hold off the mass deletion until the empty result has
-    // repeated kEmptyFullSyncWipeThreshold times AND held for EmptyFullSyncMinStreakElapsed() —
-    // the count alone was satisfiable by two flaps seconds apart (#2143).
-    const std::chrono::milliseconds streakElapsed = EmptyStreakElapsed();
-    const bool skipWipe = ShouldSkipMassDeletionOnEmptyFullSync(
-        keptThisSession, activeStreamingSync_.BackgroundStaleIds.size(), consecutiveEmptyFullSyncs_,
-        kEmptyFullSyncWipeThreshold, streakElapsed, EmptyFullSyncMinStreakElapsed());
-    if (skipWipe) {
-        LOG_WARN("TicketSyncService::TickStreamingApply skipped mass stale deletion on suspect empty full sync "
-                 "(cached=%zu, consecutive_empty=%d, streak_held=%llds, required=%llds).",
-                 activeStreamingSync_.BackgroundStaleIds.size(), consecutiveEmptyFullSyncs_,
-                 static_cast<long long>(std::chrono::duration_cast<std::chrono::seconds>(streakElapsed).count()),
-                 static_cast<long long>(
-                     std::chrono::duration_cast<std::chrono::seconds>(EmptyFullSyncMinStreakElapsed()).count()));
-        activeStreamingSync_.BackgroundStaleIds.clear();
-        return;
-    }
-
-    // Sibling-pane subtraction: a row another live pane is displaying is outside THIS query's
-    // scope, not deleted on the remote (see FilterStaleIdsRetainedElsewhere).
-    const std::size_t markedStale = activeStreamingSync_.BackgroundStaleIds.size();
-    staleIdsToDelete_ = FilterStaleIdsRetainedElsewhere(activeStreamingSync_.BackgroundStaleIds, retainedElsewhere);
-    activeStreamingSync_.BackgroundStaleIds.clear();
-    if (staleIdsToDelete_.size() < markedStale) {
-        LOG_INFO("TicketSyncService::TickStreamingApply kept %zu of %zu stale-marked row(s) retained by other "
-                 "live pane(s).",
-                 markedStale - staleIdsToDelete_.size(), markedStale);
-    }
-
-    if (!staleIdsToDelete_.empty()) {
-        isDeletingStale_.store(true);
-        totalStaleToDelete_ = staleIdsToDelete_.size();
-        staleDeletedSoFar_ = 0;
-    }
-}
-
-void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompleted, std::size_t keptThisSession,
+void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted,
                                                               const std::vector<std::string>& listed) {
-    // Only a completed full sync knows the whole answer for this pane's query, and only a
-    // non-empty one is trusted (a zero-keep full sync is the suspect case SeedStaleDeletionForSession
-    // refuses to act on — pruning here would empty the grid on the same transient glitch).
-    if (!fullSyncCompleted || keptThisSession == 0) {
+    // Only a completed full sync knows the whole answer for this pane's query, and an empty one counts only once it
+    // has held (EmptyAnswerTrusted): pruning on the first would empty the grid on a transient glitch. An accepted
+    // empty answer must act, or this pane would list its old rows for good (#3006).
+    if (!answerTrusted) {
         return;
     }
     // KeepIds is read without QueueMutex on purpose: the streaming worker has already exited by the
@@ -922,8 +720,8 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool fullSyncCompl
     // The shared backend-keyed cache spans every pane (ADR-0018 decision 4), so a batch apply can
     // have admitted rows belonging to a sibling pane's query. Converge this pane's in-memory roster
     // onto exactly what its OWN query returned, republishing the immutable snapshot and bumping the
-    // revision once under one lock (same contract as DrainStaleDeletionBudget) so readers never see
-    // a half-pruned roster.
+    // revision once under one lock so readers never see a half-pruned roster. The rows dropped here stay in the
+    // cache until they age out (#3169).
     std::vector<std::string> ownedIds;
     {
         std::lock_guard<std::mutex> lock(deps_.ActiveTicketsMutex());
@@ -992,27 +790,23 @@ void TicketSyncService::PublishViewListing(bool fullSyncCompleted, std::vector<s
     convergedOutRows_.clear();
 }
 
-bool TicketSyncService::IsActive() const {
-    return activeStreamingSync_.Active.load() || activeStreamingSync_.ActiveSessionRunning.load() ||
-           isDeletingStale_.load() || deleteInFlight_->load();
+bool TicketSyncService::IsActive() const { return IsSessionRunning(); }
+
+bool TicketSyncService::IsSessionRunning() const {
+    return activeStreamingSync_.Active.load() || activeStreamingSync_.ActiveSessionRunning.load();
 }
 
 bool TicketSyncService::HasPendingWork() const { return IsActive() || viewsLoadsInFlight_->load() > 0; }
 
-void TicketSyncService::ResetStaleDeletionState() {
+void TicketSyncService::DropSessionState_() {
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         activeStreamingSync_.PendingBatches.clear();
-        activeStreamingSync_.BackgroundStaleIds.clear();
         activeStreamingSync_.FetchError.clear();
         activeStreamingSync_.FetchErrorTransient = false;
         activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
     }
-    staleIdsToDelete_.clear();
-    isDeletingStale_.store(false);
-    totalStaleToDelete_ = 0;
-    staleDeletedSoFar_ = 0;
     activeStreamingSync_.FullSyncCompleted = false;
     activeStreamingSync_.TotalFetchedCount = 0;
     activeStreamingSync_.KeepIds.clear();
@@ -1055,8 +849,7 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
     ViewsStore viewsCopy = *viewsOverride;
 
     const bool isWorkerActive = activeStreamingSync_.Active.load();
-    const bool isSessionBusy = isWorkerActive || activeStreamingSync_.ActiveSessionRunning || isDeletingStale_.load() ||
-                               deleteInFlight_->load();
+    const bool isSessionBusy = isWorkerActive || activeStreamingSync_.ActiveSessionRunning;
 
     if (isSessionBusy) {
         activeStreamingSync_.Cancelled = true;
@@ -1237,9 +1030,7 @@ bool TicketSyncService::SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy
     if (!firstClientOfSite) {
         DropRowsOfPreviousSite_(cfgCopy, previousKey);
     }
-    if (siteChange) {
-        deps_.RereadPaneRows(); // what this site or account saved earlier: offline the sync brings none
-    }
+    deps_.OnRosterClearedByBackendSwap(); // the new site's or account's saved rows come back in, off this thread
     return true;
 }
 
@@ -1336,7 +1127,6 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
         activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
         activeStreamingSync_.PendingBatches.clear();
-        activeStreamingSync_.BackgroundStaleIds.clear();
         activeStreamingSync_.ViewListedIds.clear();
         activeStreamingSync_.WorkerStats = smatchet::sync::SyncSessionStats();
     }
@@ -1481,14 +1271,7 @@ void TicketSyncService::PublishWorkerResult(std::uint64_t reqId, const TrackerIs
     if (activeStreamingSync_.RequestId != reqId || activeStreamingSync_.Cancelled) {
         return;
     }
-    std::vector<std::string> localStaleIds;
-    if (summary.FullSyncCompleted && deps_.Cache()) {
-        // The deps getter hands back a mutex-guarded key copy - safe from this worker thread; the key
-        // cannot change mid-session (swaps happen in StartStreamingSync, which joins the previous worker).
-        std::vector<std::string> existingIds = deps_.Cache()->GetAllTicketIds(deps_.CacheBackendKey());
-        std::copy_if(existingIds.begin(), existingIds.end(), std::back_inserter(localStaleIds),
-                     [&keepIds](const std::string& id) { return keepIds.find(id) == keepIds.end(); });
-    }
+    MarkListedRowsSeen_(keepIds);
 
     std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
     activeStreamingSync_.FullSyncCompleted = summary.FullSyncCompleted;
@@ -1504,8 +1287,21 @@ void TicketSyncService::PublishWorkerResult(std::uint64_t reqId, const TrackerIs
     activeStreamingSync_.WorkerStats.RequestId = reqId;
     activeStreamingSync_.WorkerStats.BodiesFetched = summary.FetchedCount;
     activeStreamingSync_.ViewListedIds = std::move(viewListedIds);
-    if (summary.FullSyncCompleted && deps_.Cache()) {
-        activeStreamingSync_.BackgroundStaleIds = std::move(localStaleIds);
+}
+
+void TicketSyncService::MarkListedRowsSeen_(const std::unordered_set<std::string>& ids) {
+    // Worker thread, no lock held. Saved rows are stamped by their save; this reaches the ones the tracker listed
+    // without a new body. A failure costs nothing but the stamp: the session's result still counts.
+    const std::shared_ptr<ISyncCache> cache = deps_.CacheShared();
+    if (!cache || ids.empty()) {
+        return;
+    }
+    try {
+        // The key cannot change mid-session (swaps happen in StartStreamingSync, which joins the previous worker).
+        cache->MarkTicketsSeen(deps_.CacheBackendKey(), std::vector<std::string>(ids.begin(), ids.end()),
+                               deps_.NowUnixSeconds());
+    } catch (const std::exception& ex) {
+        LOG_WARN("TicketSyncService: could not record %zu row(s) as seen: %s", ids.size(), ex.what());
     }
 }
 
@@ -1568,20 +1364,20 @@ namespace {
 /// one sync into unbounded sequential fetches (a cycle already ends early through the keep-set
 /// dedup). Every sync restarts the walk from the streamed rows, so levels past the cap are not
 /// loaded by any sync; hitting it is logged and marks the sync partial (see
-/// MarkHierarchyWalkIncomplete), so ancestors cached earlier are kept rather than purged.
+/// MarkHierarchyWalkIncomplete), so ancestors the pane showed are kept.
 constexpr int kMaxParentFetchHops = 16;
 
 /// Ceiling on descendant hops chased within a single sync (the downward mirror of
 /// kMaxParentFetchHops). Bounds network round-trips for a pathologically wide/deep tree (a
 /// view showing one Epic that fans out into hundreds of stories/tasks/subtasks). As for the
 /// parents, descendants past the cap are not loaded by any sync; hitting it is logged and marks
-/// the sync partial, so descendants cached earlier are kept rather than purged.
+/// the sync partial, so descendants the pane showed are kept.
 constexpr int kMaxChildFetchHops = 16;
 
 /// A parent / children walk that stopped before it finished (a failed request or a hop cap) did not
 /// see every ticket the view holds through the hierarchy. The sync must then not be authoritative for
-/// the stale purge: rows cached by an earlier, complete walk are not in this sync's keep set, and
-/// treating them as gone would delete cached data after a failed fetch (Quality Pillar 6). The rows
+/// what the pane shows: rows an earlier, complete walk loaded are not in this sync's keep set, and
+/// treating them as gone would empty the pane after a failed fetch (Quality Pillar 6). The rows
 /// this sync did fetch still apply.
 void MarkHierarchyWalkIncomplete(TrackerIssueFetchSummary& summary, const std::string& warning) {
     summary.FullSyncCompleted = false;
@@ -1593,7 +1389,7 @@ using smatchet::sync::FetchKeysIsolatingRefusals;
 using smatchet::sync::RefusalSplitBudget;
 
 /// The tracker refused these keys one by one: a definitive answer that repeats on every sync, so the
-/// walk stays authoritative (a refused ticket's cached row may be purged) and the keys are named.
+/// walk stays authoritative (a refused ticket may leave the pane) and the keys are named.
 void NoteRefusedKeys(TrackerIssueFetchSummary& summary, const std::vector<std::string>& refusedKeys, const char* what) {
     if (refusedKeys.empty()) {
         return;
@@ -2019,8 +1815,8 @@ TicketSyncService::DeltaOutcome TicketSyncService::RunDeltaFetch(std::uint64_t r
     }
     if (!refused.empty()) {
         // The roster just listed these keys, so a 400/404/410-style refusal is not proof the ticket is gone (a proxy
-        // limit, a permission blip, an oversized request look the same): nothing is purged on its strength, the full
-        // fetch decides. The keys are remembered so one that stays refused does not repeat this on every attempt.
+        // limit, a permission blip, an oversized request look the same): nothing leaves the pane on its strength, the
+        // full fetch decides. The keys are remembered so one that stays refused does not repeat this on every attempt.
         RememberRefusals(refusedKeys_, refused, work.Roster, work.NowSec);
         out.FallbackReason = std::to_string(refused.size()) + " roster-listed issue(s) refused on download (" +
                              refused.front() + (refused.size() > 1 ? ", ..." : "") + ")";
@@ -2044,7 +1840,7 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
                                          DeltaWork& work) {
     // Keep set: every row actually obtained (served from the cache or downloaded), plus roster keys that came
     // back with neither a row nor a refusal. Those are not proven gone, so they are kept - but the walk is then
-    // not authoritative (FullSyncCompleted off), so nothing is purged on the strength of an incomplete answer.
+    // not authoritative (FullSyncCompleted off), so nothing leaves the pane on the strength of an incomplete answer.
     std::unordered_set<std::string> obtained;
     for (const std::vector<CachedTicket>* rows : {&work.Unchanged, &work.Changed}) {
         for (const CachedTicket& row : *rows) {
@@ -2095,8 +1891,8 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
             return; // superseded while queueing: the result is discarded
         }
     } catch (const std::exception& ex) {
-        // A failed save (SQLite) of the changed rows: some rows may be queued already, so no fallback and no
-        // purge. The session publishes what it has and says so.
+        // A failed save (SQLite) of the changed rows: some rows may be queued already, so no fallback, and
+        // no row leaves the pane. The session publishes what it has and says so.
         summary.FullSyncCompleted = false;
         summary.AppendWarning(std::string("some changed issue(s) could not be saved: ") + ex.what());
         LOG_WARN("TicketSyncService: delta queue threw: %s", ex.what());
@@ -2104,7 +1900,7 @@ void TicketSyncService::FinishDeltaFetch(std::uint64_t reqId, const TrackerConfi
         return;
     }
     // Rows are queued: from here a failure must NOT fall back to a second full queue. A throwing top-up just
-    // makes the result non-authoritative (no purge) and the session still publishes.
+    // makes the result non-authoritative (no row leaves the pane) and the session still publishes.
     // The parent and child top-ups are delta too: they list versions first and download only changed rows.
     HierarchyDelta hierarchyDelta;
     hierarchyDelta.Meta = &work.Meta;
@@ -2153,7 +1949,7 @@ TicketSyncService::FetchHierarchyHop(const TrackerConfig& cfgCopy, const ViewsSt
                 rows.Changed = std::move(downloaded.value());
                 rows.Refused = std::move(refused);
                 // A key the roster listed that came back with no row, or that the tracker refused, is not proven
-                // gone (a refusal of a roster-listed key is never authoritative): the walk must not purge on its
+                // gone (a refusal of a roster-listed key is never authoritative): no row leaves the pane on its
                 // strength. The refused keys are still named in the warning.
                 rows.Incomplete = !rows.Refused.empty() || set.ToFetch.size() > rows.Changed.size();
                 return HopResult::Ok(std::move(rows));

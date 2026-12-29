@@ -20,6 +20,7 @@
 #include "LocalCacheManager.h"
 #include "SmatchetToast.h"
 #include "Sync/SyncTypes.h"
+#include "Sync/TicketSyncService.h"
 
 #include <ghc/filesystem.hpp>
 
@@ -590,8 +591,10 @@ TEST_CASE("Linear account: a slow read of the saved rows does not undo what the 
     live.LinearApiKey = "second";
     ConfigManager::Save(live);
     bool syncEndsFirst = false;
+    bool emptied = false;
     SUBCASE("while that sync runs") {}
     SUBCASE("after it ended") { syncEndsFirst = true; }
+    SUBCASE("after the pane was recorded as empty") { emptied = true; }
 
     const auto question = std::make_shared<Question>();
     question->StreamsOnePage = true;
@@ -630,6 +633,12 @@ TEST_CASE("Linear account: a slow read of the saved rows does not undo what the 
         REQUIRE(FramesUntil(app, [&]() { return !app.IsSyncPendingOrActive(); }));
         letLand = true;
         CHECK(FramesUntil(app, [&]() { return reads.load() == 2; })); // the first was too old
+    } else if (emptied) {
+        deps.PublishOwnedTicketIds({}); // what a sync does whose empty answer is accepted
+        letLand = true;
+        CHECK(FramesUntil(app, [&]() { return reads.load() == 2; }));
+        question->EndSync = true;
+        REQUIRE(FramesUntil(app, [&]() { return !app.IsSyncPendingOrActive(); }));
     } else {
         letLand = true;
         CHECK(FramesUntil(app, [&]() { return summaryOf("ENG-2") != "not listed"; })); // saved rows show meanwhile
@@ -728,4 +737,62 @@ TEST_CASE("Linear account: news of an issue that arrives after a change of user 
     CHECK(FramesUntil(app, [&]() { return app.LeftViewHistory()->Rows().size() == 1u; })); // recorded all the same
     toasts.DismissAllLive();
     toasts.ClearHistory();
+}
+
+TEST_CASE("Linear account: rows a pane keeps when its user becomes known survive the read of the saved rows") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    const TrackerConfig before = SavedLinearSettings();
+    const auto question = std::make_shared<Question>();
+    TrackerReachabilityProbeResult offline;
+    offline.Kind = TrackerReachabilityProbeKind::TransportDown;
+    question->Reply.set_value(offline);
+    question->IssuesFail = true;
+    std::atomic<int> reads{0};
+    AppController app;
+    app.SetPaneRereadHookForTest([&reads](const std::string&) { ++reads; });
+    StartWithOneCachedRow(app, before, question);
+    GridContextDepsAdapter deps(app);
+    CachedTicket row;
+    row.id = "ENG-1";
+    row.fieldValues["url"] = "https://linear.app/acme/issue/ENG-1";
+    deps.CacheShared()->SaveTicket(smatchet::cache_keys::TrackerCacheBackendKey(before), row);
+    bool kicked = false;
+    SUBCASE("the focused pane") {}
+    SUBCASE("a pane synced by a kick") { kicked = true; }
+    const std::string id = kicked ? "second" : "main";
+    GridLiveContext* const pane = app.EnsurePaneContextLive(id, "Linear");
+    REQUIRE(pane != nullptr);
+    if (kicked) {
+        app.EnsurePaneLiveSyncStarted(id, before, "");
+    } else {
+        app.RefreshLocalData();
+        app.SyncWithBackend(&before, nullptr);
+    }
+    REQUIRE(FramesUntil(app, [&]() {
+        return std::atomic_load(&pane->Backend) != nullptr && RowCount(*pane) == 1u && question->Asked.load() > 0;
+    }));
+    REQUIRE(FramesUntil(app, [&]() {
+        return !app.IsSyncPendingOrActive() && !(pane->ticketSync_ && pane->ticketSync_->HasPendingWork());
+    }));
+    const std::string oldKey = pane->CacheBackendKeyCopy();
+
+    smatchet::linear_account::LinearAccount known = smatchet_tests::KnownLinearAccount("key", "org-1", "user-1");
+    known.WorkspaceUrlName = "acme";
+    REQUIRE(ConfigManager::RememberLinearAccount(known));
+    const TrackerConfig after = ConfigManager::Load();
+    const std::string newKey = smatchet::cache_keys::TrackerCacheBackendKey(after);
+    REQUIRE(newKey != oldKey);
+    CachedTicket saved;
+    saved.id = "ENG-2";
+    deps.CacheShared()->SaveTicket(newKey, saved);
+    const int readsBefore = reads.load();
+    if (kicked) {
+        (void)app.ResyncPanesOffActiveSite(after, true);
+        app.EnsurePaneLiveSyncStarted(id, after, "");
+    } else {
+        app.SyncWithBackend(&after, nullptr);
+    }
+    REQUIRE(FramesUntil(app, [&]() { return pane->CacheBackendKeyCopy() == newKey; }));
+    CHECK(FramesUntil(app, [&]() { return reads.load() > readsBefore && RowCount(*pane) == 2u; }));
+    CHECK(RowCount(*pane) == 2u);
 }

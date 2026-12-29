@@ -315,7 +315,6 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Sending several held rows with one confirmation: follow-up if users ask.
 - Passing the checked config into `UpdateIssueFields`: follow-up, since it changes a shared interface for all trackers. No write goes to another account without it, because the Linear client refuses every key but its own.
 - Treating team id and team key as the same site: existing behaviour, no action.
-- Reading the saved rows after a change of tracker, not only of site: offline, a switch to another tracker and back leaves the grid empty until a sync. Existing behaviour; follow-up.
 
 ## Implementation log
 
@@ -330,7 +329,7 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - After the first CI run of the pull request: the table "Other queued changes" has a height of its own; before, a small pane left it 4 pixels, so queued comments and their "Send..." could not be seen. The UI cases scroll to what a 1024-pixel desktop cuts off. The thread sanitizer target links `LinearMutationPure.cpp` and also runs `TrackerAccountService.test.cpp` and `HeldRowSend.test.cpp`.
 - Each user keeps their own rows (product owner, 2026-12-28: "Keep them separate"): the cache key names the user too, so issues, field lists, people, recent items, suggestions and drafts follow. "Issues That Left Views" hides and keeps the rows of other Linear users (`LeftViewHistoryService::ShowRowsFor`). `AddProvenLinearRows` and `AdoptProvenFieldEdits` ask for this user, not only the workspace. The cache schema did not change, and no released version wrote the key with the workspace alone. ADR 0028 points 2, 3 and 5 say the rest.
 - `AppController::ShowLinearRowsOf` applies that to every reader of a pane's rows at once (grids, export, the assistant, scripts, commands), because a pane drops its rows only when its next sync starts. `ForgetRowsOfOtherLinearUsers` empties the copies the panes hold, drawn or not.
-- After a change of site or account, of any tracker, the pane reads the rows saved for the new one (`ITicketSyncDeps::RereadPaneRows`), so they are there offline. A sync that runs or ends during that read wins.
+- After a change of site or account, of any tracker, the pane reads the rows saved for the new one (`ITicketSyncDeps::OnRosterClearedByBackendSwap`), so they are there offline. A sync that runs or ends during that read wins.
 
 ## Deviations from plan
 
@@ -358,14 +357,17 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - Row 6, after the merge with #3433: a retried cache open reads the settings on its worker, and there also decides which Linear key the rows without a site get.
 - After the security review: a row without a proven workspace whose mark names a known other account is held as that account's, with no button; before, it was offered as unknown. A field edit whose payload holds more than its own value is not offered. Further lines of a value are indented in the confirmation of a draft.
 - Row 8, known limits: the confirmation does not say when an edit has no stored old value, so that the send overwrites what Linear has now; and it names the workspace, not the user. A create that an older version was sending when it was cut off stays listed as held.
+- Merge with #3443: develop now also reads the saved rows after a change of site or tracker (`seedRosterAfterBackendSwap_`). One read is left. It uses that hook and also adds to a pane that kept rows, lets the rows of a running sync win, and starts again when a sync ended meanwhile, also one that emptied the pane. A draft opened from a queued create (#3256) replaces its row by whose account the two marks name (`SameQueuedAccount`), not by their text: a row queued before its API key's user was known would have stayed, and filed the issue twice.
+- Merge with #3443, after the security review: develop's list of group members per pane was kept by group name only (#2990), so a second Linear user would have seen the first one's teams. It is kept by cache key too now, for every tracker. Loading a group again in the same session is still open in #2990.
+- Known limit: the user renews the API key, Linear accepts it without naming its account, and the draft of a create queued with the old key is filed then. The queued create stays, as one of an account not known to be the same.
 - Follow-up: a pasted parent link is refused by its host only (`cache_keys::LinkIsOnAnotherSite`), so a link of another Linear workspace is cut to its issue key and means this workspace's issue. The workspace is known now, so its name in the link could be compared too.
 
 ## Verification (actual)
 
 Run in the Linux container (clang 18, Ninja) on the last change of this branch:
 
-- `SmatchetTests`: 6455 of 6456 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 356 of 356.
-- UI suites under `xvfb-run`, none skipped: bulk field edit 55 of 55, grid spreadsheet 46 of 46, attachment draft row 39 of 39, offline conflict and queue account 45 of 45, offline first 54 of 54, issues that left views 1 of 1.
+- `SmatchetTests`: 6612 of 6613 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 427 of 427. `SmatchetLuaTests`: 95 of 95.
+- UI suites under `xvfb-run`, none skipped: bulk field edit 60 of 60, grid spreadsheet 54 of 54, attachment draft row 39 of 39, offline conflict and queue account 51 of 51 (the 13 queue account cases among them), offline first 56 of 56, issues that left views 1 of 1.
 - Lint gates, the narrowing check of the strict zones and `test-docs.sh`: clean.
 - Reviews by separate contexts: a code review of every commit and of the merge, and a security review of the whole diff. Their findings are fixed, listed under § Deviations, or left open as Low: the hold text for another user does not say that an unproven row still asks, further lines of a field edit are not indented, and no test pins the queue name in the audit entry, the text for a team known by its id only, the account ids of the fixture backend, or the first of the two hold checks of a create.
 

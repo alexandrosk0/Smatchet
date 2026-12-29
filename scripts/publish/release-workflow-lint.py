@@ -15,6 +15,8 @@ telling the truth:
       its mode selection, the two R2 script calls, `ctest`, the R3 upgrade matrix call with the
       number of releases it covers, `--draft` on every published build,
       the tag and tested-files checks before the release is made public;
+    * the jobs in WHOLE_PINS are the reviewed ones to the letter (the commit proof with the R4
+      question about earlier releases, the capture, and the job that pushes the captured set);
     * every later job needs `prove-commit` and checks out the commit id it resolved;
     * every action is pinned by a full commit id, no expression is written into a `run:` script
       (values reach a script through `env:`), and no job has more than read access by default.
@@ -38,6 +40,7 @@ Exit:  0 clean · 1 findings (one per line) · 2 cannot read an input
 """
 
 import argparse
+import hashlib
 import json
 import os
 import re
@@ -49,8 +52,10 @@ except ImportError:  # pragma: no cover - reported, not worked around
     sys.stderr.write("release-workflow-lint: PyYAML is required (pip install pyyaml)\n")
     sys.exit(2)
 
-GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests", "verify-upgrade")
-ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "verify-upgrade")
+GATE_JOBS = ("prove-commit", "release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures")
+ALWAYS_RUN_JOBS = ("prove-commit", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures")
+# After the release is public; it gates nothing in its own run.
+STORE_JOB = "store-fixtures"
 PROVEN_SHA = "${{ needs.prove-commit.outputs.sha }}"
 PR_ONLY_CANCEL = "${{ github.event_name == 'pull_request' }}"
 STATUS_FUNCTIONS = re.compile(r"\b(always|failure|cancelled|success)\s*\(")
@@ -123,6 +128,15 @@ PINNED_LINES = {
     ],
 }
 
+# job -> digest_of() what was reviewed. For the jobs where any added line, key, variable or output can matter: the
+# one that decides whether a release may be built, the capture, whose uploads are public, and the one that pushes
+# with a write token. The lint prints the new value when one changes.
+WHOLE_PINS = {
+    "prove-commit": "f6aa458b91caf5b4f23ee2e48de8e4fb2582253516a680f94d623af17437512c",
+    "capture-fixtures": "567258becc3529116e5573f94adf9d34e7ce51f55359301de851d27b7af67f3c",
+    STORE_JOB: "279436fd06b1db9adf7e509dd03124c7cee3589b3f419e3d62e309fa621c2156",
+}
+
 # The step of `verify-upgrade` that runs the matrix, whole: its keys, its environment and every line of its
 # script that is not a comment. A matcher that only looks for the pinned lines accepts what is added around
 # them: a later `matrix_args+=(--releases 1)` (argparse takes the last value), an `env` that turns
@@ -170,6 +184,7 @@ WRITE_SCOPES_ALLOWED = {
     "prove-commit": {"actions"},
     "release": {"contents", "id-token", "attestations"},
     "publish": {"contents"},
+    STORE_JOB: {"contents"},
 }
 
 
@@ -217,12 +232,32 @@ def steps_of(job):
     return [step for step in (job.get("steps") or []) if isinstance(step, dict)]
 
 
+def digest_of(node):
+    """The SHA-256 of a job as GitHub reads it: every key and value, comments in a script included. An
+    action's commit id is left out, so a version update does not touch the pin; PINNED_ACTION checks its form."""
+    def plain(value):
+        if isinstance(value, dict):
+            return {str(key): str(item).split("@")[0] if key == "uses" else plain(item) for key, item in value.items()}
+        return [plain(item) for item in value] if isinstance(value, list) else value
+    text = json.dumps(plain(node), sort_keys=True, ensure_ascii=True)
+    return hashlib.sha256(text.encode("ascii")).hexdigest()
+
+
+def lint_whole_pins(jobs, problems):
+    for name, wanted in WHOLE_PINS.items():
+        found = digest_of(jobs[name])
+        if found != wanted:
+            problems.append("release.yml: job `%s` is not the reviewed one. It is pinned whole; if the change is "
+                            "meant, set its entry in WHOLE_PINS of release-workflow-lint.py to %s in the same pull "
+                            "request" % (name, found))
+
+
 def lint_release(workflow, problems):
     jobs = workflow.get("jobs") or {}
-    for name in GATE_JOBS + ("publish",):
+    for name in GATE_JOBS + ("publish", STORE_JOB):
         if name not in jobs:
             problems.append("release.yml: job `%s` is missing" % name)
-    if any(name not in jobs for name in GATE_JOBS + ("publish",)):
+    if any(name not in jobs for name in GATE_JOBS + ("publish", STORE_JOB)):
         return
 
     tag_patterns = ((workflow.get("on", workflow.get(True)) or {}).get("push") or {}).get("tags") or []
@@ -267,6 +302,8 @@ def lint_release(workflow, problems):
         problems.append("release.yml: job `publish` uses a status function in `if`; it would run after a failed gate")
     if not any("assets-match" in (step.get("run") or "") for step in steps_of(publish)):
         problems.append("release.yml: job `publish` no longer checks that the draft holds the tested files")
+
+    lint_whole_pins(jobs, problems)
 
     for name in ALWAYS_RUN_JOBS:
         job = jobs[name]
@@ -364,11 +401,11 @@ def lint_release(workflow, problems):
             problems.append("release.yml: job `%s` does not need `prove-commit`" % name)
     if needs_of(jobs["prove-commit"]):
         problems.append("release.yml: job `prove-commit` must not wait for another job")
-    for name in ("verify-shipped", "verify-upgrade"):
+    for name in ("verify-shipped", "verify-upgrade", "capture-fixtures"):
         if "release" not in needs_of(jobs[name]):
             problems.append("release.yml: job `%s` does not need `release` (it tests what that job built)" % name)
 
-    for name in ("release", "verify-shipped", "verify-release-tests", "verify-upgrade", "publish"):
+    for name in ("release", "verify-shipped", "verify-release-tests", "verify-upgrade", "capture-fixtures", "publish"):
         checkouts = [step for step in steps_of(jobs[name]) if str(step.get("uses", "")).startswith("actions/checkout@")]
         if not checkouts:
             problems.append("release.yml: job `%s` has no checkout step" % name)

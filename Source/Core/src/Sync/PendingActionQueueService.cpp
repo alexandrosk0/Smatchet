@@ -557,7 +557,7 @@ void PendingActionQueueService::Tick() {
     const std::shared_ptr<const PendingActionsSnapshot> snap = Snapshot();
     const std::int64_t nowSec = static_cast<std::int64_t>(std::time(nullptr));
     const ClaimLeases leases = CurrentClaimLeases();
-    if (backendKey.empty() || snap->Pending.empty()) {
+    if (backendKey.empty() || snap->Pending.empty() || deps_.IsTrackerKnownDown()) {
         return;
     }
     const std::shared_ptr<ITrackerCollaboration>& collab = latched.Collaboration;
@@ -651,6 +651,7 @@ std::chrono::seconds PendingActionQueueService::RunReplayPass(ISyncCache& cache,
         }
         ReplayOne(cache, send, row, tally);
         if (tally.TransportDown) {
+            deps_.RequestConnectivityProbe();
             break; // the tracker is unreachable: leave the rest untouched instead of spending their attempts
         }
     }

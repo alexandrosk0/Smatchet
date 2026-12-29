@@ -1929,6 +1929,11 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             g_ui.newIssueDraft.IssueTypeName = "Task";
             g_ui.newIssueDraft.FieldValues["issuetype"] = "Task";
             g_ui.newIssueDraft.FieldValues["summary"] = "From the queue";
+            PendingCreate queued;
+            queued.Id = 987654;
+            g_ui.newIssueDraft.ReplacesPending = row.App().HoldPendingCreate(queued);
+            g_ui.newIssueDraft.QueuedAccount = "0123456789ab";
+            IM_CHECK_NO_RET(g_ui.newIssueDraft.ReplacesPending != nullptr);
             g_ui.newIssueDraftActive = true; // as "Open as draft" does: no caret request
             ctx->Yield(3);
             ctx->SetRef(kRowHost);
@@ -1941,6 +1946,8 @@ void RegisterCreateAnotherUnkeptRow(ImGuiTestEngine* engine) {
             IM_CHECK_NO_RET(CreateWithCtrlEnter(ctx));
             ctx->Yield(3);
             IM_CHECK_STR_EQ_NO_RET(SentText(row, "summary").c_str(), "From the queue!");
+            IM_CHECK_NO_RET(g_ui.newIssueDraft.ReplacesPending == nullptr); // or the next issue would delete that row
+            IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueDraft.QueuedAccount.c_str(), "");
             ctx->KeyChars("Next one");
             ctx->Yield(2);
             if (otherWaits) {
@@ -2091,15 +2098,23 @@ void RegisterQuickCreateAnotherTypedEarly(ImGuiTestEngine* engine) {
         unreachable.Error = "unreachable";
         unreachable.ErrorTransient = true;
         g_ui.quickCreateDraft.ProjectKey = "OTHER";
-        LandQuickCreateWhileTyping(ctx, "!", unreachable);
-        const std::vector<PendingCreate> queued = row.App().GetPendingCreates();
-        IM_CHECK_EQ_NO_RET(queued.size(), queuedBefore + 1);
-        if (queued.size() > queuedBefore) {
-            ctx->LogInfo("queued: %s", queued.back().Payload.c_str());
-            IM_CHECK_NO_RET(Holds(queued.back().Payload, "Quick one"));
-            IM_CHECK_NO_RET(!Holds(queued.back().Payload, "OTHER"));
-            row.App().DeletePendingCreates({queued.back().Id}); // never leak the row into a later case
+        {
+            const smatchet_tests::ScopedFakeNetworkReset network; // down: the queued issue is not sent at once
+            smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+            LandQuickCreateWhileTyping(ctx, "!", unreachable);
+            const std::vector<PendingCreate> queued = row.App().GetPendingCreates();
+            IM_CHECK_EQ_NO_RET(queued.size(), queuedBefore + 1);
+            if (queued.size() > queuedBefore) {
+                ctx->LogInfo("queued: %s", queued.back().Payload.c_str());
+                IM_CHECK_NO_RET(Holds(queued.back().Payload, "Quick one"));
+                IM_CHECK_NO_RET(!Holds(queued.back().Payload, "OTHER"));
+                row.App().DeletePendingCreates({queued.back().Id}); // never leak the row into a later case
+            }
         }
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&row] {
+            row.App().RequestTrackerProbeNow(); // the next case finds the tracker reachable again
+            return row.App().GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable;
+        }));
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateDraft.ProjectKey.c_str(), "OTHER");
         IM_CHECK_STR_EQ_NO_RET(g_ui.quickCreateSummaryBuf.data(), "Typed early!");
 
