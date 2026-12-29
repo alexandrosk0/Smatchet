@@ -373,6 +373,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
         ctx.app->SetRuntimePluginHost(ctx.pluginHost.get());
         ctx.app->SetRequestAppQuitHandler([window = ctx.window]() {
             if (window) {
+                LOG_INFO("Standalone: quit requested.");
                 glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
         });
@@ -736,6 +737,7 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
 }
 
 void ShutdownApplication(BootstrapContext& ctx) {
+    LOG_INFO("Standalone: the main loop has ended, closing the app.");
     if (ctx.app && ctx.pluginHost) {
         ctx.app->ClearAutomationLogSinks();
         ctx.app->SetRuntimePluginHost(nullptr);
@@ -755,6 +757,7 @@ void ShutdownApplication(BootstrapContext& ctx) {
     ctx.mainWindow.reset();
     ctx.app.reset();
     ctx.pluginHost.reset();
+    LOG_INFO("Standalone: the app is closed, releasing the window.");
 }
 
 bool BootEphemeral(int argc, char** argv, std::string& err) {

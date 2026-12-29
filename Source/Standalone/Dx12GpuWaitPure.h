@@ -1,7 +1,7 @@
 #ifndef SMATCHET_STANDALONE_DX12_GPU_WAIT_PURE_H
 #define SMATCHET_STANDALONE_DX12_GPU_WAIT_PURE_H
 
-// How long the standalone DX12 renderer waits for the GPU, and what a wait result allows (#3479).
+// How long the standalone DX12 renderer waits for the GPU, and what a wait result allows.
 // Every wait runs on the UI thread, so each has a limit. A wait that ran out proves nothing about the GPU:
 // it may still read the memory. Only the fence's completed value allows reuse or release.
 // No D3D12 or Windows types, so the tests run on every platform.

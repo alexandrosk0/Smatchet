@@ -72,7 +72,7 @@ class Dx12Bootstrap {
     // buffer to RENDER_TARGET and clear it to `clearColor` (premultiplied, to
     // match the GL clear), then bind it as the render target. Call after
     // ImGui::Render() and before RenderDrawData.
-    // The wait has a limit (#3479). Returns false when the frame has to be skipped because the
+    // The wait has a limit. Returns false when the frame has to be skipped because the
     // GPU or the swap chain is still busy, or the device is lost: do not draw, go on with the
     // loop. `frameIsCaptured` allows a longer wait, for a frame that CaptureBackbuffer reads next.
     bool BeginFrame(const ImVec4& clearColor, bool frameIsCaptured);

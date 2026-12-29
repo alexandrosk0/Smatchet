@@ -2,8 +2,8 @@
 #
 # dx12_bounded_waits.bats — how long the standalone DX12 renderer may wait for the GPU.
 #
-# The render loop and the shutdown wait on the UI thread. A GPU that never finished a frame held that
-# thread in an unlimited wait, so the app never saw its quit request (#3479).
+# The render loop and the shutdown wait on the UI thread. A GPU that never finishes a frame
+# would hold that thread in an unlimited wait, and the app would not see a quit request.
 #
 # Build-free: a text check, because the DX12 half of the file compiles only on Windows. What a wait
 # result leads to is tested in tests/Core/Dx12GpuWaitPure.test.cpp. This check does not see waits
