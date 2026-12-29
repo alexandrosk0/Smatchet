@@ -36,7 +36,7 @@ jobs:
   sweep:
     name: Track standing reds on develop
     runs-on: ubuntu-latest
-    timeout-minutes: 15   # the script starts no new history lookup after 4 minutes
+    timeout-minutes: 15   # the script reads commits for up to 300 s, then run histories for up to 240 s
 
     steps:
       - name: Checkout
