@@ -309,20 +309,23 @@ case "$1" in -m|-w) printf '%s\n' "$2" ;; *) echo 'C:\fake\app' ;; esac
 SH
     cat > "$BATS_TEST_TMPDIR/winbin/powershell.exe" <<'SH'
 #!/usr/bin/env bash
-if [[ " $* " == *" -File "* ]]; then   # write-minidump.ps1 ... -ProcessId <id> -Path <file>
-    echo "dump args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
-    case "${STUB_DUMP:-refused}" in
-        ok) echo MDMP > "${*: -1}"; exit 0 ;;
-        slow) sleep 30 ;;
-        *) echo "write-minidump: Access is denied" >&2; echo '{"ok":true} ui-monkey: completed 0 steps'; exit 1 ;;
-    esac
-    exit 0
-fi
 n=$(( $(cat "$BATS_TEST_TMPDIR/ps.count" 2>/dev/null || echo 0) + 1 ))
 echo "$n" > "$BATS_TEST_TMPDIR/ps.count"
 [ "$n" -eq 1 ] || echo "520"
 SH
+    # Stands in for the Python that runs write-minidump.py <script> --pid <id> --out <file>.
+    cat > "$BATS_TEST_TMPDIR/winbin/fakepython" <<'SH'
+#!/usr/bin/env bash
+echo "dump args=$*" >> "$BATS_TEST_TMPDIR/ui.calls"
+case "${STUB_DUMP:-refused}" in
+    ok) echo MDMP > "${*: -1}"; exit 0 ;;
+    slow) sleep 30 ;;
+    *) echo "write-minidump: OpenProcess failed for pid 520 (Win32 error 5: Access is denied.)" >&2
+       echo '{"ok":true} ui-monkey: completed 0 steps'; exit 1 ;;
+esac
+SH
     chmod +x "$BATS_TEST_TMPDIR/winbin/"*
+    export UI_MONKEY_PYTHON=fakepython
     export PATH="$BATS_TEST_TMPDIR/winbin:$PATH"
     export UI_MONKEY_EXIT_SECS=1 UI_MONKEY_DUMP_DIR="$BATS_TEST_TMPDIR/dumps"
 }
@@ -337,7 +340,26 @@ SH
     [ -f "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
     [ "$(_out dump)" = "$BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" ]
     [[ "$(_out dump_note)" == "minidump of pid 520:"* ]]
-    grep -q -- "write-minidump.ps1 -ProcessId 520 -Path $BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" "$BATS_TEST_TMPDIR/ui.calls"
+    grep -q -- "write-minidump.py --pid 520 --out $BATS_TEST_TMPDIR/dumps/smatchet-hang-520.dmp" "$BATS_TEST_TMPDIR/ui.calls"
+}
+
+@test "write-minidump.py: off Windows it exits 1 with the reason and leaves no file; bad arguments exit 2" {
+    run python3 "$REPO_ROOT/scripts/ci/write-minidump.py" --pid 520 --out "$BATS_TEST_TMPDIR/x.dmp"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"write-minidump: a minidump of another process needs Windows"* ]]
+    [ ! -e "$BATS_TEST_TMPDIR/x.dmp" ]
+    run python3 "$REPO_ROOT/scripts/ci/write-minidump.py" --pid 0 --out "$BATS_TEST_TMPDIR/x.dmp"
+    [ "$status" -eq 2 ]
+    run python3 "$REPO_ROOT/scripts/ci/write-minidump.py" --pid 520
+    [ "$status" -eq 2 ]
+}
+
+@test "UI monkey: a run without the dump's Python says so and takes no dump" {
+    _app_never_exits
+    UI_MONKEY_PYTHON=no-such-python STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 1 ]
+    [ "$(_out kind)" = "hung" ]
+    [[ "$(_out dump_note)" == "no dump: taking one needs Windows (cygpath and no-such-python)" ]]
 }
 
 @test "UI monkey: a dump that fails or never finishes changes no verdict, whatever it prints, and says why" {
@@ -346,7 +368,7 @@ SH
     [ "$status" -eq 1 ]
     [ "$(_out kind)" = "hung" ]
     [ -z "$(_out dump)" ]
-    [[ "$(_out dump_note)" == "no dump of pid 520 (exit 1: write-minidump: Access is denied"* ]]
+    [[ "$(_out dump_note)" == "no dump of pid 520 (exit 1: write-minidump: OpenProcess failed for pid 520 (Win32 error 5: Access is denied.)"* ]]
     : > "$GITHUB_OUTPUT"; rm -f "$BATS_TEST_TMPDIR/ps.count"
     UI_MONKEY_DUMP_SECS=1 STUB_DUMP=slow STUB_UI=slowexit run bash "$UI_SOAK" --exe ./app
     [ "$status" -eq 1 ]

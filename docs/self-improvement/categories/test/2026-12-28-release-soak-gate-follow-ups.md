@@ -1,4 +1,4 @@
-# Release soak gate (R7): nine small points left for one follow-up
+# Release soak gate (R7): eight small points left for one follow-up
 
 - **Category**: test
 - **Priority**: P3
@@ -17,10 +17,9 @@ Reviews of release gate R7 ([plan](../../../plans/shipped/release-gate-r7-soak.m
 6. `ui-monkey-nightly.yml`: the issue body for kind `crash` does not carry the dump note, and some comments still say a dump comes only from an app that did not exit.
 7. `ui-monkey-soak.sh`: when the process list cannot be read after a timeout, nothing says why no dump was taken.
 8. `AppController::RequestAppQuit` (UI-test builds): the held-quit count is read and then incremented in two steps. A release between them turns the hold back on. Use one compare-exchange loop.
-9. `scripts/ci/write-minidump.ps1` is a new PowerShell file under a `no-new-ps1` deviation (revisit 2027-02-28). Port it to Python (`ctypes`, `dbghelp!MiniDumpWriteDump`) and prove the port with one replay of seed 4201574148 before the script goes.
 
 Also: the review fingerprint (`RA_ENFORCEMENT_GLOBS`) does not cover `scripts/ci/` or `scripts/publish/`, where the runners and the gate live.
 
 ## Proposed change
 
-One pull request for points 1 to 9 with a bats case each; the fingerprint globs are a layer change of their own.
+One pull request for points 1 to 8 with a bats case each; the fingerprint globs are a layer change of their own.

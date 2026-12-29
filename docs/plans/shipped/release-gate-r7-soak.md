@@ -185,7 +185,7 @@ None for the owner. Settled by measurement during implementation: whether each o
 - `d2c6920d9`, `907a330c4` · the UI monkey holds app-quit requests (UI-test builds only) and counts them; first clang-cl fix in `tests/ui`.
 - `5b5a426c8` · UI monkey step minimum 20,000, from the measured walks.
 - `9efc66219`, `d69dbac87`, `dc4a41fe9` · finding kinds `quit` and `hung`; second clang-cl fix; `-k 0` on the UI sanitizer builds.
-- `bca0ad4e5`, `127874de9`, `feac9e6eb` · a minidump of an app that does not exit or whose walk timed out, taken from outside the process (`scripts/ci/write-minidump.ps1`).
+- `bca0ad4e5`, `127874de9`, `feac9e6eb` · a minidump of an app that does not exit or whose walk timed out, taken from outside the process (first a PowerShell script, proven in run 52409595290; replaced by `scripts/ci/write-minidump.py` because the repository allows no new `.ps1`).
 - `751aa28f3`, `c44e6cf77` · merge of `develop` with R4 (#3466); `prove-commit` digest updated; the MSVC rig timeouts are `develop`'s.
 - `bd4b21d71` · merge of `develop` with R5 (#3475) and #3467; the branch's own quit hold is replaced by `SmatchetUiTestHoldQuitRequests`, with `SmatchetUiTestQuitRequestsHeld` added for the Preferences restart button.
 
@@ -204,4 +204,4 @@ None for the owner. Settled by measurement during implementation: whether each o
 - **UI monkey at release size**: 52320702345 failed (walk 11, app quit; fixed, replay 52342897152 passed with one held quit), 52342893255 failed (walk 10, app did not exit; #3479), 52370739695 failed (walk 2 hung; #3479), 52393377066 passed, with its proof job (12 walks, 34,605 steps, 68 min).
 - **Sanitizer nightly** 52320712484, 52343006380, 52370742446: both rigs passed (MSVC 42 to 46 min, Clang 51 to 53 min); all features with both rigs passed (39 to 50 min); MSVC UI suite and monkey failed on the first run (the app quit mid-walk) and passed on the next two (35 to 43 min); Clang UI failed (two compile errors fixed, then #3481).
 - **`grill-with-docs`**: not run as its own pass; the plan and the gate went through six rounds of the code-review agent instead.
-- **Not run**: a local C++ or Windows build; `shellcheck`, `actionlint`, PowerShell (not installed here). `write-minidump.ps1` has not yet taken a real dump.
+- **Not run**: a local C++ or Windows build; `shellcheck`, `actionlint`, PowerShell (not installed here). The Python port of the minidump script is proven by one replay on the pushed head (see the pull request).

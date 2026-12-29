@@ -38,6 +38,7 @@
 #   UI_MONKEY_DUMP_DIR   where a minidump of an app that did not exit is kept (default
 #                        ui-monkey-dumps beside the log)
 #   UI_MONKEY_DUMP_SECS  how long writing that dump may take, per process      (default 45)
+#   UI_MONKEY_PYTHON     the Python that runs write-minidump.py                (default python)
 #   UI_MONKEY_LOG        combined log                                         (default ui-monkey.log)
 #   GITHUB_OUTPUT        when set, receives the outputs below
 # Outputs: finding (0|1), kind (none|harness|incomplete|quit|hung|crash), seed (the failing walk's seed,
@@ -74,6 +75,7 @@ WALK_SECS="${UI_MONKEY_WALK_SECS:-600}"
 LOG="${UI_MONKEY_LOG:-ui-monkey.log}"
 EXIT_SECS="${UI_MONKEY_EXIT_SECS:-120}"
 DUMP_SECS="${UI_MONKEY_DUMP_SECS:-45}"
+DUMP_PYTHON="${UI_MONKEY_PYTHON:-python}"
 # A sanitizer's report. UBSan's line is `file:line:col: runtime error: ...`.
 SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
 # The parent's wait for the spawned child: longer than the walk's 240 s budget plus boot,
@@ -121,15 +123,15 @@ dump_file=""
 
 # capture_hang_dump <process ids, space separated>
 # The app outlived its quit wait and is about to be killed. Take a minidump of it first, from
-# outside (write-minidump.ps1: every thread's stack and the module list, no heap). The app's
+# outside (write-minidump.py: every thread's stack and the module list, no heap). The app's
 # own debug.dump_self cannot be used here: a --spawn instance accepts only the one-time token
 # its parent CLI held, and shutdown stops the command server first. Whatever happens here is
 # logged and changes no verdict. Output goes to the caller's stdout; sets dump_file (the first
 # dump written) and dump_note (one line: what was or was not captured).
 capture_hang_dump() {
     local id target err rc triage
-    if ! command -v cygpath >/dev/null 2>&1 || ! command -v powershell.exe >/dev/null 2>&1; then
-        dump_note="no dump: taking one needs Windows (cygpath and powershell.exe)"
+    if ! command -v cygpath >/dev/null 2>&1 || ! command -v "$DUMP_PYTHON" >/dev/null 2>&1; then
+        dump_note="no dump: taking one needs Windows (cygpath and $DUMP_PYTHON)"
         return 0
     fi
     if ! mkdir -p "$DUMP_DIR"; then
@@ -142,8 +144,8 @@ capture_hang_dump() {
         [[ "$id" =~ ^[0-9]+$ ]] || continue
         target="$DUMP_DIR/smatchet-hang-$id.dmp"
         rc=0
-        MSYS_NO_PATHCONV=1 timeout -k 5 "$DUMP_SECS" powershell.exe -NoProfile -NonInteractive -ExecutionPolicy Bypass \
-            -File "$(cygpath -w "$SCRIPT_DIR/write-minidump.ps1")" -ProcessId "$id" -Path "$(cygpath -w "$target")" \
+        MSYS_NO_PATHCONV=1 timeout -k 5 "$DUMP_SECS" "$DUMP_PYTHON" \
+            "$(cygpath -w "$SCRIPT_DIR/write-minidump.py")" --pid "$id" --out "$(cygpath -w "$target")" \
             > "$err" 2>&1 < /dev/null || rc=$?
         if [ "$rc" -eq 0 ] && [ -s "$target" ]; then
             [ -n "$dump_file" ] || dump_file="$target"
