@@ -32,7 +32,8 @@ failures. No flag skips a row or a check of a candidate that is about to be publ
 (--candidate-is-published, for the workflow that tries this script against a published installer, is
 refused in a publishing run; see RELEASES_WITHOUT_ROLLBACK_FIX). A difference between two versions
 that is intended goes into EXPECTED_DIFFERENCES below, with its reason, in a reviewed change (the
-comparisons made item by item read it; any other check is changed itself, in the same way).
+comparisons made item by item read it; any other check is changed itself, in the same way). One difference
+needs no entry: an older build cannot list a setting it never had (settings_known_to).
 
 What each row asserts, and why: the plan `release-gate-r3-upgrade-matrix` under docs/plans/.
 
@@ -161,6 +162,11 @@ EXPECTED_DIFFERENCES = {
         "stored, but overwritten at each start with the query of the active view, so it reads differently once "
         "the new pane has the focus at start. check_intact requires that rule instead; views and panes are compared.",
 }
+
+
+# Settings that not every release of the matrix has, with a value that is not the default: a build that lists one
+# gets it. An older build must leave it in the settings file, and at its default a loss would not show.
+SETTINGS_OF_NEWER_BUILDS = (("bareDurationIsHours", "true"),)  # after 0.7.0 (#3467)
 
 
 def clean_environment():
@@ -718,6 +724,10 @@ def setup_session(row, machine, label, backend, renderer, expect_version):
         for key, value in (("readOnlyMode", "false"), ("trackerType", "Jira"), ("domain", backend.url),
                            ("email", FIXTURE_EMAIL), ("logMinLevel", "debug")):
             current.call("config.set", {"key": key, "value": value}, confirm=True)
+        listed = current.call("config.get") or {}
+        for key, value in SETTINGS_OF_NEWER_BUILDS:
+            if key in listed:
+                current.call("config.set", {"key": key, "value": value}, confirm=True)
         current.quit()
     return version
 
@@ -1239,6 +1249,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         old_exe = capture.sha256_file(machine.exe)
         setup_session(row, machine, old_tag, backend, options.renderer, old_version)
         before, control = create_data(row, machine, old_tag, backend, options.renderer)
+        options.settings_of[old_tag] = frozenset(before["config"])
         hooks = edit_hooks_script(row, machine, old_tag)
         hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, old_tag)
@@ -1288,6 +1299,29 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         _keep_evidence(row, machine)
 
 
+def check_settings_file(row, label, before, after):
+    """Every setting the candidate had saved is still in the settings file after the older build's sessions, those
+    the older build does not have included. By name only: the older build may write its own settings. The value of
+    the candidate's settings is compared once the candidate is back."""
+    gone = sorted(set(before or {}) - set(after or {}))
+    row.check("%s: every setting the candidate saved is still in the settings file" % label, bool(before) and not gone,
+              "gone: %s" % ", ".join(gone) if before else "the candidate left no readable settings file")
+
+
+def settings_known_to(row, options, old_tag, settings):
+    """`settings` of the candidate without those the older build does not have: it cannot list them. Which ones it
+    has is what it listed itself, on its own data, in its upgrade row; when that row did not get so far, nothing is
+    left out. That the older build keeps them is what check_settings_file and the comparison after the candidate
+    is back are for."""
+    known = options.settings_of.get(old_tag)
+    if not known:
+        return settings
+    newer = sorted(set(settings) - known)
+    if newer:
+        print("[%s] note: %s does not have the candidate's setting(s) %s" % (row.name, old_tag, ", ".join(newer)))
+    return {key: value for key, value in settings.items() if key in known}
+
+
 def downgrade_row(row, machine, options, old_tag, old_installer):
     """The candidate creates the data, the newest published release is installed over it, then the candidate
     again. The old build must run, show what it can read, and destroy nothing."""
@@ -1304,6 +1338,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         hooks_hash = capture.sha256_file(hooks) if hooks else None
         before_disk = snapshot_disk(row, machine, "the candidate")
         queue_before = queue_database(before_disk)
+        saved_before = _saved_settings(saved_layout_files(machine)[SETTINGS_FILE])
 
         install_build(row, machine, old_installer, "%s over the candidate" % old_tag, old_version)
         label = "candidate -> %s" % old_tag
@@ -1313,7 +1348,8 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   what="the candidate's")
         row.equal("%s: every pane is listed with the same title and view" % label, before["panes"], old_state["panes"],
                   what="the candidate's")
-        row.equal("%s: every setting keeps its value" % label, before["config"], old_state["config"], what="the candidate's")
+        row.equal("%s: every setting keeps its value" % label, settings_known_to(row, options, old_tag, before["config"]),
+                  old_state["config"], what="the candidate's")
         backend.up()
         # Marked before the build starts: a build replays what it finds right after it starts. A build that
         # keeps its cache elsewhere does not see the candidate's queue and sends nothing. One that shares the
@@ -1354,6 +1390,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
                   "%d dead row(s) before, %d now" % (dead_count(queue_before), dead_count(survivors[0])))
         gone = sorted(set(before_disk["files"]) - set(mid_disk["files"]))
         row.check("%s: no user-data file is gone" % label, not gone, "gone: %s" % gone)
+        check_settings_file(row, label, saved_before, _saved_settings(saved_layout_files(machine)[SETTINGS_FILE]))
 
         if hooks:
             hooks_hash = _hooks_after_old_build(row, label, hooks, hooks_hash, old_tag)
@@ -1616,6 +1653,7 @@ def run(options):
     os.makedirs(work, exist_ok=True)
 
     machine = Machine()
+    options.settings_of = {}  # tag -> the settings that release lists on its own data (its upgrade row runs first)
     tags = matrix_tags(options)
     print("upgrade-matrix: upgrading from %s; downgrading to %s" % (", ".join(tags), tags[0]))
     installers = {tag: fetch_installer(options.repo, tag, os.path.join(work, "installers", tag)) for tag in tags}

@@ -253,7 +253,9 @@ Things to know before tagging:
   `scripts/publish/upgrade-matrix.py` accepts a known difference in the data compared item by item
   (tickets, views, panes, settings, queued rows, files). Any other check (the layout version
   stamp, the docked windows, the focused pane) is accepted by changing that check. Both are code
-  changes, reviewed like any other. There is no option that skips a release.
+  changes, reviewed like any other. There is no option that skips a release. One difference needs no
+  entry: after a downgrade, a setting the older release does not list on its own data is noted instead
+  of compared. It must still be in the settings file, and have its value once the candidate is back.
 - **A published release's known defect is accepted for that release only.** v0.6.9 and v0.7.0 can
   end in `std::terminate` when they quit with two panes while the tracker is out of reach (#2282, fixed since).
   The downgrade row has to run such a build, so `KNOWN_EXIT_DEFECTS` in the script accepts exactly

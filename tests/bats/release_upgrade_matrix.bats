@@ -375,6 +375,22 @@ PY
     _fails_with old-drops-view "candidate -> v0.7.0: every view is listed with the same name, query and fields -- the candidate's data differs: upgrade_matrix_view is gone"
 }
 
+@test "a setting the older release never had is noted, not counted as lost, on the way back to it" {
+    _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"note: v0.7.0 does not have the candidate's setting(s) bareDurationIsHours"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+}
+
+@test "a downgrade after which the older release no longer reports a setting it has fails" {
+    _fails_with old-forgets-setting "candidate -> v0.7.0: every setting keeps its value -- the candidate's data differs: logMinLevel is gone (was debug)"
+}
+
+@test "a downgrade that drops a setting only the candidate has fails once the candidate is back" {
+    _fails_with old-drops-newer-setting "candidate -> v0.7.0 -> candidate: every setting keeps its value -- the old build's data differs: bareDurationIsHours changed from true to false"
+    [[ "$output" == *"candidate -> v0.7.0: every setting the candidate saved is still in the settings file -- gone: bare_duration_is_hours"* ]] || { echo "$output"; false; }
+}
+
 @test "a downgrade that deletes the candidate's cache database fails" {
     _fails_with old-deletes-cache "candidate -> v0.7.0: the candidate's cache database is still there -- "
 }
