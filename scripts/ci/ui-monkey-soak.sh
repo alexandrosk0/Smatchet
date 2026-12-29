@@ -205,6 +205,7 @@ while [ "$walk" -lt "$WALKS" ]; do
     before="$(pids_started_from "$EXE")"
     SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED="$seed" SMATCHET_UI_MONKEY_STEPS="$STEPS" \
     SMATCHET_USER_DATA="$home_native" SMATCHET_DB_PATH="$home_native/Smatchet_LocalCache.sqlite" \
+    SMATCHET_DEBUG_LOG="$home_native/ui-monkey-app.log" \
         timeout -k 30 "$WALK_SECS" "$EXE" cmd ui_test.run --name='UiMonkey' \
         --frames=8000 --timeout="$SPAWN_TIMEOUT_MS" --spawn --yes > "$walk_out" 2>&1 < /dev/null || rc=$?
     # `timeout` has returned, so the parent is gone; what this walk started from this exe and
@@ -264,6 +265,11 @@ while [ "$walk" -lt "$WALKS" ]; do
     childlog="$(grep -a 'child stdout/stderr' "$walk_out" | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z/]*//' | tr -d '\r')"
     if [ -n "$childlog" ] && [ -f "$childlog" ]; then
         { echo "===== ui-monkey spawned-child log (walk $walk) ====="; cat "$childlog"; } >> "$walk_out"
+    fi
+    # What the renderer said about its waits for the GPU (#3479); the app log goes with the profile.
+    if [ -f "$home/ui-monkey-app.log" ]; then
+        { echo "===== renderer lines of the app log (walk $walk) ====="
+          grep -a 'Standalone DX12' "$home/ui-monkey-app.log" | tail -n 40 | cut -c1-300 || true; } >> "$walk_out"
     fi
     tee -a "$LOG" < "$walk_out"
 

@@ -105,6 +105,8 @@ case "$how" in
           printf 'spawn: child stdout/stderr: %s\r\n' "$BATS_TEST_TMPDIR/child.log"; printf '%s\r\n' "$pass" ;;
     luaerror) echo "[9000] ui-monkey: completed 2500 steps without a crash"
               echo "lua hook failed: runtime error: attempt to index a nil value"; echo "$pass" ;;
+    renderer) printf '%s\n' 't=1.0 level=INFO other line' 't=2.0 level=WARN Standalone DX12: no new frame' > "$SMATCHET_DEBUG_LOG"
+              echo "[9000] ui-monkey: completed 2500 steps without a crash"; echo "$pass" ;;
     mute) ;;
 esac
 SH
@@ -211,6 +213,15 @@ _out() { grep -x "$1=.*" "$GITHUB_OUTPUT" | tail -1 | cut -d= -f2-; }
     run grep -q "no-home" ui.calls
     [ "$status" -ne 0 ]
     grep -q "db=.*Smatchet_LocalCache.sqlite" ui.calls
+}
+
+@test "UI monkey: the renderer's lines of the app log are shown, and change no verdict" {
+    STUB_UI=renderer run bash "$UI_SOAK" --exe ./app
+    [ "$status" -eq 0 ]
+    [ "$(_out finding)" = "0" ]
+    grep -q "Standalone DX12: no new frame" <<<"$output"
+    run grep -q "other line" <<<"$output"
+    [ "$status" -ne 0 ]
 }
 
 @test "UI monkey: several walks get distinct non-zero seeds and fresh profiles, and steps add up" {

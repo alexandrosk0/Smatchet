@@ -31,11 +31,48 @@ waits() {
     ' "$1"
 }
 
-@test "the standalone DX12 renderer waits for the GPU without a limit in two places" {
+@test "the standalone DX12 renderer never waits for the GPU without a limit" {
     run waits "$BOOTSTRAP"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$output" = "waits=2 unlimited=2" ]
+    [ "$output" = "waits=2 unlimited=0" ]
+}
+
+# code <file>: the file without `//` comments, on one line, blanks squeezed.
+code() { sed 's://.*::' "$1" | tr -s ' \n' ' '; }
+
+@test "every shutdown of the renderer looks at the result: false leaves the window and ImGui alone" {
+    # `Shutdown() == false` means the GPU still uses the objects, so the teardown after it must not run.
+    local all
+    all="$(code "${REPO_ROOT}/Source/Standalone/main.cpp") $(code "${REPO_ROOT}/Source/Standalone/StandaloneAppBootstrap.cpp")"
+    [ "$(grep -o 'dx12->Shutdown()' <<<"$all" | wc -l)" -eq 4 ]
+    [ "$(grep -oE 'if \((boot|ctx)\.dx12 && !(boot|ctx)\.dx12->Shutdown\(\)\) \{ return' <<<"$all" | wc -l)" -eq 3 ]
+    [ "$(grep -oE 'released = ctx\.dx12->Shutdown\(\); ctx\.dx12\.reset\(\); if \(!released\) \{ return' <<<"$all" | wc -l)" -eq 1 ]
+}
+
+@test "a capture needs a frame of this pass, so a bug report never gets one from before the redaction" {
+    local all
+    all="$(code "$BOOTSTRAP")"
+    # Refused before anything of the back buffer is read; set by Present alone; cleared by every NewFrame.
+    grep -qE 'bool Dx12Bootstrap::CaptureBackbuffer\([^)]*\) \{ if \([^{]*\{ return false; \} if \(!d->PresentedThisPass \|\| [^{]*\{ return false; \}' <<<"$all"
+    [ "$(grep -o 'PresentedThisPass = true' <<<"$all" | wc -l)" -eq 1 ]
+    grep -qE 'void Dx12Bootstrap::NewFrame\(\) \{ if \([^{]*\{ return; \} d->PresentedThisPass = false;' <<<"$all"
+}
+
+@test "a resize that has to wait keeps the frames from being drawn" {
+    local all
+    all="$(code "$BOOTSTRAP")"
+    grep -qE 'd->ResizePending = !d->WaitForIdle\([^;]*; if \(d->ResizePending \|\| [^{]*\{ return; \}' <<<"$all"
+    grep -q 'DecideFrame(DeviceLost, ResizePending, slotFree, pacing)' <<<"$all"
+}
+
+@test "a failed Present keeps its frame-latency signal, and a failed Signal is tried again" {
+    # Without them the pacing object or the fence stays unsignalled for good, and nothing is drawn any more.
+    local all
+    all="$(code "$BOOTSTRAP")"
+    grep -q 'if (FAILED(hr)) { d->HoldsPacingSignal = true;' <<<"$all"
+    grep -q 'HoldsPacingSignal ? dx12wait::PacingWait::Signaled' <<<"$all"
+    grep -q 'if (SignalFailed) { SignalFailed = FAILED(CommandQueue->Signal(Fence.Get(), FenceLastSignaledValue));' <<<"$all"
 }
 
 @test "checker: a wait with a limit is not unlimited, and a comment does not count" {

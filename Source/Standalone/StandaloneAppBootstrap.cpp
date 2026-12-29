@@ -446,8 +446,8 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
 void TeardownPartialBoot(BootstrapContext& ctx, GLFWwindow* window, const bool useDx12,
                          const bool glfwBackendInitialized = true, const bool rendererBackendInitialized = true) {
     if (useDx12) {
-        if (ctx.dx12) {
-            ctx.dx12->Shutdown();
+        if (ctx.dx12 && !ctx.dx12->Shutdown()) {
+            return; // the GPU still uses the window's objects; the process end frees them
         }
     } else if (rendererBackendInitialized) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -699,11 +699,11 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
         // RunFrameLoop, and the mobile-texture-guard scenario forces its faults inside it.
         ImDrawData* drawData = ImGui::GetDrawData();
         smatchet::ui::GuardImGuiDynamicTextures(drawData);
-        bool presented = false; // a 0x0 DX12 frame skips Present and is not the first presented frame
+        bool presented = false; // a 0x0 or skipped DX12 frame has no Present and is not the first presented frame
         if (useDx12) {
-            ctx.dx12->Resize(display_w, display_h);
-            if (display_w > 0 && display_h > 0) {
-                ctx.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
+            ctx.dx12->Resize(display_w, display_h, g_ui.requestScreenshot);
+            // premultiplied clear inside BeginFrame, matching the GL path
+            if (display_w > 0 && display_h > 0 && ctx.dx12->BeginFrame(bg, g_ui.requestScreenshot)) {
                 ctx.dx12->RenderDrawData(drawData);
                 ctx.dx12->Present(smatchet::vsync::Enabled() ? 1 : 0);
                 presented = true;
@@ -782,8 +782,11 @@ void Shutdown(BootstrapContext& ctx) {
 
     if (ctx.window) {
         if (ctx.dx12) {
-            ctx.dx12->Shutdown();
+            const bool released = ctx.dx12->Shutdown();
             ctx.dx12.reset();
+            if (!released) {
+                return; // the GPU still uses the window's objects; the process end frees them
+            }
         } else {
             ImGui_ImplOpenGL3_Shutdown();
         }
