@@ -193,6 +193,7 @@ class App:
         if self.fault == "file-added":
             write(os.path.join(USER_DATA, "added_by_the_candidate.json"), "{}\n")
         self.lock = threading.Lock()
+        self.started_with_queue = bool(self.db.execute("SELECT COUNT(*) FROM pending_creates").fetchone()[0])
         self.replay()
         self.sync()
 
@@ -274,8 +275,8 @@ class App:
                 summary += " (as the candidate stores it)"
             if self.fault == "db-row-lost" and issue["key"] == "UPG-3":
                 continue
-            status = issue["fields"]["status"]["name"]
-            self.db.execute("INSERT INTO tickets_v2 VALUES ('Jira', ?, ?, ?, ?)", (issue["key"], summary, status, now_text()))
+            self.db.execute("INSERT INTO tickets_v2 VALUES ('Jira', ?, ?, ?, ?)",
+                            (issue["key"], summary, issue["fields"]["status"]["name"], now_text()))
         self.db.commit()
         return True
 
@@ -598,7 +599,9 @@ def keep_reading(app):
 
 
 def serve(app):
-    if app.fault == "never-quiet":
+    # Only in the session under test, the one that starts with queued creates: in the others every settled step
+    # would wait out its whole limit.
+    if app.fault == "never-quiet" and app.started_with_queue:
         for _ in range(3):
             threading.Thread(target=keep_reading, args=(app,), daemon=True).start()
     class Handler(BaseHTTPRequestHandler):

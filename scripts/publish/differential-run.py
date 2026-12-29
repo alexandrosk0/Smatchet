@@ -378,20 +378,20 @@ class Driver:
 
     def settle(self, quiet=1.5, limit=30.0):
         """Waits until the build has sent the tracker nothing for `quiet` seconds: a write is asynchronous, and
-        the next step must not overtake it. Bounded. Returns how long after the call the last request came, or
-        None for a build that never went quiet within `limit` seconds (noted here; the caller decides what it means)."""
+        the next step must not overtake it. Bounded. Returns whether the build went quiet within `limit` seconds
+        (when it did not, that is noted here, and the caller decides what it means)."""
         quiet, limit = quiet * SETTLE, max(2.0, limit * SETTLE)
-        started = time.time()
-        deadline, seen, since = started + limit, self.tracker.request_count(), started
+        since = time.time()
+        deadline, seen = since + limit, self.tracker.request_count()
         while time.time() < deadline:
             time.sleep(min(0.25, quiet))
             now = self.tracker.request_count()
             if now != seen:
                 seen, since = now, time.time()
             elif time.time() - since >= quiet:
-                return since - started
+                return True
         self.notes.append("session %s of %s: the build was still sending requests after %d s" % (self.session, self.build.tag, limit))
-        return None
+        return False
 
     # ----------------------------------------------------------------- waits on state
 
@@ -415,7 +415,7 @@ class Driver:
                                and not capture.items_of((self.data("offline.list_pending", {"limit": 200}) or {}).get("creates")),
                                240):
             return
-        if self.settle(quiet=REPLAY_QUIET_SECONDS, limit=REPLAY_LIMIT_SECONDS) is None:
+        if not self.settle(quiet=REPLAY_QUIET_SECONDS, limit=REPLAY_LIMIT_SECONDS):
             self.fail("session %s of %s: sync did not go idle within %d s of the queue being empty"
                       % (self.session, self.build.tag, REPLAY_LIMIT_SECONDS))
 
@@ -1087,6 +1087,12 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
                    "old_build_steps_unlike_the_script": old_notes,
                    "writes_of_candidate_only_steps": new_writes},
     }
+    drawn_as = [{"where": list(entry["where"]), "ref": entry["ref"], "drawn": drawn}
+                for entry, drawn in ((entry, differential.matched_draw(entry, differences)) for entry in entries) if drawn]
+    listed = (new.get("surface") or {}).get("commands") or {}
+    refusal_only = [{"command": command, "driven": command in listed, "uncovered": uncovered}
+                    for command, uncovered in script.refusal_only()]
+    report["drawn_as"], report["refusal_only"] = drawn_as, refusal_only
     if report_dir:
         os.makedirs(report_dir, exist_ok=True)
         capture.write_json(os.path.join(report_dir, "differential-report.json"), report)
@@ -1103,12 +1109,12 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
             outcome = "matched" if count else "matched nothing" + (" (%s)" % cases[index] if index in cases else "")
             say("  SOMETIMES  %s (%s, %s): %s -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"], outcome,
                                                         entry[differential.SOMETIMES_KEY]))
-    for entry in entries:
-        drawn = differential.matched_draw(entry, differences)
-        if drawn:
-            say("  DRAWN AS  %s (%s): %s" % (" / ".join(entry["where"]), entry["ref"], drawn))
-    for command, uncovered in script.refusal_only():
-        say("  REFUSAL ONLY  %s: driven to the refusal only; %s" % (command, uncovered))
+    for item in drawn_as:
+        say("  DRAWN AS  %s (%s): %s" % (" / ".join(item["where"]), item["ref"], item["drawn"]))
+    for item in refusal_only:
+        say("  REFUSAL ONLY  %s: %s; %s" % (item["command"], "driven to the refusal only" if item["driven"] else
+                                            "not in the candidate; where it exists it is driven to the refusal only",
+                                            item["uncovered"]))
     summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
     for item in unapproved:
         say("  NOT APPROVED  %s" % differential.describe(item))

@@ -1378,6 +1378,13 @@ def _matches(entry, difference):
             and list(entry.get(ALSO_KEY) or []) == list(difference.get(ALSO_KEY) or []))
 
 
+def _unseen_draw(entry, difference):
+    """Whether the measurement of an image entry that this difference matched is one marked `not_seen`."""
+    if "region" not in difference or _drawn_matches(entry, difference):
+        return False
+    return any(drawn.get(NOT_SEEN_KEY) and _drawn_matches(drawn, difference) for drawn in entry.get(OTHER_DRAWS_KEY, []))
+
+
 def matched_draw(entry, differences):
     """For an image entry that lists other draws: which measurement this run's difference is, as text, or None
     when the run shows no difference of the entry's. A reader of the report sees whether the old build drew
@@ -1470,6 +1477,10 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
             unapproved.append(difference)
         for index in hits:
             counts[index] += 1
+            if not candidate_is_published and _unseen_draw(entries[index], difference):
+                problems.append("entry %d (%s) approves a draw nobody has looked at (%s): a candidate about to be "
+                                "published needs its pictures opened first"
+                                % (index + 1, " / ".join(entries[index]["where"]), entries[index]["ref"]))
     for index, entry in enumerate(entries):
         if counts[index] == 0 and entry["kind"] == OLD_DEFECT:
             case, problem = unmatched_old_defect(entry, entries, candidate_answers, candidate_is_published)

@@ -1389,8 +1389,21 @@ _dot() {
     # A draw nobody has looked at is entered as that, and the report says so each time it is the one that matched.
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": true}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
+    _fails "approves a draw nobody has looked at (#77): a candidate about to be published needs its pictures opened first"
+    # Between two published releases it can hide nothing about a candidate: accepted, and said in both reports.
+    _compare --candidate-is-published
     _passes
     [[ "$output" == *"DRAWN AS  images / dock / pixels (#77): other draw 1, 2 pixels in [28, 18, 36, 24] (not seen by anyone)"* ]] || { echo "$output"; false; }
+    "$PY" - "$W/report/differential-report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1], encoding="utf-8"))
+assert report["drawn_as"] == [{"where": ["images", "dock", "pixels"], "ref": "#77",
+                               "drawn": "other draw 1, 2 pixels in [28, 18, 36, 24] (not seen by anyone)"}], report["drawn_as"]
+# The stub records hold neither save command: the report says that, not that they were driven.
+assert report["refusal_only"] == [{"command": name, "driven": False, "uncovered": "the saving path is not covered"}
+                                  for name in ("view.save_active", "view.save_as_new")], report["refusal_only"]
+PY
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: not in the candidate; where it exists it is driven to the refusal only"* ]] || { echo "$output"; false; }
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2, "not_seen": false}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _fails "must list up to four {region, pixels} objects"
@@ -1454,8 +1467,9 @@ PY
     _passes
     [[ "$output" == *"v0.7.0 (old) against the candidate"* && "$output" == *"0 difference(s)"* ]]
     # Printed with every report, so nobody reads the list as covering a save.
-    [[ "$output" == *"REFUSAL ONLY  view.save_active: driven to the refusal only; the saving path is not covered"* ]]
-    [[ "$output" == *"REFUSAL ONLY  view.save_as_new: driven to the refusal only; the saving path is not covered"* ]]
+    # The stub build has neither save command, and the report does not claim to have driven them.
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: not in the candidate; where it exists it is driven to the refusal only; the saving path is not covered"* ]]
+    [[ "$output" == *"REFUSAL ONLY  view.save_as_new: not in the candidate; where it exists it is driven to the refusal only; the saving path is not covered"* ]]
     "$PY" - "$W/work" <<'PY'
 import json, os, sys
 work = sys.argv[1]
@@ -1630,6 +1644,8 @@ PY
     DIFF_STUB_FAULT=grid-commands-added _run --draft
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     [[ "$output" != *"COULD NOT BE DRIVEN"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"REFUSAL ONLY  view.save_active: driven to the refusal only; the saving path is not covered"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"REFUSAL ONLY  view.save_as_new: driven to the refusal only; the saving path is not covered"* ]] || { echo "$output"; false; }
     "$PY" - "$W/work" <<'PY'
 import json, os, sys
 new = json.load(open(os.path.join(sys.argv[1], "new", "record.json")))
