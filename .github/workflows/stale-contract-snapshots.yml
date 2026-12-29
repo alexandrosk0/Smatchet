@@ -1,0 +1,77 @@
+name: Stale contract snapshots
+
+# Marks each open pull request whose contract snapshot tests ran on a develop that has
+# changed under them since (#3478 and #3456): two green pull requests, no git conflict,
+# and a red develop after the second merge. The rule is in the script's header.
+#
+# It publishes the commit status `Contract snapshots are current` on the head: failure
+# blocks the merge like any red check, and a push of the branch ends it.
+#
+# Limits: a push to develop starts it, so a merge made before it has run is not stopped;
+# and the aggregate check learns of the status at its next evaluation.
+#
+# Security: the triggers use develop's version of this file and of the script, never a
+# PR's, and no PR code is checked out or run. Never add a pull_request* trigger here.
+# Tests: tests/bats/stale_contract_snapshots.bats.
+
+on:
+  push:
+    branches: [develop]
+    # The same list as `stale-contract-snapshots.py --paths`, and the snapshots.
+    paths:
+      - "tests/contracts/*.snap"
+      - "Source/Core/include/Commands/**"
+      - "Source/Core/src/Commands/**"
+      - "Source/Core/include/Config/**"
+      - "Source/Core/src/Config/**"
+      - "Source/Core/include/Tracker/**"
+      - "Source/Core/src/Tracker/**"
+      - "Source/Core/include/Lua/**"
+      - "Source/Core/include/ILuaBindingHost.h"
+      - "Source/Core/src/AppController_LuaBindings*"
+      - "Source/Core/include/SmatchetDefaults.h"
+      - "Source/Core/include/ITracker*.h"
+      - "Source/Core/include/SmatchetThemeIds.h"
+      - "Source/Core/include/SmatchetUiModeIds.h"
+      - "Source/Core/src/MarkdownToAdf.cpp"
+      - "Source/Plugins/**"
+      - "tests/support/*Contract*"
+      - "tests/support/TrackerRequestRecorder*"
+  workflow_dispatch:
+
+permissions: {}
+
+# A run judges against everything on develop, so only the newest waiting one matters.
+concurrency:
+  group: stale-contract-snapshots
+  cancel-in-progress: false
+
+jobs:
+  judge:
+    name: Judge every open pull request (advisory)
+    if: github.ref == 'refs/heads/develop'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read       # checkout; the commits of develop
+      actions: read        # GET actions/runs?head_sha=
+      pull-requests: read  # GET open PRs and their files
+      statuses: write      # GET commits/{sha}/status, publish the verdict
+    steps:
+      # The whole history without file contents: `git log --name-status` needs only trees.
+      # `ref`: a re-run keeps its old commit, and judged against that a stale head turns green.
+      - name: Checkout (scripts/ci only, history without blobs)
+        timeout-minutes: 5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: develop
+          persist-credentials: false
+          fetch-depth: 0
+          filter: blob:none
+          sparse-checkout: scripts/ci
+
+      - name: Publish a red status on each stale head
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+        run: python3 scripts/ci/stale-contract-snapshots.py --repo "$REPO" --ref HEAD
