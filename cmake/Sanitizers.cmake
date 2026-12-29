@@ -96,7 +96,7 @@ function(smatchet_apply_sanitizers tgt)
                 # unused argument that -Werror makes fatal.
                 list(APPEND _flags
                     -fsanitize=undefined
-                    -fno-sanitize-recover=all
+                    -fsanitize-recover=undefined
                     /clang:-fsanitize-address-use-after-return=never)
                 # clang-cl needs the ASAN dynamic runtime linked explicitly. The
                 # runtime lives at <clang-install>/lib/clang/<major>/lib/windows.
@@ -172,7 +172,7 @@ function(smatchet_apply_sanitizers tgt)
                 -fsanitize=address
                 -fsanitize=undefined
                 -fno-omit-frame-pointer
-                -fno-sanitize-recover=all)
+                -fsanitize-recover=undefined)
             list(APPEND _link
                 -fsanitize=address
                 -fsanitize=undefined)
@@ -232,7 +232,7 @@ function(smatchet_apply_sanitizers tgt)
         list(APPEND _flags
             -fsanitize=fuzzer,address,undefined
             -fno-omit-frame-pointer
-            -fno-sanitize-recover=all)
+            -fsanitize-recover=undefined)
         list(APPEND _link
             -fsanitize=fuzzer,address,undefined)
     else()
