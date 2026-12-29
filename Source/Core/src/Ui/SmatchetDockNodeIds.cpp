@@ -89,6 +89,16 @@ bool DockNextWindow(ImGuiID slot, bool force) {
 
 void DockNextWindowOnFirstUse(ImGuiID slot) { DockNextWindow(slot, false); }
 
+void LeaveSlotAlive(const char* name, ImGuiID slot) {
+    ImGuiContext* ctx = ImGui::GetCurrentContext();
+    ImGuiWindow* window = ctx != nullptr && slot != 0 ? ImGui::FindWindowByName(name) : nullptr;
+    if (window == nullptr || window->DockNode == nullptr || window->DockNode->ID != slot) {
+        return;
+    }
+    // Keeping the window's saved dock id is what keeps the node (DockNodeRemoveWindow).
+    ImGui::DockContextProcessUndockWindow(ctx, window, /*clear_persistent_docking_ref=*/false);
+}
+
 size_t DefaultDockLayoutKeyCount() { return sizeof(kEntries) / sizeof(kEntries[0]); }
 
 const char* DefaultDockLayoutKeyAt(size_t i) {

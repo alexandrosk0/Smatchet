@@ -6,10 +6,14 @@
 #include "../support/TempDbFile.h"
 
 #include "LocalCacheManager.h"
+#include "Persistence/CacheRetentionPolicyPure.h"
+#include "TimeNowPure.h"
+#include "Tracker/IssueDraft.h"
 
 #include <doctest/doctest.h>
 
 #include <algorithm>
+#include <cstdint>
 #include <functional>
 #include <string>
 #include <vector>
@@ -52,11 +56,24 @@ int Count(LocalCacheManager& cache, const std::string& table, const std::string&
     return LocalCacheManagerTestAccess::QueryInt(cache, sql.c_str());
 }
 
+void SetSeen(LocalCacheManager& cache, const std::string& id, std::int64_t seenAt) {
+    LocalCacheManagerTestAccess::Exec(cache, ("UPDATE ticket_last_seen SET seen_at = " + std::to_string(seenAt) +
+                                              " WHERE backend_key = 'K' AND ticket_id = '" + id + "'")
+                                                 .c_str());
+}
+
+std::int64_t SeenAt(LocalCacheManager& cache, const std::string& id) {
+    return LocalCacheManagerTestAccess::QueryInt(
+        cache, ("SELECT seen_at FROM ticket_last_seen WHERE backend_key = 'K' AND ticket_id = '" + id + "'").c_str());
+}
+
+constexpr std::int64_t kMaxAge = smatchet::persistence::kCachedRowMaxAgeSec;
+
 const std::function<bool()> kNeverStop = []() { return false; };
 const std::function<bool(const std::string&)> kNeverLive = [](const std::string&) { return false; };
 
-const char* const kCacheTables[] = {"tickets_v2", "ticket_field_values_v2", "ticket_field_rich_values_v2",
-                                    "ticket_sync_meta", "lookup_cache"};
+const char* const kCacheTables[] = {"tickets_v2",       "ticket_field_values_v2", "ticket_field_rich_values_v2",
+                                    "ticket_sync_meta", "ticket_last_seen",       "lookup_cache"};
 
 } // namespace
 
@@ -248,6 +265,124 @@ TEST_SUITE("LocalCacheRetention") {
         CHECK(fx.Ref().PurgeCacheNamespace("", 5, kNeverStop, kNeverLive).TicketsDeleted == 0u);
         CHECK(fx.Ref().PurgeCacheNamespace("Old", 0, kNeverStop, kNeverLive).TicketsDeleted == 0u);
         CHECK(Count(fx.Ref(), "tickets_v2", "Old") == 2);
+    }
+
+    TEST_CASE("rows unseen for 30 days expire whole; the rest stays (#3169)") {
+        SqliteMemFixture fx;
+        SeedNamespace(fx.Ref(), "K", 4);
+        SeedNamespace(fx.Ref(), "Other", 1);
+        const std::int64_t now = TimeNowPure::NowUnixSeconds();
+        SetSeen(fx.Ref(), "T-0", now - kMaxAge - 1);
+        SetSeen(fx.Ref(), "T-1", now - kMaxAge + 60);
+        SetSeen(fx.Ref(), "T-2", now + 10 * 24 * 3600); // a clock that has gone back since
+        const LocalCacheManager::RowExpiryResult r = fx.Ref().ExpireUnseenTickets("K", now, 100, kNeverStop);
+        CHECK(r.TicketsDeleted == 1u);
+        CHECK(r.ClocksStarted == 1u);
+        CHECK_FALSE(r.Interrupted);
+        CHECK(fx.Ref().GetAllTicketIds("K").size() == 3u);
+        for (const char* table : {"tickets_v2", "ticket_field_values_v2", "ticket_field_rich_values_v2",
+                                  "ticket_sync_meta", "ticket_last_seen"}) {
+            CAPTURE(table);
+            CHECK(Count(fx.Ref(), table, "K") == 3);
+        }
+        CHECK(Count(fx.Ref(), "tickets_v2", "Other") == 1); // T-0 of another namespace shares the id, not the fate
+        CHECK(Count(fx.Ref(), "lookup_cache", "K") == 2);
+        CHECK(SeenAt(fx.Ref(), "T-2") == now);
+    }
+
+    TEST_CASE("a cache from an older version loses no row: every clock starts at the first clean-up (#3169)") {
+        TempDbFile file;
+        const std::int64_t now = TimeNowPure::NowUnixSeconds();
+        {
+            LocalCacheManager cache(file.Path());
+            SeedNamespace(cache, "K", 1203); // more than two transactions' worth
+            LocalCacheManagerTestAccess::Exec(cache, "DROP TABLE ticket_last_seen");
+        }
+        LocalCacheManager cache(file.Path()); // the open adds the table
+        LocalCacheManager::RowExpiryResult r = cache.ExpireUnseenTickets("K", now, 10000, kNeverStop);
+        CHECK(r.ClocksStarted == 1203u);
+        CHECK(r.TicketsDeleted == 0u);
+        CHECK(cache.GetAllTicketIds("K").size() == 1203u);
+        r = cache.ExpireUnseenTickets("K", now + kMaxAge, 10000, kNeverStop);
+        CHECK(r.TicketsDeleted == 0u);
+        r = cache.ExpireUnseenTickets("K", now + kMaxAge + 1, 10000, kNeverStop);
+        CHECK(r.ClocksStarted == 0u);
+        CHECK(r.TicketsDeleted == 1203u);
+        CHECK(cache.GetAllTicketIds("K").empty());
+    }
+
+    TEST_CASE("one clean-up is bounded, and a stop request ends it between transactions (#3169)") {
+        SqliteMemFixture fx;
+        SeedNamespace(fx.Ref(), "K", 1100);
+        const std::int64_t later = TimeNowPure::NowUnixSeconds() + kMaxAge + 3600;
+        CHECK(fx.Ref().ExpireUnseenTickets("K", later, 700, kNeverStop).TicketsDeleted == 700u);
+        CHECK(fx.Ref().GetAllTicketIds("K").size() == 400u);
+        CHECK(fx.Ref().ExpireUnseenTickets("K", later, 0, kNeverStop).TicketsDeleted == 0u);
+        SeedNamespace(fx.Ref(), "K", 1100);
+        int asked = 0;
+        const LocalCacheManager::RowExpiryResult r =
+            fx.Ref().ExpireUnseenTickets("K", later, 5000, [&]() { return ++asked == 3; });
+        CHECK(r.Interrupted);
+        CHECK(r.TicketsDeleted == 500u);
+    }
+
+    TEST_CASE("no row with a queued offline write expires (#3169)") {
+        SqliteMemFixture fx;
+        SeedNamespace(fx.Ref(), "K", 7);
+        fx.Ref().EnqueuePendingFieldEdit("K", "T-0", "summary", "{}");
+        fx.Ref().EnqueuePendingAction("K", "comment", "T-1", "{}", "pending");
+        IssueDraft draft;
+        draft.ExistingIssueKey = "t-2"; // as a user typed it
+        fx.Ref().EnqueuePendingCreate("K", IssueDraftHelpers::ToJson(draft));
+        fx.Ref().EnqueuePendingFieldEdit("", "T-3", "summary", "{}");      // queued before the queues had a key
+        fx.Ref().EnqueuePendingFieldEdit("Other", "T-4", "summary", "{}"); // another site's issue of the same name
+        draft.ExistingIssueKey = "T-55";
+        fx.Ref().EnqueuePendingCreate("K", IssueDraftHelpers::ToJson(draft)); // not T-5
+        const std::int64_t later = TimeNowPure::NowUnixSeconds() + kMaxAge + 3600;
+        CHECK(fx.Ref().ExpireUnseenTickets("K", later, 100, kNeverStop).TicketsDeleted == 3u);
+        std::vector<std::string> left = fx.Ref().GetAllTicketIds("K");
+        std::sort(left.begin(), left.end());
+        CHECK(left == std::vector<std::string>{"T-0", "T-1", "T-2", "T-3"});
+    }
+
+    TEST_CASE("a row an older version refreshed since is not taken for an old one (#3169)") {
+        SqliteMemFixture fx;
+        SeedNamespace(fx.Ref(), "K", 2);
+        const std::int64_t now = TimeNowPure::NowUnixSeconds();
+        SetSeen(fx.Ref(), "T-0", 1);
+        SetSeen(fx.Ref(), "T-1", 1);
+        LocalCacheManagerTestAccess::Exec(fx.Ref(), ("UPDATE ticket_sync_meta SET synced_at = " +
+                                                     std::to_string(now - 60) + " WHERE ticket_id = 'T-1'")
+                                                        .c_str());
+        CHECK(fx.Ref().ExpireUnseenTickets("K", now, 100, kNeverStop).TicketsDeleted == 1u);
+        CHECK(fx.Ref().GetAllTicketIds("K") == std::vector<std::string>{"T-1"});
+    }
+
+    TEST_CASE("marking rows as seen moves an old stamp, skips a fresh one and adds no row (#3169)") {
+        SqliteMemFixture fx;
+        SeedNamespace(fx.Ref(), "K", 3);
+        SetSeen(fx.Ref(), "T-0", 5000);
+        SetSeen(fx.Ref(), "T-1", 90000);
+        SetSeen(fx.Ref(), "T-2", 1000000);
+        fx.Ref().MarkTicketsSeen("K", {"T-0", "T-1", "T-2", "NOT-CACHED"}, 90100);
+        CHECK(SeenAt(fx.Ref(), "T-0") == 90100);
+        CHECK(SeenAt(fx.Ref(), "T-1") == 90000); // under an hour old: not worth a write
+        CHECK(SeenAt(fx.Ref(), "T-2") == 90100); // from the future
+        CHECK(Count(fx.Ref(), "ticket_last_seen", "K") == 3);
+    }
+
+    TEST_CASE("a deleted issue's row goes at once, or once its queued write is gone (#3169)") {
+        SqliteMemFixture fx;
+        SeedNamespace(fx.Ref(), "K", 3);
+        const std::int64_t id = fx.Ref().EnqueuePendingFieldEdit("K", "T-1", "summary", "{}");
+        CHECK(fx.Ref().DeleteTicketsGoneFromTracker("K", {"T-0", "T-1", "NOT-CACHED"}) == 1u);
+        CHECK(fx.Ref().GetAllTicketIds("K").size() == 2u);
+        CHECK(fx.Ref().GetTicketSyncMeta("K").count("T-1") == 0u);
+        const std::int64_t now = TimeNowPure::NowUnixSeconds();
+        CHECK(fx.Ref().ExpireUnseenTickets("K", now, 100, kNeverStop).TicketsDeleted == 0u);
+        fx.Ref().DeletePendingFieldEdit(id);
+        CHECK(fx.Ref().ExpireUnseenTickets("K", now, 100, kNeverStop).TicketsDeleted == 1u);
+        CHECK(fx.Ref().GetAllTicketIds("K") == std::vector<std::string>{"T-2"});
     }
 
     TEST_CASE("cache_meta values are read back and overwritten, unlike set-once flags") {

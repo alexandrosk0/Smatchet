@@ -44,11 +44,11 @@ std::string SanitizeTsvCell(const std::string& s);
  *  replacement text). */
 std::string ReplaceStringPlaceholder(std::string str, const std::string& placeholder, const std::string& replacement);
 
-/** Quick-comment text for the annotate triage modal: the user-configured template with
- *  matching `templateId` wins, else the built-in need_repro / need_logs / handoff fallback;
- *  {key}/{issueKey}/{path}/{line}/{cl}/{function}/{user} placeholders are then expanded. */
-std::string BuildQuickCommentText(const std::string& issueKey, const std::string& templateId,
-                                  const AnnotateRowView& row, const std::vector<CommentTemplate>& templates);
+/** Quick-comment text for the annotate triage modal: the clicked template's own text with
+ *  {key}/{issueKey}/{path}/{line}/{cl}/{function}/{user} expanded. Takes the template, not its id:
+ *  ids are user-edited and can repeat, so a lookup by id can return another template's text. */
+std::string BuildQuickCommentText(const std::string& issueKey, const CommentTemplate& commentTemplate,
+                                  const AnnotateRowView& row);
 
 /** One clipboard TSV row for a callstack entry (1-based display index first; cells sanitized). */
 std::string BuildCallstackRowTsv(const AnnotateRowView& row, std::size_t displayIndex);

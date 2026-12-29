@@ -12,7 +12,7 @@
 `docs/audits/INPUT_UX_AUDIT.md` still has five open Preferences findings after #2681 (Save & Sync feedback, quick-bind
 keys, bounded number fields). They are listed in
 `docs/self-improvement/categories/debt/2026-12-06-input-ux-audit-ownerless-remainders.md` (#76, #78, #83),
-`debt/2026-11-22-dialog-contract-deferred.md` (#81) and `debt/2026-11-22-tolerant-parsing-deferred.md` (#82).
+`debt/2026-11-22-dialog-contract-deferred.md` (#81) and `applied.md` (#82).
 
 After this lands: a new user connects with one **Connect** click (or skips into a read-only app), a taken shortcut is
 caught before it is written, the push-to-talk capture behaves like every other shortcut capture, and the p4 path
@@ -212,7 +212,7 @@ FindKeybindingConflict"), and the parent session relays any user objection.
 and `docs/self-improvement/categories/` for stray references to anything deferred here, and revise or delete them.
 
 - #80 URL normalisation, #79 search keyboard flow, #84 numeric inputs — other findings, not in this task.
-- Bare-number unit preference (#38) — stays in the tolerant-parsing debt entry.
+- Bare-number unit preference (#38) — shipped later as Preferences > Editing > Time estimates.
 
 ## Implementation log
 - **PR 1 — first-run (#76, #83).** `TrackerSetupPure::FirstMissingCredentialField` / `FirstRunMenuLocked`; Connect

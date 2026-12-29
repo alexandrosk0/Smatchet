@@ -20,7 +20,7 @@ name: Release
 # and why Trusted Signing is the SmartScreen-reputation path, are in
 # scripts/publish/SIGNING.md.
 #
-# Two gates stand between a tag and a public release (scripts/publish/SIGNING.md,
+# Four gates stand between a tag and a public release (scripts/publish/SIGNING.md,
 # "What a release run checks"):
 #
 #   R1, job prove-commit: the tagged commit is released only when every other
@@ -34,9 +34,34 @@ name: Release
 #   as a draft; the packages in it are then tested as they are (file lists
 #   against the previous release, install, launch, command-line probes,
 #   scenarios and screenshots on DX12), and ctest plus the UI suite run on a
-#   Release/LTO sibling build with the test code compiled in. Only the last
-#   job, publish, makes the draft public, and only when every job before it
-#   succeeded. A failed check leaves a draft that was never visible.
+#   Release/LTO sibling build with the test code compiled in.
+#
+#   R3, job verify-upgrade: each of the newest published releases is installed
+#   from its own installer, creates data with its own commands (settings, a
+#   view, a pane, cached issues, queued creates), and is then upgraded with the
+#   installer built by this run. The data must be intact, the queue must replay
+#   with the requests the old build sends, the layout must not be reset, and
+#   the uninstaller must remove the program and leave the data. One row
+#   downgrades to the newest published release and back
+#   (scripts/publish/upgrade-matrix.py).
+#
+#   R4, job capture-fixtures: the build in the draft is run once and the user
+#   data it writes is kept as a fixture set that later code is tested against
+#   (tests/fixtures/releases/README.md). prove-commit refuses a release while
+#   an earlier one has no such set.
+#
+#   R5, job verify-differential: the newest published release and the installer
+#   built by this run are installed one after the other and sent the same
+#   steps (every command, the JSON-RPC envelope, the Lua bindings, the
+#   command-line client, the screenshot scenarios) against a Jira stand-in.
+#   What they answer, send, store and draw is compared, and every difference
+#   must be named by one entry of scripts/publish/differential-approved.json,
+#   which is reviewed with the release. An entry that names nothing fails too
+#   (scripts/publish/differential-run.py). Jira is the only tracker compared.
+#
+#   Only the job publish makes the draft public, and only when every job
+#   before it succeeded. store-fixtures runs after it and pushes the captured
+#   set to a branch. A failed check leaves a draft that was never visible.
 #
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
@@ -96,6 +121,11 @@ on:
         type: string
         required: false
         default: ""
+      allow_open_findings:
+        description: "Release although an issue filed by a scheduled lane (sanitizers, monkeys, fuzzers, TSan, perf, fresh-clone configure) is still open. Leave empty to keep the check. To waive it, write the reason here: one sentence of 15 to 500 characters saying why the open finding does not concern this release (a bare true or yes fails the run). Waives only this check, not the proof of the commit. Manual runs only; the run summary records who asked, the reason and the issues."
+        type: string
+        required: false
+        default: ""
       notes:
         description: "Release notes body. Leave empty to auto-generate from commits since the previous release — but note that the FIRST release has no previous release to diff against, so auto-generation spans the whole history and GitHub rejects it with 'body is too long (maximum is 125000 characters)'. Supply a short body for a bootstrap release."
         required: false
@@ -128,6 +158,8 @@ jobs:
       actions: write
       checks: read
       statuses: read
+      # R7: the gate lists the open issues the scheduled lanes filed.
+      issues: read
     outputs:
       tag: ${{ steps.params.outputs.tag }}
       sha: ${{ steps.commit.outputs.sha }}
@@ -276,6 +308,24 @@ jobs:
             exit 1
           fi
 
+      # R4: each release leaves a fixture set, merged from the branch that its
+      # own run pushed (job store-fixtures). A release after one that was not
+      # merged would leave that version's data format untested from then on.
+      - name: Refuse while an earlier release has no fixture set
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+        run: |
+          set -euo pipefail
+          if [ "$PARAM_PUBLISH" != "true" ]; then
+            echo "publish=false: not asked."
+            exit 0
+          fi
+          gh api "repos/${GITHUB_REPOSITORY}/releases?per_page=100" > "$RUNNER_TEMP/releases.json"
+          python3 scripts/publish/capture-release-fixtures.py published --root tests/fixtures/releases --releases "$RUNNER_TEMP/releases.json" --except "$PARAM_TAG"
+
       - name: Prove every other check on the commit
         shell: bash
         env:
@@ -287,6 +337,9 @@ jobs:
           # Free text typed by the person starting the run: read only through
           # the environment, never spliced into the script.
           PARAM_UNPROVEN_REASON: ${{ github.event.inputs.allow_unproven_commit }}
+          # R7: the written reason for releasing with a lane's finding still open.
+          # Empty on every tag push (no inputs there), which keeps the check on.
+          PARAM_OPEN_FINDINGS_REASON: ${{ github.event.inputs.allow_open_findings }}
         run: |
           set -euo pipefail
           gate_args=(run --repo "$GITHUB_REPOSITORY" --sha "$PARAM_SHA" --ref "$PARAM_TAG"
@@ -304,6 +357,9 @@ jobs:
             # publishing run would decide, start nothing, block nothing.
             gate_args+=(--mode report)
           fi
+          # R7: an empty reason keeps the open-findings check; release-gate.py
+          # refuses one that is not a sentence.
+          gate_args+=("--allow-open-findings=$PARAM_OPEN_FINDINGS_REASON")
           python3 scripts/publish/release-gate.py "${gate_args[@]}"
 
   release:
@@ -837,13 +893,192 @@ jobs:
           LIBGL_ALWAYS_SOFTWARE: "1"
         run: bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-publish-ui-test-msvc/Smatchet.exe
 
+  # R3: what a user of a published release gets when they install this one over
+  # it. The script downloads the newest published installers itself, installs
+  # for the runner's own user and deletes that user's Smatchet data between
+  # rows (--disposable-machine), so it has a runner to itself. A release that
+  # cannot be downloaded or installed, or a build that cannot create the data,
+  # fails the job: there is no flag that skips a row.
+  verify-upgrade:
+    name: Upgrade from the published releases
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Upgrade from each published release, then downgrade once
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+        run: |
+          set -euo pipefail
+          # The installer under test is the file the release job built, not a look-alike.
+          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          installer="$(find out/release/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          # --min-releases is how many published releases are known to exist, up to
+          # --releases: fewer found is a failure. Raise it to 3 after the next release.
+          matrix_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/upgrade-matrix" --releases 3 --min-releases 2 --disposable-machine --candidate-tag "$PARAM_TAG")
+          # A release tag names the version the candidate must report; a dry
+          # run on a commit id has no version to compare with.
+          if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            matrix_args+=(--candidate-version "${PARAM_TAG#v}")
+          fi
+          # A publishing run upgrades from the latest published release and
+          # refuses when the approved-changes file still names an older one.
+          if [ "$PARAM_PUBLISH" = "true" ]; then matrix_args+=(--expect-latest); fi
+          python scripts/publish/upgrade-matrix.py "${matrix_args[@]}"
+
+      - name: Upload the matrix report and logs
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-upgrade-logs-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/upgrade-matrix/
+            !${{ runner.temp }}/upgrade-matrix/installers/
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # R4: what this build writes to a user's disk is kept for good, so that later
+  # code is tested against it (tests/fixtures/releases/README.md). Captured from
+  # the zip this run built, before anything is public: a build whose data cannot
+  # be captured stays a draft.
+  capture-fixtures:
+    name: Capture the user data this build writes
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Capture the set and check it
+        shell: bash
+        env:
+          CAPTURED_BY: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: bash scripts/publish/capture-built-release.sh --assets out/release/assets --scratch /c/smatchet-fixture
+
+      - name: Upload the fixture set
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fixtures-${{ needs.prove-commit.outputs.tag }}
+          path: C:\smatchet-fixture\out
+          if-no-files-found: error
+          retention-days: 90
+
+      # Only the script's own reports: the profile and the process output are not
+      # uploaded, because a refused set is refused for what those hold.
+      - name: Upload the capture diagnostics
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-fixtures-diagnostics-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            C:\smatchet-fixture\work-*\diagnostics.json
+            C:\smatchet-fixture\work-*\privacy-scan.json
+          if-no-files-found: ignore
+          retention-days: 14
+
+  # R5: does the build about to be published behave like the release before it?
+  # The script installs the newest published release and then this run's
+  # installer for the runner's own user, sends both the same steps and compares
+  # what they answer, send to the tracker stand-in, store and draw. A difference
+  # passes only if scripts/publish/differential-approved.json names it; that
+  # file is part of the commit being released, so its entries were reviewed with
+  # it. It deletes that user's Smatchet data between builds
+  # (--disposable-machine), so it has a runner to itself. There is no flag that
+  # skips a step or a stream, and `--draft` (report without deciding) belongs
+  # to the installer lane of build-and-test.yml, never here.
+  verify-differential:
+    name: Differential run against the previous release
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Compare the candidate with the newest published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The candidate is the file the release job built: its checksum list is checked first.
+          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          # The x64 installer. The script downloads the previous release itself (digest-checked).
+          installer="$(find out/release/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")
+          # A release tag names the version the candidate must report.
+          if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            differential_args+=(--candidate-version "${PARAM_TAG#v}")
+          fi
+          # A publishing run compares with the latest published release, and refuses
+          # when the approved-changes file still names an older one.
+          # It is started from the tag itself, so the candidate must say it was built from that ref.
+          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi
+          python scripts/publish/differential-run.py "${differential_args[@]}"
+
+      - name: Upload the records and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-differential-logs-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/differential/
+            !${{ runner.temp }}/differential/installers/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The only place a release becomes public. `needs` without `always()`: a
   # failed, cancelled or skipped job above leaves this one skipped and the
   # release a draft nobody saw. Do not publish such a draft by hand
   # (scripts/publish/SIGNING.md, "When a release run fails").
   publish:
     name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests]
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]
     if: ${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -917,3 +1152,61 @@ jobs:
           prerelease=false
           if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent
+
+  # R4, after the release is public: the captured set goes on a branch of its
+  # own, from which a person opens the pull request. Not opened here: a pull
+  # request made with this run's token starts no checks. Forgetting it does not
+  # last: `prove-commit` refuses the next release until the set is merged.
+  store-fixtures:
+    name: Push the fixture set to a branch
+    needs: [prove-commit, capture-fixtures, publish]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      # The default branch, not the tag: the branch adds one set to the store as it is now.
+      # The one checkout here that keeps its credentials, for the push below.
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+          # Full history: the re-run check compares an existing branch with where it left this one.
+          fetch-depth: 0
+          persist-credentials: true
+
+      - name: Download the fixture set
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-fixtures-${{ needs.prove-commit.outputs.tag }}
+          path: ${{ runner.temp }}/captured
+
+      - name: Push the set to its own branch
+        shell: bash
+        env:
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          branch="release-fixtures/${PARAM_TAG}"
+          store="tests/fixtures/releases"
+          run_url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}"
+          python3 scripts/publish/capture-release-fixtures.py add --root "$store" --from "$RUNNER_TEMP/captured" --version "$PARAM_TAG"
+          git add -- "$store"
+          existing="$(git ls-remote --heads origin "refs/heads/${branch}")"
+          if [ -n "$existing" ]; then
+            # A re-run of this job. The branch is kept when it holds this very set, and never overwritten.
+            git fetch --quiet origin "refs/heads/${branch}"
+            others="$(git diff --name-only HEAD...FETCH_HEAD -- . ":(exclude)${store}/${PARAM_TAG}" ":(exclude)${store}/index.json")"
+            if [ -n "$others" ] || ! git diff --cached --quiet FETCH_HEAD -- "${store}/${PARAM_TAG}"; then
+              echo "::error::The branch '${branch}' already exists and holds other files than the set this run captured, or changes something besides it. Look at it, delete it if it is stale, and re-run this job."
+              exit 1
+            fi
+          else
+            git -c user.name="github-actions[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" commit --quiet -m "test(release-fixtures): the data ${PARAM_TAG} writes" -m "Captured from the released build by ${run_url}, unchanged."
+            git push origin "HEAD:refs/heads/${branch}"
+          fi
+          link="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/compare/${DEFAULT_BRANCH}...${branch}?expand=1"
+          echo "::warning title=One step left::Open the pull request for the ${PARAM_TAG} fixture set and merge it; the next release is refused until then: ${link}"
+          # shellcheck disable=SC2016 # the backticks are Markdown
+          printf '### One step left\n\nThe data %s writes is on the branch `%s`. [Open the pull request](%s), read the files once (`tests/fixtures/releases/README.md`, "Rules"), and merge it. The next release is refused until it is merged.\n' "$PARAM_TAG" "$branch" "$link" >> "$GITHUB_STEP_SUMMARY"

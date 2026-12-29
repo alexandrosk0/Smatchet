@@ -1,0 +1,680 @@
+#!/usr/bin/env bats
+#
+# release_upgrade_matrix.bats — release gate R3: the upgrade matrix fails when an upgrade loses data.
+#
+# System under test: scripts/publish/upgrade-matrix.py (with scripts/publish/lib/recording_jira.py).
+# On a release it installs real published installers on a Windows runner. Here it runs, whole,
+# against tests/support/upgrade_matrix_stub.py: a stand-in installer, app and uninstaller that
+# talk to the same recording tracker over HTTP. The first case is the matrix passing. Every
+# other case switches on ONE defect in the stub (or one bad input) and asserts that the matrix
+# exits non-zero and names it, so a check that stops checking turns a case red.
+#
+# selftest: asserts-failure — every weakening case asserts a non-zero exit and the reason.
+#
+# Bucket A (CLI). Requires: bash, python3, bats.
+
+setup() {
+    # "k/N", set by the wrapper script: it runs N copies of this file side by side, and each test runs in
+    # exactly one of them. The wrapper fails unless the copies together ran every test.
+    if [ -n "${UPGRADE_MATRIX_SHARD:-}" ]; then
+        [ $(( BATS_TEST_NUMBER % ${UPGRADE_MATRIX_SHARD#*/} )) -eq "${UPGRADE_MATRIX_SHARD%/*}" ] || skip "runs in another shard"
+    fi
+    REPO_ROOT="$(git rev-parse --show-toplevel)"
+    MATRIX="$REPO_ROOT/scripts/publish/upgrade-matrix.py"
+    STUB="$REPO_ROOT/tests/support/upgrade_matrix_stub.py"
+    PY="$(command -v python3 || command -v python)"
+    W="$BATS_TEST_TMPDIR"
+    export LOCALAPPDATA="$W/profile/Local" APPDATA="$W/profile/Roaming"
+    export UPGRADE_MATRIX_REGISTRY_FILE="$W/profile/registry.json"
+    export UPGRADE_MATRIX_SETTLE=0.02
+    # As on a runner: a credential in the environment (the stub refuses to start if it is handed one), and
+    # a console that cannot encode the ticket text the matrix prints.
+    export GH_TOKEN=runner-credential PYTHONIOENCODING=cp1252
+    export PACKAGE_CONTENTS_GH="$W/bin/gh"
+    mkdir -p "$LOCALAPPDATA" "$APPDATA" "$W/bin" "$W/published" "$W/candidate"
+    _installer "$W/published/Smatchet-v0.7.0-windows-setup.exe" 0.7.0
+    _installer "$W/published/Smatchet-v0.6.9-windows-setup.exe" 0.6.9
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 1.0.0
+    CANDIDATE="$W/candidate/Smatchet-candidate-windows-setup.exe"
+    printf 'v0.7.0 2026-08-18T00:00:00Z\nv0.6.9 2026-08-05T00:00:00Z\n' > "$W/published/releases.txt"
+    # `gh api` as package-contents.py calls it: the release list, one release, one asset's bytes.
+    cat > "$W/bin/gh" <<GH
+#!$PY
+import json, os, sys
+root = "$W/published"
+target = sys.argv[-1]
+rows = [line.split() for line in open(os.path.join(root, "releases.txt")).read().splitlines() if line.strip()]
+def asset(tag):
+    name = "Smatchet-%s-windows-setup.exe" % tag
+    return {"id": int(tag.replace("v", "").replace(".", "")), "name": name, "size": os.path.getsize(os.path.join(root, name))}
+if target.endswith("/releases?per_page=100"):
+    print(json.dumps([{"tag_name": tag, "draft": False, "published_at": when} for tag, when in rows]))
+elif "/releases/tags/" in target:
+    tag = target.rsplit("/", 1)[1]
+    if not os.path.exists(os.path.join(root, "Smatchet-%s-windows-setup.exe" % tag)):
+        sys.exit("release not found")
+    print(json.dumps({"tag_name": tag, "assets": [asset(tag)]}))
+elif "/releases/assets/" in target:
+    wanted = int(target.rsplit("/", 1)[1])
+    for tag, _ in rows:
+        if asset(tag)["id"] == wanted:
+            sys.stdout.buffer.write(open(os.path.join(root, asset(tag)["name"]), "rb").read())
+            break
+    else:
+        sys.exit("asset not found")
+else:
+    sys.exit("unexpected gh call: %r" % sys.argv[1:])
+GH
+    chmod +x "$W/bin/gh"
+}
+
+# _installer <path> <version>: an "installer" that installs the stub app of that version.
+_installer() {
+    printf '#!/bin/sh\nexec "%s" "%s" install --version %s "$@"\n' "$PY" "$STUB" "$2" > "$1"
+    chmod +x "$1"
+}
+
+_matrix() {
+    run "$PY" "$MATRIX" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --releases 3 --min-releases 2 \
+        --baseline-tag v0.7.0 --candidate-version 1.0.0 --renderer '' --disposable-machine "$@"
+}
+
+# _fails_with <fault> <text the matrix must print>
+_fails_with() {
+    STUB_FAULT="$1" _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"$2"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"upgrade-matrix: FAILED"* ]]
+}
+
+@test "the matrix passes: two upgrades and one downgrade, data intact, queue replayed, uninstall clean" {
+    _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
+    [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (3 rows)"* ]]
+    "$PY" - "$W/work/upgrade-matrix-report.json" <<'PY'
+import json, sys
+report = json.load(open(sys.argv[1]))
+assert report["ok"] and len(report["rows"]) == 3, report
+for row in report["rows"]:
+    assert row["finished"] and len(row["checks"]) >= 30, (row["name"], len(row["checks"]))
+PY
+    # Nothing is left installed, and the tracker log shows the replays went over HTTP.
+    [ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ]
+    grep -q '"path": "/rest/api/3/issue"' "$W/work/row-1-upgrade-from-v0.7.0/tracker-requests.jsonl"
+}
+
+@test "the matrix passes between two releases that share a cache file: the downgraded build may send the queue" {
+    # What the pull-request workflow runs: the newest published installer stands in as the candidate. Both
+    # builds keep the cache beside the program, so the downgraded build finds the queue and delivers it.
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --releases 3 --min-releases 1 --candidate-is-published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  upgrade from v0.6.9"* ]]
+    [[ "$output" == *"PASS  downgrade to v0.6.9"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    # The old build sent both creates, and the candidate had nothing left to send.
+    [ "$(grep -c '"path": "/rest/api/3/issue"' "$W/work/row-2-downgrade-to-v0.6.9/tracker-requests.jsonl")" -eq 3 ]
+}
+
+# ---- what an upgrade must not do to the user's data ------------------------------------------------
+
+@test "an upgrade that loses a cached ticket fails" {
+    _fails_with lose-ticket "every ticket is listed with the same summary and status -- the old build's data differs: UPG-1 is gone"
+    [[ "$output" == *"every cached ticket is still in the cache database -- the old build's data differs: UPG-1 is gone"* ]]
+}
+
+@test "an upgrade that loses a queued create fails" {
+    _fails_with lose-queued "every queued create is listed with the same payload -- the old build's data differs"
+    [[ "$output" == *"every queued row is in the cache database, unchanged -- "* ]]
+}
+
+@test "an upgrade that rewrites a queued payload fails" {
+    _fails_with change-payload "every queued row is in the cache database, unchanged -- the old build's data differs: pending_creates#"
+}
+
+@test "an upgrade that gives a queued create up as dead fails" {
+    _fails_with dead-on-import "no queued row was given up as dead -- 0 dead row(s) before, 1 now"
+}
+
+@test "an upgrade that leaves the queue under the old tracker key fails" {
+    _fails_with split-keys "the tickets are filed under the queue's tracker key -- "
+    [[ "$output" == *"every queued row is filed under one tracker key -- keys: ['Jira', 'Jira@127.0.0.1']"* ]]
+}
+
+@test "a replay that sends another request than the old build fails" {
+    _fails_with replay-differs "each replayed request equals the one the old build sends -- "
+    [[ "$output" == *"added-by-the-new-build"* ]]
+}
+
+@test "a replay that sends a queued create twice fails" {
+    _fails_with replay-twice "each queued create is sent once -- 2 queued, 4 create request(s) received"
+}
+
+@test "a replay that sends a create again while the build quits fails" {
+    _fails_with replay-again-at-quit "each queued create is sent once -- 2 queued, 3 create request(s) received"
+}
+
+@test "a build that puts delivered creates back as it quits fails: the next start would send them again" {
+    _fails_with requeue-at-quit "a second start sends no create again -- 2 create request(s) received"
+}
+
+@test "an upgrade that resets the layout fails" {
+    _fails_with reset-layout "the build did not reset the layout -- its log says the layout was reset"
+    [[ "$output" == *"every docked window is still docked -- "* ]]
+    [[ "$output" == *"every pane is listed with the same title and view -- "* ]]
+}
+
+@test "an upgrade that loses a saved view fails" {
+    _fails_with lose-view "every view is listed with the same name, query and fields -- the old build's data differs: upgrade_matrix_view is gone"
+}
+
+@test "an upgrade that binds every pane to one view fails" {
+    _fails_with rebind-panes "every pane is listed with the same title and view -- the old build's data differs: main changed from"
+}
+
+@test "an upgrade after which the stored query is not the focused view's fails" {
+    _fails_with stale-query "the stored query is the query of the focused pane's view -- the setting is 'assignee=currentUser()'"
+}
+
+@test "an upgrade that loses a setting fails" {
+    _fails_with lose-config "every setting keeps its value -- the old build's data differs: logMinLevel changed from debug to info"
+}
+
+@test "a build that does not exit with code 0 fails, whatever else it got right" {
+    _fails_with exit-nonzero "the build exits with code 0 -- the build exited with code 3"
+    [[ "$output" == *"did not run to its end"* ]]
+}
+
+@test "a build that cannot queue the data fails: no data is not a pass" {
+    _fails_with no-queue "sync: ticket.create -- required step 'ticket.create' failed"
+    [[ "$output" != *"PASS  "* ]]
+}
+
+@test "a build with a draft command fails until drafts are in the data set" {
+    _fails_with draft-command "this build can create drafts (draft.save); add them to the data set"
+}
+
+@test "an upgrade that adds a queued create fails" {
+    _fails_with add-queued "no queued create was added -- 2 before, 3 now"
+}
+
+@test "an upgrade that changes the layout version stamp fails" {
+    _fails_with stamp-changed "the layout version stamp is unchanged -- was 10, is 11"
+}
+
+@test "an upgrade that moves the focus to another pane fails" {
+    _fails_with focus-changed "the same pane has the focus -- was 'pane_2', is 'main'"
+}
+
+@test "an upgrade that deletes a user-data file fails" {
+    _fails_with lose-user-file "no user-data file is gone -- gone: ['smatchet_field_catalog_cache.json']"
+}
+
+@test "an upgrade whose build writes no log fails: the layout check needs it" {
+    _fails_with no-log "the build wrote its log -- the log is empty or missing"
+}
+
+@test "a replay that sends the queued creates in another order fails" {
+    _fails_with replay-reversed "the creates are sent in the order they were queued -- sent: "
+}
+
+@test "a candidate installer that rewrites the Lua hooks around the user's edit fails" {
+    _fails_with hooks-rewritten-around-edit "the upgrade left Scripts/SmatchetHooks.lua as the user had it -- the installer changed the file around the edit"
+}
+
+@test "a candidate that rewrites the Lua hooks while it runs fails" {
+    _fails_with hooks-rewritten-at-start "the candidate left Scripts/SmatchetHooks.lua as the user had it -- the file changed while the candidate ran"
+    [[ "$output" == *"FAIL: candidate -> v0.7.0 -> candidate: the candidate left Scripts/SmatchetHooks.lua as it found it -- the file changed while the candidate ran"* ]]
+}
+
+@test "a candidate installer that replaces the user's Lua hooks fails" {
+    _fails_with hooks-overwritten "the upgrade kept the user's edit to Scripts/SmatchetHooks.lua -- the installer replaced the file"
+    # On the way back too: the candidate installed again over its own edited script.
+    [[ "$output" == *"FAIL: candidate -> v0.7.0 -> candidate: the candidate's installer left Scripts/SmatchetHooks.lua as it found it -- the installer changed or removed the file"* ]]
+}
+
+@test "a candidate installer that installs nothing fails" {
+    _fails_with install-noop "the candidate replaced Smatchet.exe -- the exe is the old one"
+}
+
+# ---- the uninstaller, the downgrade ---------------------------------------------------------------
+
+@test "an uninstaller that deletes user data fails" {
+    _fails_with uninstall-deletes-user-data "every user-data file is left untouched -- the user's data differs: "
+}
+
+@test "an uninstaller that leaves the program fails" {
+    _fails_with uninstall-leaves-exe "Smatchet.exe and unins000.exe are gone -- still on disk"
+    [[ "$output" == *"no installed program file is left -- left: ['Smatchet.exe']"* ]]
+}
+
+@test "an uninstaller that leaves the Start Menu shortcut fails" {
+    _fails_with uninstall-leaves-shortcut "the Start Menu shortcut is gone -- "
+    [[ "$output" == *"the machine is clean before the row -- a previous install left: "*"Smatchet.lnk"* ]]
+    # The clean-up after the last row has no row to judge its uninstall: a shortcut it leaves is residue, and
+    # the run fails on it. It is then removed.
+    [[ "$output" == *"could not clean up after the last row: "*"Smatchet.lnk"* ]]
+    [ ! -e "$APPDATA/Microsoft/Windows/Start Menu/Programs/Smatchet.lnk" ]
+}
+
+@test "an uninstaller still running when the wait for it runs out fails, and no row installs over it" {
+    _fails_with uninstall-never-ends "v0.7.0 -> candidate: the uninstaller ended -- its second phase was still running when the wait for it ran out"
+    # The next row must not install while it runs: it stops at its first check.
+    [[ "$output" == *"the machine is clean before the row -- a previous install left: an uninstaller that is still running"* ]]
+    [[ "$output" != *"[upgrade from v0.6.9] ok: v0.6.9 installs"* ]]
+}
+
+@test "an uninstaller that removes everything and exits with an error code fails" {
+    _fails_with uninstall-exits-nonzero "v0.7.0 -> candidate: the uninstaller exits with code 0 -- it exited with code 3"
+}
+
+@test "an uninstaller whose second phase ends a little late is waited for, and every row passes" {
+    STUB_FAULT=uninstall-ends-late _matrix
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"upgrade-matrix: OK"* ]]
+    [[ "$output" == *"ok: v0.7.0 -> candidate: the uninstaller ended"* ]]
+}
+
+@test "an uninstaller that stays registered fails" {
+    _fails_with uninstall-leaves-registration "the uninstall registration is gone -- it is still there"
+}
+
+@test "an uninstaller that deletes the Lua scripts fails: every script, after a release that never listed them for removal" {
+    _fails_with uninstall-deletes-scripts "v0.7.0 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
+}
+
+@test "an uninstaller that deletes the Lua scripts fails after 0.6.9 too: every script, the ones 0.6.9 installed included" {
+    _fails_with uninstall-deletes-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetExtras.lua is gone (was 91ef78bb70e7a63c07d9ec7cc3086488aaa71cecd7ca62159dc84dd7f419c4a0); Scripts/SmatchetHooks.lua is gone"
+}
+
+@test "an uninstaller that deletes only the scripts the uninstall log of 0.6.9 names fails (#3449)" {
+    _fails_with uninstall-deletes-logged-scripts "v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
+    [[ "$output" == *"FAIL  upgrade from v0.6.9"* ]]
+}
+
+@test "a published release with the uninstaller of #3449 is accepted as the stand-in candidate, and only there" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1 --candidate-is-published
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"v0.6.9 -> candidate: the uninstaller removed ['Scripts/SmatchetHooks.lua'], a known defect of that published release (#3449)"* ]]
+    # The same installer, not declared as a published stand-in, is held to what a new release must do.
+    rm -rf "$W/work"
+    _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"FAIL: v0.6.9 -> candidate: an uninstall that cannot protect a script exits with an error -- it exited with code 0"* ]]
+}
+
+@test "an uninstaller that goes on while another program holds a Lua script fails" {
+    _fails_with uninstall-ignores-held-script "v0.7.0 -> candidate: an uninstall that cannot protect a script exits with an error -- it exited with code 0"
+    [[ "$output" == *"FAIL: v0.7.0 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: "* ]]
+}
+
+@test "an uninstaller that refuses after it has removed a file fails" {
+    _fails_with refused-uninstall-removes "v0.6.9 -> candidate: the refused uninstall removed and changed nothing -- gone or changed: ['payload.dll']"
+}
+
+@test "an uninstaller that refuses after it has removed its registration fails" {
+    _fails_with refused-uninstall-unregisters "v0.7.0 -> candidate: Smatchet can still be uninstalled after the refusal -- the registration or unins000.exe is gone"
+}
+
+@test "an uninstaller that refuses and never ends fails" {
+    _fails_with refused-uninstall-never-ends "v0.7.0 -> candidate: the refused uninstall ended -- it is still running"
+}
+
+@test "a later published release standing in as the candidate must keep the scripts: the exemption is v0.7.0's" {
+    _installer "$W/published/Smatchet-v1.0.0-windows-setup.exe" 1.0.0
+    printf 'v1.0.0 2026-12-01T00:00:00Z\nv0.7.0 2026-08-18T00:00:00Z\nv0.6.9 2026-08-05T00:00:00Z\n' > "$W/published/releases.txt"
+    STUB_FAULT=uninstall-deletes-logged-scripts _matrix --candidate-tag v1.0.0 --candidate-is-published
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"ok: v0.6.9 -> candidate: an uninstall that cannot protect a script exits with an error"* ]]
+    [[ "$output" == *"FAIL: v0.6.9 -> candidate: the Lua scripts are left untouched -- the user's data differs: Scripts/SmatchetHooks.lua is gone"* ]]
+}
+
+@test "a user-data file that cannot be read fails the row: a snapshot with a hole proves nothing" {
+    _fails_with dangling-user-file "cannot read"
+}
+
+@test "an uninstaller that deletes the cache an old build kept beside the program fails" {
+    _fails_with uninstall-deletes-legacy-cache "files the app wrote beside the program are left untouched -- the user's data differs: Smatchet_LocalCache.sqlite is gone"
+}
+
+@test "a downgrade after which a saved view is gone fails" {
+    _fails_with old-drops-view "candidate -> v0.7.0: every view is listed with the same name, query and fields -- the candidate's data differs: upgrade_matrix_view is gone"
+}
+
+@test "a downgrade that deletes the candidate's cache database fails" {
+    _fails_with old-deletes-cache "candidate -> v0.7.0: the candidate's cache database is still there -- "
+}
+
+@test "a downgraded build that sends the candidate's queue as another request fails" {
+    _fails_with old-sends-queue-changed "a create the old build sends equals the one the candidate sends -- "
+    [[ "$output" == *"FAIL  downgrade to v0.7.0"* ]]
+}
+
+@test "a downgrade after which the candidate's queued creates are gone fails" {
+    _fails_with old-destroys-queue "candidate -> v0.7.0: every queued row the old build did not send is in the candidate's cache database, unchanged -- the candidate's data differs"
+    [[ "$output" == *"FAIL  downgrade to v0.7.0"* ]]
+}
+
+# ---- a published release's known defect is accepted for that release only --------------------------
+
+@test "a published release that ends as it is known to (std::terminate on exit, offline) does not fail the candidate" {
+    STUB_FAULT=known-exit-crash _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"v0.7.0 offline: the build exits with code 0, or as this published release is known to (#2282)"* ]]
+    [[ "$output" == *"note: v0.7.0 offline ended with exit code 9, a known defect of that release"* ]]
+}
+
+@test "a candidate that ends the same way fails: the known defect is not the candidate's" {
+    _fails_with candidate-exit-crash "candidate offline: the build exits with code 0 -- the build exited with code 9"
+}
+
+@test "a published release that ends that way with the tracker in reach fails: the defect is known offline only" {
+    _fails_with old-exit-crash-online "v0.7.0 online: the build exits with code 0 -- the build exited with code 9"
+}
+
+@test "a published release that dies before it is asked to quit fails, whatever its exit code" {
+    _fails_with old-dies-idle-offline "v0.7.0 offline: the build exits with code 0 -- the build exited with code 9"
+}
+
+@test "a published release that ends with another exit code fails" {
+    _fails_with old-exit-other "v0.7.0 offline: the build exits with code 0 -- the build exited with code 5"
+}
+
+@test "a published installer standing in as the candidate has its known defect only when declared, and only if it is published" {
+    _installer "$W/candidate/Smatchet-candidate-windows-setup.exe" 0.7.0
+    STUB_FAULT=known-exit-crash _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"candidate offline: the build exits with code 0 -- the build exited with code 9"* ]]
+    STUB_FAULT=known-exit-crash _matrix --candidate-tag v0.7.0 --candidate-version 0.7.0 --baseline-tag v0.6.9 --min-releases 1 \
+        --candidate-is-published --work "$W/work2"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"candidate offline: the build exits with code 0, or as this published release is known to (#2282)"* ]]
+    _matrix --candidate-tag v0.9.0 --candidate-is-published --work "$W/work3"
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"--candidate-is-published, but 'v0.9.0' is not a published release"* ]]
+    _matrix --candidate-tag v0.7.0 --candidate-is-published --expect-latest --work "$W/work4"
+    [ "$status" -eq 2 ]
+}
+
+# ---- a row that cannot run is a failure, never a skip ---------------------------------------------
+
+@test "an old release whose installer fails is a failed row, and the other rows still run" {
+    STUB_FAULT=install-fails STUB_FAULT_VERSION=0.6.9 _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"v0.6.9 installs -- the installer exited with code 3"* ]]
+    [[ "$output" == *"FAIL  upgrade from v0.6.9"*"did not run to its end"* ]]
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]]
+}
+
+@test "a published release that cannot be downloaded fails the run" {
+    rm "$W/published/Smatchet-v0.6.9-windows-setup.exe"
+    _matrix
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"cannot download the installer of v0.6.9"* ]]
+    [[ "$output" != *"upgrade-matrix: OK"* ]]
+}
+
+@test "an empty release list fails the run" {
+    : > "$W/published/releases.txt"
+    _matrix
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"no published release"* ]]
+}
+
+@test "a release list shorter than the releases known to exist fails: a short list is not the matrix" {
+    printf 'v0.7.0 2026-08-18T00:00:00Z\n' > "$W/published/releases.txt"
+    _matrix --expect-latest
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"only 1 published release(s) to upgrade from (v0.7.0); at least 2 are required"* ]]
+    [[ "$output" != *"upgrade-matrix: OK"* ]]
+}
+
+@test "a candidate that writes something else to the tracker while it replays fails" {
+    _fails_with replay-also-edits "the replay writes nothing to the tracker but the queued creates -- 1 other request(s): [\"PUT /rest/api/3/issue/UM-1 -> 404\"]"
+}
+
+@test "a candidate that writes to the tracker on a later start, with nothing queued, fails" {
+    _fails_with edit-at-second-start "a second start writes nothing to the tracker but the queued creates -- "
+}
+
+@test "a candidate that empties the saved views as its first session quits fails, though every file is still there" {
+    _fails_with views-emptied-at-offline-quit "candidate: after the offline session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
+    [[ "$output" == *"upgrade_matrix_view is gone"* ]]
+    [[ "$output" != *"FAIL: v0.7.0 -> candidate: no user-data file is gone"* ]]
+    # Reported where it happened, once: the second start is compared with the replay session.
+    [[ "$output" != *"FAIL: candidate: after the replay session quit"* ]]
+    # The downgrade row's last install of the candidate is held to the same check.
+    [[ "$output" == *"FAIL: candidate again: after the offline session quit: every view is still listed"* ]]
+}
+
+@test "a candidate that saves every pane on one view, and moves the focus, as its first session quits fails" {
+    _fails_with panes-rebound-at-offline-quit "candidate: after the offline session quit: every pane is still listed with the same title and view -- the last session's data differs: "
+    [[ "$output" == *"FAIL: candidate: after the offline session quit: the same pane still has the focus -- was "* ]]
+}
+
+@test "a candidate that empties the saved views as its replay session quits fails" {
+    _fails_with views-emptied-at-replay-quit "candidate: after the replay session quit: every view is still listed with the same name, query and fields -- the last session's data differs: "
+    [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
+}
+
+@test "a candidate that saves a setting back at its default as its first session quits fails" {
+    _fails_with settings-reset-at-offline-quit "candidate: after the offline session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
+    [[ "$output" != *"FAIL: candidate: after the replay session quit"* ]]
+    [[ "$output" == *"FAIL: candidate again: after the offline session quit: every setting still keeps its value"* ]]
+}
+
+@test "a candidate that saves a setting back at its default as its replay session quits fails" {
+    _fails_with settings-reset-at-replay-quit "candidate: after the replay session quit: every setting still keeps its value -- the last session's data differs: logMinLevel changed from debug to info"
+    [[ "$output" != *"FAIL: candidate: after the offline session quit"* ]]
+}
+
+@test "a candidate that drops its cached tickets as its last session quits fails: the cache is read" {
+    _fails_with tickets-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
+    [[ "$output" == *"FAIL: candidate again: the last quit left every listed ticket in the cache, with its summary and status"* ]]
+    # Every file is still there and nothing is queued: only the tickets are gone.
+    [[ "$output" != *"FAIL: candidate: the last quit left no row queued"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+}
+
+@test "a candidate that keeps the ticket ids and drops what it cached of them as its last session quits fails" {
+    _fails_with ticket-fields-dropped-at-last-quit "candidate: the last quit left every listed ticket in the cache, with its summary and status -- the last session's data differs: "
+}
+
+@test "a candidate that leaves cached tickets under two keys as its last session quits fails" {
+    _fails_with second-key-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ["
+}
+
+@test "a candidate that moves every cached ticket to another key as its last session quits fails" {
+    _fails_with rekeyed-at-last-quit "candidate: after the last quit the cached tickets are under the key they were under -- they are under ['Jira@stale'], and were under ["
+    # Ids, summaries and statuses are all still there: only the key says the build cannot read them.
+    [[ "$output" != *"FAIL: candidate: the last quit left every listed ticket in the cache"* ]]
+}
+
+@test "a candidate that saves a setting back at its default as its last session quits fails: the settings file is read" {
+    _fails_with settings-reset-at-last-quit "candidate: the last quit left every saved setting as it was -- the last session's data differs: log_min_level changed from debug to info"
+    [[ "$output" == *"FAIL: candidate again: the last quit left every saved setting as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+    # The secret the build encrypts anew at each save differs in every run and is not a difference.
+    [[ "$output" != *"token_enc"* ]]
+}
+
+@test "a published installer after 0.6.9 that replaces the user's Lua hooks on the way back fails the downgrade" {
+    _fails_with old-installer-resets-hooks "candidate -> v0.7.0: Scripts/SmatchetHooks.lua is as the user had it -- the old installer or the old build changed the file"
+    # The candidate's own installer is then held to the file as it found it, and that it did leave alone.
+    [[ "$output" != *"FAIL: candidate -> v0.7.0 -> candidate: the candidate's installer left Scripts/SmatchetHooks.lua"* ]]
+}
+
+@test "a candidate that empties the saved views as its last session quits fails: the disk is read, no session follows" {
+    _fails_with views-emptied-at-last-quit "candidate: the last quit left smatchet_views.json as it was -- "
+    [[ "$output" == *"FAIL: candidate again: the last quit left smatchet_views.json as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: the last quit left smatchet_panes.json as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+}
+
+@test "a candidate that saves every pane on one view as its last session quits fails" {
+    _fails_with panes-rebound-at-last-quit "candidate: the last quit left smatchet_panes.json as it was -- "
+    [[ "$output" != *"FAIL: candidate: the last quit left smatchet_views.json as it was"* ]]
+    [[ "$output" != *"FAIL: candidate: after the"* ]]
+}
+
+@test "a candidate that puts a delivered create back in the queue as its last session quits fails" {
+    _fails_with requeue-at-last-quit "candidate: the last quit left no row queued -- 1 row(s) in the cache: "
+    [[ "$output" != *"FAIL: candidate: after a second start no create is queued"* ]]
+}
+
+@test "a release that writes to the tracker in its online session after a downgrade fails" {
+    _fails_with old-edits-online "candidate -> v0.7.0: the old build's online session writes nothing to the tracker but the queued creates -- 1 other request(s): "
+}
+
+@test "a candidate installer that an older installer changed on disk fails: the rows are not about that file" {
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n"%s" "%s" install --version 0.6.9 "$@" || exit $?\nprintf "# touched\\n" >> "%s"\n' "$PY" "$STUB" "$CANDIDATE" \
+        > "$W/published/Smatchet-v0.6.9-windows-setup.exe"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"the candidate: the installer is the file the run began with -- Smatchet-candidate-windows-setup.exe changed on disk during the run, or is gone"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"the candidate installer changed on disk during the run"* ]]
+    [[ "$output" == *"upgrade-matrix: FAILED"* ]]
+}
+
+@test "a candidate installer changed after its last install fails, though every row passed" {
+    # The candidate is installed four times (two upgrades, and twice in the downgrade row); it changes itself after the fourth.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n"%s" "%s" install --version 1.0.0 "$@" || exit $?\necho x >> "%s"\n[ "$(wc -l < "%s")" -lt 4 ] || printf "# touched\\n" >> "$0"\n' \
+        "$PY" "$STUB" "$W/installs" "$W/installs" > "$CANDIDATE"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" != *"FAIL  "* ]] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  downgrade to v0.7.0"* ]]
+    [[ "$output" == *"the candidate installer changed on disk during the run"* ]]
+    [[ "$output" == *"upgrade-matrix: FAILED"* ]]
+    grep -q '"candidate_unchanged": false' "$W/work/upgrade-matrix-report.json"
+}
+
+@test "a candidate installer changed by the release it is downgraded to fails before it is installed again" {
+    # v0.7.0 leaves the file alone on a clean machine (its upgrade row) and touches it when it installs over the candidate.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n[ ! -e "$LOCALAPPDATA/Programs/Smatchet/Smatchet.exe" ] || printf "# touched\\n" >> "%s"\nexec "%s" "%s" install --version 0.7.0 "$@"\n' \
+        "$CANDIDATE" "$PY" "$STUB" > "$W/published/Smatchet-v0.7.0-windows-setup.exe"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"PASS  upgrade from v0.7.0"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"the candidate again: the installer is the file the run began with -- "* ]] || { echo "$output"; false; }
+}
+
+@test "the report names the candidate installer by its SHA-256" {
+    _matrix
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    want="$(sha256sum "$CANDIDATE" | cut -d' ' -f1)"
+    [[ "$output" == *"sha256 $want"* ]]
+    grep -q "\"candidate_sha256\": \"$want\"" "$W/work/upgrade-matrix-report.json"
+    grep -q '"candidate_unchanged": true' "$W/work/upgrade-matrix-report.json"
+}
+
+@test "a release without the Lua hooks script fails unless it is listed as one" {
+    # The stub's 0.6.9 installer ships the script; removing it from the installed tree is a release that lost it.
+    # shellcheck disable=SC2016
+    printf '#!/bin/sh\n"%s" "%s" install --version 0.6.9 "$@" || exit $?\nrm -f "$LOCALAPPDATA/Programs/Smatchet/Scripts/SmatchetHooks.lua"\n' "$PY" "$STUB" > "$W/published/Smatchet-v0.6.9-windows-setup.exe"
+    _matrix
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"v0.6.9 ships Scripts/SmatchetHooks.lua, or is listed as a release without it -- the script is missing"* ]]
+}
+
+@test "a release list without the committed baseline release fails: a short list is not the matrix" {
+    _matrix --baseline-tag v0.8.0
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the baseline release v0.8.0 is not among the releases to upgrade from (v0.7.0, v0.6.9)"* ]]
+    _matrix --baseline-tag v0.6.9 --expect-latest
+    [ "$status" -ne 0 ]
+    [[ "$output" == *"the newest published release is v0.7.0, but the approved-changes baseline is v0.6.9"* ]]
+}
+
+@test "the candidate's own tag is left out, and --releases bounds the rows" {
+    _matrix --candidate-tag v0.7.0 --baseline-tag v0.6.9 --releases 1 --min-releases 1
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"upgrading from v0.6.9; downgrading to v0.6.9"* ]]
+    [[ "$output" == *"upgrade-matrix: OK (2 rows)"* ]]
+    [[ "$output" != *"upgrade from v0.7.0"* ]]
+    # On the way back 0.6.9's installer replaces the edited hooks script; that is said, and fails nothing.
+    [[ "$output" == *"note: v0.6.9 replaced or removed Scripts/SmatchetHooks.lua; an installer up to 0.6.9 does"* ]]
+}
+
+@test "a candidate that reports another version than the one being released fails" {
+    _matrix --candidate-version 2.0.0
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"the registration names version 2.0.0 -- it names '1.0.0'"* ]]
+    [[ "$output" == *"candidate reports version 2.0.0 -- it reports '1.0.0'"* ]]
+}
+
+@test "bad usage is refused before anything is installed or removed" {
+    mkdir -p "$LOCALAPPDATA/Smatchet" && echo keep > "$LOCALAPPDATA/Smatchet/smatchet_config.json"
+    run "$PY" "$MATRIX" run --candidate-installer "$CANDIDATE" --repo o/r --work "$W/work" --releases 3 --min-releases 2
+    [ "$status" -eq 2 ]
+    [[ "$output" == *"--disposable-machine"* ]]
+    [ "$(cat "$LOCALAPPDATA/Smatchet/smatchet_config.json")" = "keep" ]
+    _matrix --releases 0
+    [ "$status" -eq 2 ]
+    _matrix --min-releases 4
+    [ "$status" -eq 2 ]
+    mkdir -p "$W/used" && touch "$W/used/file"
+    _matrix --work "$W/used"
+    [ "$status" -eq 2 ]
+    _matrix --candidate-installer "$W/missing-setup.exe"
+    [ "$status" -eq 1 ]
+    [ "$(cat "$LOCALAPPDATA/Smatchet/smatchet_config.json")" = "keep" ]
+    run "$PY" "$MATRIX" run --repo o/r
+    [ "$status" -eq 2 ]
+}
+
+# ---- the recording tracker ------------------------------------------------------------------------
+
+@test "the recording tracker refuses other credentials, records every request, and is out of reach when down" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib/recording_jira.py" "$W/requests.jsonl" <<'PY'
+import base64, importlib.util, json, sys, urllib.error, urllib.request
+spec = importlib.util.spec_from_file_location("recording_jira", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+tracker = module.RecordingJira(sys.argv[2])
+opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+
+def call(method, path, body=None, token="upgrade-matrix-fixture-token"):
+    auth = base64.b64encode(("fixture@example.invalid:" + token).encode()).decode()
+    request = urllib.request.Request(tracker.url + path, method=method, headers={"Authorization": "Basic " + auth},
+                                     data=None if body is None else json.dumps(body).encode())
+    try:
+        with opener.open(request, timeout=5) as response:
+            return response.status, json.loads(response.read())
+    except urllib.error.HTTPError as error:
+        return error.code, json.loads(error.read())
+
+assert call("GET", "/rest/api/3/myself")[0] == 200
+assert call("GET", "/rest/api/3/myself", token="another")[0] == 401
+status, found = call("GET", "/rest/api/3/search/jql?jql=project%20%3D%20UPG&maxResults=100")
+assert status == 200 and found["isLast"] is True and [i["key"] for i in found["issues"]] == ["UPG-1", "UPG-2", "UPG-3"]
+assert [i["key"] for i in call("GET", "/rest/api/3/search/jql?jql=key%20in%20(%22UPG-2%22%2C%22UPG-9%22)")[1]["issues"]] == ["UPG-2"]
+assert call("GET", "/rest/api/3/search/jql?jql=parent%20in%20(%22UPG-1%22)")[1]["issues"] == []
+assert call("GET", "/rest/api/3/field")[1] == [] and call("GET", "/rest/api/3/no-such-route")[0] == 404
+mark = tracker.mark()
+assert call("POST", "/rest/api/3/issue", {"fields": {"project": {"key": "UPG"}}})[0] == 400
+status, made = call("POST", "/rest/api/3/issue", {"fields": {"project": {"key": "UPG"}, "summary": "one"}})
+assert status == 201 and made["key"] == "UPG-4" and tracker.issue_keys()[-1] == "UPG-4"
+sent = tracker.creates_since(mark)
+assert len(sent) == 1 and module.summary_of(sent[0]) == "one"
+assert module.comparable(sent[0])["body"]["fields"] == {"project": {"key": "UPG"}, "summary": "<summary>"}
+tracker.down()
+try:
+    call("GET", "/rest/api/3/myself")
+    raise SystemExit("the tracker answered while down")
+except urllib.error.URLError:
+    pass
+tracker.up()
+assert call("GET", "/rest/api/3/issue/UPG-4")[1]["fields"]["summary"] == "one"
+tracker.close()
+assert sum(1 for _ in open(sys.argv[2], encoding="utf-8")) == 10  # every request above but the refused one
+PY
+}

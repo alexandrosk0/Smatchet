@@ -316,9 +316,9 @@ leaves the keyboard where it is.
 ### Dialogs
 
 Every confirm dialog (Discard changes, Delete local database, Reset keyboard
-shortcuts, the discard questions of the long-text editor and of Comments, Unsaved
-changes in Preferences or the Lua console, and the custom-endpoint and
-outbound-context consent prompts) uses the same keys:
+shortcuts, the discard questions of the long-text editor, Comments, Quick Create and
+the New issue row, Unsaved changes in Preferences or the Lua console, and the
+custom-endpoint and outbound-context consent prompts) uses the same keys:
 
 | Shortcut | Action |
 |---|---|
@@ -329,7 +329,9 @@ outbound-context consent prompts) uses the same keys:
 When a confirm opens, the keyboard is on its safe button if the action deletes or
 replaces something, or if it is a consent prompt. Otherwise it is on the action
 (**Save & switch**, **Save & Sync**, **Save**). So pressing `Enter` straight away never
-deletes anything. A destructive action button is red.
+deletes anything. A destructive action button is red. The confirm of a bulk edit follows the same
+rule: it opens on **Cancel** when it empties cells, and on **Apply** when it only sets values, which
+`Enter` then writes.
 
 The buttons name their keys in dim text: `Esc` on the last button, and `Enter` on the action when
 `Enter` runs it. A red action never shows `Enter`.

@@ -54,7 +54,6 @@
 namespace {
 
 const char* const kPaletteWindow = "##cmdpalette";
-const char* const kGridWindow = "Smatchet - Active Project";
 const char* const kStaleQuery = "zz stale global key query";
 
 template <typename Pred> bool YieldUntil(ImGuiTestContext* ctx, Pred pred, int maxFrames = 120) {

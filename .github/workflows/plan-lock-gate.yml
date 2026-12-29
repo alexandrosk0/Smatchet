@@ -59,8 +59,8 @@ jobs:
           # duplicate). Verbatim shape of lock-staleness.yml's label step — the
           # plan-lock subsystem self-provisions its own override label so an
           # agent can `gh pr edit --add-label` it with zero manual setup.
-          if ! gh label list --repo "${{ github.repository }}" --limit 500 \
-              --json name --jq '.[].name' | grep -qx 'plan-lock-out-of-band'; then
+          if ! grep -qx 'plan-lock-out-of-band' <<<"$(gh label list --repo "${{ github.repository }}" --limit 500 \
+              --json name --jq '.[].name')"; then
             gh label create plan-lock-out-of-band \
               --repo "${{ github.repository }}" \
               --color "bfd4f2" \

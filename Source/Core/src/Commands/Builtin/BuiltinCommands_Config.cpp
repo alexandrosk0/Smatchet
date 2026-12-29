@@ -66,6 +66,7 @@ void RegisterConfigGetCommand(CommandRegistry& reg) {
                                     all["readOnlyMode"] = cfg.ReadOnlyMode;
                                     all["vsync"] = cfg.VsyncEnabled;
                                     all["defaultLongTextEditorPreview"] = cfg.DefaultLongTextEditorPreview;
+                                    all["bareDurationIsHours"] = cfg.BareDurationIsHours;
                                     all["logMinLevel"] = cfg.LogMinLevel;
                                     all["logTrackerHttpBodies"] = cfg.LogTrackerHttpBodies;
                                     all["dbPath"] = cfg.DbPath;
@@ -133,6 +134,7 @@ const CfgKey* ConfigSetKeyTable() {
         {"enableFieldOverflowTooltips", "field_overflow_tooltips", "", kLive},
         {"vsync", "vsync_enabled", "applies immediately", kLive},
         {"singleClickToEditGridCells", "single_click_to_edit_grid_cells", "", kLive},
+        {"bareDurationIsHours", "bare_duration_is_hours", "", kLive},
         {"loadParentIssues", "load_parent_issues", "takes effect on next sync", kLive},
         {"defaultLongTextEditorPreview", "default_long_text_editor_preview", "", kLive},
         {"jqlQuery", "jql", "a running window syncs its active view's query instead", kFileOnly},

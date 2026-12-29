@@ -257,16 +257,18 @@ const TranslationEntry kEntries[] = {
     {"prefs.local_data.file_label", "Cache file:", u8"Fichier de cache :"},
     {"prefs.local_data.recreate", "Recreate database...", u8"Recréer la base..."},
     {"prefs.local_data.recreate_tooltip",
-     "Permanently delete the local cache file and downloaded attachment copies and icons, and start with an empty "
-     "database.",
-     u8"Supprime définitivement le fichier de cache local, les pièces jointes et icônes téléchargées, et repart "
-     u8"d'une base vide."},
+     "Permanently delete the local cache file, with the saved assistant conversation, and downloaded attachment "
+     "copies and icons, and start with an empty database.",
+     u8"Supprime définitivement le fichier de cache local, avec la conversation enregistrée de l'assistant, les "
+     u8"pièces jointes et icônes téléchargées, et repart d'une base vide."},
     {"prefs.local_data.confirm_title", "Delete local database?", u8"Supprimer la base locale ?"},
     {"prefs.local_data.confirm_body",
-     "This removes cached issues, downloaded attachment copies and icons, and any queued offline writes "
-     "stored on this machine. It does not delete anything on the tracker. Continue?",
-     u8"Cela supprime les tickets mis en cache, les pièces jointes et icônes téléchargées, et les écritures "
-     u8"hors ligne en file sur cet ordinateur. Rien n'est supprimé sur le suivi. Continuer ?"},
+     "This removes cached issues, downloaded attachment copies and icons, any queued offline writes, and the "
+     "saved assistant conversation, pinned messages included, stored on this machine. It does not delete anything "
+     "on the tracker. Continue?",
+     u8"Cela supprime les tickets mis en cache, les pièces jointes et icônes téléchargées, les écritures hors "
+     u8"ligne en file et la conversation enregistrée de l'assistant, messages épinglés compris, sur cet "
+     u8"ordinateur. Rien n'est supprimé sur le suivi. Continuer ?"},
     {"prefs.local_data.confirm_go", "Delete and recreate", u8"Supprimer et recréer"},
     {"toast.local_db_recreated", "Local database recreated; refreshing issues.",
      u8"Base locale recréée ; actualisation des tickets."},
@@ -322,6 +324,22 @@ const TranslationEntry kEntries[] = {
     {"prefs.date_absolute_friendly", "Absolute Friendly", u8"Absolu lisible"},
     {"prefs.compact_threshold", "Compact Relative Threshold (Days)", u8"Seuil relatif compact (jours)"},
     {"prefs.duration_suggestions", "Duration Suggestions", u8"Suggestions de durée"},
+    {"prefs.bare_duration", "A number without a unit means", u8"Un nombre sans unité signifie"},
+    {"prefs.bare_duration.minutes", "Minutes", u8"Minutes"},
+    {"prefs.bare_duration.hours", "Hours", u8"Heures"},
+    {"prefs.bare_duration.tooltip",
+     "How a time typed or pasted without a unit is read. With Minutes, 90 is 1h 30m; with Hours, 2 is 2h. A time "
+     "with a unit, like 45m, is not affected.",
+     u8"Comment lire une durée saisie ou collée sans unité. Avec Minutes, 90 vaut 1h 30m ; avec Heures, 2 vaut 2h. Une "
+     u8"durée avec une unité, comme 45m, n'est pas concernée."},
+    {"assistant.swap.no_primary",
+     "This layout has no primary side bar for the panel to move into. Windows > Reset Layout adds one.",
+     u8"Cette disposition n'a pas de barre latérale principale où déplacer le panneau. Fenêtres > Reset Layout en "
+     u8"ajoute une."},
+    {"assistant.swap.no_secondary",
+     "This layout has no secondary side bar for the panel to move into. Windows > Reset Layout adds one.",
+     u8"Cette disposition n'a pas de barre latérale secondaire où déplacer le panneau. Fenêtres > Reset Layout en "
+     u8"ajoute une."},
     {"prefs.time_estimates", "Time Estimates", u8"Estimations de temps"},
     {"prefs.work_log_templates", "Work Log Templates", u8"Modèles de journal de travail"},
     {"prefs.quick_comments", "Quick Comments", u8"Commentaires rapides"},
@@ -406,7 +424,7 @@ const TranslationEntry kEntries[] = {
      u8"OFF (défaut) : seuls le fichier global et le chemin projet explicite sont utilisés. "
      u8"ON : remonte la chaîne de répertoires à la recherche d'agents.md / AGENTS.md."},
     {"prefs.assistant.saved_title", "Assistant settings", u8"Paramètres de l'assistant"},
-    {"prefs.assistant.saved_body", "Saved to disk.", u8"Enregistré sur le disque."},
+    {"prefs.assistant.saved_body", "Settings saved.", u8"Paramètres enregistrés."},
     {"prefs.assistant.unsaved", "Unsaved changes", u8"Modifications non enregistrées"},
     {"prefs.assistant.no_changes", "No unsaved changes", u8"Aucune modification non enregistrée"},
 
@@ -426,11 +444,12 @@ const TranslationEntry kEntries[] = {
     {"prefs.local_data.recreate_intro.short", "Local SQLite cache: tickets, offline queues, pending edits.",
      u8"Cache SQLite local : tickets, files hors-ligne, modifications en attente."},
     {"prefs.local_data.recreate_intro.help",
-     "Stored tickets, offline create queues, and pending field edits live in a "
+     "Stored tickets, offline create queues, pending field edits, and the assistant conversation live in a "
      "local SQLite file. Recreating it clears that data and the downloaded attachment copies "
      "and icons; tracker credentials and views are not removed. A full issue refresh runs afterward.",
-     u8"Les tickets stockés, les files de création hors-ligne et les modifications de champs en "
-     u8"attente vivent dans un fichier SQLite local. Le recréer efface ces données ainsi que les "
+     u8"Les tickets stockés, les files de création hors-ligne, les modifications de champs en "
+     u8"attente et la conversation de l'assistant vivent dans un fichier SQLite local. Le recréer efface ces données "
+     u8"ainsi que les "
      u8"pièces jointes et icônes téléchargées ; les identifiants du tracker et les vues sont "
      u8"conservés. Un rafraîchissement complet des tickets s'exécute ensuite."},
     {"prefs.local_data.storage_unreal.help",
@@ -1066,6 +1085,13 @@ const TranslationEntry kEntries[] = {
     {"user_info.offline", "Not available offline \xE2\x80\x94 the tracker is unreachable.",
      u8"Indisponible hors ligne — le tracker est injoignable."},
     {"user_info.retry", "Retry", u8"Réessayer"},
+    {"user_info.reload_members", "Reload", u8"Recharger"},
+    {"user_info.not_loaded", "(not loaded)", u8"(non chargé)"},
+    {"user_info.other_site",
+     "This user is from another tracker site than the grid in use now. What was loaded stays here; open a user "
+     "from the grid to look up someone on its site.",
+     u8"Cet utilisateur vient d'un autre site que la grille utilisée maintenant. Ce qui a été chargé reste ici ; "
+     u8"ouvrez un utilisateur depuis la grille pour consulter son site."},
 
     // issue-comments PR-A — backend-agnostic comments read/post modal + grid cell.
     {"comments.title", "Comments", u8"Commentaires"},
@@ -1221,8 +1247,8 @@ const TranslationEntry kEntries[] = {
      u8"modifiez ; Enregistrer et synchroniser ne sert qu'aux modifications de la connexion au tracker, du serveur "
      u8"MCP et de l'Assistant."},
     {"toast.jira_extra_rejected", "Jira site not saved", u8"Site Jira non enregistré"},
-    {"toast.jira_extra_rejected.body", "Empty or duplicate extra Jira domains were dropped.",
-     u8"Les domaines Jira supplémentaires vides ou en double ont été ignorés."},
+    {"toast.jira_extra_rejected.body", "Empty, invalid or duplicate extra Jira domains were not saved.",
+     u8"Les domaines Jira supplémentaires vides, invalides ou en double n'ont pas été enregistrés."},
     {"worklog.toast.review_title", "Worklog may already be logged", u8"Le travail est peut-être déjà enregistré"},
     {"worklog.toast.review_body",
      "The tracker did not answer, so the worklog may already be logged. Check the issue, then send or discard it "
@@ -1599,6 +1625,7 @@ const TranslationEntry kEntries[] = {
      u8"Rechercher des tickets : clé, requête ou texte du titre"},
     {"quickcreate.discard_confirm", "Discard this issue? The summary and description you typed will be lost.",
      u8"Abandonner ce ticket ? Le résumé et la description saisis seront perdus."},
+    {"quickcreate.discard_title", "Discard this issue?", u8"Abandonner ce ticket ?"},
     {"quickcreate.discard", "Discard", u8"Abandonner"},
     {"quickcreate.needs_summary_and_project", "Type a summary and pick a project to create the issue.",
      u8"Saisissez un résumé et choisissez un projet pour créer le ticket."},
@@ -1670,6 +1697,8 @@ const TranslationEntry kEntries[] = {
     // UX critique pass 2 (UX_DESIGN_CRITIQUE.md §8) — confirmation guards, probe verdicts,
     // and feedback strings added by the pass-2 implementation.
     {"toast.new_issue", "New issue", u8"Nouveau ticket"},
+    {"draft.cancel_title", "Discard draft?", u8"Abandonner le brouillon ?"},
+    {"draft.cancel_discard", "Discard draft", u8"Abandonner le brouillon"},
     {"draft.cancel_confirm", "Discard this draft? Typed fields and staged attachments will be lost.",
      u8"Abandonner ce brouillon ? Les champs saisis et les pièces jointes préparées seront perdus."},
     {"draft.discarded_on_view_change", "The in-progress new-issue draft was discarded by the view change.",
@@ -1985,6 +2014,8 @@ const TranslationEntry kEntries[] = {
      u8"La connectivité n'a pas encore été testée."},
     {"panel.release_to_hide", "Release to hide the panel", u8"Relâchez pour masquer le panneau"},
     {"panel.drag_to_open", "Drag up to open the panel", u8"Faites glisser vers le haut pour ouvrir le panneau"},
+    {"panel.drag_to_open_right", "Drag left to open the panel",
+     u8"Faites glisser vers la gauche pour ouvrir le panneau"},
     {"panel.release_to_hide_side", "Release to hide the side panel", u8"Relâchez pour masquer le panneau latéral"},
     {"panel.drag_to_open_side", "Drag left to open the side panel",
      u8"Faites glisser vers la gauche pour ouvrir le panneau latéral"},
@@ -2035,6 +2066,20 @@ const TranslationEntry kEntries[] = {
      u8"Entrée pour exécuter · Échap pour fermer · Haut/Bas pour naviguer"},
     {"cmdpalette.set_shortcut", "Set shortcut...", u8"Définir le raccourci..."},
     {"cmdpalette.run_failed", "Could not run: %s", u8"Exécution impossible : %s"},
+    {"toolbar.confirm_command.body", "This command can change or delete something and may not be undoable.",
+     u8"Cette commande peut modifier ou supprimer quelque chose et n'est peut-être pas annulable."},
+    {"toolbar.confirm_command.counts", "%d failed, %d queued, %d skipped",
+     u8"%d en échec, %d en file d'attente, %d ignorés"},
+    {"toolbar.confirm_command.queued", "Queued", u8"Mis en file d'attente"},
+    {"toolbar.confirm_command.review", "Check whether it was done", u8"Vérifiez si c'est fait"},
+    {"toolbar.confirm_command.review_body",
+     "The tracker did not answer. Check the issue, then send or discard it in the Offline Queue panel.",
+     u8"Le tracker n'a pas répondu. Vérifiez le ticket, puis envoyez ou abandonnez l'action dans le panneau de la "
+     u8"file d'attente hors ligne."},
+    {"toolbar.confirm_command.done", "Command finished", u8"Commande terminée"},
+    {"toolbar.confirm_command.running", "Running command", u8"Commande en cours"},
+    {"toolbar.confirm_command.title", "Run this command?", u8"Exécuter cette commande ?"},
+    {"toolbar.confirm_command.run", "Run", u8"Exécuter"},
     {"cmdpalette.run_failed_unknown", "The command failed without an error message.",
      u8"La commande a échoué sans message d'erreur."},
     {"cmdpalette.destructive_blocked", "This command is destructive: press Shift+Enter, or Shift+click it, to run it.",
@@ -2122,6 +2167,7 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.scope", "Scope:", u8"Portée :"},
     {"toolbar.editor.scope_global", "Global", u8"Globale"},
     {"toolbar.editor.scope_tracker", "Current tracker: %s", u8"Suivi actuel : %s"},
+    {"toolbar.editor.scope_tracker_loading", "Current tracker: %s (loading...)", u8"Suivi actuel : %s (chargement...)"},
     {"toolbar.editor.scope_tracker_none", "Current tracker: (none)", u8"Suivi actuel : (aucun)"},
     {"toolbar.editor.scope_tracker_unreadable", "Current tracker: %s (saved buttons could not be read)",
      u8"Suivi actuel : %s (les boutons enregistrés n'ont pas pu être lus)"},
@@ -2328,6 +2374,10 @@ const TranslationEntry kEntries[] = {
     {"toolbar.editor.row_bad_args", "(args not valid)", u8"(arguments non valides)"},
     {"toolbar.editor.save_blocked_args_row", "Row %d (%s) has args that are not a valid JSON object. Fix them to save.",
      u8"La ligne %d (%s) a des arguments qui ne sont pas un objet JSON valide. Corrigez-les pour enregistrer."},
+    {"toolbar.editor.save_blocked_args_other_scope",
+     "In the other scope, row %d (%s) has args that are not a valid JSON object. Fix them to save.",
+     u8"Dans l'autre portée, la ligne %d (%s) a des arguments qui ne sont pas un objet JSON valide. "
+     u8"Corrigez-les pour enregistrer."},
     {"toolbar.menu.set_shortcut_bad_args", "Fix this button's args in Customize Toolbar first.",
      u8"Corrigez d'abord les arguments de ce bouton dans Personnaliser la barre d'outils."},
     {"whisper.fail.busy.body",
@@ -3239,6 +3289,15 @@ void SetLanguageWithoutOverrides(const std::string& code) {
 std::uint64_t LanguageGeneration() {
     std::lock_guard<std::mutex> lock(LocalizationMutex());
     return LanguageGenerationRef();
+}
+
+std::vector<const char*> BuiltInKeys() {
+    std::vector<const char*> keys;
+    keys.reserve(sizeof(kEntries) / sizeof(kEntries[0]));
+    for (const TranslationEntry& entry : kEntries) {
+        keys.push_back(entry.Key);
+    }
+    return keys;
 }
 
 const char* T(const char* key, const char* englishFallback) {

@@ -4,6 +4,10 @@
 **Owner**: orchestrator (Sync subsystem — `Source/Core/src/Sync/AGENTS.md`)
 **Tier**: fix
 
+> **Superseded in part (#3169):** a sync no longer deletes cached rows its query did not return, so the stale delete
+> described below and its sibling-pane subtraction are gone. Rows age out 30 days after the tracker last listed them
+> (`Source/Core/src/Persistence/AGENTS.md`). The recorded owned-id sets and the roster convergence remain.
+
 ## Problem
 
 With more than one grid pane live, each pane owns its own `GridLiveContext` and therefore its

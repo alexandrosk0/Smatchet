@@ -2449,6 +2449,7 @@ composer's existing input callback in `SmatchetComposerAssist.cpp`.
 
 Status: applied (2026-12-24; was: open) — `FormatsText` in `Ui/ActionKeysPure.h` keeps the two chords from the keybinding dispatcher while a description or comment box has the caret, and `Ui/MarkdownFormatPure.h` wraps or unwraps the selection. Both keys are in `Config/FixedShortcuts.h` and `docs/guides/keyboard-shortcuts.md`.
 Last-reviewed: 2026-12-24
+
 - 2026-12-05 · W3 filter S5 review (CodeRabbit, PR #2629) · [debt] · P3 — the query autocomplete's user search asks the focused pane's tracker, not the pane that launched it
 
 Details:
@@ -2559,6 +2560,44 @@ The existing `Comments_DraftSurvivesReplaceAndComesBack` (`tests/ui/field_viewer
 Reproduce on `develop` with a bucket-E case that reopens a replaced Comments viewer and presses Ctrl+Enter as soon as `ComposerActive` is true. If a user can lose the key the same way (the caret is shown in the box while the key does nothing), find where the reopen frames drop it (`OpenOrBringBackModalPopup` / the dialog scope's first frames) and fix it; if only the test engine's timing can hit it, close this as a test-timing note.
 
 Resolution: test timing, not an app bug, and not about reopening: a first open does the same. Dear ImGui drops the key on the first two frames the caret is in the box: a text field reads no keys on the frame it becomes active, asks for its shortcuts on the next, and gets them on the one after. The text stays in the box, so a second press posts it. `DescriptionComposer/Comments_CtrlEnterPostsRightAfterTheCaretLands` checks that the key posts from the third frame on, on a first open and after a replace. Its driver, `test-ui-description-composer.sh`, now runs in the Jira fixture job.
+Last-reviewed: 2026-12-25
+
+- 2026-12-17 · shortcut-parity · [debt] · P3 — `issue.new_draft` ignores the tracker-error banner
+
+Details:
+`issue.new_draft` (`Ctrl+N`, **File → New Issue**, palette, CLI, MCP, Lua) checks only the Read-only preference. A
+tracker-error banner hides the **+ New Issue** button, but the command still opens the draft row. Moved out of the shortcut-parity audit entry, which closed with `docs/plans/shipped/shortcut-fixed-keys-help.md`.
+
+Concrete next action:
+Decide whether the command should follow the button's gate (refuse with a message while the banner shows), then make
+both read one predicate.
+
+Resolution: The product decision is that a new issue can always be drafted; only Read-only refuses. The button, the draft row,
+**File → New Issue** and `issue.new_draft` all ask `smatchet::ui::NewIssueDraftAllowed` (`Ui/ActionKeysPure.h`). The draft row
+itself was hidden under the banner too, so the command used to open a row nobody could see. Covered by
+`OfflineFirst/NewIssue_UnderTheErrorBannerIsQueued`.
+Status: applied
+Last-reviewed: 2026-12-25
+
+- 2026-11-22 · input-ux-w2-tolerant-parsing · [debt] · P3 — Tolerant parsing leftover: a bare-number preference
+
+Details:
+`docs/plans/input-ux-w2-tolerant-parsing.md` (Wave 2 piece 4.5, PR #2441) left these out:
+
+- **Bare-number unit preference (#38):** `BareNumberUnit` is a parser parameter, and every caller passes
+  `Minutes`; a Preferences row would let a user pick hours.
+
+Already tracked elsewhere: the inline line under the grid search box (#63) is in
+`docs/plans/input-ux-w3-filter-without-jql.md`; the annotate checked-field UI cases are
+in place (group `TolerantParse`, archived 2026-12-22).
+
+Concrete next action:
+Add the preference when a user asks for it.
+
+Resolution: Preferences > Editing > Time estimates has "A number without a unit means": Minutes (default) or Hours
+(`TrackerConfig::BareDurationIsHours`). The grid cell, Log work, paste and fill down, bulk edit and the offline conflict
+resolver all pass it to the parser. Covered by `TolerantParse/DurationCell_BareNumberFollowsTheSetting` and unit tests.
+Status: applied
 Last-reviewed: 2026-12-25
 
 # The Whisper banner's "Download + enable" button has no bucket-E case
@@ -2693,3 +2732,54 @@ Last-reviewed: 2026-12-26
   Last-reviewed: 2026-12-26
 
   Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
+
+# Nothing fails when the text table holds the same key twice
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-25
+- **Status**: applied (2026-12-28)
+
+## What happened
+
+A second `views.delete` row was added to `kEntries` in `SmatchetLocalization.cpp` with a different English text. It compiled, and the lookup quietly used one of the two. `test-localization-drift.sh` compares a call with its row but does not look for a repeated key. A reader found it.
+
+## Concrete next action
+
+Add a unit test that walks the table and fails on a repeated key. The table has none today (checked 2026-12-25).
+
+## Applied
+
+`SmatchetLocalization::BuiltInKeys` returns the table's keys, and a case in `tests/Core/LocalizationCoverage.test.cpp` fails on one that is there twice. A planted duplicate fails it. The table has 1,672 keys and none repeats.
+
+- 2026-12-26 · orchestrator · [test] · P2 — CI counts a skipped UI test as passed, so a broken one can hide behind its skip
+  Details: the Bucket-E lane of PR #3372 reported "844/844 passed", 380 of them skipped. Most of those wait for a fixture that another lane sets up, but nothing checks that each test runs in at least one lane. Some do not. Two of them, `NotificationCenter/OpenViaToastClickRequest_RendersRowsAndClears` and `FuncSizeWindowRender/AuditWindow_RendersAndShowsRefreshButton`, returned early under software GL, with a comment that they pass on real GL. They failed there on every run, because the tests were out of date (a second click to confirm, an icon button's id); both are fixed and no longer skip. Two more tests still skip for the same stated reason and pass on a real display: `FuncSizeMainUi/BulkImportWindow_RendersAndShowsLoadFile` and `TrackerFirstRun/VerifiedPinClearsOnWindowClose`. No CI lane runs those two. Nor does one run the two cases in `linear_deterministic_backend.test.cpp`, `MobileDesktopLayout/RoundTrip_KeepsEveryWindowDocked`, `DockedTabFocus/DockedSibling_SelectDockedTabRaisesTab`, `AiAssistant/DockSwap_LiveHostProbe_PanelMigratesNode` or `ScenarioLuaProvider/WorkingDirectoryScriptIsIgnored`: found by comparing the skips in that log with what the other lanes select.
+  Concrete next action: have the lanes write the names of the tests they really ran, and fail a check that compares the union with the registered tests, apart from a short list with a reason per name. Then find out why the two tests with a software-GL skip fail there, and drop `SmatchetUiTestIsHeadlessSoftwareGl`.
+  Status: applied (2026-12-28)
+  Applied 2026-12-28. `ui_test.run` writes the names of the tests that ran, skipped and failed to a file when `SMATCHET_UI_TEST_RECORD_DIR` is set, each bucket-E job uploads those files, and the CI job "Every UI test runs in a lane" (`scripts/ci/ui-test-coverage.py`) fails on a test that skipped in all of them. `tests/ui/not-run-in-ci.txt` lists the exceptions, each with a reason. The software-GL skips and `SmatchetUiTestIsHeadlessSoftwareGl` are gone: both tests pass under software GL, alone and inside the full run. The Linear pair, the grid header's fixture case and two hierarchy groups joined the fixture lane. The mobile round trip could run nowhere, because the test engine detaches the layout file while a test runs; the test now attaches one. The docked-tab case docked its windows before they existed, and one of its assertions (focus alone never raises a docked tab) was wrong.
+
+# The release workflow does not capture the release's fixture set by itself
+
+- **Category**: test
+- **Priority**: P2
+- **Date**: 2026-12-26
+- **Status**: applied
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+Release gate R4 ([plan](../../plans/shipped/release-gate-r4-release-fixtures.md)) keeps the data each published build writes under `tests/fixtures/releases/<version>/` and opens every set with current code in `tests/Core/ReleaseFixturesCompat.test.cpp`. The sets for v0.6.9 and v0.7.0 were captured by dispatching `.github/workflows/release-fixtures-capture.yml`. Nothing makes the next release add its own set: the release workflow was being changed by another pull request (release gates R1 and R2) when R4 landed, so the capture was left as a manual dispatch described in `tests/fixtures/releases/README.md` § Adding the set for a new release. A release that skips it leaves that version's data format untested from then on, and nothing fails.
+
+## Resolution
+
+- `release.yml` captures the set from the zip it built (`capture-fixtures`, a gate: `publish` needs it) and, once the release is public, pushes it to the branch `release-fixtures/<tag>` (`store-fixtures`). A person opens the pull request from the link in the run summary: one opened with the run's own token would start no checks.
+- `prove-commit` refuses a release while an earlier published one has no set in the tagged commit (`capture-release-fixtures.py published`).
+- The same capture (`scripts/publish/capture-built-release.sh`) runs on every develop commit in `windows-x64-installer`. Trying it on a current build found that `config.set` had come to need a confirmation, which would have stopped the next release at the capture; the script now confirms when the build asks.
+- Not needed yet: a reader for `smatchet_field_catalog_cache.json`. The Linear fixture backend still writes none, and `ReleaseFixturesCompat.test.cpp` fails on a file it has no reader for.
+
+- 2026-12-28 · orchestrator · [test] · P2 — A pull request that changes a contract snapshot can go stale while it waits, with every check green
+  Details: #3478 added `tests/contracts/commands-app.snap`. While it waited for runners, #3456 landed on `develop` and gave two arguments that file records (`ai.send-once timeout-ms`, `whisper.transcribe-once seconds`) a range. There was no text conflict, and the checks of #3478 had run against the `develop` from before #3456, so both pull requests could be green and `develop` red after the second merge. It was noticed by reading; no gate would have. The opposite order has the same gap: a pull request that changes a surface and branched before a snapshot of it existed holds no snapshot in its diff. The same holds for any snapshot that waits: `commands.snap`, `mcp-tools.snap`, `config-keys.snap`, `lua-api*.snap`, the tracker request files and the `*-app.snap` files.
+  Concrete next action: add a check that needs no build, before the merge and in the all-checks-green sweep. Take the `develop` commits between the one the pull request's tests ran against (first parent of the tested merge commit) and the tip. Block with "merge develop and run update-contract-snapshots.sh" in two cases: the pull request changes a `tests/contracts/*.snap` file and one of those commits touches a path the surfaces are built from; or the pull request touches such a path and one of those commits changes a `tests/contracts/*.snap` file. The enumerator is one list of paths kept in the check itself: `Source/Core/{include,src}/Commands/`, `Source/Core/{include,src}/Config/`, `Source/Core/{include,src}/Tracker/`, `Source/Core/src/AppController_LuaBindings*`, `Source/Core/include/Lua/`, `Source/Core/include/SmatchetDefaults.h`, `Source/Core/src/MarkdownToAdf.cpp`, `Source/Plugins/`, `tests/contracts/`, `tests/support/*Contract*`. Replay: for #3478 at `75d2dba0a`, `e70257e07` (#3456) touches `Source/Core/src/Commands/` and `Source/Plugins/Whisper/WhisperPlugin.cpp`, so the check blocks. Regenerating at the tip in the summary gate would be exact, but costs a build of both test binaries and, for the `*-app.snap` files, of the application. The path list is an approximation both ways: it also blocks on a commit that changes no surface (the cost is one merge of `develop`), and it misses a surface built from a path that is not on it.
+  Status: applied (2026-12-29)
+  Applied: `scripts/ci/stale-contract-snapshots.py`, started by `.github/workflows/stale-contract-snapshots.yml` when a push to `develop` touches a surface path or a snapshot. It publishes the status `Contract snapshots are current`, red on a stale head, which the merge gates block on like any other check. Two changes to the proposal. The tested `develop` commit is read from the creation time of the newest "Build and test" run, because GitHub does not keep the merge commit. The rule is narrower: a changed snapshot goes stale only when the same surface's snapshot changed on `develop`, and code only when `develop` got a NEW snapshot, since a pull request that changes a recorded surface is red in its own tests until it updates the file. A merge made before the workflow has run is still not stopped.
+  Last-reviewed: 2026-12-28

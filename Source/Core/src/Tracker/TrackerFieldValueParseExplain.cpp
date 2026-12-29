@@ -254,7 +254,10 @@ bool TryParseClockDuration(const std::string& s, DurationParse& out) {
     return true;
 }
 
-/// The whole text is one number with no unit. Returns true when that is the shape.
+DurationParse ParseDurationTokens(const std::string& s);
+
+/// The whole text is one number with no unit. Returns true when that is the shape. A decimal is read only as hours:
+/// under the minutes default "1.5" more likely means hours, so it is asked about instead of guessed.
 bool TryParseBareNumber(const std::string& s, BareNumberUnit bareUnit, DurationParse& out) {
     std::size_t pos = 0;
     Decimal value;
@@ -263,6 +266,8 @@ bool TryParseBareNumber(const std::string& s, BareNumberUnit bareUnit, DurationP
     }
     if (value.TooManyDigits) {
         out = DurationFailure(ParseMessageId::DurationTooLong, std::string(), 0, 0);
+    } else if (value.HasPoint && bareUnit == BareNumberUnit::Hours) {
+        out = ParseDurationTokens(s + "h");
     } else if (value.HasPoint) {
         out = DurationFailure(ParseMessageId::DurationBareDecimal, s, 0, s.size());
     } else {

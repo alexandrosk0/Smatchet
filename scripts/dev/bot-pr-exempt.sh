@@ -54,7 +54,7 @@ _generator() {
 
 _mirrored() {  # <path> — is <path> an exact entry of $MIRRORED (if set)?
     [ -n "${MIRRORED:-}" ] || return 1
-    grep -vE '^[[:space:]]*(#|$)' "$MIRRORED" | grep -qxF -- "$1"
+    [ -n "$(grep -vE '^[[:space:]]*(#|$)' "$MIRRORED" | grep -xF -- "$1")" ]
 }
 
 _path_ok() {  # <generator> <path>

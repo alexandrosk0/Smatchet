@@ -119,7 +119,7 @@ assert_safe_slug() {
     case "$1" in
         .|..) die "Invalid slug '$1' — use only letters, digits, dot, underscore, hyphen." ;;
     esac
-    printf '%s' "$1" | grep -Eq '^[A-Za-z0-9._-]+$' \
+    grep -Eq '^[A-Za-z0-9._-]+$' <<<"$1" \
         || die "Invalid slug '$1' — use only letters, digits, dot, underscore, hyphen (no spaces or path separators)."
 }
 
@@ -152,8 +152,8 @@ live_session_count() {
     fi
     for entry in "$dir"/*; do
         [ -f "$entry" ] || continue
-        ts="$(sed -n 's/^ts=\([0-9][0-9]*\).*/\1/p' "$entry" | head -1)"
-        pid="$(sed -n 's/^ppid=\([0-9][0-9]*\).*/\1/p' "$entry" | head -1)"
+        ts="$(sed -n 's/^ts=\([0-9][0-9]*\).*/\1/p' "$entry" | head -1 || true)"
+        pid="$(sed -n 's/^ppid=\([0-9][0-9]*\).*/\1/p' "$entry" | head -1 || true)"
         if [ -n "${ts:-}" ] && [ "$((now - ts))" -lt 1800 ]; then
             live=$((live + 1))
             continue
@@ -260,9 +260,9 @@ resync_entry_is_live() {
     if command -v sr_entry_is_live >/dev/null 2>&1; then
         sr_entry_is_live "$_e" "$_now"; return $?
     fi
-    _ts="$(sed -n 's/^ts=\([0-9][0-9]*\).*/\1/p' "$_e" | head -1)"
+    _ts="$(sed -n 's/^ts=\([0-9][0-9]*\).*/\1/p' "$_e" | head -1 || true)"
     [ -n "${_ts:-}" ] && [ "$((_now - _ts))" -lt 1800 ] && return 0
-    _pid="$(sed -n 's/^ppid=\([0-9][0-9]*\).*/\1/p' "$_e" | head -1)"
+    _pid="$(sed -n 's/^ppid=\([0-9][0-9]*\).*/\1/p' "$_e" | head -1 || true)"
     [ -n "${_pid:-}" ] && [ "$_pid" -gt 0 ] && kill -0 "$_pid" 2>/dev/null
 }
 
@@ -316,7 +316,7 @@ cmd_resync() {
         elif [ -n "$sid" ] && [ "$base" != "$sid" ]; then
             echo "  overwriting sibling entry (--all): $base"
         fi
-        pid="$(sed -n 's/^ppid=\([0-9][0-9]*\).*/\1/p' "$entry" | head -1)"
+        pid="$(sed -n 's/^ppid=\([0-9][0-9]*\).*/\1/p' "$entry" | head -1 || true)"
         printf 'branch=%s\nsha=%s\nppid=%s\nts=%s\n' \
             "$cur_branch" "$cur_sha" "${pid:-0}" "$now" > "$entry"
         count=$((count + 1))

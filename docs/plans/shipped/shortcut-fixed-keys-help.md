@@ -130,7 +130,7 @@ None.
 - The French entries for the new texts were not added: `SmatchetLocalization.cpp` stayed under another branch's plan-lock for
   the whole effort. The texts fall back to English; French rows were added later (2026-12-23).
 - `app.shortcuts.open` drops any settings search query, and leaves the caret alone on the touch layout.
-- The `issue.new_draft` bullet moved to `docs/self-improvement/categories/debt/2026-12-17-new-draft-ignores-tracker-banner.md`.
+- The `issue.new_draft` bullet moved to `docs/self-improvement/categories/applied.md`.
 - Guide and table tests are in `tests/Core/KeybindingsConfig.test.cpp`; seed tests in `ConfigMigration.test.cpp`.
 - The keybindings-table UI test collapses System shortcuts in its replica window: the longer section makes it
   scroll, and the test engine's lookup of a gone item then leaves the table off screen.

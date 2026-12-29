@@ -48,7 +48,7 @@ cmake_basename() {
     [ -r "$f" ] || { echo "test-fetchcontent-cache-path-drift: unreadable CMake file: $f" >&2; return 2; }
     # Match: set(FETCHCONTENT_BASE_DIR "${CMAKE_SOURCE_DIR}/.fetchcontent-src" ...)
     # Tolerate single/double quotes and arbitrary leading whitespace.
-    line="$(grep -nE 'set[ \t]*\([ \t]*FETCHCONTENT_BASE_DIR[ \t]+["'"'"']' "$f" | head -1)"
+    line="$(grep -nE 'set[ \t]*\([ \t]*FETCHCONTENT_BASE_DIR[ \t]+["'"'"']' "$f" | head -1 || true)"
     if [ -z "$line" ]; then
         echo "test-fetchcontent-cache-path-drift: could not find a FETCHCONTENT_BASE_DIR set() in $f" >&2
         return 2

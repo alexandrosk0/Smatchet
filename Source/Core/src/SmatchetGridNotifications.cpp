@@ -16,7 +16,7 @@ constexpr auto kTrackerWarningToastStartupGrace = std::chrono::seconds(3);
 void MaybeToastTrackerConnectivityBanner(const AppController& app, UiDrawSession& d,
                                          const TrackerConnectivityBannerForUi& banner) {
     using Level = TrackerConnectivityBannerForUi::Level;
-    if (banner.Kind == Level::None) {
+    if (!banner.NeedsToast()) {
         d.lastToastedTrackerBannerKind = Level::None;
         d.lastToastedTrackerBannerMessage.clear();
         return;

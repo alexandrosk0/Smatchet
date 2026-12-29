@@ -132,6 +132,12 @@ std::string MixedValueLabel(const BulkFieldEditJob& job);
 /// True when `rowCount` is above `threshold` (default kConfirmThreshold): the confirm step runs.
 bool NeedsConfirm(int rowCount, int threshold = kConfirmThreshold);
 
+/// True when writing `values` empties the field: nothing to write, or only blank text.
+bool ClearsField(const std::vector<std::string>& values);
+/// True when a row that will be written (Pending) loses the value it holds. `rowValues` is parallel to `job.Rows`, as
+/// PrepareBulkFieldEditJob fills it. The confirm of such a write opens on Cancel (#3302).
+bool EmptiesAnyCell(const BulkFieldEditJob& job, const std::vector<std::vector<std::string>>& rowValues);
+
 /// A row's current value in the form the editors write: option ids for a choice field (resolved from the cached
 /// display string), the trimmed label strings for labels, the text itself for an Unsupported kind (a free value).
 /// Empty for an empty value; an entry it cannot resolve passes through as raw text (see AllEntriesResolve).

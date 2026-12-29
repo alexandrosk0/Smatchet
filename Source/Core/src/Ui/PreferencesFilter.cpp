@@ -74,7 +74,13 @@ void PreferencesFilter::AddDynamicMatch(const char* settingId) {
         return;
     }
     const SmatchetPrefsSchema::PrefsSettingDesc* setting = SmatchetPrefsSchema::FindSetting(settingId);
-    if (setting == nullptr || !matched_.insert(settingId).second) {
+    if (setting == nullptr) {
+        return;
+    }
+    if (matchedFuzzy_) {
+        ClearMatches();
+    }
+    if (!matched_.insert(settingId).second) {
         return;
     }
     sectionMatches_.insert(setting->SectionId);
@@ -145,10 +151,15 @@ void PreferencesFilter::RebuildIndex() {
     indexBuilt_ = true;
 }
 
-void PreferencesFilter::RecomputeMatches() {
+void PreferencesFilter::ClearMatches() {
     matched_.clear();
     sectionMatches_.clear();
     categoryMatches_.clear();
+    matchedFuzzy_ = false;
+}
+
+void PreferencesFilter::RecomputeMatches() {
+    ClearMatches();
     if (queryLower_.empty()) {
         return;
     }
@@ -162,6 +173,7 @@ void PreferencesFilter::RecomputeMatches() {
     // Tier 2: letters in order, only when the exact pass found nothing — a typo like "vsnc" still lands,
     // but fuzzy noise never joins exact hits (the same rule every picker list follows).
     if (matched_.empty()) {
+        matchedFuzzy_ = true;
         smatchet::textmatch::Scratch scratch;
         for (const Entry& entry : index_) {
             if (smatchet::textmatch::Match(query, entry.Haystack.data(), entry.Haystack.size(),

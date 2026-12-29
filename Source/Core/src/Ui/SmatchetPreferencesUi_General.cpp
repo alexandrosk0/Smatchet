@@ -28,6 +28,7 @@
 #endif
 
 #include "SmatchetPreferencesUi_detail.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "SmatchetUI.h"
 // AppController fan-in: these sections need only the update/quit (IAppMeta) and local-cache
 // (IAppSync) facets.
@@ -52,6 +53,10 @@
 #include <future>
 #include <string>
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" bool SmatchetUiTestQuitRequestsHeld(); // AppController_HostIntegration.cpp, UI-test builds only
+#endif
+
 #if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
 namespace {
 std::string GetCurrentExePath() {
@@ -69,6 +74,17 @@ std::string GetCurrentExePath() {
     return (_NSGetExecutablePath(buf, &sz) == 0) ? std::string(buf) : std::string();
 #else
     return std::string();
+#endif
+}
+
+// UI-test builds: true while a test holds the app's quit requests (the random-input UI monkey).
+// The restart button must then not start the second instance either, or the walk would go on
+// beside a detached copy that shares its profile. Always false in a shipped build.
+bool UiTestHoldsAppQuit() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    return SmatchetUiTestQuitRequestsHeld();
+#else
+    return false;
 #endif
 }
 
@@ -128,16 +144,14 @@ void DrawGeneralUpdatesSection(const IAppMeta& meta, UiDrawSession& d) {
         ImGui::SetItemTooltip("When enabled, startup and manual checks can target prerelease GitHub releases too.");
     }
     if (d.prefsFilter.ShowSetting("general.updates.check_now")) {
+        const bool checking = d.appUpdateCheckInFlight;
+        ImGui::BeginDisabled(checking);
         if (ImGui::Button("Check for Updates Now")) {
             d.appUpdateStartupCheckStarted = true;
-            d.appUpdateActionStatus.clear();
-            d.appUpdateCheckManual = true;
-            d.appUpdateCheckInFlight = true;
-            d.appUpdateFuture = std::async(std::launch::async, [&meta, cfg = d.cfg]() {
-                return meta.CheckForAppUpdate(cfg.UpdateIncludePrerelease);
-            });
+            smatchet::ui_detail::StartAppUpdateCheck(d, meta, true);
         }
-        if (d.appUpdateCheckInFlight) {
+        ImGui::EndDisabled();
+        if (checking) {
             ImGui::SameLine();
             ImGui::TextDisabled("(checking...)");
         }
@@ -297,7 +311,9 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
         ImGui::TextWrapped("Restart Unreal Editor for the storage-mode change to take effect.");
 #else
         if (ImGui::Button("Restart Smatchet now")) {
-            if (LaunchDetachedSelf()) {
+            if (UiTestHoldsAppQuit()) {
+                meta.RequestAppQuit(); // counted and dropped by the hold; nothing is relaunched
+            } else if (LaunchDetachedSelf()) {
                 s_storageModeChanged = false;
                 meta.RequestAppQuit();
             } else {
@@ -384,7 +400,8 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     ImGui::TextUnformatted("Local SQLite cache: tickets, offline queues, pending edits.");
     ImGui::SameLine();
     SmatchetHelpMarker::Render("prefs.local_data.recreate_intro.help",
-                               "Stored tickets, offline create queues, and pending field edits live in a "
+                               "Stored tickets, offline create queues, pending field edits, and the assistant "
+                               "conversation live in a "
                                "local SQLite file. Recreating it clears that data and the downloaded attachment copies "
                                "and icons; tracker credentials and views are not removed. A full issue "
                                "refresh runs afterward.");
@@ -449,9 +466,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                     "Unavailable while this session uses a cache file from an older "
                                                      "location. Restart Smatchet to move it first.")
                           : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
-                                                    "Permanently delete the local cache file and downloaded "
-                                                     "attachment copies and icons, and start with an empty "
-                                                     "database."));
+                                                    "Permanently delete the local cache file, with the saved "
+                                                     "assistant conversation, and downloaded attachment copies and "
+                                                     "icons, and start with an empty database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
@@ -462,8 +479,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     if (smatchet::ui::BeginDialog(s_recreateDialog, "Delete local database?###RecreateSqliteDbConfirm", nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped(
-            "This removes cached issues, downloaded attachment copies and icons, and any queued offline writes "
-            "stored on this machine. It does not delete anything on the tracker. Continue?");
+            "This removes cached issues, downloaded attachment copies and icons, any queued offline writes, and the "
+            "saved assistant conversation, pinned messages included, stored on this machine. It does not delete "
+            "anything on the tracker. Continue?");
         ImGui::Separator();
         // P2-M16: action-first order + the shared destructive styling, now drawn by the shared footer.
         const bool deleteClicked =

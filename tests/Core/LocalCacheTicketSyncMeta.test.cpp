@@ -84,6 +84,43 @@ TEST_SUITE("LocalCacheTicketSyncMeta") {
         CHECK(meta.at("A-1").SyncedAtEpochSec == 777);
     }
 
+    TEST_CASE(
+        "SaveTicketKeepingSyncMeta drops the columns only another pane fetched and keeps the meta (today, #3069)") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        CachedTicket wide = Row("A-1", "T1");
+        wide.fieldValues["priority"] = "High";
+        cache.SaveTicketsWithSyncMeta("K", {wide}, {Meta("T1", {"priority", "summary", "updated"})});
+        cache.SaveTicketKeepingSyncMeta("K", Row("A-1", "T1", "edited locally"));
+        CachedTicket got;
+        REQUIRE(cache.TryGetTicket("K", "A-1", got));
+        CHECK(got.GetFieldValue("summary") == "edited locally");
+        CHECK(got.GetFieldValue("priority").empty());
+        CHECK(cache.GetTicketSyncMeta("K").count("A-1") == 1u); // says the row still has them: no sync refetches it
+    }
+
+    TEST_CASE("SaveTicketKeepingSyncMeta drops the meta of another version than the row's own") {
+        SqliteMemFixture fx;
+        LocalCacheManager& cache = fx.Ref();
+        // A sync stored T2 after the edited copy was read at T1.
+        cache.SaveTicketsWithSyncMeta("K", {Row("A-1", "T2"), Row("A-2", "T2")},
+                                      {Meta("T2", {"summary", "updated"}), Meta("T2", {"summary", "updated"})});
+        cache.SaveTicketKeepingSyncMeta("K", Row("A-1", "T1", "edited locally"));
+
+        CachedTicket got;
+        REQUIRE(cache.TryGetTicket("K", "A-1", got));
+        CHECK(got.fieldValues["summary"] == "edited locally");
+        const auto meta = cache.GetTicketSyncMeta("K");
+        CHECK(meta.count("A-1") == 0u); // so the next delta sync fetches T2 again
+        CHECK(meta.count("A-2") == 1u);
+
+        // A row without a user edit leaves the other version alone.
+        cache.SaveTicketKeepingSyncMeta("K", Row("A-2", "T1", "older, with comments"), /*keepOtherVersion=*/true);
+        REQUIRE(cache.TryGetTicket("K", "A-2", got));
+        CHECK(got.fieldValues["summary"] != "older, with comments");
+        CHECK(cache.GetTicketSyncMeta("K").at("A-2").RemoteUpdated == "T2");
+    }
+
     TEST_CASE("DeleteTicket and DeleteTickets remove the meta with the row") {
         SqliteMemFixture fx;
         LocalCacheManager& cache = fx.Ref();

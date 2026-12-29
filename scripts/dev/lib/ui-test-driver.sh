@@ -35,8 +35,7 @@
 #                                     2026-08-06-bucket-e-prefs-body-and-modal-inhibition (c));
 #         SMATCHET_UITEST_FAIL_HOLLOW_RUN=1
 #                                   — a run whose every case logged "SKIP: ..." and
-#                                     returned reports failed, not passed (the
-#                                     software-GL carve-out is exempt). Set it to 0
+#                                     returned reports failed, not passed. Set it to 0
 #                                     after the call in a driver whose whole filter
 #                                     may legitimately skip.
 #         SMATCHET_DB_PATH=<dir>/Smatchet_LocalCache.sqlite
@@ -134,7 +133,8 @@ _UI_TEST_DRIVER_DEV_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 _UI_TEST_EXE_SOURCES=(Source/Core Source/Plugins Source/Standalone tests/ui
     tests/support/JiraFakeTrackerFixture.cpp tests/support/JiraFakeTrackerFixture.h
     tests/support/FakeNetworkSwitch.h tests/support/FakeTrackerClient.h
-    tests/support/RequestedDomainLog.h
+    tests/support/CommandContractEntries.h tests/support/ConfigContractEntries.h
+    tests/support/ContractSnapshot.h tests/support/RequestedDomainLog.h
     tests/support/ScriptedTrackerBackendFactory.h)
 
 # Seed for a configured profile (see ui_test_isolate_home --seed).
@@ -198,8 +198,9 @@ ui_test_isolate_home() {
         shift
     done
     if [ -n "${SMATCHET_UI_TEST_HOME:-}" ]; then
-        UI_TEST_HOME="$SMATCHET_UI_TEST_HOME"
-        mkdir -p "$UI_TEST_HOME"
+        mkdir -p "$SMATCHET_UI_TEST_HOME"
+        # Absolute: a driver may start the app from another folder.
+        UI_TEST_HOME="$(cd "$SMATCHET_UI_TEST_HOME" && pwd)"
         echo "[$tag] user-data dir pinned to $UI_TEST_HOME (kept on exit)"
         echo "[$tag] profile state (imgui.ini, config, views, panes, SQLite cache) persists across pinned runs — a red here may be"
         echo "[$tag] stale state; re-run unpinned to confirm before believing it."
@@ -293,7 +294,7 @@ ui_test_probe() {
     return 0
 }
 
-_ui_test_smatchet_running() { tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null | grep -qi 'smatchet\.exe'; }
+_ui_test_smatchet_running() { grep -qi 'smatchet\.exe' <<<"$(tasklist //FI "IMAGENAME eq Smatchet.exe" //NH 2>/dev/null)"; }
 
 ui_test_reap_lingering() {
     local grace="${1:-10}" waited=0
