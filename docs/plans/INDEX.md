@@ -273,6 +273,7 @@ The table below is **auto-generated** by `agents/scripts/core/test-plan-index.sh
 | [`release-gate-r4-release-fixtures`](shipped/release-gate-r4-release-fixtures.md) | 2026-12-26 | Plan — Release gate R4: release fixtures kept forever, and an explicit cache format version |
 | [`release-gate-r6-contract-snapshots`](shipped/release-gate-r6-contract-snapshots.md) | 2026-12-26 | release gate R6 — snapshot tests that freeze the command, MCP tool, Lua API, config key and tracker request contracts |
 | [`linear-account-identity`](shipped/linear-account-identity.md) | 2026-12-27 | Plan — Linear writes and rows belong to their account |
+| [`release-gate-r5-differential`](shipped/release-gate-r5-differential.md) | 2026-12-28 | Release gate R5 — drive the previous release and the candidate with one generated script, compare command answers, tracker requests, cache database, settings files and screenshots, and fail on any difference the approved-changes file does not name. |
 <!-- END auto-plan-index -->
 
 ### Notes

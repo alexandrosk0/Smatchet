@@ -62,6 +62,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 using smatchet::cmd::CommandContext;
@@ -317,11 +318,18 @@ struct FakeMutations : IAppTicketMutations {
     std::vector<std::string> RevertBases;          ///< SubmitFieldEditWithBase conflict bases, in order
     std::string PaneBackendKey;                    ///< the focused pane's tracker
     std::string PaneAccount;                       ///< the mark of its account
+    std::string PaneId;                            ///< the focused pane
+    std::uint64_t PaneGeneration = 0;              ///< its backend generation
+    std::string FocusAfterFirstSend;               ///< non-empty: the user clicks this pane during the first edit
+    mutable std::vector<std::string> FieldLookups; ///< the pane focused at every field lookup, in order
+    std::vector<std::string> WrittenTo;            ///< the pane of every edit, comment, worklog and create, in order
+    std::vector<std::string> CreatesQueuedFor;     ///< the tracker of every create queued for a named one
     bool IsShuttingDown() const override {
         return ShutdownAfterSends >= 0 && static_cast<int>(SentIds.size()) >= ShutdownAfterSends;
     }
     // A copy the caller owns: a handler that let the handle go before reading the field reads freed memory.
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string& fieldId) const override {
+        FieldLookups.push_back(PaneId);
         if (fieldId == "status") {
             return std::make_shared<const TrackerField>(StatusField);
         }
@@ -336,8 +344,10 @@ struct FakeMutations : IAppTicketMutations {
     }
     PendingActionTarget LatchPendingActionTarget() const override {
         PendingActionTarget target;
+        target.PaneId = PaneId;
         target.BackendKey = PaneBackendKey;
         target.QueuedAccount = PaneAccount;
+        target.BackendGeneration = PaneGeneration;
         return target;
     }
     PendingActionTarget LatchPendingActionTargetForPane(const std::string& paneId) const override {
@@ -345,9 +355,13 @@ struct FakeMutations : IAppTicketMutations {
         target.PaneId = paneId;
         return target;
     }
-    PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget&, const std::string& issueId,
+    PendingActionSubmitResult SubmitFieldEditOrQueue(const PendingActionTarget& target, const std::string& issueId,
                                                      const TrackerField&,
                                                      const std::vector<std::string>& values) override {
+        WrittenTo.push_back(target.PaneId);
+        if (!FocusAfterFirstSend.empty()) {
+            PaneId = FocusAfterFirstSend;
+        }
         LastEditIssue = issueId;
         LastEditValues = values;
         SentIds.push_back(issueId);
@@ -375,19 +389,25 @@ struct FakeMutations : IAppTicketMutations {
     }
     std::vector<UnrunFieldEditJob> UnrunJobs; ///< StashUnrunFieldEdits calls, in order
     void StashUnrunFieldEdits(UnrunFieldEditJob job) override { UnrunJobs.push_back(std::move(job)); }
-    PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget&, const std::string&,
+    PendingActionSubmitResult SubmitOrQueueComment(const PendingActionTarget& target, const std::string&,
                                                    const std::string&) override {
+        WrittenTo.push_back(target.PaneId);
         PendingActionSubmitResult r = Outcome(CommentOutcome, "comment rejected");
         r.HeldForSite = HeldForSite;
         return r;
     }
-    PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget&, const std::string&,
+    PendingActionSubmitResult SubmitOrQueueWorklog(const PendingActionTarget& target, const std::string&,
                                                    const std::string& timeSpent, const std::string&, const std::string&,
                                                    const std::string&, const std::string&) override {
+        WrittenTo.push_back(target.PaneId);
         LastWorklogTimeSpent = timeSpent;
         return Outcome(WorklogOutcome, "worklog rejected");
     }
-    using IAppTicketMutations::QueueCreateOffline; // the latched-namespace overload keeps its default
+    std::int64_t QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
+                                    std::string& outError) override {
+        CreatesQueuedFor.push_back(backendKey);
+        return QueueCreateOffline(draft, outError);
+    }
     std::int64_t QueueCreateOffline(const IssueDraft&) override { return QueuedId; }
     std::int64_t QueueCreateOffline(const IssueDraft&, std::string& outError) override {
         outError = QueueRefusal;
@@ -395,6 +415,7 @@ struct FakeMutations : IAppTicketMutations {
     }
     std::string QueueRefusal; // why a queue-offline create returned 0 (the recreating cache), empty for no reason
     std::future<IssueCreateResult> CreateIssueAsync(const IssueDraft& draft, smatchet::ui::CancelToken) override {
+        WrittenTo.push_back(PaneId);
         std::promise<IssueCreateResult> p;
         IssueCreateResult r;
         r.Ok = CreateOk;
@@ -1592,6 +1613,103 @@ TEST_CASE("ticket.* mutations — catalog lookup, dry-run diff, worklog formatti
     }
 }
 
+// A toolbar button or a shortcut runs a confirmed command on a worker; by then the user may have clicked another pane.
+TEST_CASE("ticket.* — a command confirmed for one pane never writes to a pane focused since") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading worker;
+    mut.PaneId = "left";
+    mut.PaneBackendKey = "Jira|left.example";
+    CommandContext ctx;
+    ctx.Threading = &worker;
+    ctx.ConfirmedDestructive = true;
+    ctx.ConfirmedTarget = std::make_shared<const PendingActionTarget>(mut.LatchPendingActionTarget());
+
+    const nlohmann::json comment = {{"id", "PROJ-1"}, {"body", "hi"}};
+    const nlohmann::json worklog = {{"id", "PROJ-1"}, {"seconds", 60}};
+    const nlohmann::json queuedCreate = {{"projectKey", "PROJ"}, {"summary", "s"}, {"offline", true}};
+    const nlohmann::json fields = {{"status", "Done"}};
+    const nlohmann::json ids = {"PROJ-1"};
+    const std::vector<std::pair<std::string, nlohmann::json>> readsThePane = {
+        {"ticket.set_field", {{"id", "PROJ-1"}, {"field", "status"}, {"value", "Done"}}},
+        {"ticket.transition", {{"id", "PROJ-1"}, {"toStatus", "Done"}}},
+        {"ticket.set_fields", {{"id", "PROJ-1"}, {"fields", fields}}},
+        {"ticket.set_field_bulk", {{"ids", ids}, {"field", "status"}, {"value", "Done"}}},
+        {"ticket.create", {{"projectKey", "PROJ"}, {"summary", "s"}}},
+    };
+
+    // Same pane: everything runs there.
+    for (const auto& command : readsThePane) {
+        CAPTURE(command.first);
+        mut.WrittenTo.clear();
+        CHECK(reg.Dispatch(command.first, command.second, ctx).Ok);
+        CHECK(mut.WrittenTo == std::vector<std::string>{"left"});
+    }
+
+    mut.PaneId = "right";
+    mut.PaneBackendKey = "Jira|right.example";
+    // What needs only the target still goes to the confirmed pane.
+    mut.WrittenTo.clear();
+    mut.CreatesQueuedFor.clear();
+    CHECK(reg.Dispatch("ticket.add_comment", comment, ctx).Ok);
+    CHECK(reg.Dispatch("ticket.add_worklog", worklog, ctx).Ok);
+    CHECK(mut.WrittenTo == std::vector<std::string>{"left", "left"});
+    CHECK(reg.Dispatch("ticket.create", queuedCreate, ctx).Ok);
+    CHECK(mut.CreatesQueuedFor == std::vector<std::string>{"Jira|left.example"});
+    // What reads the focused pane's fields or issues is refused.
+    mut.WrittenTo.clear();
+    for (const auto& command : readsThePane) {
+        CAPTURE(command.first);
+        const CommandResult r = reg.Dispatch(command.first, command.second, ctx);
+        CHECK_FALSE(r.Ok);
+        CHECK(r.Error.Message.find("nothing was written") != std::string::npos);
+    }
+    CHECK(mut.WrittenTo.empty());
+
+    // A field the other tracker does not have is no reason to ask for a catalog refresh.
+    const nlohmann::json unknown = {{"id", "PROJ-1"}, {"field", "nosuch"}, {"value", "x"}};
+    CHECK(reg.Dispatch("ticket.set_field", unknown, ctx).Error.Message.find("nothing was written") !=
+          std::string::npos);
+
+    // The same pane, moved to another tracker, connection or account meanwhile, is not what the user confirmed either.
+    const auto refused = [&]() {
+        return !reg.Dispatch(readsThePane[0].first, readsThePane[0].second, ctx).Ok && mut.WrittenTo.empty();
+    };
+    mut.PaneId = "left";
+    CHECK(refused());
+    mut.PaneBackendKey = "Jira|left.example";
+    mut.PaneGeneration = 1;
+    CHECK(refused());
+    mut.PaneGeneration = 0;
+    mut.PaneAccount = "another";
+    CHECK(refused());
+    mut.PaneAccount.clear();
+    CHECK_FALSE(refused()); // back to what was confirmed
+    mut.WrittenTo.clear();
+
+    // No confirmed pane (command line, MCP, palette): the focused one, as before.
+    ctx.ConfirmedTarget = nullptr;
+    CHECK(reg.Dispatch("ticket.add_comment", comment, ctx).Ok);
+    CHECK(mut.WrittenTo == std::vector<std::string>{"left"});
+}
+
+TEST_CASE("ticket.set_fields — every field is read before the first send, in the pane it is written to") {
+    FakeMutations mut;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    mut.PaneId = "left";
+    mut.FocusAfterFirstSend = "right";
+    const nlohmann::json fields = {{"nosuch", "x"}, {"status", "Done"}, {"zz", "y"}};
+    const CommandResult r =
+        reg.Dispatch("ticket.set_fields", {{"id", "PROJ-1"}, {"fields", fields}}, AutomationCtx(/*confirmed*/ true));
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["results"]["status"]["ok"] == true);
+    CHECK((*r.Data)["results"]["zz"]["ok"] == false);
+    CHECK(mut.WrittenTo == std::vector<std::string>{"left"});
+    CHECK(mut.FieldLookups == std::vector<std::string>{"left", "left", "left"});
+}
+
 // #2697: a quit mid-job must not lose the rows not sent yet. They go to the offline queue with no network request, in
 // order, and replay on the next start; a row the queue refuses is reported as failed with the reason, never skipped.
 TEST_CASE("ticket.set_field_bulk — a quit queues the rows not sent yet, in order, without sending them") {
@@ -1850,6 +1968,24 @@ struct RefusingThreading : HeldTaskThreading {
 };
 
 } // namespace
+
+TEST_CASE("ticket.revert_bulk — confirmed for one pane, refused in another one of the same tracker") {
+    RevertRig rig;
+    rig.Mut.PaneId = "left";
+    REQUIRE(rig.Set("Done").Ok);
+    rig.Ctx.ConfirmedTarget = std::make_shared<const PendingActionTarget>(rig.Mut.LatchPendingActionTarget());
+
+    rig.Mut.WrittenTo.clear();
+    rig.Mut.PaneId = "right";
+    const CommandResult refused = rig.Revert(1);
+    CHECK_FALSE(refused.Ok);
+    CHECK(refused.Error.Message.find("nothing was written") != std::string::npos);
+    CHECK(rig.Mut.WrittenTo.empty());
+
+    rig.Mut.PaneId = "left"; // the refusal did not use the job up
+    CHECK(rig.Revert(1).Ok);
+    CHECK(rig.Mut.WrittenTo == std::vector<std::string>{"left"});
+}
 
 TEST_CASE("ticket.revert_bulk — writes each previous value back against the value the job wrote") {
     RevertRig rig;
@@ -2790,8 +2926,8 @@ TEST_CASE("config.set of the site leaves the stored token out of the next start 
     smatchet_tests::TestEnvGuard env;
     struct Backend {
         std::string Cmd;
-        std::string TrackerConfig::*Url;
-        std::string TrackerConfig::*Token;
+        std::string TrackerConfig::* Url;
+        std::string TrackerConfig::* Token;
         std::string Site;
     };
     const std::vector<Backend> backends = {

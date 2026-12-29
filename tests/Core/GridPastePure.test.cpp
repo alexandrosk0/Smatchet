@@ -68,7 +68,7 @@ TrackerField DateField(const char* type) {
 
 PasteValueInput In(const std::string& text, const std::string& exact = std::string(),
                    const std::string& current = std::string()) {
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     in.Text = text;
     in.Exact = exact;
     in.Current = current;
@@ -329,6 +329,19 @@ TEST_CASE("ResolveCellText: a duration is read the tolerant way and written in i
     CHECK(ok);
 }
 
+TEST_CASE("ResolveCellText: a duration with no unit is read in the user's unit") {
+    bool ok = false;
+    TrackerField estimate;
+    estimate.Id = "timeoriginalestimate";
+    PasteValueInput in = In("2");
+    CHECK(Resolve(estimate, in, &ok) == Values{"2m"});
+    in.BareUnit = TrackerParseExplain::BareNumberUnit::Hours;
+    CHECK(Resolve(estimate, in, &ok) == Values{"2h"});
+    in.Text = "45m"; // a written unit always wins
+    CHECK(Resolve(estimate, in, &ok) == Values{"45m"});
+    CHECK(ok);
+}
+
 TEST_CASE("IsBulkFreeValueField: typed bulk edit takes date, date-time, text, number and duration fields") {
     TrackerField date;
     date.Id = "duedate";
@@ -374,9 +387,7 @@ TEST_CASE("ResolveCellText: a date-time keeps each row's own time of day") {
     dateTime.Id = "customfield_10020";
     dateTime.Type = "datetime";
     dateTime.Family = TrackerFieldFamily::DateTime;
-    PasteValueInput a;
-    a.Text = "2026-12-01";
-    a.Current = "2026-11-01T08:00:00.000+0000";
+    PasteValueInput a = In("2026-12-01", "", "2026-11-01T08:00:00.000+0000");
     PasteValueInput b = a;
     b.Current = "2026-11-02T17:30:00.000+0000";
     Values outA;
@@ -476,7 +487,7 @@ TEST_CASE("A name two people share says neither what to restore nor what a cell 
 
 TEST_CASE("ResolveCellText: an endless list is refused for a choice field (#3205)") {
     Values out;
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     in.Text = std::string(17 * 1024, ',') + "High";
     CHECK_FALSE(ResolveCellText(PriorityField(), in, Today(), out));
 }
@@ -488,7 +499,7 @@ TEST_CASE("ResolveCellText: a name that two options share is refused, their ids 
     sprint.AllowedValueOptions[0].Value = "Sprint 1";
     sprint.AllowedValueOptions[1].Id = "12";
     sprint.AllowedValueOptions[1].Value = "Sprint 1";
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     Values out;
     in.Text = "Sprint 1";
     CHECK_FALSE(ResolveCellText(sprint, in, Today(), out));
@@ -506,7 +517,7 @@ TEST_CASE("ResolveCellText: a person whose name the roster lists twice is refuse
     assignee.AllowedValueOptions[0].Value = "John Smith";
     assignee.AllowedValueOptions[1].Id = "712020:0e99e87c";
     assignee.AllowedValueOptions[1].Value = "John Smith_7120"; // the roster's name for the second account
-    PasteValueInput in;
+    PasteValueInput in(TrackerParseExplain::BareNumberUnit::Minutes);
     Values out;
     in.Text = "John Smith";
     CHECK_FALSE(ResolveCellText(assignee, in, Today(), out));

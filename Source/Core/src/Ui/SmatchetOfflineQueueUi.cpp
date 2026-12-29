@@ -1246,7 +1246,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::*Member;
+                std::string ConflictModalCtx::* Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -1852,13 +1852,13 @@ static const char* ScalarHintForKind(ScalarConflictKind kind) {
 // The value as it will be sent: an estimate is read the tolerant way ("1.5d", "90 m") and sent as "1d 4h" / "1h 30m".
 // `problem` is set when an estimate does not read, and Save value stays off until it does.
 static std::string ResolvedValueToSend(const std::string& typed, ScalarConflictKind kind,
+                                       TrackerParseExplain::BareNumberUnit bareUnit,
                                        TrackerParseExplain::ParseMessage& problem) {
     problem = TrackerParseExplain::ParseMessage();
     if (kind != ScalarConflictKind::Estimate) {
         return typed;
     }
-    const TrackerParseExplain::DurationParse parsed =
-        TrackerParseExplain::ParseDurationInput(typed, TrackerParseExplain::BareNumberUnit::Minutes);
+    const TrackerParseExplain::DurationParse parsed = TrackerParseExplain::ParseDurationInput(typed, bareUnit);
     if (parsed.Ok) {
         return parsed.Canonical;
     }
@@ -1921,7 +1921,9 @@ static void DrawConflictPaneScalar(OfflineDrawCtx& octx, const ConflictModalCtx&
     // The kind of value this field takes: a hint while it reads, the parser's reason while it does not (#115).
     const ScalarConflictKind kind = ScalarKindForField(cc.FieldId, cc.FieldKind);
     TrackerParseExplain::ParseMessage valueProblem;
-    const std::string valueToSend = ResolvedValueToSend(std::string(d.conflictResolveBuf.data()), kind, valueProblem);
+    const std::string valueToSend =
+        ResolvedValueToSend(std::string(d.conflictResolveBuf.data()), kind,
+                            TrackerParseExplain::BareUnitFromSetting(d.cfg.BareDurationIsHours), valueProblem);
     if (valueProblem.IsError()) {
         smatchet::ui::DrawInlineParseError(valueProblem);
     } else {

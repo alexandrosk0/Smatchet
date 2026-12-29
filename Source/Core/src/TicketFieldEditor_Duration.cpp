@@ -8,6 +8,7 @@
 
 #include "SmatchetLocalizedImGui.h"
 #include "TicketFieldEditorDurationPopupPure.h"
+#include "TicketFieldEditor_detail.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/DurationSuggestionsPure.h"
 #include "Ui/SmatchetUiSession.h"
@@ -126,7 +127,7 @@ std::vector<std::string> RowsFor(const FieldState& st, const char* text) {
         return std::vector<std::string>();
     }
     const TrackerParseExplain::DurationParse parsed =
-        TrackerParseExplain::ParseDurationInput(text, TrackerParseExplain::BareNumberUnit::Minutes);
+        TrackerParseExplain::ParseDurationInput(text, TypedDurationBareUnit());
     const bool filter = !parsed.Empty && ImHashStr(text) != st.TextAtOpen;
     return dl::VisibleRows(g_ui.cfg.DurationSuggestions, text, parsed.Ok ? parsed.Canonical : std::string(), filter);
 }

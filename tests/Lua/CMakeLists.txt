@@ -23,8 +23,8 @@ add_executable(SmatchetLuaTests
     LuaTimeout.test.cpp
     LuaStubsCompile.test.cpp
     LuaBindings.test.cpp
-    # Frozen contract surface (release gate R6): the names InitLuaCore registers and what the sandbox blocks,
-    # compared with tests/contracts/lua-api.snap. Header-only helper in tests/support.
+    # Frozen contract surface (release gate R6): the names InitLuaCore and RegisterLuaUiApi register and what
+    # the sandbox blocks, compared with tests/contracts/lua-api.snap and lua-api-ui.snap. Header-only helper in tests/support.
     LuaApiContractSnapshot.test.cpp
     # PR #1271 — pure doctest for the shared depth/node-bounded parse helper
     # (smatchet::json_safe::ParseBounded, Source/Core/include/Json/BoundedJsonParse.h)
@@ -47,6 +47,9 @@ add_executable(SmatchetLuaTests
     # FieldEditAuditSource, Logger, Commands::CommandRegistry/Command/FuzzyMatch)
     # are added below.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindingsCore.cpp"
+    # The registration of the UI-side Lua API, ImGui-free; LuaUiApiStubs.cpp gives its glue functions empty bodies.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp"
+    LuaUiApiStubs.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager.cpp"
     # ConfigManager god-file split (god-file-splits plan): companion Save/Load/Secret TUs.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Save.cpp"
@@ -94,6 +97,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     if(NOT SMATCHET_LLD_PROGRAM)
         set_source_files_properties(
             "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindingsCore.cpp"
+            "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp"
             PROPERTIES
                 COMPILE_OPTIONS "-mcmodel=large"
                 SKIP_PRECOMPILE_HEADERS ON)

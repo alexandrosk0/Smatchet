@@ -182,6 +182,9 @@ struct TrackerConfig {
     // When true (default), single click on a grid cell starts editing. False requires double-click.
     // Exposed in Preferences -> Editing -> Grid behaviour.
     bool SingleClickToEditGridCells = true;
+    // What a number with no unit means in a time field ("90"): minutes (false, Jira's default) or hours.
+    // Exposed in Preferences -> Editing -> Time estimates.
+    bool BareDurationIsHours = false;
     // When true (default), hovering any cell in a grid row tints the whole row so it's easy to
     // tell which row an ID/field belongs to. False restores the old per-cell hover highlight only.
     // Exposed in Preferences -> Editing -> Grid behaviour.
@@ -1150,8 +1153,15 @@ class ConfigManager {
     static bool JsonToInt(const nlohmann::json& v, int& out);
 
     static const char* GetDefaultImGuiDockLayoutIni();
-    static bool WriteDefaultImGuiSettingsFile();
-    static void EnsureDefaultImGuiSettingsFile();
+    /// The default layout with the panel and the primary side bar on the sides `cfg` asks for (PanelDockSide,
+    /// PrimarySideBarOnRight). The dock node ids are the same in every arrangement; the default sides give
+    /// GetDefaultImGuiDockLayoutIni() itself.
+    static std::string DefaultImGuiDockLayoutIniFor(const TrackerConfig& cfg);
+    static bool WriteDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    static void EnsureDefaultImGuiSettingsFile(const TrackerConfig& cfg);
+    /// Loads the config and makes GetImGuiSettingsPath() ready for ImGui: the default layout is written when the file
+    /// is missing or from an older kCurrentLayoutSchemaVersion. Every boot path calls it before it sets io.IniFilename.
+    static void PrepareImGuiSettingsForBoot();
 
     /** Normalize config tracker string to a stable backend bucket key (`Jira` or `Plane`). */
     static std::string NormalizeViewsBackendKey(const std::string& trackerType);

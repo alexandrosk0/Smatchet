@@ -574,7 +574,7 @@ bool SiteInputText(const char* label, char* buf, std::size_t bufSize, TrackerInp
     }
     if (!parse.Ok && buf[0] != '\0') {
         smatchet::ui::DrawInlineParseError(parse.Message);
-    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty()) {
+    } else if (g_siteRewriteNote.Buf == buf && !g_siteRewriteNote.Text.empty() && g_siteRewriteNote.Text == buf) {
         ImGui::TextDisabled(
             "%s", SmatchetLocalization::Format("prefs.site.using", "Using %s", g_siteRewriteNote.Text.c_str()));
     }
@@ -657,6 +657,20 @@ int DrawTrackerBackendSelection(UiDrawSession& d) {
     return currentItem;
 }
 
+// The site a Jira domain field names, read like the first site's: a pasted board URL gives its host. Text that is no
+// site gives "": stored as typed, "a.atlassian.net@other.example" would send the first site's token to the other
+// host.
+std::string JiraSiteFromField(const char* text) {
+    TrackerInputNormalise::SiteUrlParse site =
+        TrackerInputNormalise::NormaliseSiteField(text, TrackerInputNormalise::SiteField::JiraDomain);
+    return site.Ok ? std::move(site.Value) : std::string();
+}
+
+// True when an extra site's Domain field holds text that JiraSiteFromField refuses.
+bool JiraSiteRefused(const UiDrawSession::JiraBackendEditRow& row) {
+    return row.domain[0] != '\0' && JiraSiteFromField(row.domain).empty();
+}
+
 void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
     if (d.prefsFilter.ShowSetting("tracker.backend.jira_extra_sites")) {
         ImGui::Spacing();
@@ -670,8 +684,8 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
             if (ConsumePreferencesRevealRow(d, row.domain)) {
                 ImGui::SetScrollHereY(0.25f);
             }
-            SmatchetInput::TextBuf("Domain", row.domain, sizeof(row.domain),
-                                   SmatchetInput::ReplaceValueOptions(nullptr, ImGuiInputTextFlags_CharsNoBlank));
+            SiteInputText("Domain", row.domain, sizeof(row.domain), TrackerInputNormalise::SiteField::JiraDomain,
+                          "other.atlassian.net");
             SmatchetInput::TextBuf("Email", row.email, sizeof(row.email),
                                    SmatchetInput::ReplaceValueOptions(SmatchetLocalization::T(
                                        "prefs.tracker.jira_extras.email_hint", "optional — defaults to first site")));
@@ -699,19 +713,26 @@ void DrawTrackerJiraExtraBackends(UiDrawSession& d) {
                 .enterCommitted;
         ImGui::SameLine();
         if (ImGui::Button(SmatchetLocalization::T("prefs.tracker.jira_extras.add", "Add Jira site")) || enterAdds) {
-            const std::string host = smatchet::jira_backends::NormalizeJiraHost(d.extraJiraAddDomainBuf);
-            bool dup = host.empty() || smatchet::jira_backends::HostsMatch(d.extraJiraAddDomainBuf, d.domainBuf);
+            const std::string typed = JiraSiteFromField(d.extraJiraAddDomainBuf);
+            bool dup = smatchet::jira_backends::NormalizeJiraHost(typed).empty() ||
+                       smatchet::jira_backends::HostsMatch(typed, d.domainBuf);
             for (std::size_t i = 0; !dup && i < d.extraJiraRows.size(); ++i) {
-                if (smatchet::jira_backends::HostsMatch(d.extraJiraAddDomainBuf, d.extraJiraRows[i].domain)) {
+                if (smatchet::jira_backends::HostsMatch(typed, d.extraJiraRows[i].domain)) {
                     dup = true;
                 }
             }
             if (!dup) {
                 UiDrawSession::JiraBackendEditRow row;
-                CopyStringToBuffer(row.domain, std::string(d.extraJiraAddDomainBuf));
+                CopyStringToBuffer(row.domain, typed);
                 d.extraJiraRows.push_back(row);
                 d.extraJiraAddDomainBuf[0] = '\0';
             }
+        }
+        // The reason a text is no site, while it is in the field.
+        const TrackerInputNormalise::SiteUrlParse addSite = TrackerInputNormalise::NormaliseSiteField(
+            d.extraJiraAddDomainBuf, TrackerInputNormalise::SiteField::JiraDomain);
+        if (!addSite.Ok && d.extraJiraAddDomainBuf[0] != '\0') {
+            smatchet::ui::DrawInlineParseError(addSite.Message);
         }
     }
 }
@@ -1136,9 +1157,21 @@ void CopyTrackerBuffersToConfig(const UiDrawSession& d, TrackerConfig& cfg) {
     previousHosts.reserve(d.extraJiraRows.size());
     for (std::size_t i = 0; i < d.extraJiraRows.size(); ++i) {
         JiraBackendInstance inst;
-        inst.Domain = d.extraJiraRows[i].domain;
+        inst.Domain = JiraSiteFromField(d.extraJiraRows[i].domain);
         inst.Email = d.extraJiraRows[i].email;
         inst.ApiToken = d.extraJiraRows[i].token;
+        if (JiraSiteRefused(d.extraJiraRows[i])) {
+            // A saved site keeps what it has, a new token included in the refusal; a new row is dropped, and so is
+            // a saved one whose own text is no site (stored before this check existed).
+            const std::string& saved = d.extraJiraRows[i].originalDomain;
+            const auto it =
+                std::find_if(cfg.JiraBackends.begin(), cfg.JiraBackends.end(), [&saved](const JiraBackendInstance& b) {
+                    return b.Domain == saved && !JiraSiteFromField(b.Domain.c_str()).empty();
+                });
+            if (it != cfg.JiraBackends.end()) {
+                inst = *it;
+            }
+        }
         extras.push_back(std::move(inst));
         previousHosts.push_back(d.extraJiraRows[i].originalDomain);
     }
@@ -1465,6 +1498,8 @@ void SavePrefsStagedEdits(SmatchetUI& ui, AppController& app, UiDrawSession& d) 
 #endif
 }
 
+constexpr const char* kPrefsCloseGuardPopup = "Unsaved changes###PrefsTrackerCloseGuard";
+
 // Ctrl+S while the Preferences window (or one of its child panes) holds keyboard focus.
 bool PrefsSaveShortcutPressed(const UiDrawSession& d) {
     // The close gate armed the guard modal earlier this frame; it opens further down, so the
@@ -1747,6 +1782,7 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
     const bool connectionEdited =
         d.trackerConnectionTouched || TrackerConnectionBuffers(d) != d.trackerConnectionLoaded;
     const std::size_t submittedExtras = d.extraJiraRows.size();
+    const bool extraRefused = std::any_of(d.extraJiraRows.begin(), d.extraJiraRows.end(), JiraSiteRefused);
     const std::string previousJiraSiteKey = smatchet::cache_keys::ActiveJiraSiteCacheKey(d.cfg);
     const std::string previousLinearSiteKey = smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear");
     CopyTrackerBuffersToConfig(d, d.cfg);
@@ -1773,11 +1809,11 @@ void SmatchetUI::onPreferencesSaveAndSync(AppController& app, UiDrawSession& d) 
         row.originalDomain = d.cfg.JiraBackends[i].Domain;
         d.extraJiraRows.push_back(row);
     }
-    if (acceptedExtras < submittedExtras) {
+    if (extraRefused || acceptedExtras < submittedExtras) {
         SmatchetToastManager::Instance().Push(
             SmatchetLocalization::T("toast.jira_extra_rejected", "Jira site not saved"),
             SmatchetLocalization::T("toast.jira_extra_rejected.body",
-                                    "Empty or duplicate extra Jira domains were dropped."),
+                                    "Empty, invalid or duplicate extra Jira domains were not saved."),
             ToastType::Warning, 2500);
     }
     // First-run unlock: clear read-only AND latch reachability ONLY when the credentials being
@@ -2191,11 +2227,12 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // Connect (#76): the probe came back green. Save the way Save & Sync would, but only while the
     // fields still hold the values that were verified; an edit during the probe leaves the green
     // verdict, the "changed since last test" line and the Save & Sync button to the user.
-    // Not under the close guard: "Discard" there must still have something to discard.
+    // Not under the close guard: "Discard" there must still have something to discard. prefsTrackerCloseGuardOpen
+    // only asks for the dialog and is cleared as it opens, so an open dialog is asked for by name.
     if (d.trackerPrefsConnectSavePending) {
         d.trackerPrefsConnectSavePending = false;
-        if (!d.prefsTrackerCloseGuardOpen && d.preferencesBuffersLoaded &&
-            !d.trackerPrefsTestVerifiedFingerprint.empty()) {
+        const bool closeGuardUp = d.prefsTrackerCloseGuardOpen || ImGui::IsPopupOpen(kPrefsCloseGuardPopup);
+        if (!closeGuardUp && d.preferencesBuffersLoaded && !d.trackerPrefsTestVerifiedFingerprint.empty()) {
             TrackerConfig toSave = d.cfg;
             CopyTrackerBuffersToConfig(d, toSave);
             if (TrackerSetupPure::CredentialFingerprint(toSave) == d.trackerPrefsTestVerifiedFingerprint) {
@@ -2217,12 +2254,12 @@ void SmatchetUI::drawPreferencesWindow(AppController& app, UiDrawSession& d, boo
     // with the dirty state resolved (resetPreferencesWindowState drops the buffers, so
     // the gate's re-check short-circuits instead of reopening the modal forever).
     if (d.prefsTrackerCloseGuardOpen) {
-        ImGui::OpenPopup("Unsaved changes###PrefsTrackerCloseGuard");
+        ImGui::OpenPopup(kPrefsCloseGuardPopup);
         d.prefsTrackerCloseGuardOpen = false;
     }
     // Keys: smatchet::ui::ConfirmFooter. Saving is not destructive, so Enter saves; Esc keeps editing.
     static smatchet::ui::DialogScopeState s_closeGuardDialog;
-    if (smatchet::ui::BeginDialog(s_closeGuardDialog, "Unsaved changes###PrefsTrackerCloseGuard", nullptr,
+    if (smatchet::ui::BeginDialog(s_closeGuardDialog, kPrefsCloseGuardPopup, nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         // Name the domain that is actually dirty: the Tracker wording is kept verbatim for the
         // Tracker-only case; an uncommitted MCP field (#2133) and the Assistant's staged edits

@@ -247,3 +247,21 @@ TEST_CASE("contract snapshot helper: only \"1\" asks for a write, and any non-em
     CHECK_FALSE(PolicyFromValues("1", "").RunningOnCi);
     CHECK_FALSE(PolicyFromValues("1", nullptr).RunningOnCi);
 }
+
+TEST_CASE("contract snapshot helper: the difference of two profiles holds added, changed and lost entries only") {
+    Entries base;
+    base["same"] = "function";
+    base["changed"] = "function";
+    base["lost"] = "function";
+    Entries profile;
+    profile["same"] = "function";
+    profile["changed"] = "table";
+    profile["added"] = "function";
+
+    Entries expected;
+    expected["changed"] = "table";
+    expected["lost"] = smatchet_tests::contract::kMissingInProfile;
+    expected["added"] = "function";
+    CHECK(smatchet_tests::contract::DifferenceFrom(base, profile) == expected);
+    CHECK(smatchet_tests::contract::DifferenceFrom(base, base).empty());
+}

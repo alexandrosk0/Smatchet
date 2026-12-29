@@ -31,6 +31,11 @@ class FakeAttachmentAppUpdateDeps : public IAttachmentAppUpdateDeps {
     bool OpenUrlStarts = true;
     /// Scripted connectivity: what IsTrackerOffline reports.
     bool OfflineImpl = false;
+    /// Scripted shutdown: what IsShuttingDown reports.
+    bool ShuttingDownImpl = false;
+    /// The app starts closing once IsShuttingDown was asked this many times; negative: never.
+    int ShutsDownAfterChecks = -1;
+    mutable int ShutdownChecks = 0;
 
     // --- IAttachmentAppUpdateDeps overrides ---------------------------------------------------
 
@@ -45,6 +50,11 @@ class FakeAttachmentAppUpdateDeps : public IAttachmentAppUpdateDeps {
     void RequestAppQuit() const override { const_cast<FakeAttachmentAppUpdateDeps*>(this)->RequestAppQuitCalls++; }
 
     bool IsTrackerOffline() const override { return OfflineImpl; }
+
+    bool IsShuttingDown() const override {
+        const int earlier = ShutdownChecks++;
+        return ShuttingDownImpl || (ShutsDownAfterChecks >= 0 && earlier >= ShutsDownAfterChecks);
+    }
 };
 
 } // namespace smatchet_tests

@@ -11,7 +11,8 @@
 //
 // A local edit shows at once and is saved a moment later. Until its save lands the cache holds the older row, so the
 // edit is recorded here too (RecordEditedRow): every read is overlaid with it, the save of an earlier edit of the same
-// ticket does not replace it (IsNewestEdit), and a change probe that was already on its way skips it (EditedSince).
+// ticket does not replace it (IsNewestEdit), and a change probe or a sync that was already on its way skips it
+// (EditedSince).
 
 #include "CachedTicketTypes.h"
 
@@ -60,11 +61,15 @@ class LocalRefreshGate {
     }
 
     /// Records `row`, a local edit applied to the roster whose save is only queued, and returns the number that names
-    /// this edit. Call under the roster's lock, in the same scope as the apply.
-    std::uint64_t RecordEditedRow(std::uint64_t generation, const std::string& backendKey, const CachedTicket& row) {
+    /// this edit. Call under the roster's lock, in the same scope as the apply. `userEdit` false: the row only gained
+    /// what was read from the tracker (a comment thread), so EditedSince does not count it.
+    std::uint64_t RecordEditedRow(std::uint64_t generation, const std::string& backendKey, const CachedTicket& row,
+                                  bool userEdit = true) {
         const std::uint64_t edit = Begin();
         PutRecord(edit, generation, backendKey, row, true);
-        lastEdit_[row.id] = edit;
+        if (userEdit) {
+            lastEdit_[row.id] = edit;
+        }
         return edit;
     }
 
@@ -94,7 +99,8 @@ class LocalRefreshGate {
         return it != lastEdit_.end() && it->second > mark;
     }
 
-    /// Drops the edits EditedSince no longer has to know about. Call under the roster's lock.
+    /// Drops the edits EditedSince no longer has to know about. Call under the roster's lock. Only a change probe calls
+    /// it, and none is issued while a sync runs, so the edits a running sync asks about stay.
     void ForgetEditsBefore(std::uint64_t mark) {
         for (std::unordered_map<std::string, std::uint64_t>::iterator it = lastEdit_.begin(); it != lastEdit_.end();) {
             it = it->second < mark ? lastEdit_.erase(it) : std::next(it);

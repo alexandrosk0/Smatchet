@@ -454,6 +454,14 @@ class TicketSyncService {
     smatchet::sync::RefusedKeySet refusedKeys_;
     /// The apply drain's id -> index map, kept for the whole session (UI thread).
     smatchet::sync::ActiveRowIndex mergeIndex_;
+    /// `ITicketSyncDeps::MarkLocalEdits` as the session started. A row edited here after it keeps the edit: what the
+    /// session fetched may be the row from before it. Written on the UI thread before the worker starts, then only
+    /// read.
+    std::uint64_t sessionEditMark_ = 0;
+    /// Worker, right after `stored` was written to the cache: has the rows edited in the pane since the check before
+    /// that write stored again, since theirs may have landed first. An edit made later is saved after it anyway. Done
+    /// here and not at the merge, because a superseded or cancelled session never merges.
+    void ResaveRowsEditedMeanwhile_(const std::vector<CachedTicket>& stored);
     /// Fills `sessionMeta_` from the cache (worker thread). Returns the error text when the read failed (the
     /// snapshot is then empty), empty on success.
     std::string LoadSessionMeta();

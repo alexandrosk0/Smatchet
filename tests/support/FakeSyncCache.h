@@ -111,6 +111,11 @@ class FakeSyncCache : public ISyncCache {
         std::lock_guard<std::mutex> lk(m_);
         failSaveCountdown_ = nthFromNow;
     }
+    /// Test switch: run `fn` once on the saving thread, right before the next SaveTicketsWithSyncMeta writes.
+    void RunBeforeNextSaveWithMeta(std::function<void()> fn) {
+        std::lock_guard<std::mutex> lk(m_);
+        beforeNextSaveWithMeta_ = std::move(fn);
+    }
     /// Test switch: GetTicketSyncMeta throws std::runtime_error("scripted meta read failure").
     void FailGetSyncMeta(bool on) {
         std::lock_guard<std::mutex> lk(m_);
@@ -143,6 +148,14 @@ class FakeSyncCache : public ISyncCache {
     }
     void SaveTicketsWithSyncMeta(const std::string& backendKey, const std::vector<CachedTicket>& batch,
                                  const std::vector<TicketSyncMeta>& metas, bool overwriteOlder = false) override {
+        std::function<void()> hook;
+        {
+            std::lock_guard<std::mutex> lk(m_);
+            hook.swap(beforeNextSaveWithMeta_);
+        }
+        if (hook) {
+            hook(); // unlocked: it may use this cache
+        }
         std::lock_guard<std::mutex> lk(m_);
         if (failSaveCountdown_ > 0 && --failSaveCountdown_ == 0) {
             throw std::runtime_error("scripted save failure");
@@ -976,6 +989,7 @@ class FakeSyncCache : public ISyncCache {
     std::vector<DeadPendingAction> deadActions_;
     std::vector<std::pair<std::int64_t, std::string>> stateHistory_;
     std::function<void()> afterNextLoadPendingActions_;
+    std::function<void()> beforeNextSaveWithMeta_;
     std::int64_t nextActionId_ = 1;
     std::int64_t nextDeadActionId_ = 1;
 };
