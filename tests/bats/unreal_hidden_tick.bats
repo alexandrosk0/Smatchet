@@ -65,11 +65,11 @@ write_hook() {
     } > "${BATS_TEST_TMPDIR}/hook.cpp"
 }
 
-@test "the back-buffer hook: how the hidden-overlay tick is started" {
+@test "the back-buffer hook starts the hidden-overlay tick only through EnqueueLambda" {
     run hook_ticks "$MODULE"
     echo "$output"
     [ "$status" -eq 0 ]
-    [ "$output" = "direct=1 enqueued=2" ]
+    [ "$output" = "direct=0 enqueued=3" ]
 }
 
 @test "checker: a tick after a finished EnqueueLambda call is direct" {
