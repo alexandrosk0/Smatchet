@@ -335,7 +335,8 @@ OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string
 
 /// Says in the other database, durably, that `dbPath` is taking the rows of `record`: from here on it asks before it
 /// sends them, so a stop between the two commits below leaves them with exactly one of the two.
-void AnnounceTakeBack(const QueueCopyRecord& record, OtherDatabase& other, const std::string& dbPath) {
+/// `lent` turns true as soon as the marker may be stored.
+void AnnounceTakeBack(const QueueCopyRecord& record, OtherDatabase& other, const std::string& dbPath, bool& lent) {
     nlohmann::json tables = nlohmann::json::object();
     for (std::size_t i = 0; i < kQueueTablePairCount; ++i) {
         const char* const live = kQueueTablePairs[i].Live;
@@ -348,21 +349,38 @@ void AnnounceTakeBack(const QueueCopyRecord& record, OtherDatabase& other, const
             tables[live] = range;
         }
     }
-    nlohmann::json lent = nlohmann::json::object();
-    lent["to"] = EncodeLedgerPath(dbPath);
-    lent["tables"] = tables;
-    SetMeta(*other.Db, kLentPrefix + record.Token, lent.dump());
+    nlohmann::json marker = nlohmann::json::object();
+    marker["to"] = EncodeLedgerPath(dbPath);
+    marker["tables"] = tables;
+    SetMeta(*other.Db, kLentPrefix + record.Token, marker.dump());
+    lent = true;
     other.Db->exec("COMMIT");
     other.Db->exec("BEGIN EXCLUSIVE");
 }
 
-/// Replaces this file's copied rows by what is left of them in the other database.
-void TakeQueueBack(SQLite::Database& db, const QueueCopyRecord& record, OtherDatabase& other,
-                   const std::string& dbPath) {
+/// Removes the marker of a take-back that failed, so that the other database keeps its rows without asking. Throws when
+/// that does not work either: then the record here has to stay, because the other database will ask for it.
+void WithdrawTakeBack(const QueueCopyRecord& record, OtherDatabase& other) {
+    try {
+        if (sqlite3_get_autocommit(other.Db->getHandle()) == 0) { // some errors end the transaction, others do not
+            other.Db->exec("ROLLBACK");
+        }
+        other.Db->exec("BEGIN IMMEDIATE");
+        DeleteMeta(*other.Db, kLentPrefix + record.Token);
+        other.Db->exec("COMMIT");
+    } catch (const SQLite::Exception& ex) { // not one of this database: nobody may take it for damage here
+        throw std::runtime_error("queued changes could not be brought back from '" + record.Target +
+                                 "', and it could not be told so: " + ex.what());
+    }
+}
+
+/// Replaces this file's copied rows by what is left of them in the other database. `lent`: see AnnounceTakeBack.
+void TakeQueueBack(SQLite::Database& db, const QueueCopyRecord& record, OtherDatabase& other, const std::string& dbPath,
+                   bool& lent) {
     const std::string takenKey = kTakenBackPrefix + record.Token;
     std::int64_t back = 0;
     if (!HasMeta(db, takenKey)) { // set: an earlier open stopped between the two commits; the rows are here
-        AnnounceTakeBack(record, other, dbPath);
+        AnnounceTakeBack(record, other, dbPath, lent);
         SQLite::Transaction txn(db, SQLite::TransactionBehavior::IMMEDIATE);
         for (std::size_t i = 0; i < kQueueTablePairCount; ++i) {
             const QueueTablePair& pair = kQueueTablePairs[i];
@@ -845,10 +863,11 @@ CopyVerdict ResolveOneCopy(SQLite::Database& db, const std::string& dbPath, cons
     if (other.Side == OtherSide::NeverPublished && !taken) {
         return CopyVerdict::NeverMade;
     }
+    bool lent = false;
     if (other.Side == OtherSide::Open) {
         try {
             const StatementLimit limit(*other.Db, kOtherDatabaseBudgetMs, time.Abort);
-            TakeQueueBack(db, copy, other, dbPath);
+            TakeQueueBack(db, copy, other, dbPath, lent);
             return CopyVerdict::Settled;
         } catch (const SQLite::Exception& ex) {
             LOG_WARN("LocalCacheQueueCopy: bringing the queue back from '%s' stopped: %s", copy.Target.c_str(),
@@ -860,6 +879,9 @@ CopyVerdict ResolveOneCopy(SQLite::Database& db, const std::string& dbPath, cons
     }
     if (HasMeta(db, kTakenBackPrefix + copy.Token)) {
         return IsMissing(copy.Target) ? CopyVerdict::Settled : CopyVerdict::MustStay;
+    }
+    if (lent) {
+        WithdrawTakeBack(copy, other);
     }
     const bool sentFromThere = other.Side == OtherSide::InUse;
     other.Db.reset();

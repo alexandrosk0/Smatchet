@@ -318,7 +318,7 @@ void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, cons
     InitSchema(guard); // the constructor settles the debt next
 }
 
-void LocalCacheManager::SettleOwedQueues_(const ConnGuard& guard) noexcept {
+void LocalCacheManager::SettleOwedQueues_(const ConnGuard& guard, bool ownOnly) noexcept {
     try {
         owedLegacyCaches_.clear(); // a second run in the same open lists them afresh
         std::vector<OwedQueueSource> owed;
@@ -335,6 +335,9 @@ void LocalCacheManager::SettleOwedQueues_(const ConnGuard& guard) noexcept {
             return;
         }
         for (std::size_t i = 0; i < owed.size(); ++i) {
+            if (ownOnly && owed[i].SourceKind != OwedQueueSource::Kind::Quarantine) {
+                continue;
+            }
             CarryOver outcome = CarryOver::StillOwed;
             try {
                 if (owed[i].SourceKind == OwedQueueSource::Kind::Quarantine &&
@@ -443,6 +446,12 @@ LocalCacheManager::CarryOver LocalCacheManager::SettleOneOwedQueue_(const ConnGu
     CarryRun run;
     CarryOver outcome = CarryOver::Settled;
     try {
+        std::string why;
+        if (legacy &&
+            !smatchet::persistence::FinishRepairOf(source.Main, openBusy_ ? openBusy_->Abort : nullptr, why)) {
+            LOG_WARN("LocalCacheManager: the queue of '%s' is taken over later: %s", source.Main.c_str(), why.c_str());
+            return CarryOver::StillOwed;
+        }
         bool skip = false;
         const smatchet::persistence::DatabaseFingerprint before = smatchet::persistence::FingerprintOf(source.Main);
         outcome = MakeWorkingCopy_(source, working, run, skip);
@@ -486,6 +495,10 @@ LocalCacheManager::CarryOver LocalCacheManager::SettleOneOwedQueue_(const ConnGu
 }
 
 void LocalCacheManager::SettleQueues_(const ConnGuard& guard, const OpenOptions& options) {
+    if (options.OnlyFinishRepair) {
+        SettleOwedQueues_(guard, true);
+        return;
+    }
     try {
         // First of all: rows another database had begun to take back from this one must not move on from here.
         smatchet::persistence::ResolveLentQueues(conn(guard), dbPath_,
@@ -553,7 +566,13 @@ LocalCacheManager::FindOlderQueues(const std::vector<std::string>& olderCaches, 
         }
         smatchet::persistence::OlderQueue queue;
         queue.Path = path;
-        queue.Rows = smatchet::persistence::CountUntakenRows(dbPath_, path, noted, abort);
+        std::string why;
+        if (smatchet::persistence::FinishRepairOf(path, abort, why)) {
+            queue.Rows = smatchet::persistence::CountUntakenRows(dbPath_, path, noted, abort);
+        } else {
+            LOG_WARN("LocalCacheManager: the older cache '%s' cannot be looked at: %s", path.c_str(), why.c_str());
+            queue.Rows = smatchet::persistence::kUnknownRows;
+        }
         if (queue.Rows != 0) {
             LOG_INFO("LocalCacheManager: the older cache '%s' holds %lld queued change(s) nobody took over (-1: it "
                      "cannot be read)",

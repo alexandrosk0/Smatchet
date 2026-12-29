@@ -292,7 +292,7 @@ LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOption
             break;
         } catch (const SQLite::Exception& ex) {
             const int code = ex.getErrorCode();
-            if (smatchet::IsRebuildableCorruptCode(code) && options.RebuildCorruptFile) {
+            if (smatchet::IsRebuildableCorruptCode(code) && options.RebuildCorruptFile && !options.OnlyFinishRepair) {
                 const ConnGuard guard(*this, "RebuildFreshAfterCorruption");
                 RebuildFreshAfterCorruption(guard, ex.what(), options, RebuildCause::Unreadable);
                 break;

@@ -99,6 +99,9 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
         /// The older places of the cache (LocalCacheDbPathPure.h). Files in them that gave rows to this database are
         /// told so even on another network share.
         std::vector<std::string> OlderCaches;
+        /// For an older cache whose repair was cut short: takes back what the repair had moved aside, and nothing else:
+        /// no older cache is taken over or told, and a file that turns out damaged is not rebuilt.
+        bool OnlyFinishRepair = false;
         /// TEST SEAM: the constructor throws right after the file was moved aside (QuarantineExistingFile only).
         bool FailAfterQuarantineForTest = false;
     };
@@ -473,7 +476,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     enum class CarryOver : std::uint8_t { Settled, StillOwed };
     /// Takes over the queue rows of every file `<db>.queue-owed` names (LocalCacheManager_QueueCarryOver.cpp). What
     /// cannot be taken over now stays in the list for the next open. Never throws.
-    void SettleOwedQueues_(const ConnGuard& guard) noexcept;
+    /// `ownOnly`: only the damaged files this database was moved aside as.
+    void SettleOwedQueues_(const ConnGuard& guard, bool ownOnly = false) noexcept;
     /// The same for one file, in one durable transaction that also stores the receipt, so a repeat copies nothing
     /// twice.
     CarryOver SettleOneOwedQueue_(const ConnGuard& guard, const smatchet::persistence::OwedQueueSource& source);

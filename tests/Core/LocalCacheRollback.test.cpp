@@ -471,6 +471,25 @@ TEST_CASE("rollback: rows taken over get their new site key although a newer bui
     CHECK(cache.RunOneTimeCacheIdentityRekey({{"Jira", "Jira@site#1"}}) == 1);
 }
 
+TEST_CASE("rollback: the one-time project sweep is not run again over changes of this app") {
+    const std::string flag = "legacy_project_swept_v1"; // every published version has run it on its own rows
+    Upgrade up;
+    {
+        SQLite::Database raw(up.Old, SQLite::OPEN_READWRITE);
+        raw.exec("INSERT INTO cache_meta (key, value) VALUES ('" + flag + "', '1')");
+    }
+    up.Import();
+    LocalCacheManager cache(up.New);
+    CHECK(cache.HasCacheMetaFlag(flag));
+    SUBCASE("after a take-over") { OldBuild(up.Old).QueueCreate("three"); }
+    SUBCASE("after a take-over from a file that was never swept") {
+        fs::remove(up.Old);
+        OldBuild(up.Old).QueueCreate("three", 1800000000);
+    }
+    CHECK(cache.TakeOverOlderQueues({up.Old}, "").Rows == 1);
+    CHECK(cache.HasCacheMetaFlag(flag));
+}
+
 TEST_CASE("rollback: stopped between the two databases while the older file is told") {
     Upgrade up;
     up.Import();

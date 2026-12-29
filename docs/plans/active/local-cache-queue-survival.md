@@ -14,8 +14,8 @@ that is sent from, or in the failed list with the reason.
 
 ## Approach
 
-Three small records make every step repeatable. The import itself never writes to a source database, and nothing deletes
-one. After the target is published, its open moves the copied rows in the source to that file's failed list (§ Going
+Three small records make every step repeatable. The import itself never writes to a source database, except to
+finish a repair of it that was cut short (I10), and nothing deletes one. After the target is published, its open moves the copied rows in the source to that file's failed list (§ Going
 back to an older version).
 
 - `<db>.queue-owed`: the files whose queues `<db>` still has to take over. Written **before** the step that would strand
@@ -43,6 +43,9 @@ holds a shared lock while it is open, so a running session is never copied from 
 | I7 | import | nothing readable, one only locked | borrow lease held | another process defers | in the borrowed file |
 | I8 | import | nothing readable, none locked | empty target, owed list | as I6 | in the source |
 | I9 | import | owed list cannot be written | no target | deferred: asks again | in the source |
+| I10 | import | the older cache's own repair was cut short (its R3-R5) | moved pair and debt beside the source | the import finishes that repair first; a later start does so before it counts the older queues | in the source, then in the target |
+| I11 | import | that repair cannot be finished now, or the source is not a sound cache | as I10, and the source on the target's owed list | tries again; the user is told which file | in the moved pair |
+| I12 | import | the source was itself owed the queue of a still older cache | target, and that debt beside the source | nothing: a cache at a planned place is offered like any other, and any other one is named to the user, because the list came with the file | in the still older cache |
 | R1 | repair | abort before the debt is written | damaged file in place | repairs again | in the damaged file |
 | R2 | repair | debt written, file not moved | damaged file in place, stale debt | drops the debt (no such file), repairs again | in the damaged file |
 | R3 | repair | main moved, WAL not | `<db>-wal`, debt | moves the WAL first, then opens and settles | in the moved pair |
@@ -57,6 +60,7 @@ holds a shared lock while it is open, so a running session is never copied from 
 | S2b | source reopened | target still holds the row and a session is using it | both | drops the source copy | in the target |
 | S3 | source reopened | stopped after the first of the three commits | `queue_lent`, no taken-back flag | whichever file opens first: the target keeps the row, or the source takes it back | in one of them |
 | S3b | source reopened | stopped after the second | `queue_lent`, taken-back flag | whichever file opens first removes the row from the target | in the source |
+| S3c | source reopened | a write error after the first of the three commits, not a stop | `queue_lent` | the same open removes `queue_lent`, and the copy here goes to the failed list; if that fails as well, the open fails and the next one settles it (S3) | in the target |
 | S4 | source reopened | target sent or discarded the row | source copy | drops the source copy | done |
 | H1 | hand-over | target published, source not told | target with receipt and `queue_source` | tells the source before anything is sent | in the target; an older build started before that open can still send it (see below) |
 | H2 | hand-over | rows an older build dealt with moved to the target's failed list, source not changed | `queue_source` | finds the same rows again, changes the source | in the target, or waiting for the user there |
@@ -103,7 +107,9 @@ copies are left out of the second one, whose record starts after them (`after_id
 returns the rows of both. In a file that was made anew the record starts at the first id again.
 
 A session that has to borrow the older file marks the one-time key changes as done in it. An older build may queue rows
-after that, so an import and a take-over both clear those marks and the steps run again. A borrowed file never tells
+after that, so an import and a take-over both clear those marks and the steps run again. The mark of the project sweep
+(`legacy_project_swept_v1`) stays: every published version runs it on its own rows, and a second run would put this
+app's valid creates without a project in the failed list. A borrowed file never tells
 another one: its notes are not this app's word until it has been imported.
 
 Only the planned older places are looked at: the folder the app is started from, the asset folder and the shared

@@ -66,8 +66,9 @@ class OwnDatabaseError : public std::runtime_error {
 
 /// `cache_meta` flags of the one-time steps that bring queued rows to the current keys. They say what was done to the
 /// rows of one file; for rows that came from a file an older version can still write to they prove nothing.
-constexpr const char* kRowFixFlags[] = {"pending_queue_backend_key_stamp_v1", "cache_identity_rekey_v1",
-                                        "legacy_project_swept_v1"};
+/// `legacy_project_swept_v1` is not one of them: every published version runs that step on its own rows, and running it
+/// again would move this app's valid creates without a project to the failed list.
+constexpr const char* kRowFixFlags[] = {"pending_queue_backend_key_stamp_v1", "cache_identity_rekey_v1"};
 
 /// Clears them, so that the next open runs the steps again. Rows that already have the current keys stay as they are.
 void ForgetRowFixes(SQLite::Database& db);

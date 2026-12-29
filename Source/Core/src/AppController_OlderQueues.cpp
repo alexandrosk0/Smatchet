@@ -44,11 +44,10 @@ VoidResult AppController::StartTakeOverOlderQueues() {
     }
     const std::string note = SmatchetLocalization::T("cache.handed_over_note", smatchet::persistence::kHandedOverNote);
     const std::string focusedKey = focusedContext().CacheBackendKeyCopy();
-    const std::string trackerType = focusedKey.substr(0, focusedKey.find('@'));
     const std::weak_ptr<LocalCacheManager> weakCache = cache;
     takingOverOlderQueues_ = true;
     try {
-        LaunchBackgroundTask([this, weakCache, paths, note, focusedKey, trackerType]() {
+        LaunchBackgroundTask([this, weakCache, paths, note, focusedKey]() {
             /* PILLAR2_WORKER_ONLY */ // est-latency: 50-2000 ms (a copy of each older file, waits for its locks)
             OlderQueueTakeOver outcome;
             try {
@@ -58,9 +57,6 @@ VoidResult AppController::StartTakeOverOlderQueues() {
                 }
                 outcome.Result = open->TakeOverOlderQueues(paths, note, &shuttingDown_);
                 // The rows carry the older version's keys, so nothing sends them before the last step here is done.
-                if (offlineQueue_) {
-                    (void)offlineQueue_->RunLegacyProjectSweepOn(*open, trackerType);
-                }
                 RunOneTimeCacheMigrations_(*open, focusedKey,
                                            smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load()));
                 outcome.Left = open->FindOlderQueues(paths, &shuttingDown_);
