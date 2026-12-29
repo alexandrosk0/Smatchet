@@ -182,4 +182,11 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     )
 endif()
 
+# Sanitizer coverage of the Lua rig, on the same knob as SmatchetTests (tests/CMakeLists.txt):
+# without it a sanitizer preset would build this rig uninstrumented and its green run would
+# say nothing. No-op unless SMATCHET_SANITIZER is set.
+if(SMATCHET_SANITIZE_TESTS)
+    smatchet_apply_sanitizers(SmatchetLuaTests)
+endif()
+
 add_test(NAME smatchet_lua_tests COMMAND SmatchetLuaTests)

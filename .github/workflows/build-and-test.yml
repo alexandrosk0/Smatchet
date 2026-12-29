@@ -3029,6 +3029,22 @@ jobs:
           ./build/posix-core-check/tests/SmatchetMonkeyCli --mode=handlers --seed=1 --steps=500 \
             --fixture=tests/fixtures/jira_backend/basic-grid.json
 
+      - name: Build + run the Lua tests under ASan+UBSan
+        # The UBSan lane builds without Lua, so undefined behaviour in the Lua layer (sol2
+        # included) first showed up in a release soak (#3481). A second build directory: only
+        # this one is instrumented. After the monkey: this configure rewrites a file in the shared
+        # dependency tree, so the first directory would configure again. The first report ends the run.
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake --preset posix-core-check -B build/posix-lua-ubsan -DSMATCHET_SANITIZER=asan \
+            -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZE_TESTS=ON \
+            -DSMATCHET_WITH_LUA_AUTOMATION=ON -DSMATCHET_BUILD_LUA_TESTS=ON
+          cmake --build build/posix-lua-ubsan --target SmatchetLuaTests
+          grep -q -- '-fsanitize=undefined.*LuaSol2UserdataSpace' build/posix-lua-ubsan/compile_commands.json \
+            || { echo "::error::the Lua tests are not built with UBSan"; exit 1; }
+          ./build/posix-lua-ubsan/tests/Lua/SmatchetLuaTests
+
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
     needs: changes
