@@ -9,6 +9,7 @@ using smatchet::ui::ActionKeyContext;
 using smatchet::ui::FormatsText;
 using smatchet::ui::KeybindingRowSuffix;
 using smatchet::ui::KeyboardStamp;
+using smatchet::ui::NewIssueButtonShown;
 using smatchet::ui::PastesAsPlainText;
 using smatchet::ui::RefreshRowSuffix;
 using smatchet::ui::WithKeyLine;
@@ -143,4 +144,15 @@ TEST_CASE("a button tooltip names every key bound to its command, and none for a
     REQUIRE(row >= 0);
     cfg.Bindings[static_cast<std::size_t>(row)].Hotkeys.clear();
     CHECK(WithKeyLine("Lead.", "Keys: ", BoundHotkeyDisplayAll(cfg.Bindings, "issue.new_draft", "{}")) == "Lead.");
+}
+
+TEST_CASE("NewIssueDraftAllowed: only the Read-only preference refuses a new draft") {
+    CHECK(smatchet::ui::NewIssueDraftAllowed(false));
+    CHECK_FALSE(smatchet::ui::NewIssueDraftAllowed(true));
+}
+
+TEST_CASE("NewIssueButtonShown: the header button waits for a first tracker answer and obeys Read-only") {
+    CHECK(NewIssueButtonShown(/*trackerEverReached=*/true, /*readOnlyPreference=*/false));
+    CHECK_FALSE(NewIssueButtonShown(/*trackerEverReached=*/false, /*readOnlyPreference=*/false));
+    CHECK_FALSE(NewIssueButtonShown(/*trackerEverReached=*/true, /*readOnlyPreference=*/true));
 }

@@ -51,6 +51,15 @@ name: Release
 #   (tests/fixtures/releases/README.md). prove-commit refuses a release while
 #   an earlier one has no such set.
 #
+#   R5, job verify-differential: the newest published release and the installer
+#   built by this run are installed one after the other and sent the same
+#   steps (every command, the JSON-RPC envelope, the Lua bindings, the
+#   command-line client, the screenshot scenarios) against a Jira stand-in.
+#   What they answer, send, store and draw is compared, and every difference
+#   must be named by one entry of scripts/publish/differential-approved.json,
+#   which is reviewed with the release. An entry that names nothing fails too
+#   (scripts/publish/differential-run.py). Jira is the only tracker compared.
+#
 #   Only the job publish makes the draft public, and only when every job
 #   before it succeeded. store-fixtures runs after it and pushes the captured
 #   set to a branch. A failed check leaves a draft that was never visible.
@@ -985,13 +994,79 @@ jobs:
           if-no-files-found: ignore
           retention-days: 14
 
+  # R5: does the build about to be published behave like the release before it?
+  # The script installs the newest published release and then this run's
+  # installer for the runner's own user, sends both the same steps and compares
+  # what they answer, send to the tracker stand-in, store and draw. A difference
+  # passes only if scripts/publish/differential-approved.json names it; that
+  # file is part of the commit being released, so its entries were reviewed with
+  # it. It deletes that user's Smatchet data between builds
+  # (--disposable-machine), so it has a runner to itself. There is no flag that
+  # skips a step or a stream, and `--draft` (report without deciding) belongs
+  # to the installer lane of build-and-test.yml, never here.
+  verify-differential:
+    name: Differential run against the previous release
+    needs: [prove-commit, release]
+    runs-on: windows-2022
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          ref: ${{ needs.prove-commit.outputs.sha }}
+          persist-credentials: false
+
+      - name: Download the release assets built by this run
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: smatchet-release-${{ needs.prove-commit.outputs.tag }}
+          path: out/release/assets
+
+      - name: Compare the candidate with the newest published release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_PUBLISH: ${{ needs.prove-commit.outputs.publish }}
+          PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
+          PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
+        run: |
+          set -euo pipefail
+          # The candidate is the file the release job built: its checksum list is checked first.
+          (cd out/release/assets && sha256sum --check --strict SHA256SUMS.txt)
+          # The x64 installer. The script downloads the previous release itself (digest-checked).
+          installer="$(find out/release/assets -maxdepth 1 -type f -name '*windows-setup.exe' ! -name '*arm64*')"
+          differential_args=(run --candidate-installer "$installer" --repo "$GITHUB_REPOSITORY" --work "$RUNNER_TEMP/differential" --approved scripts/publish/differential-approved.json --disposable-machine --candidate-tag "$PARAM_TAG" --candidate-commit "$PARAM_SHA")
+          # A release tag names the version the candidate must report.
+          if [[ "$PARAM_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+ ]]; then
+            differential_args+=(--candidate-version "${PARAM_TAG#v}")
+          fi
+          # A publishing run compares with the latest published release, and refuses
+          # when the approved-changes file still names an older one.
+          # It is started from the tag itself, so the candidate must say it was built from that ref.
+          if [ "$PARAM_PUBLISH" = "true" ]; then differential_args+=(--expect-latest --candidate-ref "$PARAM_TAG"); fi
+          python scripts/publish/differential-run.py "${differential_args[@]}"
+
+      - name: Upload the records and the report
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: verify-differential-logs-${{ needs.prove-commit.outputs.tag }}
+          path: |
+            ${{ runner.temp }}/differential/
+            !${{ runner.temp }}/differential/installers/
+          if-no-files-found: ignore
+          retention-days: 14
+
   # The only place a release becomes public. `needs` without `always()`: a
   # failed, cancelled or skipped job above leaves this one skipped and the
   # release a draft nobody saw. Do not publish such a draft by hand
   # (scripts/publish/SIGNING.md, "When a release run fails").
   publish:
     name: Make the release public
-    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures]
+    needs: [prove-commit, release, verify-shipped, verify-release-tests, verify-upgrade, capture-fixtures, verify-differential]
     if: ${{ needs.prove-commit.outputs.publish == 'true' && needs.prove-commit.outputs.draft != 'true' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15

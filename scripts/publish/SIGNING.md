@@ -159,7 +159,7 @@ Two rules of that workflow to know before a release:
 
 ### What a release run checks
 
-A tag push (or a manual run with `publish=true`) goes through eight jobs. All but the
+A tag push (or a manual run with `publish=true`) goes through nine jobs. All but the
 last two are gates: `publish` starts only when every one of them succeeded, and nothing is public before it.
 
 | Job | What it does | It refuses when |
@@ -170,7 +170,8 @@ last two are gates: `publish` starts only when every one of them succeeded, and 
 | `verify-release-tests` | Builds the presets `ninja-publish-test-msvc` and `ninja-publish-ui-test-msvc` (the release's Release + LTO + static-runtime settings, with the unit-test rigs and the UI test engine compiled in, which the shipped exe does not have) and runs `ctest` on the first and the whole UI suite on the second. | a test fails, or the UI suite never ran. |
 | `verify-upgrade` | Runs `scripts/publish/upgrade-matrix.py` on the installer from the draft. For each of the three newest published releases (all of them while fewer exist): installs that release, has that build create data through its command endpoint (settings, a saved view, a second pane in the layout, synced tickets, two ticket creations queued while the tracker is unreachable, and an edit to the Lua hooks script when that release shipped one), installs the new build over it and checks that every ticket and queued write is present and equal, that the queue is sent once and in order with the requests the old build would have sent, and that the layout and view load. Then it uninstalls and checks what was removed and kept. One more row installs the newest published release over the new build (a downgrade) and upgrades again. Two more rows per release go back to it after the upgrade: it must not send again what the new build delivered, and creates queued there must be listed or reported by the new build once it is installed again. The tracker is a local stand-in on `127.0.0.1`; no real tracker or token is used. | a release cannot be downloaded or installed, an old build cannot create the data, anything is lost, changed, sent twice or sent differently, the layout falls back to the default, a build exits with an error, the uninstaller removes user data or leaves the program, a row did not run, or fewer published releases are found than the workflow's `--min-releases` says exist. Nothing skips a row. |
 | `capture-fixtures` | Starts the app from the portable zip of the draft with a synthetic tracker, has it write a profile, and keeps the files as this release's [fixture set](../../tests/fixtures/releases/README.md). | a command of the capture fails, the build does not exit cleanly, or the files hold machine or credential data. |
-| `publish` | Checks that the tag still points at the proven commit and that the draft holds exactly the tested files (same names, same SHA-256), then makes the release public. | either check fails. It does not run at all unless the six jobs above succeeded. |
+| `verify-differential` | Runs `scripts/publish/differential-run.py` on the installer from the draft. It installs the newest published release, then the new build, each on a clean profile, and sends both the same steps: every command the new build lists (for real, as a dry run, or without its confirmation), the JSON-RPC envelope, one call for each Lua binding, eight command-line runs and seven screenshot scenarios. It compares the command and tool lists, every answer, the requests sent to the tracker stand-in, the cache database and the settings files after each session, and the screenshots. The tracker is a local Jira stand-in on `127.0.0.1`; no real tracker or token is used, and GitHub, Linear and Plane are not compared. | any difference is not named by exactly one entry of `scripts/publish/differential-approved.json`, an entry names no difference, the file is for another release than the newest published one, an entry approves a regression, a build cannot be installed or started or does not exit with code 0, a step of the new build does not come to the outcome the script expects, the new build lists a command the script does not classify, or a screenshot is unstable. Nothing skips a step or a stream. The run is told the commit this workflow proved and, when publishing, the tag: a candidate that reports another commit or ref fails, and no entry can approve that. |
+| `publish` | Checks that the tag still points at the proven commit and that the draft holds exactly the tested files (same names, same SHA-256), then makes the release public. | either check fails. It does not run at all unless the seven jobs above succeeded. |
 | `store-fixtures` | Adds the captured set to the store as it is on the default branch and pushes that to the branch `release-fixtures/<tag>`. **Someone then opens the pull request**, from the link in the run summary, and merges it. | the set does not match its manifest, or the branch exists with other files. The release is already public then; fix the cause and re-run the job (the set is kept as a run artifact for 90 days). |
 
 Which lanes `prove-commit` requires, which it only reads, and which it ignores (with the reason)
@@ -196,8 +197,17 @@ Things to know before tagging:
 - **The previous release's fixture set must be merged first.** Every release run ends with a branch
   `release-fixtures/<tag>` that waits for a pull request. Until it is merged, and the new tag is on a
   commit that has it, `prove-commit` refuses.
+- **A change in behaviour needs an approved entry.** `scripts/publish/differential-approved.json`
+  names the previous release (`baseline`) and holds one entry for each difference the new build is
+  meant to show against it: where, the old value, the new value, why, and the pull request. The
+  "Windows x64 installer smoke" lane runs the comparison as a draft on every `develop` commit and
+  uploads `proposed-entries.json`, an entry for each difference that has none yet; read that list
+  before tagging, add the intended ones in a reviewed pull request, and fix the rest. The reviewer
+  of that pull request is the person who decides that a difference is intended: read `why`, and
+  check `ref`. After a release is published, set `baseline` to its tag and empty the list
+  (`INSTALLER_SMOKE_TEST.md`, "Differential run").
 - **`publish=false` is a rehearsal.** `prove-commit` reports what it would decide without
-  starting or blocking anything, and the three test jobs and the fixture capture run on the unpublished build.
+  starting or blocking anything, and the four test jobs and the fixture capture run on the unpublished build.
 
 ### When a release run fails
 
@@ -250,6 +260,9 @@ Things to know before tagging:
   that exit code, from that release, in a session that ran with the tracker out of reach, and only if the build was still running when
   it was asked to quit; the data is still checked afterwards. It never applies to the build being released: a candidate that
   ends this way fails. An entry needs the issue that records the defect.
+- **The differential run runs the previous installer too**, with a read-only token and no signing
+  credential, and it compares one tracker: Jira. What else it leaves out is listed in
+  `INSTALLER_SMOKE_TEST.md`, "What it does not cover".
 - **Raise `--min-releases` after a release.** `verify-upgrade` asks for the three newest published
   releases and fails when it finds fewer than `--min-releases` (2 today: v0.7.0 and v0.6.9 are all
   that exist). Once a third release is published, set it to 3 in `release.yml` and in
@@ -270,7 +283,7 @@ reason.
 `prove-commit` then still reads and prints every lane, records in the run summary who asked for
 the override, the reason and what was unproven, and lets the build start. Use it for a release
 that cannot wait for a lane that is broken for a reason unrelated to the product (a runner image, an expired sandbox key). It does not exist on a tag
-push, and it does not skip `verify-shipped`, `verify-release-tests`, `verify-upgrade` or `capture-fixtures`: nothing
+push, and it does not skip `verify-shipped`, `verify-release-tests`, `verify-upgrade`, `verify-differential` or `capture-fixtures`: nothing
 skips those. The refusal while an earlier release has no fixture set stays too: merge its `release-fixtures/<tag>`
 branch and tag a commit that has it.
 

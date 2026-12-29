@@ -619,7 +619,21 @@ void CheckTitleRename(ImGuiTestContext* ctx, AppController* app, const std::vect
     ctx->ItemClick("Rename");
     IM_CHECK_NO_RET(TypeIntoTitle(ctx, "x", ImGuiKey_Escape));
     IM_CHECK_STR_EQ_NO_RET(g_ui.viewDraft.Name.c_str(), before.c_str());
-    g_ui.viewDraftId = kReseedSentinel; // drop the unapplied rename
+
+    // Ctrl+Enter with the caret still in the field saves the typed name, trimmed like Enter does.
+    ctx->ItemClick("Rename");
+    IM_CHECK(YieldUntil(ctx, [] { return g_ui.viewsTitleEditing; }, 30));
+    ctx->Yield(2);
+    ctx->KeyChars("renamed and applied ");
+    ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+    ctx->Yield(3);
+    IM_CHECK_NO_RET(!g_ui.viewsTitleEditing);
+    nlohmann::json args;
+    args["id"] = created[0];
+    const smatchet::cmd::CommandResult saved = RunCommand(ctx, app, "view.get", args);
+    IM_CHECK(saved.Ok && saved.Data);
+    IM_CHECK_STR_EQ_NO_RET(saved.Data->value("name", std::string()).c_str(), "renamed and applied");
+    g_ui.viewDraftId = kReseedSentinel; // drop an edit a failed check left
     ctx->Yield(2);
 }
 
@@ -1259,6 +1273,49 @@ void CheckSortTab(ImGuiTestContext* ctx, AppController* app, const std::string& 
     IM_CHECK_NO_RET(WaitWallClock(ctx, [&] { return ViewOnDisk(a).SortSpecs.empty(); }));
 }
 
+// The direction the focused pane's grid is sorted in on its first sort key: 0 when unsorted, -1 when no grid is drawn.
+int GridSortDirection() {
+    const ImGuiWindow* paneWindow = ImGui::FindWindowByName(g_ui.focusedPane().cachedWindowName.c_str());
+    ImGuiContext& g = *ImGui::GetCurrentContext();
+    for (int n = 0; paneWindow != nullptr && n < g.Tables.GetMapSize(); ++n) {
+        ImGuiTable* table = g.Tables.TryGetMapData(n);
+        if (table == nullptr || table->OuterWindow == nullptr || table->OuterWindow->RootWindow != paneWindow ||
+            table->LastFrameActive < g.FrameCount - 1 || (table->Flags & ImGuiTableFlags_Sortable) == 0) {
+            continue;
+        }
+        for (int c = 0; c < table->ColumnsCount; ++c) {
+            if (table->Columns[c].SortOrder == 0) {
+                return static_cast<int>(table->Columns[c].SortDirection);
+            }
+        }
+        return 0;
+    }
+    return -1;
+}
+
+// The Sort tab sorts the grid at once: every edit reaches the pane that shows the view, not only the file.
+void CheckSortTabSortsGrid(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
+    if (!OpenEditorTab(ctx, app, a, "Sort")) {
+        return;
+    }
+    const auto gridSorted = [ctx](int want) {
+        return YieldUntil(ctx, [want] { return GridSortDirection() == want; }, 60);
+    };
+    IM_CHECK(gridSorted(0)); // the grid is drawn, unsorted
+    ctx->SetRef(FindLiveEditorPane());
+    ClickClearOfToasts(ctx, "##ViewsEditorTabs/Sort/+ Add sort key");
+    ctx->ItemClick("//$FOCUSED/ID");
+    IM_CHECK_NO_RET(gridSorted(1));
+    const auto clickInRow = [ctx](const char* item) {
+        ctx->SetRef(FindLiveSidebarChild("/##SortScroll_"));
+        ClickClearOfToasts(ctx, std::string("$$0/") + item);
+    };
+    clickInRow("Asc");
+    IM_CHECK_NO_RET(gridSorted(2));
+    clickInRow("X");
+    IM_CHECK_NO_RET(gridSorted(0));
+}
+
 // Waits for the toast that names `viewName`, checks its title and type, and that the action raised no second one.
 // The sync an action starts raises toasts of its own, which name no view.
 void CheckOneToast(ImGuiTestContext* ctx, const char* title, const std::string& viewName, ToastType type) {
@@ -1323,6 +1380,106 @@ void CheckViewToasts(ImGuiTestContext* ctx, AppController* app, const std::strin
     IM_CHECK_NO_RET(!HasView(ctx, app, copy));
 }
 
+bool SetViewJql(ImGuiTestContext* ctx, AppController* app, const std::string& id, const std::string& jql) {
+    nlohmann::json which;
+    which["id"] = id;
+    nlohmann::json args;
+    args["jql"] = jql;
+    const bool ok = RunCommand(ctx, app, "view.activate", which).Ok && RunCommand(ctx, app, "view.update", args).Ok;
+    ctx->Yield(3);
+    return ok;
+}
+
+const char* const kQueryField = "##ViewsEditorTabs/Filter/##JQLEmbedded";
+
+// A copy of a view that is not the active one becomes active with its own query, not the one of the view before.
+void CheckDuplicateRunsItsQuery(ImGuiTestContext* ctx, AppController* app, const std::string& a, const std::string& b) {
+    IM_CHECK(SetViewJql(ctx, app, b, "project = BBB"));
+    IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
+    IM_CHECK(OpenDashboardOn(ctx, app, a) != nullptr);
+    g_ui.navHistory.Push(NavigationEntry{"project = AAA"});
+    const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
+    SmatchetToastManager::Instance().DismissAllLive();
+    ctx->Yield(2);
+    ctx->SetRef(FindLiveSidebarChild("/ViewsSidebarList_"));
+    ctx->ItemClick((b + "/##row").c_str(), ImGuiMouseButton_Right);
+    ctx->ItemClick("//$FOCUSED/Duplicate");
+    ctx->Yield(3);
+    IM_CHECK_EQ_NO_RET(static_cast<int>(ViewIdsInOrder(ctx, app).size()), static_cast<int>(before.size()) + 1);
+    IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), "project = BBB");
+    const NavigationEntry* ran = g_ui.navHistory.Current(); // each sync pushes the query it runs
+    IM_CHECK_NO_RET(ran != nullptr && ran->Jql == "project = BBB");
+    for (const std::string& id : ViewIdsInOrder(ctx, app)) {
+        if (std::find(before.begin(), before.end(), id) == before.end()) {
+            nlohmann::json del;
+            del["id"] = id;
+            RunCommand(ctx, app, "view.delete", del);
+        }
+    }
+}
+
+// New view from an editor draft with one more column: the query is the same, but the rows on screen were fetched
+// without that field, so the grid asks again.
+void CheckNewViewWithAColumnSyncs(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
+    IM_CHECK(SetViewJql(ctx, app, a, "project = AAA"));
+    IM_CHECK(OpenDashboardOn(ctx, app, a) != nullptr);
+    const std::vector<std::string> before = ViewIdsInOrder(ctx, app);
+    ViewColumn added;
+    added.Key = "field:customfield_90001";
+    g_ui.viewDraft.Columns.push_back(added);
+    g_ui.navHistory.Push(NavigationEntry{"sentinel"}); // each sync pushes the query it runs
+    IM_CHECK_NO_RET(RunCommand(ctx, app, "view.dashboard.new_view", nlohmann::json::object()).Ok);
+    IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ViewIdsInOrder(ctx, app).size() == before.size() + 1; }, 30));
+    const NavigationEntry* ran = g_ui.navHistory.Current();
+    IM_CHECK_NO_RET(ran != nullptr && ran->Jql == "project = AAA");
+    for (const std::string& id : ViewIdsInOrder(ctx, app)) {
+        if (std::find(before.begin(), before.end(), id) == before.end()) {
+            RunCommand(ctx, app, "view.delete", {{"id", id}});
+        }
+    }
+}
+
+// A query of any length survives an edit whole.
+void CheckLongQueries(ImGuiTestContext* ctx, AppController* app, const std::string& a) {
+    const std::string query = "project = AAA AND summary ~ \"" + std::string(9000, 'x') + "\"";
+    IM_CHECK(SetViewJql(ctx, app, a, query));
+    if (!OpenEditorTab(ctx, app, a, "Filter")) {
+        return;
+    }
+    ctx->SetRef(FindLiveEditorPane());
+    ctx->ItemInput(kQueryField);
+    ctx->KeyPress(ImGuiKey_End);
+    ctx->KeyChars(" ");
+    ctx->Yield(2);
+    IM_CHECK_NO_RET(g_ui.viewDraft.Jql == query + " ");
+    ImGui::ClearActiveID();
+}
+
+// "Add to view query" in the User Info window writes the query in the form of the pane's own tracker: on Plane a JSON
+// object with the issue's own project.
+void CheckAddToQueryOnPlane(ImGuiTestContext* ctx, AppController* app, const std::string& viewId) {
+    IM_CHECK(static_cast<bool>(g_ui.onUserInfoAddToQuery));
+    const std::string planeQuery = R"({"project_id":"p-1","state":"open"})";
+    IM_CHECK(RunCommand(ctx, app, "view.activate", {{"id", viewId}}).Ok);
+    IM_CHECK(RunCommand(ctx, app, "view.update", {{"id", viewId}, {"jql", planeQuery}}).Ok);
+    const std::string paneId = g_ui.focusedPaneId;
+    const bool onPlane = YieldUntil(ctx, [&] {
+        const GridPane* pane = FindGridPaneById(g_ui.gridPanes, paneId);
+        return pane != nullptr && pane->backendKey == "Plane" && pane->viewId == viewId;
+    });
+    IM_CHECK(onPlane);
+
+    const bool queryUnsaved = g_ui.viewsDirty;
+    g_ui.onUserInfoAddToQuery(paneId, "PROJ-7");
+    const nlohmann::json applied = nlohmann::json::parse(g_ui.cfg.JqlQuery, nullptr, false);
+    if (applied != nlohmann::json({{"project_id", "PROJ"}, {"key", "PROJ-7"}})) {
+        ctx->LogError("query on the Plane pane: %s", g_ui.cfg.JqlQuery.c_str());
+    }
+    IM_CHECK_NO_RET(applied == nlohmann::json({{"project_id", "PROJ"}, {"key", "PROJ-7"}}));
+    g_ui.viewsDirty = queryUnsaved; // the view is deleted with the test
+    g_ui.viewsHasOriginalSnapshot = false;
+}
+
 bool FieldCatalogFixtureActive() {
 #ifdef _MSC_VER
 #pragma warning(push)
@@ -1346,6 +1503,15 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string& b) { CheckFieldTicks(ctx, app, a, b); });
     };
+    ImGuiTest* sortGrid = IM_REGISTER_TEST(engine, "GridSpreadsheet", "ViewsEditor_SortTabSortsGridAtOnce");
+    sortGrid->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr || !FieldCatalogFixtureActive()) {
+            ctx->LogInfo("SKIP: grid-spreadsheet fixture not active");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckSortTabSortsGrid(ctx, app, a); });
+    };
     ImGuiTest* sort = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "SortTab_KeyAddedSteppedRemoved");
     sort->TestFunc = [](ImGuiTestContext* ctx) {
         AppController* app = SmatchetActiveUiTestAppController();
@@ -1354,6 +1520,51 @@ void RegisterEditorTabs(ImGuiTestEngine* engine) {
             return;
         }
         WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckSortTab(ctx, app, a); });
+    };
+    ImGuiTest* addToQuery = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "UserInfo_AddToQueryFitsPlane");
+    addToQuery->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        const std::string query = g_ui.cfg.JqlQuery;
+        const auto fields = g_ui.cfg.SelectedFields;
+        ViewsDashboardStateGuard guard;
+        g_ui.cfg.TrackerType = "Plane";
+        ctx->Yield(3); // the views and the focused pane follow the tracker
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckAddToQueryOnPlane(ctx, app, a); });
+        g_ui.cfg.JqlQuery = query;
+        g_ui.cfg.SelectedFields = fields;
+    };
+    ImGuiTest* dup = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Duplicate_RunsTheCopysQuery");
+    dup->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app,
+                     [&](const std::string& a, const std::string& b) { CheckDuplicateRunsItsQuery(ctx, app, a, b); });
+    };
+    ImGuiTest* column = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "NewView_WithAColumnAsksForItsData");
+    column->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app,
+                     [&](const std::string& a, const std::string&) { CheckNewViewWithAColumnSyncs(ctx, app, a); });
+    };
+    ImGuiTest* longQuery = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "FilterTab_LongQueryIsNotCut");
+    longQuery->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        if (app == nullptr) {
+            ctx->LogInfo("SKIP: app not booted");
+            return;
+        }
+        WithTwoViews(ctx, app, [&](const std::string& a, const std::string&) { CheckLongQueries(ctx, app, a); });
     };
     ImGuiTest* toasts = IM_REGISTER_TEST(engine, "ViewsEditorHeader", "Toasts_OnePerActionNamingTheView");
     toasts->TestFunc = [](ImGuiTestContext* ctx) {

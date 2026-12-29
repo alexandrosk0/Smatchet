@@ -81,7 +81,9 @@ class PreferencesFilter {
     /// keybindings table is dynamic rows with no descriptors, so its "does the
     /// query hit a command?" answer only exists at draw time; without folding it
     /// back in, the rail would disable the Shortcuts category and the auto-switch
-    /// would skip past it while the section below happily listed hits. Idempotent;
+    /// would skip past it while the section below happily listed hits. A dynamic
+    /// match is a match as written, so it replaces a letters-in-order result set:
+    /// fuzzy noise never joins an exact hit. Idempotent;
     /// cleared by the next query change. `settingId` must be a real descriptor id
     /// (it stands in for the dynamic content), otherwise this is a no-op.
     void AddDynamicMatch(const char* settingId);
@@ -125,6 +127,7 @@ class PreferencesFilter {
 
     void RebuildIndex();
     void RecomputeMatches();
+    void ClearMatches();
 
     std::string queryRaw_;
     std::string queryLower_;
@@ -136,6 +139,7 @@ class PreferencesFilter {
     void (*focusFirstMatchHook_)() = nullptr;
     std::vector<Entry> index_;
     std::unordered_set<std::string> matched_;
+    bool matchedFuzzy_ = false; // matched_ came from the letters-in-order tier
     std::unordered_set<std::string> sectionMatches_;
     std::unordered_map<std::string, std::size_t> categoryMatches_;
     std::set<std::string> observed_;

@@ -20,8 +20,8 @@ ImGuiID DefaultDockSlotForLayoutKey(const char* layoutKey);
 //
 // Guard every SetNextWindowDockID(<a constant above>, ImGuiCond_Always) with this. The
 // constants name slots the DEFAULT layout cuts, and any of them can be gone at runtime:
-// the user dragged the last tab out and the node collapsed, the .ini came from an older
-// schema that never had it, or (kSecondarySideBar) no DockBuilder call ever cut it at all.
+// the user dragged the last tab out and the node collapsed, or the .ini is a layout saved
+// before the default one cut that slot (kSecondarySideBar: Reset Layout adds it).
 // Docking to a dead id does not fail loudly — ImGui mints an orphan root node at the
 // window's current rect, so the window LOOKS docked while owning no slot in the dockspace,
 // and the illusion only breaks when the user drags a splitter. Skipping the write instead
@@ -44,6 +44,12 @@ bool DockNextWindow(ImGuiID slot, bool force);
 
 // DockNextWindow for a window that never forces its slot.
 void DockNextWindowOnFirstUse(ImGuiID slot);
+
+// Take window `name` (as passed to Begin) out of side bar slot `slot` before a forced dock write moves it to another
+// slot. ImGui deletes a node when a dock write takes its last window, and then nothing could be docked there again
+// until Reset Layout; undocked this way the empty node stays and takes no room. Does nothing when the window is not
+// docked in `slot` itself. Call outside Begin/End, in the frame the move is written.
+void LeaveSlotAlive(const char* name, ImGuiID slot);
 
 // Iteration over every registered layout key (windows that have a default dock slot).
 // Used by the live layout reset to arm a force-redock of all default windows.
