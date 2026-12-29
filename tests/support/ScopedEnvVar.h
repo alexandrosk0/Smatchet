@@ -6,6 +6,7 @@
 // not): use it in tests that own the process while they run, as the doctest rig's cases do.
 
 #include <cstdlib>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -76,19 +77,38 @@ class ScopedEnvVars {
     std::vector<Saved> saved_;
 };
 
+namespace scoped_env_detail {
+// Every name libcurl reads a proxy from, in both spellings.
+inline const char* const* ProxyNames(std::size_t& count) {
+    static const char* const kProxyNames[] = {"http_proxy",  "HTTP_PROXY", "https_proxy",
+                                              "HTTPS_PROXY", "all_proxy",  "ALL_PROXY"};
+    count = sizeof(kProxyNames) / sizeof(kProxyNames[0]);
+    return kProxyNames;
+}
+} // namespace scoped_env_detail
+
 // Sends every request libcurl makes to a proxy nobody listens on, so a request to a real host fails
 // at once with a transport error and never leaves the machine. Lower-case names win in libcurl, and
 // a no_proxy entry would send the request around the proxy, so both spellings of each are covered.
 inline void RouteAllRequestsToDeadProxy(ScopedEnvVars& scope) {
     // Port 1 on loopback: reserved (tcpmux), never bound by a test, refused at once.
     static const char* const kDeadProxy = "http://127.0.0.1:1";
-    static const char* const kProxyNames[] = {"http_proxy",  "HTTP_PROXY", "https_proxy",
-                                              "HTTPS_PROXY", "all_proxy",  "ALL_PROXY"};
-    for (const char* name : kProxyNames) {
-        scope.Set(name, kDeadProxy);
+    std::size_t count = 0;
+    const char* const* names = scoped_env_detail::ProxyNames(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        scope.Set(names[i], kDeadProxy);
     }
     scope.Clear("no_proxy");
     scope.Clear("NO_PROXY");
+}
+
+// The opposite, for a test that talks to a loopback stand-in: no proxy for any request.
+inline void ClearProxyEnvironment(ScopedEnvVars& scope) {
+    std::size_t count = 0;
+    const char* const* names = scoped_env_detail::ProxyNames(count);
+    for (std::size_t i = 0; i < count; ++i) {
+        scope.Clear(names[i]);
+    }
 }
 
 } // namespace smatchet_tests

@@ -1335,6 +1335,7 @@ add_executable(SmatchetTests
     Core/AttachmentAppUpdateService.test.cpp
     # The updater's update check and download guards (release gate R8); also in SmatchetCommandsTests.
     Core/AppUpdateCheck.test.cpp
+    Core/AppUpdateListing.test.cpp
     # Issue #979 — ITrackerBackendFactory::Create(trackerType, cfg) must receive the
     # caller's LIVE cfg (never a disk re-read racing the debounced prefs save).
     # Exercises the TicketSyncService swap path with a recording factory; no extra
@@ -2973,6 +2974,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/JiraClientSiteBinding.test.cpp
         # The same file runs in SmatchetTests: the updater's update check and download guards (release gate R8).
         Core/AppUpdateCheck.test.cpp
+        Core/AppUpdateListing.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
         # An activity scan ended by its closing window is neither logged as a failure nor counted as a live answer.
