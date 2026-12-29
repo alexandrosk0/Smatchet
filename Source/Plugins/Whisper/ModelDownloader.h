@@ -80,6 +80,9 @@ class ModelDownloader {
         std::string modelId;
     };
 
+    /// What GetProgress returns until the next Start: how an earlier download left it. Test code only.
+    void SetProgressForTests(Progress progress);
+
     ModelDownloader();
     ~ModelDownloader();
 

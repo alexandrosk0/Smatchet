@@ -194,6 +194,23 @@ void GridContextDepsAdapter::ShowCreatedIssues(const LatchedReplayBackend& latch
     pane.BackendKey = latched.CacheKey;
     pane.BackendGeneration = latched.Generation;
     app_.ShowSavedTicketsInPane_(pane, issueKeys);
+    // The saved rows hold only what the draft had. The status, the reporter and the rest come from the tracker, as
+    // after a direct create (#3511).
+    const GridLiveContext* const context = app_.liveContextForTarget_(pane);
+    if (context == nullptr) {
+        return;
+    }
+    LatchedBackend now = context->LatchBackend();
+    if (now.Generation != pane.BackendGeneration || now.CacheKey != pane.BackendKey) {
+        return; // it moved to another site since the check above
+    }
+    pane.Backend = std::move(now.Backend);
+    try {
+        app_.PrefetchIssueTicketsFrom(pane, issueKeys, AppController::PrefetchPurpose::FillMissing);
+    } catch (const std::exception& ex) {
+        // The issues are created and shown; the next sync fills them.
+        LOG_WARN("GridContextDepsAdapter: could not read %zu created issue(s) back: %s", issueKeys.size(), ex.what());
+    }
 }
 
 void GridContextDepsAdapter::NoteFieldEditSent(const std::string& backendKey, const std::string& issueKey,

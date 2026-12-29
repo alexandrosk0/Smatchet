@@ -23,7 +23,9 @@
 #include "PluginHost.h"
 #include "SmatchetLocalization.h"
 #include "SmatchetUiSession.h"
+#include "ModelDownloader.h"
 #include "WhisperConsentGate.h"
+#include "WhisperSetupBanner.h"
 
 #include "imgui.h"
 #include "imgui_internal.h" // FindWindowByName
@@ -202,15 +204,19 @@ struct OwnBanner {
     HeldTasks Threading;
     TrackerConfig Cfg;
     bool WantsSave = false;
+    std::string Text; ///< all it wrote in the last frame
 };
 OwnBanner* s_ownBanner = nullptr;
 
 void DrawOwnBanner(ImGuiTestContext* /*ctx*/) {
     AppController* app = SmatchetActiveUiTestAppController();
     if (s_ownBanner != nullptr && app != nullptr && app->RuntimePluginHost() != nullptr) {
+        ImGui::LogToBuffer();
         s_ownBanner->WantsSave =
             app->RuntimePluginHost()->DrawMainWindowBanners(s_ownBanner->Threading, s_ownBanner->Cfg) ||
             s_ownBanner->WantsSave;
+        s_ownBanner->Text = ImGui::GetCurrentContext()->LogBuffer.c_str();
+        ImGui::LogFinish();
     }
 }
 
@@ -222,6 +228,14 @@ void ClickDownloadAndCheck(ImGuiTestContext* ctx, OwnBanner& own) {
     IM_CHECK(YieldUntil(ctx, [&] { return ctx->ItemExists(download); }));
     IM_CHECK(!own.Cfg.WhisperEnabled); // opening the picker decides nothing yet
     IM_CHECK_EQ(own.Cfg.WhisperConsentTimestampSec, static_cast<std::int64_t>(0));
+
+    // An earlier download succeeded and the banner was opened again: the click must not take that for its own result.
+    smatchet::whisper::ModelDownloader::Progress earlier;
+    earlier.state = smatchet::whisper::ModelDownloader::State::Complete;
+    earlier.modelId = "ggml-tiny.en";
+    smatchet::whisper::banner::BannerOwnedDownloader().SetProgressForTests(earlier);
+    ctx->Yield(2);
+    IM_CHECK(!own.Cfg.WhisperSetupCompleted);
 
     const std::int64_t before = smatchet::whisper::consent::NowEpochSec();
     ctx->ItemClick(download);
@@ -237,6 +251,48 @@ void ClickDownloadAndCheck(ImGuiTestContext* ctx, OwnBanner& own) {
     IM_CHECK(YieldUntil(ctx, [&] { return !ctx->ItemExists(download); }));
     IM_CHECK(ctx->ItemExists(SmatchetLocalization::T("whisper.modelPicker.cancel", "Cancel")));
     IM_CHECK(BannerIsLive());
+}
+
+const char* const kDownloadError = "failed to open partial file for write";
+
+bool SaysWhyItFailed(const OwnBanner& own) { return own.Text.find(kDownloadError) != std::string::npos; }
+
+// A download started from Preferences runs, seen by the banner, and ends as `end`.
+void RunOtherDownload(ImGuiTestContext* ctx, smatchet::whisper::ModelDownloader::State end, const char* error) {
+    using smatchet::whisper::ModelDownloader;
+    ModelDownloader& downloader = smatchet::whisper::banner::BannerOwnedDownloader();
+    ModelDownloader::Progress progress;
+    progress.modelId = "ggml-tiny.en";
+    progress.state = ModelDownloader::State::Downloading;
+    downloader.SetProgressForTests(progress);
+    ctx->Yield(2);
+    progress.state = end;
+    progress.error = error;
+    downloader.SetProgressForTests(progress);
+    ctx->Yield(2);
+}
+
+// The failure stays under the buttons, inside the banner, until the next click (#3353).
+void CheckFailureIsShown(ImGuiTestContext* ctx, OwnBanner& own, const char* download) {
+    IM_CHECK(YieldUntil(ctx, [&own] { return SaysWhyItFailed(own); }));
+    ctx->Yield(3);
+    IM_CHECK(SaysWhyItFailed(own));
+    const ImGuiWindow* const banner = ImGui::FindWindowByName(kBannerWindow);
+    IM_CHECK(banner != nullptr);
+    IM_CHECK_LE(banner->ScrollMax.y, 0.0f); // nothing is cut off below
+
+    // Another download makes it old news, and one that fails shows its own reason.
+    RunOtherDownload(ctx, smatchet::whisper::ModelDownloader::State::Cancelled, "download cancelled");
+    IM_CHECK(!SaysWhyItFailed(own));
+    RunOtherDownload(ctx, smatchet::whisper::ModelDownloader::State::Failed, kDownloadError);
+    IM_CHECK(SaysWhyItFailed(own));
+
+    const std::size_t started = own.Threading.Tasks.size();
+    ctx->ItemClick(download);
+    IM_CHECK_EQ(own.Threading.Tasks.size(), started + 1);
+    IM_CHECK(!SaysWhyItFailed(own));
+    own.Threading.Tasks.back()(); // ends between two frames: the banner never sees this one run
+    IM_CHECK(YieldUntil(ctx, [&own] { return SaysWhyItFailed(own); }));
 }
 
 void RegisterBannerDownload(ImGuiTestEngine* engine) {
@@ -268,9 +324,13 @@ void RegisterBannerDownload(ImGuiTestEngine* engine) {
         for (const std::function<void()>& task : own.Threading.Tasks) {
             task();
         }
+        own.Threading.Tasks.clear();
         const char* const download = SmatchetLocalization::T("whisper.modelPicker.download", "Download + enable");
         ctx->SetRef(kBannerWindow);
         IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return ctx->ItemExists(download); })); // it can be tried again
+        if (shown) {
+            CheckFailureIsShown(ctx, own, download);
+        }
         IM_CHECK_NO_RET(!own.Cfg.WhisperSetupCompleted);
         ctx->ItemClick(SmatchetLocalization::T("whisper.modelPicker.cancel", "Cancel")); // the picker is remembered too
 

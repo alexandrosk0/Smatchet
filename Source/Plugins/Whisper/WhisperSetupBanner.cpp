@@ -45,7 +45,7 @@ struct BannerState {
     // when Preferences "Re-run setup banner" toggles the cfg flag.
     bool dismissedThisSession = false;
     int selectedIndex = 1; // default to "Recommended" (ggml-base.en, index 1)
-    std::string lastError; // last download error surfaced to the banner
+    std::string lastError; // why the last click was refused or its download failed
     // True once the banner has observed an active download transition this
     // session (Downloading or Verifying). Auto-completion is gated on this
     // so a leftover State::Complete in the static downloader from a prior
@@ -136,14 +136,25 @@ bool DispatchDownload(IAppThreading& app, TrackerConfig& cfg, std::string& outEr
 }
 
 // Banner height by phase, scaled by the user's font zoom (clamped to >=1.0).
-float ComputeBannerHeight(bool downloading, bool pickerExpanded, float uiScale) {
+// `errorHeight` is the room the error line needs under the picker (0 without one).
+float ComputeBannerHeight(bool downloading, bool pickerExpanded, float uiScale, float errorHeight) {
     float bannerHeight = 64.0f * uiScale;
     if (downloading) {
         bannerHeight = 84.0f * uiScale;
     } else if (pickerExpanded) {
-        bannerHeight = 140.0f * uiScale;
+        bannerHeight = 140.0f * uiScale + errorHeight;
     }
     return bannerHeight;
+}
+
+ImVec2 BannerPadding(float uiScale) { return ImVec2(14.0f * uiScale, 8.0f * uiScale); }
+
+float ErrorHeight(const std::string& error, float bannerWidth, float uiScale) {
+    if (error.empty()) {
+        return 0.0f;
+    }
+    const float wrapWidth = (std::max)(1.0f, bannerWidth - 2.0f * BannerPadding(uiScale).x);
+    return ::ImGui::CalcTextSize(error.c_str(), nullptr, false, wrapWidth).y + ::ImGui::GetStyle().ItemSpacing.y;
 }
 
 // Push the banner's accent-blue background, amber border, white text, and padding style.
@@ -165,7 +176,7 @@ void PushBannerStyles(float uiScale) {
     ImGui::PushStyleColor(ImGuiCol_Text, textColor);
     ImGui::PushStyleColor(ImGuiCol_TextDisabled, textDisabledColor);
     ImGui::PushStyleVar(ImGuiStyleVar_WindowBorderSize, 2.0f);
-    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, ImVec2(14.0f * uiScale, 8.0f * uiScale));
+    ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding, BannerPadding(uiScale));
 }
 
 // Active-download phase: progress text + bar + cancel button.
@@ -211,6 +222,7 @@ void RenderPickerBody(IAppThreading& app, TrackerConfig& cfg, BannerState& s, bo
             LOG_WARN("Whisper banner: download dispatch failed: %s", err.c_str());
         } else {
             s.lastError.clear();
+            s.sawActiveDownloadThisSession = true; // it can end before the next frame looks at it
         }
         cfgChanged = true; // DispatchDownload writes cfg
     }
@@ -219,7 +231,9 @@ void RenderPickerBody(IAppThreading& app, TrackerConfig& cfg, BannerState& s, bo
         s.pickerExpanded = false;
     }
     if (!s.lastError.empty()) {
-        ::ImGui::TextColored(ImVec4(0.95f, 0.55f, 0.35f, 1.0f), "%s", s.lastError.c_str());
+        ::ImGui::PushTextWrapPos(0.0f);
+        ::ImGui::TextUnformatted(s.lastError.c_str()); // the banner's own text colour: orange is hard to read on blue
+        ::ImGui::PopTextWrapPos();
     }
 }
 
@@ -300,13 +314,18 @@ bool Render(IAppThreading& app, TrackerConfig& cfg) {
         (prog.state == ModelDownloader::State::Downloading) || (prog.state == ModelDownloader::State::Verifying);
     if (downloading) {
         s.sawActiveDownloadThisSession = true;
+        s.lastError.clear(); // also when it was started from Preferences
+    } else if (s.sawActiveDownloadThisSession && prog.state == ModelDownloader::State::Failed) {
+        s.sawActiveDownloadThisSession = false; // told once; the next click clears it
+        s.lastError = prog.error;
     }
     // Scale all the hardcoded pixel sizes by the user's font zoom so the
     // banner doesn't clip copy/buttons at higher zoom levels (per the
     // project's font-zoom guideline). Clamped to >=1.0 so a user with
     // FontGlobalScale<1.0 doesn't get an unreadable squashed banner.
     const float uiScale = (std::max)(1.0f, ::ImGui::GetIO().FontGlobalScale);
-    const float bannerHeight = ComputeBannerHeight(downloading, s.pickerExpanded, uiScale);
+    const float bannerHeight =
+        ComputeBannerHeight(downloading, s.pickerExpanded, uiScale, ErrorHeight(s.lastError, workSize.x, uiScale));
 
     ::ImGui::SetNextWindowPos(workPos);
     ::ImGui::SetNextWindowSize(ImVec2(workSize.x, bannerHeight));
@@ -322,6 +341,8 @@ bool Render(IAppThreading& app, TrackerConfig& cfg) {
         return false;
     }
 
+    // Decided before the body: a click in it starts another download, and `prog` still tells of the one before.
+    const bool completed = s.sawActiveDownloadThisSession && prog.state == ModelDownloader::State::Complete;
     if (downloading) {
         RenderDownloadingBody(prog);
     } else if (s.pickerExpanded) {
@@ -335,7 +356,7 @@ bool Render(IAppThreading& app, TrackerConfig& cfg) {
     // so a leftover State::Complete from a previous successful download in
     // the same process cannot auto-dismiss a re-opened banner (the "flickers
     // in and out" bug after Preferences -> Re-run setup banner).
-    if (s.sawActiveDownloadThisSession && prog.state == ModelDownloader::State::Complete) {
+    if (completed) {
         cfg.WhisperEnabled = true;
         cfg.WhisperSetupCompleted = true;
         cfg.WhisperSetupChoice = "enabled";
