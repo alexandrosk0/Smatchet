@@ -1096,7 +1096,7 @@ PY
 }
 
 @test "a publish job that no longer asks for the exposure again is refused (R8)" {
-    _swap "$RELEASE" '--summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"' '--summary-file "$GITHUB_STEP_SUMMARY" || true'
+    _swap "$RELEASE" '--summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY"' '--summary-file "$GITHUB_STEP_SUMMARY" || true'
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *'job `publish` is not the reviewed one'* ]]
@@ -1158,7 +1158,10 @@ PY
     for command in 'gh release delete "$PARAM_TAG" --yes' 'gh release delete-asset "$PARAM_TAG" old.exe' \
         'gh api -X DELETE "repos/${GITHUB_REPOSITORY}/releases/123"' \
         'gh api --method DELETE "repos/${GITHUB_REPOSITORY}/releases/assets/5"' \
-        'gh api "repos/${GITHUB_REPOSITORY}/releases/123" -XDELETE'; do
+        'gh api "repos/${GITHUB_REPOSITORY}/releases/123" -XDELETE' \
+        'gh -R o/r release delete v0.7.0 --yes' 'gh api -X "DELETE" "repos/o/r/releases/123"' \
+        'gh api -X DELETE \
+            "repos/${GITHUB_REPOSITORY}/releases/123"'; do
         cp "$REPO_ROOT/.github/workflows/release.yml" "$RELEASE"
         _swap "$RELEASE" '          gh release upload "$PARAM_TAG" \' "          $command
           gh release upload \"\$PARAM_TAG\" \\"
@@ -1181,6 +1184,19 @@ PY
     _lint
     [ "$status" -eq 1 ]
     [[ "$output" == *"lock-cleanup.yml"*"changes a release. Only release.yml and release-promote.yml may"* ]]
+}
+
+@test "another workflow that changes a release across two lines, or without naming a method, is refused (R8)" {
+    for command in 'gh api -X PATCH \
+              "repos/o/r/releases/123" -F prerelease=false' 'gh api "repos/o/r/releases/123" -F prerelease=false' \
+        'gh api repos/o/r/releases --input body.json' 'gh --repo o/r release edit v0.7.0 --prerelease=false'; do
+        cp "$REPO_ROOT/.github/workflows/lock-cleanup.yml" "$T/.github/workflows/lock-cleanup.yml"
+        _swap "$T/.github/workflows/lock-cleanup.yml" '            gh api -X DELETE "repos/${{ github.repository }}/git/refs/${ref}"' "            gh api -X DELETE \"repos/\${{ github.repository }}/git/refs/\${ref}\"
+            $command"
+        _lint
+        [ "$status" -eq 1 ] || { echo "$command: $output"; false; }
+        [[ "$output" == *"lock-cleanup.yml"*"changes a release."* ]]
+    done
 }
 
 @test "one more place that replaces release files is refused (R8)" {

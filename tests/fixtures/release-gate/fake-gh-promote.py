@@ -20,6 +20,7 @@ the one write it makes to that file, so a test can look at the world afterwards.
   FAKE_GH_PATCH   "ignore": the write is logged and changes nothing. "fail": it changes the
                   world and then exits 1 (the answer was lost). "damage=<file>": after the
                   write the world is replaced by that file.
+  FAKE_GH_DOWN_AFTER_PATCH  set: the first PATCH is carried out, and every call after it exits 1.
   FAKE_GH_FAIL_ON substring of the arguments: that call exits 1.
 """
 import hashlib
@@ -166,6 +167,11 @@ def main(argv):
     line = " ".join(argv)
     with open(os.path.join(state, "calls.log"), "a", encoding="utf-8") as log:
         log.write(line + "\n")
+    if os.environ.get("FAKE_GH_DOWN_AFTER_PATCH") and os.path.exists(os.path.join(state, "patched")):
+        sys.stderr.write("fake-gh: HTTP 502\n")
+        return 1
+    if "PATCH" in argv and os.environ.get("FAKE_GH_DOWN_AFTER_PATCH"):
+        open(os.path.join(state, "patched"), "w").close()
     fail_on = os.environ.get("FAKE_GH_FAIL_ON")
     if fail_on and fail_on in line:
         sys.stderr.write("fake-gh: HTTP 500\n")

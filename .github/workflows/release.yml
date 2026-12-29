@@ -342,7 +342,7 @@ jobs:
             "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure"
             --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}")
           if [ "$PARAM_PUBLISH" = "true" ]; then
-            exposure_args+=(--repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID")
+            exposure_args+=(--repo "$GITHUB_REPOSITORY")
           fi
           python3 scripts/publish/release-gate.py "${exposure_args[@]}"
           # Anything but an exact "false" is a prerelease.
@@ -1156,7 +1156,7 @@ jobs:
           #    a prerelease, unless this manual run gave a written reason for a full release.
           #    Refused when another run made this tag public meanwhile, or when its version
           #    is not above every public release.
-          python3 scripts/publish/release-gate.py exposure --tag "$PARAM_TAG" --event "$GITHUB_EVENT_NAME" --prerelease-input "${INPUT_PRERELEASE:-}" "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure" --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY" --run-id "$GITHUB_RUN_ID"
+          python3 scripts/publish/release-gate.py exposure --tag "$PARAM_TAG" --event "$GITHUB_EVENT_NAME" --prerelease-input "${INPUT_PRERELEASE:-}" "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure" --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY"
           # 1. The tag still points at the commit that was proven and tested.
           #    An annotated tag may point at another annotated tag: peel to the commit.
           tag_obj="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PARAM_TAG}" --jq '.object.sha + " " + .object.type')"
