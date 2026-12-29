@@ -118,9 +118,11 @@ class ITicketSyncDeps {
     /// parents and children the hierarchy walk added). The change monitor uses it to tell a row that left the
     /// view from one the walk owns. UI thread, once per completed session. Defaulted no-op for the test fakes.
     virtual void PublishViewListedIds(const std::vector<std::string>& /*ids*/) {}
-    /// A backend swap has just emptied the roster and stamped the new site's key: show that site's saved rows while the
-    /// first fetch runs, since offline that fetch brings none (Pillar 6). UI thread, no lock held, before the session
-    /// starts; an implementation reads the cache on a worker. Defaulted no-op for the test fakes.
+    /// A backend swap has just taken the previous site's rows out of the roster (rows of the same Linear user stay) and
+    /// stamped the new site's key: show that site's saved rows while the first fetch runs, since offline that fetch
+    /// brings none (Pillar 6). The rows of a sync that runs or ends meanwhile are newer and stay. UI thread, no lock
+    /// held, before the session starts; an implementation reads the cache on a worker. Defaulted no-op for the test
+    /// fakes.
     virtual void OnRosterClearedByBackendSwap() {}
     /// A complete, non-empty reload of this pane finished: the history of issues that left a view diffs its listing
     /// against the view's saved one. UI thread, once per such session, after PublishViewListedIds. Defaulted no-op for
@@ -149,6 +151,16 @@ class ITicketSyncDeps {
             fn();
         }
     }
+
+    /// Ask the tracker whose API key `cfg` holds, when the settings do not say (Sync/TrackerAccountService.h), and put
+    /// the answer in `cfg.LinearAccounts`. Worker only: it may wait for the network. False when the tracker could not
+    /// be reached, so that nobody knows yet; true when there is nothing left to ask. Defaulted to nothing so test
+    /// fakes need no stub.
+    virtual bool IdentifyTrackerAccount(TrackerConfig& /*cfg*/) { return true; }
+
+    /// Move the queued writes that are proven to belong to the workspace `cfg` names to its cache key (they were
+    /// written before it was known). Worker only: a database write. Defaulted to nothing so test fakes need no stub.
+    virtual void AdoptProvenQueuedWrites(const TrackerConfig& /*cfg*/) {}
 
     // ---- Connectivity + sync-warning banner -------------------------------------------
     /// `transient` = the warning stems from a transport-shaped failure (offline / DNS / timeout /

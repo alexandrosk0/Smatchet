@@ -11,6 +11,7 @@
 
 #include "../support/FakeTicketSyncDeps.h"
 #include "../support/FakeTrackerClient.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
@@ -625,6 +626,52 @@ TEST_CASE("AppController cache repair: a queued row still under an old site key 
     const std::vector<PendingCreate> rows = repaired->LoadPendingCreates();
     REQUIRE(rows.size() == 1u);
     CHECK(rows[0].BackendKey == rekeys.front().second);
+}
+
+TEST_CASE("AppController cache repair: a queued row without a key does not get a known Linear user's key") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamId = "team";
+    cfg.LinearApiKey = "lin_api_first_user";
+    ConfigManager::Save(cfg);
+    smatchet_tests::RememberTwoLinearUsers();
+    cfg = ConfigManager::Load();
+    const std::string userKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    const std::string expected = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, userKey);
+    REQUIRE(expected != userKey);
+    TempDb db;
+    AppController app;
+    GridContextDepsAdapter adapter(app);
+    REQUIRE(app.OpenLocalCacheFileForTest(db.Path));
+    UseFakeBackends(app);
+    adapter.SetCacheBackendKey(userKey);
+    {
+        const std::shared_ptr<LocalCacheManager> manager =
+            std::dynamic_pointer_cast<LocalCacheManager>(adapter.CacheShared());
+        REQUIRE(manager);
+        REQUIRE(manager->EnqueuePendingCreate("", "{\"summary\":\"queued by an older version\"}") > 0);
+        LocalCacheManagerTestAccess::WithGuard(*manager, [&](const LocalCacheManager::ConnGuard& guard) {
+            LocalCacheManagerTestAccess::Conn(*manager, guard)
+                .exec("DELETE FROM cache_meta WHERE key = 'pending_queue_backend_key_stamp_v1'");
+        });
+        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(*manager, SQLITE_CORRUPT));
+    }
+    int doneCalls = 0;
+    smatchet::sync::CacheRecreateOutcome outcome;
+    REQUIRE(app.StartRepairLocalCacheDatabase([&](const smatchet::sync::CacheRecreateOutcome& finished) {
+                   ++doneCalls;
+                   outcome = finished;
+               })
+                .has_value());
+    REQUIRE(PumpUntil(app, [&]() { return doneCalls > 0; }));
+    REQUIRE_MESSAGE(outcome.Ok, outcome.Error);
+    std::remove(outcome.QuarantinedPath.c_str());
+    const std::shared_ptr<ISyncCache> repaired = adapter.CacheShared();
+    REQUIRE(repaired);
+    const std::vector<PendingCreate> rows = repaired->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].BackendKey == expected);
 }
 
 TEST_CASE("AppController cache repair: refused for a session-only cache and for a borrowed older file") {

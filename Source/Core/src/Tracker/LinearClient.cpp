@@ -1,6 +1,7 @@
 #include "LinearClient.h"
 
 #include "CacheBackendKeyPure.h"
+#include "LinearAccount.h"
 #include "ConfigManager.h"
 #include "Json/BoundedJsonParse.h"
 #include "LinearClientHelpers.h"
@@ -51,18 +52,54 @@ const PriorityOption kPriorityOptions[] = {
     {"0", "No priority"}, {"1", "Urgent"}, {"2", "High"}, {"3", "Medium"}, {"4", "Low"},
 };
 
-// True when a parsed `{ viewer { id name } }` response carries a non-empty
-// viewer.id (the authenticated-reachable signal). `outName` receives viewer.name
-// when present. Safe on any shape (Pillar 3).
-bool ProbeViewerIdPresent(const nlohmann::json& parsed, std::string& outName) {
-    outName.clear();
-    if (!parsed.is_object() || !parsed.contains("data") || !parsed["data"].is_object() ||
-        !parsed["data"].contains("viewer") || !parsed["data"]["viewer"].is_object()) {
-        return false;
+// One answer to the reachability query.
+struct ViewerAnswer {
+    cpr::Response Response;
+    bool HasErrors = false;
+    TrackerErrorKind NamedError = TrackerErrorKind::None; // a spent allowance or a refused key, when the errors say so
+    std::string ErrorMessage;
+    TrackerAccountIdentity Account;
+
+    // The key works. Whether the workspace is known too does not matter for that.
+    bool Authenticated() const { return Response.status_code == 200 && !Account.UserId.empty(); }
+};
+
+// What the reachability answer says about the key's account. Safe on any shape (Pillar 3).
+TrackerAccountIdentity ReadViewerAccount(const nlohmann::json& parsed) {
+    TrackerAccountIdentity account;
+    if (!parsed.is_object()) {
+        return account;
     }
-    const nlohmann::json& viewer = parsed["data"]["viewer"];
-    outName = smatchet::linear::StringOrEmpty(viewer, "name");
-    return !smatchet::linear::StringOrEmpty(viewer, "id").empty();
+    const nlohmann::json::const_iterator data = parsed.find("data");
+    if (data == parsed.end() || !data->is_object()) {
+        return account;
+    }
+    const nlohmann::json::const_iterator viewer = data->find("viewer");
+    if (viewer != data->end() && viewer->is_object()) {
+        account.UserId = smatchet::linear::StringOrEmpty(*viewer, "id");
+    }
+    const nlohmann::json::const_iterator organization = data->find("organization");
+    if (organization != data->end() && organization->is_object()) {
+        account.WorkspaceId = smatchet::linear::StringOrEmpty(*organization, "id");
+        account.WorkspaceName = smatchet::linear::StringOrEmpty(*organization, "name");
+        account.WorkspaceUrlName = smatchet::linear::StringOrEmpty(*organization, "urlKey");
+    }
+    return account;
+}
+
+ViewerAnswer AskViewer(const smatchet::linear::LinearRequestAuth& auth, const char* query) {
+    ViewerAnswer answer;
+    answer.Response = TrackerPostQueryLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey),
+                                             smatchet::linear::BuildGraphQLBody(query, nlohmann::json::object()),
+                                             TrackerProbeConnectTimeoutMs(), TrackerProbeOverallTimeoutMs());
+    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
+    const nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(answer.Response.text);
+    answer.HasErrors = !parsed.is_discarded() && smatchet::linear::LinearResponseHasErrors(parsed, answer.ErrorMessage);
+    if (answer.HasErrors) {
+        answer.NamedError = smatchet::linear::LinearErrorsKind(parsed);
+    }
+    answer.Account = ReadViewerAccount(parsed);
+    return answer;
 }
 
 // Resolve the active view's query text, mirroring the Plane/Jira convention:
@@ -109,11 +146,14 @@ LinearClient::LinearClient(const TrackerConfig& cfg) : LinearClient(cfg.LinearBa
 
 Result<smatchet::linear::LinearRequestAuth, TrackerError> LinearClient::SiteAuth(const TrackerConfig& cfg) const {
     using AuthResult = Result<smatchet::linear::LinearRequestAuth, TrackerError>;
-    if (!smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
-        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team.",
+    // The bare key names no site: only the API key the client was made with is known to be of it.
+    const bool otherKey = siteKey_ == "Linear" && smatchet::linear_account::KeyHashOf(cfg.LinearApiKey) !=
+                                                      smatchet::linear_account::KeyHashOf(apiKey_);
+    if (otherKey || !smatchet::cache_keys::ConfigNamesCacheKeySite(cfg, siteKey_)) {
+        LOG_WARN("LinearClient: request for '%s' not sent: the configuration names another team or account.",
                  smatchet::cache_keys::DescribeCacheBackendKey(siteKey_).c_str());
-        return AuthResult::Err(
-            TrackerErrorTransportNotSent("The configured Linear team has changed; nothing was sent."));
+        return AuthResult::Err(TrackerErrorTransportNotSent(
+            "The configured Linear team or account has changed, or its API key is not checked yet; nothing was sent."));
     }
     smatchet::linear::LinearRequestAuth auth = ResolveAuth(&cfg);
     return auth.ApiKey.empty() ? AuthResult::Err(TrackerErrorAuth(kApiKeyMissingError))
@@ -148,7 +188,7 @@ smatchet::linear::LinearRequestAuth LinearClient::ResolveAuth(const TrackerConfi
 std::string LinearClient::GetTrackerType() const { return "Linear"; }
 
 TrackerReachabilityProbeResult LinearClient::ProbeReachability(const TrackerConfig& cfg) {
-    // `query { viewer { id name } }` — the cheapest authenticated Linear call.
+    // The viewer and its workspace — the cheapest authenticated Linear call.
     // viewer.id present → AuthenticatedReachable; auth/4xx or GraphQL errors →
     // ReachableAuthOrConfigError; a transport-shaped error → TransportDown (the
     // same shape Jira/GitHub probes use so the connectivity banner is uniform).
@@ -162,20 +202,19 @@ TrackerReachabilityProbeResult LinearClient::ProbeReachability(const TrackerConf
         return out;
     }
 
-    const std::string body =
-        smatchet::linear::BuildGraphQLBody("query { viewer { id name } }", nlohmann::json::object());
-    const cpr::Response resp = TrackerPostLogged("LinearClient", auth.ApiUrl, BuildLinearHeaders(auth.ApiKey), body);
-
+    ViewerAnswer answer = AskViewer(auth, "query { viewer { id } organization { id name urlKey } }");
+    if (!answer.Authenticated() && answer.HasErrors && answer.NamedError == TrackerErrorKind::None &&
+        (answer.Response.status_code == 200 || answer.Response.status_code == 400)) {
+        // GraphQL can drop the whole answer over one field: a workspace that cannot be read must not make a working
+        // key look broken.
+        answer = AskViewer(auth, "query { viewer { id } }");
+    }
+    const cpr::Response& resp = answer.Response;
     const long sc = resp.status_code;
-    // Bounded parse of the untrusted HTTP body (discarded on failure) — audit: unbounded-recursion-DoS.
-    nlohmann::json parsed = smatchet::json_safe::ParseBoundedOrDiscarded(resp.text);
-    std::string errorMessage;
-    const bool hasErrors = !parsed.is_discarded() && smatchet::linear::LinearResponseHasErrors(parsed, errorMessage);
-
-    std::string viewerName;
-    if (sc == 200 && !hasErrors && ProbeViewerIdPresent(parsed, viewerName)) {
+    if (answer.Authenticated()) {
         out.Kind = TrackerReachabilityProbeKind::AuthenticatedReachable;
-        out.Diagnostic = viewerName.empty() ? std::string("HTTP 200") : (std::string("HTTP 200 (") + viewerName + ")");
+        out.Diagnostic = "HTTP 200";
+        out.Account = std::move(answer.Account);
         return out;
     }
 
@@ -183,7 +222,7 @@ TrackerReachabilityProbeResult LinearClient::ProbeReachability(const TrackerConf
     // cpr-level signal (status <= 0, or a curl error message) is the transport authority — the
     // old text sniff could misread a GraphQL error BODY mentioning "timeout" (HTTP 200) as an
     // outage and flip the offline banner on a reachable server.
-    const std::string transportMsg = resp.error.message.empty() ? errorMessage : resp.error.message;
+    const std::string transportMsg = resp.error.message.empty() ? answer.ErrorMessage : resp.error.message;
     if (sc <= 0 || !resp.error.message.empty()) {
         out.Kind = TrackerReachabilityProbeKind::TransportDown;
         out.Diagnostic = transportMsg.empty() ? std::string("Unknown network error") : transportMsg;
@@ -199,9 +238,11 @@ TrackerReachabilityProbeResult LinearClient::ProbeReachability(const TrackerConf
     // Everything else — auth (401/403), 200-with-errors, or a 4xx config error —
     // is "reached us but auth/config is off". Same banner shape across backends.
     out.Kind = TrackerReachabilityProbeKind::ReachableAuthOrConfigError;
-    const std::string detail =
-        hasErrors ? errorMessage : smatchet::linear::ExtractLinearErrorMessage(static_cast<int>(sc), resp.text);
-    out.Diagnostic = std::string("HTTP ") + std::to_string(sc) + (detail.empty() ? "" : (" (" + detail + ")"));
+    const std::string detail = answer.HasErrors
+                                   ? answer.ErrorMessage
+                                   : smatchet::linear::ExtractLinearErrorMessage(static_cast<int>(sc), resp.text);
+    out.Diagnostic =
+        std::string("HTTP ") + std::to_string(sc) + (detail.empty() ? "" : (" (" + RedactHttpBodyForLog(detail) + ")"));
     return out;
 }
 

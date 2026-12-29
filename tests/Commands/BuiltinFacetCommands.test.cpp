@@ -10,6 +10,7 @@
 // they pin CURRENT behaviour.
 
 #include "../support/DataSyncFaultScope.h"
+#include "../support/LinearTestAccounts.h"
 #include "../support/TestEnvGuard.h"
 
 // Src-internal on purpose: the per-category registrars (RegisterTicketsCommands, …) are
@@ -25,6 +26,7 @@
 
 #include "Config/JiraBackendInstancesPure.h"
 #include "Config/TrackerConfigSaveQueue.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "ConfigSaveWorker.h"
 #include "ConfigManager_Internal.h"
@@ -2075,6 +2077,36 @@ TEST_CASE("ticket.revert_bulk — dry run, a changed row, another tracker and a 
     }
 }
 
+TEST_CASE("ticket.revert_bulk (#3421) — a Linear job written before its workspace was known can still be reverted") {
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "key";
+    RevertRig rig;
+    rig.Mut.PaneBackendKey = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+    rig.Mut.PaneAccount = smatchet::cache_keys::QueuedAccountMark(cfg, rig.Mut.PaneBackendKey);
+    REQUIRE(rig.Set("Done").Ok);
+    rig.Mut.SentIds.clear();
+
+    const smatchet::linear_account::LinearAccount known =
+        smatchet_tests::ReadOlderRows(smatchet_tests::KnownLinearAccount("key", "org-1", "user-1"));
+    cfg.LinearAccounts = {known};
+    ConfigManager::Save(cfg);
+    REQUIRE(ConfigManager::RememberLinearAccount(known));
+    rig.Mut.PaneBackendKey = smatchet::cache_keys::TrackerCacheBackendKey(cfg);
+    rig.Mut.PaneAccount = smatchet::cache_keys::QueuedAccountMark(cfg, rig.Mut.PaneBackendKey);
+    SUBCASE("the pane shows the workspace of the API key") {
+        CHECK(rig.Revert(1).Ok);
+        CHECK(rig.Mut.SentIds == std::vector<std::string>{"PROJ-1"});
+    }
+    SUBCASE("the pane shows another workspace") {
+        rig.Mut.PaneBackendKey += "0";
+        CHECK_FALSE(rig.Revert(1).Ok);
+        CHECK(rig.Mut.SentIds.empty());
+    }
+}
+
 TEST_CASE("ticket.revert_bulk — rows it cannot write stay under the job, rich text is never written back") {
     RevertRig rig;
 
@@ -2894,8 +2926,8 @@ TEST_CASE("config.set of the site leaves the stored token out of the next start 
     smatchet_tests::TestEnvGuard env;
     struct Backend {
         std::string Cmd;
-        std::string TrackerConfig::* Url;
-        std::string TrackerConfig::* Token;
+        std::string TrackerConfig::*Url;
+        std::string TrackerConfig::*Token;
         std::string Site;
     };
     const std::vector<Backend> backends = {

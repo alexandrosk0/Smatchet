@@ -193,6 +193,22 @@ void AppController::onViewListingCompleted_(GridLiveContext& ctx, ViewListingCom
         std::move(completion.listed), std::move(completion.stillHeld), std::move(lastKnown));
 }
 
+bool AppController::ShowsRowsOf_(const std::string& cacheKey) const {
+    const std::shared_ptr<const smatchet::cache_keys::ShownLinearRows> shown = std::atomic_load(&shownLinearRows_);
+    return !shown || smatchet::cache_keys::ShowsRowsOf(*shown, cacheKey);
+}
+
+void AppController::ShowLinearRowsOf(const smatchet::cache_keys::ShownLinearRows& shown) {
+    const std::shared_ptr<const smatchet::cache_keys::ShownLinearRows> before = std::atomic_load(&shownLinearRows_);
+    if (!before || !(*before == shown)) {
+        std::atomic_store(&shownLinearRows_, std::make_shared<const smatchet::cache_keys::ShownLinearRows>(shown));
+        NotifyLuaTicketDataChanged(); // a script's window shows what it read before
+    }
+    if (leftViewHistory_) {
+        leftViewHistory_->ShowRowsFor(shown);
+    }
+}
+
 void AppController::onReloadDepartures_(const std::vector<smatchet::LeftViewRecord>& rows) {
     if (!leftViewNotifyEnabled_ || rows.empty()) {
         return;
@@ -200,6 +216,9 @@ void AppController::onReloadDepartures_(const std::vector<smatchet::LeftViewReco
     std::vector<smatchet::TicketChangeSummary> changes;
     changes.reserve(rows.size());
     for (const smatchet::LeftViewRecord& row : rows) {
+        if (!ShowsRowsOf_(row.backendKey)) {
+            continue; // a reload of the previous Linear user that was still running
+        }
         smatchet::TicketChangeSummary summary;
         summary.kind = smatchet::TicketChangeKind::LeftView;
         summary.issueId = row.issueKey;

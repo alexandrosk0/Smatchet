@@ -339,6 +339,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # mutex and iterate lock-free while a writer swaps generations. Header-only (GridLiveContext.h).
         Core/AppControllerFieldCatalogLock.test.cpp
         Core/TicketSyncService.test.cpp
+        # Panes that ask for one Linear account at the same time, and syncs that wait for the answer.
+        Core/TrackerAccountService.test.cpp
+        Core/HeldRowSend.test.cpp
         Core/JiraBackendInstancesPure.test.cpp
         Core/CacheBackendKeyPure.test.cpp
         # TestEnvGuard extras persist. Same lane as ConfigSaveConcurrency already
@@ -347,6 +350,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerBackendFactoryConfig.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/GridLiveContext.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/HeldRowSend.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerAccountService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
         # parent-issue-hierarchy: TicketSyncService.cpp + IssueDraft.cpp resolve
         # ParentHierarchyPure::ParentKeyOf (missing-parent fetch) — pure, ImGui-free.
@@ -435,6 +440,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/Command.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
         # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
@@ -562,6 +568,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/QueuedRowDiscards.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/PendingActionPolicyPure.cpp"
+        # HeldRowSend.cpp asks for the team a held Linear create would go to (ResolveCreateTarget).
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMutationPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/AnnotateContextCommentPure.cpp"
         # OfflineQueueService link closure: the audit pair (BackendAuditTrail +
@@ -766,6 +774,9 @@ add_executable(SmatchetTests
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
+    Core/LinearAccountSettings.test.cpp
+    Core/HeldRowSend.test.cpp
+    Core/TrackerAccountService.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
     Core/CacheEvictionPolicy.test.cpp
@@ -787,6 +798,7 @@ add_executable(SmatchetTests
     # multi-grid-tabs.md Slice 5a (plan item 21) — pure hidden-pane LRU eviction decision
     # (least-recently-visible first; visible + busy-sync never evicted). Header-only policy.
     Core/GridPaneEvictionPolicy.test.cpp
+    Core/GridPaneRows.test.cpp
     # pane-stale-delete-collision — pure keep-set roster filter shared by TicketSyncService's
     # session convergence and AppController's namespace-wide refresh. Header-only.
     Core/TicketRosterFilterPure.test.cpp
@@ -1992,6 +2004,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/JiraBackendInstancesPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
     # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
@@ -2003,6 +2016,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/RecentSelections.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetTheme.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/HeldRowSend.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerAccountService.cpp"
     # EditMetaCacheService (AppController god-object decomposition Phase 1). Pulls
     # GridLiveContext / ConfigManager / TrackerFieldValueUtils / TrackerFieldValueParser /
     # ProjectResolver (ExtractIssueKeyPrefix) — all already linked into this target. cpr/ImGui/
@@ -2970,6 +2985,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # A Linear pane's first sync with a key nobody identified: one question, cached rows kept offline.
+        Core/AppControllerLinearAccount.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.
         Core/JiraClientSiteBinding.test.cpp
         # The same file runs in SmatchetTests: the updater's update check and download guards (release gate R8).

@@ -110,8 +110,8 @@ struct FieldEditCommitOutcome {
     bool QueuedAfterTransportFailure = false;
     /// Failed only: the edit was sent and may have been applied, or may still be. Neither queued nor sent again.
     bool Unconfirmed = false;
-    /// Queued only: the API key was changed after the edit was made, so it waits whether the tracker is reachable or
-    /// not.
+    /// Queued only: the settings name another account than the edit was made with, or one that is not known yet, so it
+    /// waits whether the tracker is reachable or not.
     bool HeldForAccount = false;
     /// Queued only: the settings name another GitHub server now, so it waits until they name its own again.
     bool HeldForSite = false;

@@ -181,7 +181,7 @@ class LinearClient : public ITrackerBackend,
     TrackerError PutMentionsIn(const smatchet::linear::LinearRequestAuth& auth, nlohmann::json& issueInput);
 
     std::string baseUrl_; // ctor snapshot fallback for the API URL only (#979)
-    std::string apiKey_;  // ctor snapshot, log-visibility only (#979)
+    std::string apiKey_;  // ctor snapshot: for the log (#979), and whose site a client without a team is of
     // The team this client belongs to, as a cache key and as configured then; empty when tied to none.
     std::string siteKey_;
     std::string teamId_;

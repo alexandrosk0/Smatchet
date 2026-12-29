@@ -116,6 +116,9 @@ class SmatchetToastManager {
     bool HasLive(const std::string& title, const std::string& message) const;
     // Dismiss every live toast at once (history untouched). Pending undos commit.
     void DismissAllLive();
+    // Takes the history and every live toast away, for when another user goes on: nothing the previous one was told
+    // stays. A toast whose undo is still pending stays until it settles, or the action could not be taken back.
+    void ForgetAll();
     // Live-stack cap: limits::Get().ToastMaxLive (default 6). A function, not a constant, so a
     // changed config takes effect on the next Push.
     static std::size_t MaxLiveToasts();

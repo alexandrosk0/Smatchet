@@ -453,18 +453,21 @@ void StampRebuiltCacheMigrations(LocalCacheManager& fresh, const std::string& fo
                                  const char* what) {
     try {
         (void)fresh.RunOneTimeLegacyDropPendingAtMaxAttempts();
-        // Fresh DB — nothing to copy, but stamp the tickets_v2 migration flag so the one-time
-        // sweep never runs against rows written after this point (multi-grid Slice 1b).
-        (void)fresh.RunOneTimeTicketsV2CopyMigration(focusedCacheKey);
-        // Same for the pending-queue backend_key stamp (Slice 1c) — fresh DB, nothing to stamp,
-        // but consume the one-time flag so it never runs against rows written after this point.
-        (void)fresh.RunOneTimePendingQueueBackendKeyStamp(focusedCacheKey);
-        // And the site-key re-key (#2268). Queue rows a repair carried over may still sit under an old site key, where
-        // nothing would ever replay them; a fresh file holds no rows, so an empty list only sets the flag.
+        std::string unstampedRowsKey = focusedCacheKey;
         std::vector<std::pair<std::string, std::string>> rekeys;
         if (carriesQueues) {
-            rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(ConfigManager::Load());
+            const TrackerConfig cfg = ConfigManager::Load();
+            unstampedRowsKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, focusedCacheKey);
+            rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
         }
+        // Fresh DB — nothing to copy, but stamp the tickets_v2 migration flag so the one-time
+        // sweep never runs against rows written after this point (multi-grid Slice 1b).
+        (void)fresh.RunOneTimeTicketsV2CopyMigration(unstampedRowsKey);
+        // Same for the pending-queue backend_key stamp (Slice 1c) — fresh DB, nothing to stamp,
+        // but consume the one-time flag so it never runs against rows written after this point.
+        (void)fresh.RunOneTimePendingQueueBackendKeyStamp(unstampedRowsKey);
+        // And the site-key re-key (#2268). Queue rows a repair carried over may still sit under an old site key, where
+        // nothing would ever replay them; a fresh file holds no rows, so an empty list only sets the flag.
         (void)fresh.RunOneTimeCacheIdentityRekey(rekeys);
     } catch (const std::exception& ex) {
         LOG_WARN("AppController::%s legacy cleanup: %s", what, ex.what());

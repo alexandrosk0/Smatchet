@@ -8,14 +8,11 @@
 #include "LinearGraphQl.h"
 #include "LinearMutationPure.h"
 #include "Logger.h"
-#include "StringUtil.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
-#include "UuidPure.h"
 
 #include <nlohmann/json.hpp>
 
-#include <algorithm>
 #include <string>
 #include <utility>
 #include <vector>
@@ -79,24 +76,6 @@ TrackerError LinearClient::UpdateIssueFields(const std::string& issueId, const n
     return TrackerError::Ok();
 }
 
-namespace {
-
-// True when `scope` is the name of a project in `catalog` and cannot be a team key (capitals and digits): the Project
-// column of an imported row holds either.
-bool NamesListedProject(const std::vector<TrackerField>& catalog, const std::string& scope) {
-    const auto inTeamKey = [](char c) { return (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9'); };
-    if (std::all_of(scope.begin(), scope.end(), inTeamKey)) {
-        return false;
-    }
-    return std::any_of(catalog.begin(), catalog.end(), [&scope](const TrackerField& field) {
-        return field.Id == "project" &&
-               std::any_of(field.AllowedValueOptions.begin(), field.AllowedValueOptions.end(),
-                           [&scope](const TrackerFieldOption& option) { return option.Value == scope; });
-    });
-}
-
-} // namespace
-
 Result<nlohmann::json, TrackerError> LinearClient::BuildFieldPayload(const TrackerField& field,
                                                                      const std::vector<std::string>& values) {
     // Pure — maps the Smatchet field id + set-replace values to a single
@@ -121,18 +100,8 @@ Result<nlohmann::json, TrackerError> LinearClient::BuildCreatePayload(const Issu
         ownId = cfg.LinearTeamId;
         ownKey = cfg.LinearTeamKey;
     }
-    const std::string& asked = draft.ProjectKey;
-    const bool ownTeam = asked.empty() || asked == ownId || EqualsIgnoreCaseAscii(asked, ownKey);
-    if (ownTeam) {
-        return smatchet::linear::BuildIssueCreateInput(draft, catalog, ownId, ownKey);
-    }
-    if (NamesListedProject(catalog, asked)) {
-        IssueDraft inProject = draft;
-        inProject.ProjectKey.clear();
-        inProject.FieldValues.emplace("project", asked); // a project the row sets itself wins
-        return smatchet::linear::BuildIssueCreateInput(inProject, catalog, ownId, ownKey);
-    }
-    return smatchet::linear::BuildIssueCreateInput(draft, catalog, IsUuid(asked) ? asked : std::string(), asked);
+    const smatchet::linear::CreateTarget target = smatchet::linear::ResolveCreateTarget(draft, catalog, ownId, ownKey);
+    return smatchet::linear::BuildIssueCreateInput(target.Draft, catalog, target.TeamId, target.TeamKey);
 }
 
 Result<std::string, TrackerError> LinearClient::CreateIssue(const nlohmann::json& fields) {
