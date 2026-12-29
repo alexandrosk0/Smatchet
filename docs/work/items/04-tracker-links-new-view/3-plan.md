@@ -116,6 +116,24 @@ Each slice builds and passes tests alone, so each one that adds a source or a te
 **S9 — archived Linear issues.** Owner Tracker. *Security review.*
 - `includeArchived: true` on the read by key only, regenerated snapshots, one HTTP test. Waits for #3408.
 
+### Re-check against develop `6ce3f636b` (2026-12-29)
+
+#3443 and #3408 are merged. What that changes for S1, by reading the source:
+
+| Point | Now | Consequence |
+|---|---|---|
+| Removal of cached rows | No sync deletes them; one that no view returned for 30 days goes (`ticket_last_seen`) | "The cache is never touched" holds more simply. The second-pane case also ages the rows |
+| `ReadPaneRosterFromCache_` | Takes the shown ids of a pane with no recorded set, and may start from what other panes of the site hold | The named rule replaces both sources for a named pane: neither the other panes' ids nor the shown ids widen it |
+| Seed paths | Three: the start read, the sync kick, and the saved rows after a site switch | All three take the asked view; the third is new in S1's list |
+| `LocalRefreshGate::OverlayNewerSavedRows` | Puts rows edited or saved during a read back, and appends those that are absent | For a named pane it only replaces or appends rows that pass the rule. Test: an edit in the ordinary view, then a switch to a named one |
+| `AddPaneOwnedTicketId`, `admitId` | Admit a row just saved | A row the view does not name is not admitted |
+
+Still open, to be read again when merged:
+
+- **#3502** keeps a saved edit when the tracker's search answers with an older row. The step for a named view must take the rows after that correction, never the raw answer.
+- **#3441** puts the workspace into Linear's cache key and stores the workspace's part of the web address for each API key. Once it is in, the Linear place comes from that stored value and rows of another workspace have another cache key. The row filter by `url` then matters only for keys whose workspace is not known yet. S2 (Linear) therefore starts after #3441. S1, S3 and S4 do not depend on it: `LinearWorkspaceSlug` moves from S1 to S2.
+- **Contract snapshots:** regenerate them in every PR that changes a recorded request (`tests/contracts/requests-*.snap`).
+
 ### Locks
 
 No plan lock is held on origin at the time of writing. Check with `locks-show.sh` before S1 and S7.
