@@ -8,7 +8,7 @@
 
 ## What happened
 
-All three are in `agent-layer/agents/scripts/core/develop-tip-required-green.sh`. Gaps 1 and 2 came with layer version `83945ff` (#3499 moves the pointer to it); gap 3 is older.
+All three are in `agent-layer/agents/scripts/core/develop-tip-required-green.sh`. Gaps 1 and 2 came with layer version `83945ff` (#3499); gap 3 is older.
 
 1. `--sweep`: when one or two commits could not be read, an older red can be the newest result it sees. If the run history then shows that the newest push run is green, the sweep only logs that, and the lane's Issue stays open until the next sweep that reads every commit.
 2. `--nudge`: it stops reading check runs 12 seconds after the script started. When the two requests before that take the whole 12 seconds, it reads none and prints nothing, as if `develop` were green.
