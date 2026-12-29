@@ -34,7 +34,7 @@ check_tree() {
         printf '  %s\n' $hits >&2
         failed=1
     fi
-    hits="$(grep -rlE 'CheckForAppUpdateAt|SelectUpdateFromReleaseListing|InstallerLauncher|app_update::internal' "$root/Source" \
+    hits="$(grep -rlE 'CheckForAppUpdateAt|SelectUpdateFromReleaseListing|InstallerLauncher|app_update::internal|\b(DownloadInstallerFile|VerifyAndLaunchInstaller)\b' "$root/Source" \
         | sed "s|^$root/||" | grep -vxF "$owner" | grep -vxF "$header" || true)"
     if [ -n "$hits" ]; then
         echo "updater-seam: the updater's internal steps are named outside $owner:" >&2
@@ -81,6 +81,9 @@ expect_open "the header moved to an include directory"
 fresh; printf 'AppUpdateInfo CheckForAppUpdateAt(const std::string&, const std::string&, const std::string&, bool);\n' \
     > "$scratch/tree/Source/Core/src/Ui/Other.cpp"
 expect_open "a product file that declares an internal step itself"
+fresh; printf 'namespace x { VoidResult VerifyAndLaunchInstaller(const std::wstring&); }\n' \
+    > "$scratch/tree/Source/Core/src/Ui/Other.cpp"
+expect_open "a product file that declares the launch step itself"
 fresh; rm "$scratch/tree/Source/Core/src/AppUpdateInternal.h"
 expect_open "a missing header"
 
