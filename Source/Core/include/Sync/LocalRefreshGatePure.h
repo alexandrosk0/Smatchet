@@ -21,6 +21,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <iterator>
+#include <memory>
 #include <string>
 #include <unordered_map>
 #include <utility>
@@ -99,9 +100,30 @@ class LocalRefreshGate {
         return it != lastEdit_.end() && it->second > mark;
     }
 
-    /// Drops the edits EditedSince no longer has to know about. Call under the roster's lock. Only a change probe calls
-    /// it, and none is issued while a sync runs, so the edits a running sync asks about stay.
+    /// A mark for EditedSince that ForgetEditsBefore respects for as long as the caller keeps the pointer: for a read a
+    /// change probe can overtake. Call under the roster's lock.
+    std::shared_ptr<const std::uint64_t> HoldEdits() {
+        const std::shared_ptr<const std::uint64_t> mark = std::make_shared<const std::uint64_t>(Begin());
+        heldMarks_.erase(std::remove_if(heldMarks_.begin(), heldMarks_.end(),
+                                        [](const std::weak_ptr<const std::uint64_t>& held) { return held.expired(); }),
+                         heldMarks_.end());
+        heldMarks_.push_back(mark);
+        return mark;
+    }
+
+    /// Drops the edits EditedSince no longer has to know about; those after a mark still held (HoldEdits) stay. Call
+    /// under the roster's lock. Only a change probe calls it, and none is issued while a sync runs, so the edits a
+    /// running sync asks about stay.
     void ForgetEditsBefore(std::uint64_t mark) {
+        for (std::vector<std::weak_ptr<const std::uint64_t>>::iterator it = heldMarks_.begin();
+             it != heldMarks_.end();) {
+            if (const std::shared_ptr<const std::uint64_t> held = it->lock()) {
+                mark = std::min(mark, *held);
+                ++it;
+            } else {
+                it = heldMarks_.erase(it);
+            }
+        }
         for (std::unordered_map<std::string, std::uint64_t>::iterator it = lastEdit_.begin(); it != lastEdit_.end();) {
             it = it->second < mark ? lastEdit_.erase(it) : std::next(it);
         }
@@ -177,9 +199,10 @@ class LocalRefreshGate {
     }
 
     std::atomic<std::uint64_t> issued_{0};
-    std::uint64_t applied_ = 0;                               // guarded by the caller's roster lock
-    std::vector<SavedRow> savedRows_;                         // guarded by the caller's roster lock
-    std::unordered_map<std::string, std::uint64_t> lastEdit_; // ticket id -> its last edit; same guard
+    std::uint64_t applied_ = 0;                                 // guarded by the caller's roster lock
+    std::vector<SavedRow> savedRows_;                           // guarded by the caller's roster lock
+    std::unordered_map<std::string, std::uint64_t> lastEdit_;   // ticket id -> its last edit; same guard
+    std::vector<std::weak_ptr<const std::uint64_t>> heldMarks_; // HoldEdits; same guard
 };
 
 /// A refresh that lost the race still owes the roster the row its caller just saved (`admitId`): copies that row from

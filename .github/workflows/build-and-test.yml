@@ -2792,10 +2792,12 @@ jobs:
     # the full set of static libraries (which would be ~15+ min, too heavy for
     # per-PR). A dry-run resolves all targets + dependency edges; a broken graph
     # (missing target, wrong dep) fails here. Actual library output is NOT
-    # produced — this is a graph-resolution smoke only.
+    # produced.
+    # It then compiles, without linking, what no other per-PR job compiles: the DX12
+    # host and the DX12 plugin libraries. #3443 broke the host and passed every check.
+    # The core library, SmatchetCore_DX12, is built by windows-msvc-light.
     #
-    # NOT a required branch-protection check (branch-protection changes are
-    # out-of-scope); it runs as a non-required advisory PR check.
+    # A required check: project.config.json lists its name under required_contexts.
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
@@ -2847,12 +2849,17 @@ jobs:
       # the compiled output links correctly or that the packaged .lib files are
       # byte-valid. A full packaging build (SmatchetCore_DX12 + all deps) would
       # provide that guarantee but takes ~15+ min and would double CI cost per PR.
+      # The step after this one compiles the DX12 host and plugins.
       # The nightly sanitizer run and the publish preset provide the deeper gate
       # on develop-post-merge; this per-PR smoke closes the "graph silently broken"
       # gap at low cost.
       - name: Validate packaging graph (Ninja dry-run)
         shell: bash
         run: cmake --build --preset ninja-iter-unreal-msvc -- -n 2>&1 | head -200
+
+      - name: Compile the DX12 host and plugin libraries
+        shell: bash
+        run: bash scripts/ci/compile-dx12-only-objects.sh build/ninja-iter-unreal-msvc
 
       - name: Report sccache stats
         if: always()
@@ -3028,6 +3035,22 @@ jobs:
           # the job's working dir is the repo root).
           ./build/posix-core-check/tests/SmatchetMonkeyCli --mode=handlers --seed=1 --steps=500 \
             --fixture=tests/fixtures/jira_backend/basic-grid.json
+
+      - name: Build + run the Lua tests under ASan+UBSan
+        # The UBSan lane builds without Lua, so undefined behaviour in the Lua layer (sol2
+        # included) first showed up in a release soak (#3481). A second build directory: only
+        # this one is instrumented. After the monkey: this configure rewrites a file in the shared
+        # dependency tree, so the first directory would configure again. The first report ends the run.
+        env:
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          cmake --preset posix-core-check -B build/posix-lua-ubsan -DSMATCHET_SANITIZER=asan \
+            -DSMATCHET_BUILD_TESTS=ON -DSMATCHET_SANITIZE_TESTS=ON \
+            -DSMATCHET_WITH_LUA_AUTOMATION=ON -DSMATCHET_BUILD_LUA_TESTS=ON
+          cmake --build build/posix-lua-ubsan --target SmatchetLuaTests
+          grep -q -- '-fsanitize=undefined.*LuaSol2UserdataSpace' build/posix-lua-ubsan/compile_commands.json \
+            || { echo "::error::the Lua tests are not built with UBSan"; exit 1; }
+          ./build/posix-lua-ubsan/tests/Lua/SmatchetLuaTests
 
   mobile-android-ndk:
     name: Mobile — Android NDK arm64-v8a (.so configure+link)
