@@ -505,6 +505,18 @@ for name in ("scripts/publish/differential-approved.json", "tests/fixtures/diffe
     baseline, entries = differential.load_approved(os.path.join(sys.argv[1], name))
     assert re.match(r"^v\d+\.\d+\.\d+$", baseline), (name, baseline)
     print(name, baseline, len(entries))
+# The frame v0.6.9 draws before the scenario's settings are applied: both desktop user-info entries name it, with
+# its own measurement each. Any other draw of the old build stays an unapproved difference.
+separate = [entry for entry in entries if entry["where"] == ["images", "user-info-desktop-separate", "pixels"]]
+assert len(separate) == 1 and separate[0]["other_draws"] == [{"region": [0, 95, 1027, 673], "pixels": 205709}], separate
+drawn = lambda region, count: differential.matched_draw(  # noqa: E731
+    separate[0], [{"where": ["images", "user-info-desktop-separate", "pixels"], "region": region, "count": count}])
+assert drawn([125, 248, 997, 270], 3697) == "the entry's own measurement, 3697 pixels in [125, 248, 997, 270]"
+assert drawn([0, 95, 1027, 673], 205709) == "other draw 1, 205709 pixels in [0, 95, 1027, 673]"
+for region, count in (([0, 95, 1027, 584], 155112), ([0, 95, 1027, 673], 150000), ([0, 0, 1027, 748], 205709), ([125, 248, 997, 270], 9000)):
+    assert drawn(region, count) is None, (region, count)
+assert all("first-start frame" in entry["why"] and "wrong docked tab" not in entry["why"] for entry in entries
+           if entry["where"][0] == "images" and entry["where"][1].startswith("user-info-desktop-")), "the two explanations"
 # The field-list race of both published builds: three places, each in both directions, every one `sometimes`.
 race = sorted((entry["where"][-1], entry["kind"], differential.canonical(entry["from"]), differential.canonical(entry["to"]))
               for entry in entries if entry["ref"] == "#3482")
@@ -1290,6 +1302,8 @@ _dot() {
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [28, 18, 36, 24], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _passes
+    # The report says which of the two it was.
+    [[ "$output" == *"DRAWN AS  images / dock / pixels (#77): other draw 1, 2 pixels in [28, 18, 36, 24]"* ]] || { echo "$output"; false; }
     _approve '[{"where": ["images", "dock", "pixels"], "region": [2, 2, 6, 6], "pixels": 2, "other_draws": [{"region": [50, 40, 56, 46], "pixels": 2}], "kind": "intended", "why": "the dock marker moved", "ref": "#77"}]'
     _compare
     _fails "NOT APPROVED  images / dock / pixels" "matches no difference"

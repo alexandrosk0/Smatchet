@@ -1215,7 +1215,18 @@
         "user-info-desktop-separate",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). v0.6.9 draws this scenario in more than one way from run to run: now and then it draws the frame before the scenario's settings are applied (one of the causes #1962 fixed before v0.7.0), and the larger measurement is against that first-start frame: the \"Enable voice dictation?\" banner shown, no view toolbar row, the tabs Preferences and User Info with User Info selected, and the User Info pane empty. The pictures of run 52545900299, attempt 1 (artifact release-differential-52545900299) were opened by the audit session: both captures of v0.6.9 there are that frame, byte for byte the same file as its first capture of user-info-desktop-unified. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same.",
+      "other_draws": [
+        {
+          "region": [
+            0,
+            95,
+            1027,
+            673
+          ],
+          "pixels": 205709
+        }
+      ]
     },
     {
       "kind": "regression",
@@ -1232,7 +1243,7 @@
         "user-info-desktop-unified",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (the 3697-pixel measurement). v0.6.9 draws this scenario in more than one way from run to run (a wrong docked tab selected, fixed by #1962), and the larger measurement is against that other draw. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (the 3697-pixel measurement). v0.6.9 draws this scenario in more than one way from run to run: now and then it draws the frame before the scenario's settings are applied (one of the causes #1962 fixed before v0.7.0), and the larger measurement is against that first-start frame: the \"Enable voice dictation?\" banner shown, no view toolbar row, the tabs Preferences and User Info with User Info selected, and the User Info pane empty. The same frame as the other draw of user-info-desktop-separate, whose pictures (run 52545900299, attempt 1, artifact release-differential-52545900299) were opened by the audit session; the difference picture of the run that measured this entry was not opened. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same.",
       "other_draws": [
         {
           "region": [

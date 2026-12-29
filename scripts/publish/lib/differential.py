@@ -1312,6 +1312,21 @@ def _matches(entry, difference):
             and list(entry.get(ALSO_KEY) or []) == list(difference.get(ALSO_KEY) or []))
 
 
+def matched_draw(entry, differences):
+    """For an image entry that lists other draws: which measurement this run's difference is, as text, or None
+    when the run shows no difference of the entry's. A reader of the report sees whether the old build drew
+    the scenario the usual way or the other one."""
+    if OTHER_DRAWS_KEY not in entry:
+        return None
+    for difference in differences:
+        if "region" in difference and list(difference["where"]) == list(entry["where"]):
+            for index, drawn in enumerate([entry] + list(entry[OTHER_DRAWS_KEY])):
+                if _drawn_matches(drawn, difference):
+                    return "%s, %d pixels in %s" % ("the entry's own measurement" if index == 0 else "other draw %d" % index,
+                                                    drawn["pixels"], drawn["region"])
+    return None
+
+
 def _drawn_matches(drawn, difference):
     left, top, right, bottom = drawn["region"]
     box = difference["region"]

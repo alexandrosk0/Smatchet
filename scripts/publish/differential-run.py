@@ -1077,6 +1077,10 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
             outcome = "matched" if count else "matched nothing" + (" (%s)" % cases[index] if index in cases else "")
             say("  SOMETIMES  %s (%s, %s): %s -- %s" % (" / ".join(entry["where"]), entry["kind"], entry["ref"], outcome,
                                                         entry[differential.SOMETIMES_KEY]))
+    for entry in entries:
+        drawn = differential.matched_draw(entry, differences)
+        if drawn:
+            say("  DRAWN AS  %s (%s): %s" % (" / ".join(entry["where"]), entry["ref"], drawn))
     for command, uncovered in script.refusal_only():
         say("  REFUSAL ONLY  %s: driven to the refusal only; %s" % (command, uncovered))
     summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
