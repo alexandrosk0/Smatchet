@@ -362,6 +362,10 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 - After the merge with #3484, both reviews: a comment thread that arrived after a change of Linear user could be saved on the new user's row of the same issue. `UpdateCachedCommentsFromThread` now takes the cache key the thread was read for, and drops the thread when the pane shows another user's rows. An account that became known meanwhile is the same user and keeps it.
 - After the same review: a new pane whose first sync brought no rows showed "Loading issues" for good, for every tracker, because its first client no longer raised the row revision. It does again. The UI lanes run before each push are now all lanes of the build workflow, not a selection.
 - An offline `ticket.create` queues with the account it was made under, not with the one the settings name when the insert runs.
+- Merge with #3487: a take-over of an older version's changes and a repair stamped rows without a key with the pane's own key, which names a user nobody proved. They use `CacheKeyForUnstampedRows` now, as the start and a retry do.
+- Merge with #3486: develop keeps the group members for one site at a time and refuses a lookup when the settings and the pane name different keys, so the list by cache key from #3443's review is gone. Members are asked again after a change of user and back. An open User Info window follows its user when the account becomes known (`SmatchetUserInfoUi::followSite`); else it would have said that the person is from another site.
+- Merge with #3502, known limit: an edit saved in the two minutes before the account becomes known loses the protection against a lagging search, since the new client clears the refresh gate. The old value can show until the next sync that has it; the edit itself is saved.
+- Merge with #3502, known limit: a pane that changes user publishes the new cache key just before it clears its refresh gate. A re-read by another pane that lands exactly in between can put a value the first user saved in the last two minutes into the second user's saved row of the same issue. Linear has accepted that value, a queued one is never used, and nothing is sent. Fix direction: clear the gate in the same step as the key.
 - Known limit: the user renews the API key, Linear accepts it without naming its account, and the draft of a create queued with the old key is filed then. The queued create stays, as one of an account not known to be the same.
 - Follow-up: a pasted parent link is refused by its host only (`cache_keys::LinkIsOnAnotherSite`), so a link of another Linear workspace is cut to its issue key and means this workspace's issue. The workspace is known now, so its name in the link could be compared too.
 
@@ -369,12 +373,14 @@ None left open. Decided on the recommended side in autonomous mode; the product 
 
 Run in the Linux container (clang 18, Ninja) on the last change of this branch:
 
-- `SmatchetTests`: 6612 of 6613 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 427 of 427. `SmatchetLuaTests`: 95 of 95.
-- UI suites under `xvfb-run`, none skipped: bulk field edit 60 of 60, grid spreadsheet 54 of 54, attachment draft row 39 of 39, offline conflict and queue account 51 of 51 (the 13 queue account cases among them), offline first 56 of 56, issues that left views 1 of 1.
+- `SmatchetTests`: 6741 of 6742 cases. The one failure is the UTF-16 case of `SubprocessCapturePure`, which also fails without this change on Linux. `SmatchetCommandsTests`: 466 of 466. `SmatchetLuaTests`: 99 of 99.
+- Every UI lane of the build workflow under `xvfb-run`, at the first attempt. Among them: bulk field edit 61, grid spreadsheet 58, offline first 58 and 1, offline conflict and queue account 51 (13 of them queue account), attachment comments 37, draft row 39, end to end 12.
+- ThreadSanitizer (2926 cases) and AddressSanitizer (the full unit and command suites): no report.
+- Contract snapshots regenerated, also `--only app`: nothing changed.
 - Lint gates, the narrowing check of the strict zones and `test-docs.sh`: clean.
 - Reviews by separate contexts: a code review of every commit and of the merge, and a security review of the whole diff. Their findings are fixed, listed under § Deviations, or left open as Low: the hold text for another user does not say that an unproven row still asks, further lines of a field edit are not indented, and no test pins the queue name in the audit entry, the text for a team known by its id only, the account ids of the fixture backend, or the first of the two hold checks of a create.
 
-Not run: a live Linear workspace (it needs an API key), Windows, MSVC, DX12 and the sanitizer lanes (CI only).
+Not run: a live Linear workspace (it needs an API key), Windows, MSVC and DX12 (CI only).
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 
