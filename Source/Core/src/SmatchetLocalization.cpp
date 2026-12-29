@@ -935,8 +935,11 @@ const TranslationEntry kEntries[] = {
      "them.",
      u8"%lld modification(s) ont peut-être déjà été envoyées. Elles sont dans la liste des échecs ; vérifiez dans "
      u8"l'outil de suivi avant de les restaurer."},
-    {"prefs.local_db.older_unreadable", "The older cache file %s could not be checked for unsent changes.",
-     u8"Impossible de vérifier si l'ancien fichier de cache %s contient des modifications non envoyées."},
+    {"prefs.local_db.older_unreadable",
+     "The older cache file %s could not be checked for unsent changes. Starting Smatchet once with the setup that used "
+     "this file can recover them.",
+     u8"Impossible de vérifier si l'ancien fichier de cache %s contient des modifications non envoyées. Démarrer une "
+     u8"fois Smatchet avec la configuration qui utilisait ce fichier peut permettre de les récupérer."},
     {"cache.take_over.done", "%lld unsent change(s) are in the offline queue now.",
      u8"%lld modification(s) non envoyée(s) sont maintenant dans la file hors ligne."},
     {"prefs.local_db.older_not_told",

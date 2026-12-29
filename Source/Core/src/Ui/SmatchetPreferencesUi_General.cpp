@@ -361,7 +361,9 @@ void DrawOlderQueueRow(IAppSync& sync, const smatchet::persistence::LocalCacheSt
         if (queue.Rows < 0) {
             ImGui::TextWrapped(
                 "%s", SmatchetLocalization::Format("prefs.local_db.older_unreadable",
-                                                   "The older cache file %s could not be checked for unsent changes.",
+                                                   "The older cache file %s could not be checked for unsent changes. "
+                                                   "Starting Smatchet once with the setup that used this file can "
+                                                   "recover them.",
                                                    queue.Path.c_str()));
             continue;
         }

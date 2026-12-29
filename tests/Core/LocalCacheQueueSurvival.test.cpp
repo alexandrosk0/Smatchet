@@ -1077,14 +1077,25 @@ TEST_CASE("queue survival I11: changes that can be counted are offered while a r
     const OwedQueueSource damaged = StopAfterMainMoved(source);
     fs::create_directories(damaged.Main + ".salvage/in-the-way");
     MakeCache(source, 2);
+    {
+        LocalCacheManager cache(dir.File("new.sqlite"));
+        std::vector<OlderQueue> found = cache.FindOlderQueues({source}, nullptr);
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].Rows == 2);
+        CHECK(cache.TakeOverOlderQueues({source}, "moved", nullptr).Rows == 2);
+        CHECK(Access::QueryInt(cache, kLive) == 2);
+        found = cache.FindOlderQueues({source}, nullptr);
+        REQUIRE(found.size() == 1);
+        CHECK(found[0].Rows == kUnknownRows); // the five are still to come
+    }
+    fs::remove_all(damaged.Main + ".salvage");
+    {
+        LocalCacheManager old(source); // finishes the repair, and takes the two back
+        CHECK(Access::QueryInt(old, kLive) == 7);
+        CHECK(Access::QueryInt(old, kDead) == 0);
+    }
     LocalCacheManager cache(dir.File("new.sqlite"));
-    std::vector<OlderQueue> found = cache.FindOlderQueues({source}, nullptr);
-    REQUIRE(found.size() == 1);
-    CHECK(found[0].Rows == 2);
-    CHECK(cache.TakeOverOlderQueues({source}, "moved", nullptr).Rows == 2);
-    found = cache.FindOlderQueues({source}, nullptr);
-    REQUIRE(found.size() == 1);
-    CHECK(found[0].Rows == kUnknownRows); // the five are still to come
+    CHECK(Access::QueryInt(cache, kLive) == 0);
 }
 
 TEST_CASE("queue survival I12: a list beside an older cache makes nobody write, open or name a file") {

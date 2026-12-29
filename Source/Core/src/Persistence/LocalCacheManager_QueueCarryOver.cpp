@@ -576,7 +576,7 @@ LocalCacheManager::FindOlderQueues(const std::vector<std::string>& olderCaches, 
         }
         if (queue.Rows != 0) {
             LOG_INFO("LocalCacheManager: the older cache '%s' holds %lld queued change(s) nobody took over (-1: it "
-                     "cannot be read)",
+                     "cannot be read, or its repair is unfinished)",
                      path.c_str(), static_cast<long long>(queue.Rows));
             found.push_back(queue);
         }
