@@ -28,6 +28,22 @@ inline std::vector<int> GridRangeRows(const GridRectSelection& sel, int rowCount
     return rows;
 }
 
+/// The rows the user selected, in the order shown: the whole-row picks and the rows of a cell range of more than one
+/// cell. A one-cell range is only the cursor (GridRectSelection::RangeMulti), so a clicked cell selects no row.
+inline std::set<int> GridSelectedRows(const GridRectSelection& sel, int rowCount) {
+    std::set<int> rows;
+    if (sel.RangeMulti) {
+        const std::vector<int> range = GridRangeRows(sel, rowCount);
+        rows.insert(range.begin(), range.end());
+    }
+    for (const int row : sel.Rows) {
+        if (row >= 0 && row < rowCount) {
+            rows.insert(row);
+        }
+    }
+    return rows;
+}
+
 /// True when a right-click "Copy" on (`row`, `col`) copies the selection instead of the one cell: the click is inside a
 /// selected row, or inside a cell range of more than one cell. A click outside the selection, or a one-cell range,
 /// copies the clicked cell.
