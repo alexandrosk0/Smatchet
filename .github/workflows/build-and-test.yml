@@ -2081,6 +2081,8 @@ jobs:
       # test-spawn-mcp-default-auth checks the token handshake with and without a saved token.
       # test-ui-startup-config-toast starts the app on settings, views and panes files too large to open and checks
       # their warning toasts.
+      # test-ui-contract-app-profile compares the commands, MCP tools and settings keys that only the full application
+      # has with tests/contracts/*-app.snap.
       # test-ui-lua-run-limits runs the LuaRunLimits group, whose per-ticket case needs the fixture's loaded tickets, and
       # ScenarioLuaProvider, one case of which needs an app started outside its own folder.
       # test-ui-description-composer overrides the fixture below with offline-first.json, which its people and comments
@@ -2096,7 +2098,7 @@ jobs:
         run: |
           set -uo pipefail
           failed=0
-          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-lua-run-limits test-ui-description-composer test-ui-linear-deterministic-backend; do
+          for driver in test-ui-grid-search-apply test-ui-grid-pane-windows test-ui-left-view-history test-ui-bulk-field-edit test-ui-grid-spreadsheet test-ui-data-dependent-windows test-ui-jira-link-gesture test-ui-offline-conflict-modal test-ui-window-relaunch test-spawn-outcome test-spawn-mcp-default-auth test-ui-startup-config-toast test-ui-contract-app-profile test-ui-lua-run-limits test-ui-description-composer test-ui-linear-deterministic-backend; do
             attempts=2
             rc=1
             for attempt in $(seq 1 "$attempts"); do

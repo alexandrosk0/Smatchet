@@ -1,5 +1,5 @@
 # Smatchet contract snapshot: lua-api
-# Profile: SmatchetLuaTests; a bare state set up by smatchet::lua::InitLuaCore, and the sandbox from CreateSandboxEnvironment (the ImGui-side bindings of InitLuaUi are not in this binary)
+# Profile: SmatchetLuaTests; a bare state set up by smatchet::lua::InitLuaCore, and the sandbox from CreateSandboxEnvironment (what the app's own state adds is in lua-api-ui.snap)
 # Generated from the running code. Do not edit by hand: bash scripts/dev/update-contract-snapshots.sh
 # A change to this file is a contract change. Rule: tests/contracts/README.md
 global Ticket => table sandbox=blocked
