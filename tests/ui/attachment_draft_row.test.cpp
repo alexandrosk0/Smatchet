@@ -1007,8 +1007,9 @@ bool IsLeased(AppController& app, const std::string& stagedId) {
 }
 
 // The row's create comes back failed: the tracker could not be reached, and the draft could not be queued by itself.
-void FailRowCreate(AppController& app, const std::string& stagedId) {
+void FailRowCreate(AppController& app, const std::string& stagedId, const std::string& account = std::string()) {
     IssueCreateResult failed;
+    failed.QueuedAccount = account;
     failed.Error = "connection refused";
     failed.ErrorTransient = true;
     failed.StagedLease = GridContextDepsAdapter(app).StagedLeases().Acquire({stagedId});
@@ -1080,6 +1081,42 @@ void RegisterRemoveAndDiscardDeleteTheCopy(ImGuiTestEngine* engine) {
     };
 }
 
+// "Queue offline" after a failed create keeps the draft for the account and the site it was sent with (#2922).
+void RegisterQueueOfflineKeepsTheAccount(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "QueueOffline_KeepsAccountAndSiteOfTheFailedCreate");
+    t->GuiFunc = DrawRowHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        RowFixture row(ctx);
+        if (!row.Ready()) {
+            return;
+        }
+        BucketE::UiTestWriteScope writable;
+        ClearRow(row.App());
+        if (OpenRow(ctx, "Row kept for its account")) {
+            const std::string site = "Linear@api.linear.app/uitest#0123456789ab"; // held: nothing is sent
+            g_ui.newIssueSendKey = site;
+            FailRowCreate(row.App(), std::string(), "uitest-account");
+            ctx->Yield(2);
+            ctx->SetRef(kRowHost);
+            ctx->ItemClick("**/Queue offline");
+            ctx->Yield(2);
+            const auto cache = GridContextDepsAdapter(row.App()).CacheShared();
+            std::vector<std::int64_t> kept;
+            for (const PendingCreate& create : cache->LoadPendingCreates()) {
+                if (create.BackendKey == site) {
+                    kept.push_back(create.Id);
+                    IM_CHECK_NO_RET(create.Payload.find("uitest-account") != std::string::npos);
+                }
+            }
+            IM_CHECK_EQ_NO_RET(kept.size(), static_cast<std::size_t>(1));
+            for (const std::int64_t id : kept) {
+                cache->DeletePendingCreate(id);
+            }
+        }
+        CloseRow(ctx, row.App());
+    };
+}
+
 // Create pressed again after a failure: once it succeeds, the uploaded file's staged copy goes.
 void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentDraftRow", "SendAgain_DeletesTheStagedCopy");
@@ -1112,7 +1149,10 @@ void RegisterSendAgainDeletesTheCopy(ImGuiTestEngine* engine) {
                 IM_CHECK_NO_RET(IsLeased(row.App(), id));
                 const std::size_t before = row.Fake().CreateIssueCalls().size();
                 ctx->SetRef(kRowHost);
+                g_ui.newIssueSendKey.clear();
                 ctx->ItemClick("**/Create");
+                // "Queue offline" after a failed Create keeps the account this one was sent with.
+                IM_CHECK_STR_EQ_NO_RET(g_ui.newIssueSendKey.c_str(), row.App().FocusedCacheBackendKey().c_str());
                 IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.newIssueCreateInFlight; }, 600));
                 IM_CHECK_EQ_NO_RET(row.Fake().CreateIssueCalls().size(), before + 1);
                 IM_CHECK_NO_RET(g_ui.gridEditSuccess.rfind("Created ", 0) == 0);
@@ -2451,6 +2491,7 @@ extern "C" void SmatchetRegisterAttachmentDraftRowTests(ImGuiTestEngine* engine)
     RegisterPasteUnsupported(engine);
     RegisterDiscardAsksWhilePreparing(engine);
     RegisterRemoveAndDiscardDeleteTheCopy(engine);
+    RegisterQueueOfflineKeepsTheAccount(engine);
     RegisterSendAgainDeletesTheCopy(engine);
     RegisterClearAllWhilePreparing(engine);
     RegisterPickerAddsChip(engine);

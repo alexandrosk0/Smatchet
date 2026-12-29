@@ -213,6 +213,14 @@ void SmatchetToastManager::DismissAllLive() {
     }
 }
 
+void SmatchetToastManager::ForgetAll() {
+    m_toasts.erase(std::remove_if(m_toasts.begin(), m_toasts.end(),
+                                  [](const ToastNotification& toast) { return toast.UndoId == 0; }),
+                   m_toasts.end());
+    ClearHistory();
+    MarkHistorySeen();
+}
+
 namespace {
 
 // ImGui RenderPre hook: the frame is complete, so io.WantTextInput reflects every widget that drew.

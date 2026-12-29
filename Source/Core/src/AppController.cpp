@@ -463,32 +463,14 @@ AppController::~AppController() {
 }
 
 std::shared_ptr<const std::vector<CachedTicket>> AppController::GetActiveTicketsSnapshot() const {
-
     const GridLiveContext& ctx = focusedContext();
-
-    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
-
-    if (!ctx.activeTicketsPublished_) {
-
-        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+    if (!ShowsRowsOf_(ctx.CacheBackendKeyCopy())) {
+        return std::make_shared<const std::vector<CachedTicket>>();
     }
-
-    return ctx.activeTicketsPublished_;
+    return ctx.ActiveTicketsSnapshot();
 }
 
-std::vector<CachedTicket> AppController::GetActiveTickets() const {
-
-    const GridLiveContext& ctx = focusedContext();
-
-    std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
-
-    if (!ctx.activeTicketsPublished_) {
-
-        ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
-    }
-
-    return *ctx.activeTicketsPublished_;
-}
+std::vector<CachedTicket> AppController::GetActiveTickets() const { return *GetActiveTicketsSnapshot(); }
 
 void AppController::LaunchBackgroundTask(std::function<void()> task) {
 

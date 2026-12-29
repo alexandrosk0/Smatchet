@@ -339,6 +339,19 @@ void GridContextDepsAdapter::SetBackend(std::unique_ptr<ITrackerBackend> backend
 
 ITrackerBackendFactory* GridContextDepsAdapter::BackendFactory() { return app_.backendFactory_.get(); }
 
+bool GridContextDepsAdapter::IdentifyTrackerAccount(TrackerConfig& cfg) {
+    return app_.backendFactory_ == nullptr || app_.impl_->trackerAccounts_.Identify(cfg, *app_.backendFactory_) !=
+                                                  smatchet::sync::AccountIdentification::Unreachable;
+}
+
+void GridContextDepsAdapter::AdoptProvenQueuedWrites(const TrackerConfig& cfg) {
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&app_.Cache); // a recreate may withdraw it
+    if (cache && smatchet::sync::AdoptProvenLinearWrites(*cache, cfg) > 0) {
+        app_.impl_->RepublishQueueViews(*cache);
+        RestartReplayTimers(std::chrono::steady_clock::now()); // a pass may just have held them for minutes
+    }
+}
+
 void GridContextDepsAdapter::SetCacheBackendKey(const std::string& key) { ctx().SetCacheBackendKey(key); }
 
 bool GridContextDepsAdapter::IsTrackerKnownDown() const {
@@ -363,9 +376,11 @@ void GridContextDepsAdapter::PublishOwnedTicketIds(const std::vector<std::string
     app_.LaunchPaneOwnedRestore_();
     if (ids.empty()) {
         app_.RecordPaneOwnsNothing_(c.CacheBackendKeyCopy(), c.PaneId);
-        return;
+    } else {
+        app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
     }
-    app_.SetPaneOwnedTicketIds(c.CacheBackendKeyCopy(), c.PaneId, ids);
+    std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+    ++c.syncRostersRecorded_;
 }
 
 void GridContextDepsAdapter::ResetSyncAppliedIds() {

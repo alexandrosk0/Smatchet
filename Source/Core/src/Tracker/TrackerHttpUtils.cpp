@@ -258,12 +258,11 @@ Result<nlohmann::json, TrackerError> TrackerGetJsonOrLogError(const char* client
     return fetched;
 }
 
-// One POST attempt, with the timeouts and the policies every tracker verb shares. `cancelled` ends a query while it
+// One POST attempt, with the policies every tracker verb shares. `cancelled` ends a query while it
 // runs; a write passes none.
 static cpr::Response ExecuteTrackerPost(const char* clientName, const std::string& url, const cpr::Header& headers,
-                                        const std::string& body, const std::function<bool()>& cancelled) {
-    const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
-    const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
+                                        const std::string& body, const std::function<bool()>& cancelled,
+                                        std::int32_t connectMs, std::int32_t overallMs) {
     cpr::Session session;
     session.SetUrl(cpr::Url{url});
     session.SetHeader(headers);
@@ -284,9 +283,12 @@ static cpr::Response ExecuteTrackerPost(const char* clientName, const std::strin
 
 cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                      const std::string& body, const std::function<bool()>& cancelled) {
+    const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
+    const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
         [&]() {
-            cpr::Response response = ExecuteTrackerPost(clientName, url, headers, body, cancelled);
+            cpr::Response response =
+                ExecuteTrackerPost(clientName, url, headers, body, cancelled, connectMs, overallMs);
             DropCutOffReply(response);
             return ClassifyTrackerResponse(response);
         },
@@ -297,14 +299,28 @@ cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& 
     return std::move(result.Response);
 }
 
+cpr::Response TrackerPostQueryLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
+                                     const std::string& body, long connectTimeoutMs, long overallTimeoutMs) {
+    cpr::Response response =
+        ExecuteTrackerPost(clientName, url, headers, body, nullptr, static_cast<std::int32_t>(connectTimeoutMs),
+                           static_cast<std::int32_t>(overallTimeoutMs));
+    DropCutOffReply(response);
+    return response;
+}
+
 cpr::Response TrackerPostLogged(const char* clientName, const std::string& url, const cpr::Header& headers,
                                 const std::string& body, const std::function<bool()>& cancelled) {
     // POST is non-idempotent: a request the tracker applied must never be sent twice (a duplicate
     // issue / comment). A 429 / 5xx is returned to the caller untouched, and a transport failure is
     // retried only when the request provably never left this machine (DNS / proxy / connect failure,
     // TrackerError::RequestNotSent) — never after a timeout or a lost response (finding DR16).
+    const auto connectMs = static_cast<std::int32_t>(TrackerConnectTimeoutMs());
+    const auto overallMs = static_cast<std::int32_t>(TrackerOverallTimeoutMs());
     TrackerHttpResult result = TrackerHttpRequestWithRetry(
-        [&]() { return ClassifyTrackerResponse(ExecuteTrackerPost(clientName, url, headers, body, nullptr)); },
+        [&]() {
+            return ClassifyTrackerResponse(
+                ExecuteTrackerPost(clientName, url, headers, body, nullptr, connectMs, overallMs));
+        },
         TrackerHttpDefaultMaxAttempts(), cancelled,
         [](const TrackerError& e) { return TrackerShouldRetryPost(e.Kind, e.RequestNotSent); });
     return std::move(result.Response);

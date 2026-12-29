@@ -178,8 +178,8 @@ const char* WaitsForSettingsText(bool heldForAccount, bool heldForSite) {
         return smatchet::ui::WaitsForSiteText();
     }
     return heldForAccount ? SmatchetLocalization::T("toast.field_edit_waits_for_key",
-                                                    "Not sent: the API key was changed after this edit was made. It "
-                                                    "waits in the offline queue.")
+                                                    "Not sent: the account of the API key has changed or is not known "
+                                                    "yet. It waits in the offline queue.")
                           : nullptr;
 }
 
@@ -691,6 +691,9 @@ void ReconcileUndoTargets(AppController& app, UiDrawSession& d, const std::strin
             return true; // nothing says where it was written
         }
         PendingActionTarget& latched = ctx->second.Target;
+        if (smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, latched.BackendKey, now.BackendKey)) {
+            latched.BackendKey = now.BackendKey; // the same user, known by now
+        }
         const smatchet::grid::undo::TargetState state = smatchet::grid::undo::CheckTarget(
             latched.BackendKey, latched.BackendGeneration, now.BackendKey, now.BackendGeneration);
         if (state == smatchet::grid::undo::TargetState::Rebound && now.Backend) {

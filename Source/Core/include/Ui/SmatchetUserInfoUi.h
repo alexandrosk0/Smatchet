@@ -52,6 +52,10 @@ class SmatchetUserInfoUi {
     static void Open(UiDrawSession& d, const std::string& sourcePaneId, const std::string& displayName,
                      const std::string& email, const std::string& accountId);
 
+    /// Closes the window and forgets its person, or one whose request is still waiting, when they were opened from the
+    /// rows of a Linear user the settings no longer name (ADR 0028). Each frame, before the window is prepared.
+    void CloseForAnotherLinearUser(AppController& app, UiDrawSession& d, bool& open);
+
     /// Per-frame draw. The host (SmatchetUI::drawSecondaryWindows) does
     /// prepareTopLevelWindow + the focus latch; this does Begin/End, the
     /// lifecycle (Escape-to-close, close cleanup), and the sections.
@@ -81,6 +85,11 @@ class SmatchetUserInfoUi {
 
     // Lifecycle + fetch plumbing (SmatchetUserInfoUi.cpp).
     void adoptPendingRequest(AppController& app, UiDrawSession& d);
+    void followSite(const AppController& app, const UiDrawSession& d);
+    bool isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const;
+    /// Drops the person and everything loaded for them, also what is still on its way.
+    void forgetTarget(AppController& app, UiDrawSession& d);
+    void clearLists();
     /// Reloads the sections whose load a close cut short.
     void resumeInterruptedFetches(AppController& app, UiDrawSession& d);
     /// Launch now, or once the worker still winding down has drained.

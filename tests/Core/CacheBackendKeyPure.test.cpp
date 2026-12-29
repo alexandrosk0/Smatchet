@@ -2,6 +2,8 @@
 // account change, another Plane workspace, GitHub repo or Linear team gets its own namespace, and the
 // legacy kind keys move to the configured site once.
 
+#include "../support/LinearTestAccounts.h"
+
 #include "CacheBackendKeyPure.h"
 #include "JiraBackendInstancesPure.h"
 #include "PaneSyncKickPolicy.h"
@@ -428,80 +430,6 @@ TEST_CASE("ConfigNamesOtherGitHubServer: only the server counts, not the reposit
     }
 }
 
-TEST_CASE("QueuedAccountMark: only a Linear write gets one, and it never holds the API key") {
-    using smatchet::cache_keys::QueuedAccountMark;
-    using smatchet::cache_keys::QueuedCreateAccountMark;
-    TrackerConfig cfg;
-    cfg.TrackerType = "Linear";
-    cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = " lin_api_one ";
-    const std::string key = TrackerCacheBackendKey(cfg);
-    const std::string mark = QueuedAccountMark(cfg, key);
-    CHECK(mark.size() == 12u);
-    CHECK(QueuedAccountMark(cfg, "Linear") == mark); // no team configured: the draft names it
-    cfg.LinearApiKey = "lin_api_one";
-    CHECK(QueuedAccountMark(cfg, key) == mark);
-    cfg.LinearApiKey = "lin_api_two";
-    CHECK(QueuedAccountMark(cfg, key) != mark);
-    CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
-    CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
-    CHECK(QueuedCreateAccountMark(cfg, key, "ENG") == QueuedAccountMark(cfg, key));
-    CHECK(QueuedCreateAccountMark(cfg, key, "Mobile-App") == QueuedAccountMark(cfg, key)); // a project, no team id
-    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301"; // another workspace has no such team
-    const std::string idKey = TrackerCacheBackendKey(cfg);
-    CHECK(QueuedCreateAccountMark(cfg, idKey, "").empty());
-    CHECK(QueuedCreateAccountMark(cfg, idKey, "eng").empty());
-    CHECK(QueuedCreateAccountMark(cfg, idKey, cfg.LinearTeamId).empty());
-    CHECK(QueuedCreateAccountMark(cfg, idKey, "OPS") == QueuedAccountMark(cfg, idKey)); // looked up by its key
-    CHECK_FALSE(QueuedAccountMark(cfg, TrackerCacheBackendKey(cfg)).empty()); // but it can have the same issue key
-    cfg.LinearTeamId.clear();
-    cfg.LinearApiKey.clear();
-    CHECK(QueuedAccountMark(cfg, key) == "none");
-}
-
-TEST_CASE("QueuedWriteHoldReason: a write waits for the site and account it was queued for") {
-    using smatchet::cache_keys::QueuedSiteHoldReason;
-    using smatchet::cache_keys::QueuedWriteHoldReason;
-    TrackerConfig cfg;
-    cfg.TrackerType = "Linear";
-    cfg.LinearTeamKey = "ENG";
-    cfg.LinearApiKey = "lin_api_one";
-    const std::string key = TrackerCacheBackendKey(cfg);
-    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
-    CHECK(QueuedWriteHoldReason(cfg, key, mark).empty());
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, "").empty()); // queued before marks existed: its account is unknown
-    // Written without a key: there is none to switch back to.
-    CHECK(QueuedWriteHoldReason(cfg, key, "none") == QueuedWriteHoldReason(cfg, key, ""));
-    CHECK(QueuedSiteHoldReason(cfg, key).empty());
-    CHECK(QueuedWriteHoldReason(cfg, "Linear", mark).empty());
-    cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
-    const std::string idKey = TrackerCacheBackendKey(cfg);
-    CHECK(QueuedWriteHoldReason(cfg, idKey, "").empty());
-    CHECK(QueuedWriteHoldReason(cfg, idKey, mark).empty());
-    using smatchet::cache_keys::QueuedCreateHoldReason;
-    CHECK(QueuedCreateHoldReason(cfg, idKey, "", "ENG").empty());
-    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "", "OPS").empty());
-    CHECK(QueuedCreateHoldReason(cfg, idKey, mark, "OPS").empty());
-    CHECK_FALSE(QueuedCreateHoldReason(cfg, idKey, "0123456789ab", "OPS").empty());
-    CHECK(QueuedCreateHoldReason(cfg, "Plane", "", "OPS").empty());
-    TrackerConfig noTeam;
-    noTeam.LinearApiKey = "lin_api_one";
-    CHECK(QueuedCreateHoldReason(noTeam, "Linear", "", cfg.LinearTeamId).empty()); // sent by the team id it names
-    CHECK_FALSE(QueuedCreateHoldReason(noTeam, "Linear", "", "OPS").empty());
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, idKey, "0123456789ab").empty());
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, "Linear", "0123456789ab").empty());
-    cfg.LinearTeamId.clear();
-    cfg.LinearTeamKey = "OPS";
-    CHECK_FALSE(QueuedWriteHoldReason(cfg, key, mark).empty());
-    CHECK_FALSE(QueuedSiteHoldReason(cfg, key).empty());
-
-    cfg.GitHubOwner = "octo";
-    cfg.GitHubRepo = "one";
-    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
-    CHECK(QueuedWriteHoldReason(cfg, "Jira@elsewhere.example.com#0123456789ab", "").empty());
-    CHECK(QueuedWriteHoldReason(cfg, "Plane", "").empty());
-}
-
 TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
     using smatchet::cache_keys::ConfigNamesCacheKeySite;
     TrackerConfig cfg;
@@ -524,6 +452,421 @@ TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only whil
 
     CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no site in the key
     CHECK(ConfigNamesCacheKeySite(cfg, ""));
+}
+
+namespace {
+
+/// An entry of the settings list: `workspace` empty means that Linear was not asked about the API key yet.
+smatchet::linear_account::LinearAccount LinearEntry(const std::string& apiKey, const std::string& workspace,
+                                                    const std::string& user = "u") {
+    namespace la = smatchet::linear_account;
+    la::LinearAccount entry;
+    entry.KeyHash = la::KeyHashOf(apiKey);
+    entry.Host = "api.linear.app";
+    if (!workspace.empty()) {
+        entry.WorkspaceHash = la::IdHashOf("workspace", workspace);
+        entry.UserHash = la::IdHashOf("user", user);
+        entry.WorkspaceUrlName = workspace;
+    }
+    return entry;
+}
+
+TrackerConfig LinearTeam(const std::string& apiKey) {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = apiKey;
+    return cfg;
+}
+
+} // namespace
+
+TEST_CASE("The Linear cache key names the workspace and the user of the API key (#3421)") {
+    using smatchet::cache_keys::UnprovenLinearCacheKey;
+    namespace la = smatchet::linear_account;
+    const std::string base = "Linear@api.linear.app/eng";
+    const std::string userU = la::IdHashOf("user", "u");
+    const std::string acme = base + "#" + la::IdHashOf("workspace", "acme") + "." + userU;
+    TrackerConfig cfg = LinearTeam("one");
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme", "someone else"),
+                          LinearEntry("three", "globex")};
+    CHECK(TrackerCacheBackendKey(cfg) == acme);
+    CHECK(UnprovenLinearCacheKey(cfg) == base);
+    CHECK(DescribeCacheBackendKey(acme) == DescribeCacheBackendKey(base)); // no hash is shown
+    cfg.LinearApiKey = "two"; // another user of the workspace has rows of their own
+    CHECK(TrackerCacheBackendKey(cfg) ==
+          base + "#" + la::IdHashOf("workspace", "acme") + "." + la::IdHashOf("user", "someone else"));
+    cfg.LinearAccounts.push_back(LinearEntry("renewed", "acme"));
+    cfg.LinearApiKey = "renewed"; // the same user with a new API key keeps them
+    CHECK(TrackerCacheBackendKey(cfg) == acme);
+    cfg.LinearAccounts.pop_back();
+    cfg.LinearApiKey = "three"; // the same team key in another workspace
+    CHECK(TrackerCacheBackendKey(cfg) == base + "#" + la::IdHashOf("workspace", "globex") + "." + userU);
+
+    cfg.LinearApiKey = "four"; // nobody asked about it yet
+    const std::string unknown = base + "#k" + la::KeyHashOf("four");
+    CHECK(TrackerCacheBackendKey(cfg) == unknown);
+    CHECK(unknown.find("four") == std::string::npos);
+    cfg.LinearAccounts.push_back(LinearEntry("four", "")); // the key an older version left: its rows are under `base`
+    CHECK(TrackerCacheBackendKey(cfg) == base);
+
+    cfg.LinearApiKey.clear(); // cleared or unreadable: the rows of the account used last
+    CHECK(TrackerCacheBackendKey(cfg) == base + "#" + la::IdHashOf("workspace", "globex") + "." + userU);
+    cfg.LinearBaseUrl = "https://linear.example.com/graphql"; // no account is known on that host
+    CHECK(TrackerCacheBackendKey(cfg) == "Linear@linear.example.com/eng");
+
+    TrackerConfig noTeam = LinearTeam("one");
+    noTeam.LinearTeamKey.clear();
+    CHECK(UnprovenLinearCacheKey(noTeam) == "Linear");
+    CHECK(TrackerCacheBackendKey(noTeam) == "Linear@api.linear.app#k" + la::KeyHashOf("one"));
+    noTeam.LinearAccounts = {LinearEntry("one", "acme")};
+    CHECK(TrackerCacheBackendKey(noTeam) == "Linear@api.linear.app#" + la::IdHashOf("workspace", "acme") + "." + userU);
+}
+
+TEST_CASE("The move from the legacy Linear key claims no workspace") {
+    TrackerConfig cfg = LinearTeam("one");
+    cfg.LinearAccounts = {LinearEntry("one", "acme")};
+    CHECK(RekeyTo(LegacyCacheKeyRekeys(cfg), "Linear") == "Linear@api.linear.app/eng");
+}
+
+TEST_CASE("ConfigNamesCacheKeySite: another Linear workspace is another site") {
+    using smatchet::cache_keys::ConfigNamesCacheKeySite;
+    TrackerConfig cfg = LinearTeam("one");
+    CHECK(ConfigNamesCacheKeySite(cfg, "Linear")); // no team, and nobody knows the workspace
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme"), LinearEntry("three", "globex")};
+    const std::string key = TrackerCacheBackendKey(cfg);
+    cfg.LinearApiKey = "two";
+    CHECK(ConfigNamesCacheKeySite(cfg, key));
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, "Linear"));
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, "Linear@api.linear.app/eng")); // rows of an older version: unproven
+    cfg.LinearApiKey = "three";
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+    cfg.LinearAccounts.push_back(LinearEntry("four", "acme", "someone else"));
+    cfg.LinearApiKey = "four"; // another user of the workspace
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+    cfg.LinearApiKey = "four";
+    CHECK_FALSE(ConfigNamesCacheKeySite(cfg, key));
+}
+
+TEST_CASE("IsSameLinearSiteIdentified: a workspace that became known is no change of site") {
+    using smatchet::cache_keys::IsSameLinearSiteIdentified;
+    using smatchet::cache_keys::UnidentifiedLinearCacheKey;
+    namespace la = smatchet::linear_account;
+    const std::string base = "Linear@api.linear.app/eng";
+    TrackerConfig cfg = LinearTeam("one");
+    const std::string before = TrackerCacheBackendKey(cfg);
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, base, before)); // still not known
+    cfg.LinearAccounts = {LinearEntry("one", "acme")};
+    const std::string now = TrackerCacheBackendKey(cfg);
+    CHECK(IsSameLinearSiteIdentified(cfg, before, now));
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, base, now)); // the older version may have held another key
+    cfg.LinearAccounts[0].ReadOlderRows = true;
+    CHECK(IsSameLinearSiteIdentified(cfg, base, now));
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, now, base));
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, "Linear@api.linear.app/ops", now));
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, "Jira@a.example.com", now));
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, "", now));
+
+    cfg.LinearAccounts.push_back(LinearEntry("two", "globex"));
+    CHECK(IsSameLinearSiteIdentified(cfg, before, now));     // only API key "one" wrote there
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, base, now)); // "two" may have
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), now));
+    cfg.LinearAccounts.back() = LinearEntry("two", "acme"); // another key of the same user
+    CHECK(IsSameLinearSiteIdentified(cfg, base, now));
+    CHECK(IsSameLinearSiteIdentified(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), now));
+    cfg.LinearAccounts.back() = LinearEntry("two", "acme", "someone else"); // another user of the workspace
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, base, now));
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), now));
+    cfg.LinearAccounts.back() = LinearEntry("two", ""); // nobody knows whose rows an older version left
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, base, now));
+    cfg.LinearAccounts.back().Host = "linear.example.com"; // used with another server only
+    CHECK(IsSameLinearSiteIdentified(cfg, base, now));
+    cfg.LinearAccounts.back() = LinearEntry("two", "acme");
+    cfg.LinearAccounts.back().Host = "linear.example.com";
+    CHECK_FALSE(IsSameLinearSiteIdentified(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), now));
+}
+
+TEST_CASE("IsSameLinearTeam: the key without a site is the one of settings without a team") {
+    using smatchet::cache_keys::IsSameLinearTeam;
+    TrackerConfig cfg;
+    cfg.LinearApiKey = "one";
+    CHECK(IsSameLinearTeam(cfg, "Linear"));
+    CHECK_FALSE(IsSameLinearTeam(cfg, "Linear@api.linear.app/eng"));
+    CHECK_FALSE(IsSameLinearTeam(LinearTeam("one"), "Linear"));
+}
+
+TEST_CASE("CacheKeyForUnstampedRows: rows that name no site prove no Linear workspace") {
+    using smatchet::cache_keys::CacheKeyForUnstampedRows;
+    TrackerConfig cfg = LinearTeam("one");
+    const std::string base = "Linear@api.linear.app/eng";
+    CHECK(CacheKeyForUnstampedRows(cfg, TrackerCacheBackendKey(cfg)) == base); // not known yet
+    cfg.LinearAccounts = {LinearEntry("one", "acme")};
+    REQUIRE(TrackerCacheBackendKey(cfg) != base);
+    CHECK(CacheKeyForUnstampedRows(cfg, TrackerCacheBackendKey(cfg)) == base);
+    CHECK(CacheKeyForUnstampedRows(cfg, "Jira@a.example.com#0123456789ab") == "Jira@a.example.com#0123456789ab");
+}
+
+TEST_CASE("IssueUrlPrefix: the whole address of a workspace, or nothing") {
+    using smatchet::linear_account::IssueUrlPrefix;
+    CHECK(IssueUrlPrefix(LinearEntry("one", "acme-2")) == "https://linear.app/acme-2/");
+    CHECK(IssueUrlPrefix(LinearEntry("one", "")).empty());
+    for (const char* odd : {"a/b", "..", "a b", "a%2f", "\xC3\xA9"}) {
+        CAPTURE(odd);
+        CHECK(IssueUrlPrefix(LinearEntry("one", odd)).empty());
+    }
+}
+
+TEST_CASE("ConfiguredCacheBackendKeys: rows from before the Linear workspace was known are kept only until it is") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira"; // Linear is configured, but not the active tracker
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "key";
+    const std::string unproven = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+    const auto has = [&cfg](const std::string& key) {
+        const std::vector<std::string> keys = ConfiguredCacheBackendKeys(cfg, {});
+        return std::find(keys.begin(), keys.end(), key) != keys.end();
+    };
+    cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key", "", "")}; // the key of the older version
+    cfg.LinearAccounts[0].WorkspaceHash.clear();
+    cfg.LinearAccounts[0].UserHash.clear();
+    CHECK(has(unproven));
+
+    cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key", "org-1", "user-1")};
+    CHECK_FALSE(has(unproven));
+    CHECK(has(smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear")));
+
+    // The rows of a user whose API key was replaced are kept: they are back when the user is.
+    const std::string first = smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear");
+    cfg.LinearAccounts.push_back(smatchet_tests::KnownLinearAccount("second", "org-1", "user-2"));
+    cfg.LinearApiKey = "second";
+    CHECK(has(first));
+    CHECK(has(smatchet::cache_keys::ResolvePaneCacheKey(cfg, "Linear")));
+    cfg.LinearAccounts[0].Host = "linear.example.com";
+    CHECK_FALSE(has(first));
+}
+
+TEST_CASE("QueuedAccountMark: names a Linear write's workspace and user, and never holds the API key") {
+    using smatchet::cache_keys::QueuedAccountMark;
+    namespace la = smatchet::linear_account;
+    TrackerConfig cfg = LinearTeam(" one ");
+    const std::string key = TrackerCacheBackendKey(cfg);
+    CHECK(QueuedAccountMark(cfg, key) == la::KeyHashOf("one")); // not known yet: as older versions wrote it
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme"), LinearEntry("three", "globex")};
+    const std::string mark = QueuedAccountMark(cfg, key);
+    CHECK(mark == "a1:" + la::IdHashOf("workspace", "acme") + ":" + la::IdHashOf("user", "u"));
+    CHECK(QueuedAccountMark(cfg, "Linear") == mark);
+    cfg.LinearApiKey = "two"; // another key of the same user
+    CHECK(QueuedAccountMark(cfg, key) == mark);
+    cfg.LinearApiKey = "three";
+    CHECK(QueuedAccountMark(cfg, key) != mark);
+    cfg.LinearApiKey.clear();
+    CHECK(QueuedAccountMark(cfg, key) == "none");
+    CHECK(QueuedAccountMark(cfg, "Plane@plane.example.com/one").empty());
+    CHECK(QueuedAccountMark(cfg, "Jira@a.example.com#0123456789ab").empty());
+}
+
+TEST_CASE("ClassifyQueuedWrite: a Linear write is sent only to its workspace as its user") {
+    using smatchet::cache_keys::ClassifyQueuedWrite;
+    using smatchet::cache_keys::HoldsLiveWrite;
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::QueuedHold;
+    using smatchet::cache_keys::QueuedWriteHoldReason;
+    using smatchet::cache_keys::UnidentifiedLinearCacheKey;
+    namespace la = smatchet::linear_account;
+    TrackerConfig cfg = LinearTeam("one");
+    SUBCASE("a team key") {}
+    SUBCASE("a team id: an issue key is not enough to tell the workspace either") {
+        cfg.LinearTeamId = "3f2504e0-4f89-41d3-9a0c-0305e82c3301";
+    }
+    const std::string unproven = smatchet::cache_keys::UnprovenLinearCacheKey(cfg);
+    const std::string hashKey = UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("one"));
+    const std::string oldMark = la::KeyHashOf("one");
+
+    // Not identified: only what this very key wrote under its own cache key.
+    CHECK(ClassifyQueuedWrite(cfg, hashKey, oldMark) == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, hashKey, la::KeyHashOf("two")) == QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, unproven, oldMark) == QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, unproven, "") == QueuedHold::NotIdentifiedYet);
+
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme"),
+                          LinearEntry("three", "acme", "someone else"), LinearEntry("four", "globex"),
+                          LinearEntry("five", "")};
+    const std::string acme = TrackerCacheBackendKey(cfg);
+    const std::string mark = QueuedAccountMark(cfg, acme);
+    const auto markOf = [&cfg, &acme](const char* apiKey) {
+        TrackerConfig other = cfg;
+        other.LinearApiKey = apiKey;
+        return QueuedAccountMark(other, acme);
+    };
+    CHECK(ClassifyQueuedWrite(cfg, acme, mark) == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, acme, oldMark) == QueuedHold::None); // looked up in the list
+    CHECK(ClassifyQueuedWrite(cfg, acme, la::KeyHashOf("two")) == QueuedHold::None);
+    // Not moved to the workspace yet: the pane's client would refuse it.
+    CHECK(ClassifyQueuedWrite(cfg, hashKey, oldMark) == QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("two")), oldMark) ==
+          QueuedHold::NotIdentifiedYet);
+    CHECK(ClassifyQueuedWrite(cfg, acme, markOf("three")) == QueuedHold::OtherUser);
+    CHECK(ClassifyQueuedWrite(cfg, acme, la::KeyHashOf("three")) == QueuedHold::OtherUser);
+    TrackerConfig third = cfg;
+    third.LinearApiKey = "three";
+    const std::string othersKey = TrackerCacheBackendKey(third);
+    CHECK(ClassifyQueuedWrite(third, othersKey, markOf("three")) == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, othersKey, markOf("three")) == QueuedHold::OtherUser);
+    // Written by this user on a row of the other one, while the pane had not followed the new API key yet: they are
+    // asked, so that it does not wait forever.
+    CHECK(ClassifyQueuedWrite(cfg, othersKey, mark) == QueuedHold::UnknownAccount);
+    CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, la::KeyHashOf("four")), la::KeyHashOf("four")) ==
+          QueuedHold::OtherWorkspace);
+    for (const std::string& unknown : {std::string(), std::string("none"), std::string("0123456789ab"),
+                                       la::KeyHashOf("five"), markOf("four"), std::string("a1:"), std::string("a1::"),
+                                       std::string("a1:x"), "a1:" + la::IdHashOf("workspace", "acme") + ":"}) {
+        CAPTURE(unknown);
+        CHECK(ClassifyQueuedWrite(cfg, acme, unknown) == QueuedHold::UnknownAccount);
+    }
+    // A key without a workspace proves nothing, whatever the mark says.
+    CHECK(ClassifyQueuedWrite(cfg, unproven, mark) == QueuedHold::UnknownAccount);
+    // It can still prove that the write is somebody else's, and then nobody is asked to send it.
+    CHECK(ClassifyQueuedWrite(cfg, unproven, la::KeyHashOf("four")) == QueuedHold::OtherWorkspace);
+    CHECK(ClassifyQueuedWrite(cfg, unproven, la::KeyHashOf("three")) == QueuedHold::OtherUser);
+    CHECK(ClassifyQueuedWrite(cfg, UnidentifiedLinearCacheKey(cfg, "0123456789ab"), mark) ==
+          QueuedHold::UnknownAccount);
+    CHECK(ClassifyQueuedWrite(cfg, "Linear", mark) == QueuedHold::UnknownAccount);
+    CHECK(ClassifyQueuedWrite(cfg, "Linear@api.linear.app/ops#" + la::IdHashOf("workspace", "acme"), mark) ==
+          QueuedHold::OtherSite);
+
+    CHECK_FALSE(HoldsLiveWrite(cfg, acme, mark));
+    CHECK(HoldsLiveWrite(cfg, acme, markOf("three")));
+    CHECK(HoldsLiveWrite(cfg, acme, ""));
+
+    // Each hold says something of its own, without a hash or a key.
+    std::vector<std::string> texts;
+    for (const std::string& held : {std::string(), markOf("three")}) {
+        texts.push_back(QueuedWriteHoldReason(cfg, acme, held));
+    }
+    TrackerConfig noKey = cfg;
+    noKey.LinearApiKey.clear();
+    CHECK(ClassifyQueuedWrite(noKey, acme, mark) == QueuedHold::NoApiKey);
+    CHECK(HoldsLiveWrite(noKey, acme, mark));
+    CHECK_FALSE(HoldsLiveWrite(noKey, acme, "none")); // the client reports the missing key
+    texts.push_back(QueuedWriteHoldReason(noKey, acme, mark));
+    TrackerConfig newKey = cfg;
+    newKey.LinearApiKey = "six";
+    CHECK(ClassifyQueuedWrite(newKey, acme, mark) == QueuedHold::NotIdentifiedYet);
+    texts.push_back(QueuedWriteHoldReason(newKey, acme, mark));
+    newKey.LinearApiKey = "four";
+    CHECK(ClassifyQueuedWrite(newKey, acme, mark) == QueuedHold::OtherWorkspace);
+    texts.push_back(QueuedWriteHoldReason(newKey, acme, mark));
+    TrackerConfig otherTeam = cfg;
+    otherTeam.LinearTeamId.clear();
+    otherTeam.LinearTeamKey = "OPS";
+    texts.push_back(QueuedWriteHoldReason(otherTeam, acme, mark));
+    for (const std::string& text : texts) {
+        CAPTURE(text);
+        CHECK_FALSE(text.empty());
+        CHECK(text.find(la::IdHashOf("workspace", "acme")) == std::string::npos);
+        CHECK(std::count(texts.begin(), texts.end(), text) == 1);
+    }
+    CHECK(QueuedWriteHoldReason(cfg, acme, mark).empty());
+}
+
+TEST_CASE("ClassifyQueuedWrite: the other trackers wait for their site only") {
+    using smatchet::cache_keys::ClassifyQueuedWrite;
+    using smatchet::cache_keys::HoldsLiveWrite;
+    using smatchet::cache_keys::QueuedHold;
+    TrackerConfig cfg;
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/one", "") == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/two", "") == QueuedHold::OtherSite);
+    CHECK(ClassifyQueuedWrite(cfg, "Jira@elsewhere.example.com#0123456789ab", "") == QueuedHold::None);
+    CHECK(ClassifyQueuedWrite(cfg, "Plane", "") == QueuedHold::None);
+    CHECK_FALSE(HoldsLiveWrite(cfg, "GitHub@api.github.com/octo/two", "")); // its client refuses by itself
+    CHECK_FALSE(HoldsLiveWrite(cfg, "Jira@elsewhere.example.com#0123456789ab", ""));
+}
+
+TEST_CASE("SameQueuedAccount: two marks of one account, also when one is from before it was known") {
+    using smatchet::cache_keys::QueuedAccountMark;
+    using smatchet::cache_keys::SameQueuedAccount;
+    namespace la = smatchet::linear_account;
+    TrackerConfig cfg = LinearTeam("one");
+    const std::string before = QueuedAccountMark(cfg, "Linear");
+    CHECK(SameQueuedAccount(cfg, before, before));
+    CHECK(SameQueuedAccount(cfg, "", "")); // the trackers without accounts
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("two", "acme", "someone else"),
+                          LinearEntry("three", "globex")};
+    const std::string now = QueuedAccountMark(cfg, "Linear");
+    CHECK(SameQueuedAccount(cfg, before, now));
+    CHECK_FALSE(SameQueuedAccount(cfg, la::KeyHashOf("two"), now));
+    CHECK_FALSE(SameQueuedAccount(cfg, la::KeyHashOf("three"), now));
+    CHECK_FALSE(SameQueuedAccount(cfg, "", now));
+    CHECK_FALSE(SameQueuedAccount(cfg, "0123456789ab", "none"));
+}
+
+TEST_CASE("A list of every site shows a Linear user the rows of their own account only (ADR 0028)") {
+    using namespace smatchet::cache_keys;
+    namespace la = smatchet::linear_account;
+    const std::string older = "Linear@api.linear.app/eng";
+    const auto unknown = [&](const std::string& apiKey) { return older + "#k" + la::KeyHashOf(apiKey); };
+    TrackerConfig cfg = LinearTeam("one");
+    const auto keyOf = [&cfg](const std::string& apiKey) {
+        TrackerConfig other = cfg;
+        other.LinearApiKey = apiKey;
+        return TrackerCacheBackendKey(other);
+    };
+    CHECK(ShowsRowsOf(ShownLinearRows(), "Jira@acme.atlassian.net#0123abcd"));
+    CHECK_FALSE(ShowsRowsOf(ShownLinearRows(), older));
+
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("renewed", "acme")};
+    // Nobody else is known, but the older version's own key may have been unreadable or gone.
+    CHECK_FALSE(ShowsRowsOf(LinearRowsToShow(cfg), older));
+    cfg.LinearAccounts[0].ReadOlderRows = true;
+    ShownLinearRows shown = LinearRowsToShow(cfg);
+    CHECK(ShowsRowsOf(shown, keyOf("one")));
+    CHECK(ShowsRowsOf(shown, unknown("renewed"))); // read before that key's account was known
+    CHECK(ShowsRowsOf(shown, older));              // that version held a key of this user
+    CHECK_FALSE(ShowsRowsOf(shown, unknown("two")));
+
+    cfg.LinearAccounts.push_back(LinearEntry("two", "acme", "someone else"));
+    shown = LinearRowsToShow(cfg);
+    CHECK(ShowsRowsOf(shown, keyOf("one")));
+    CHECK_FALSE(ShowsRowsOf(shown, keyOf("two")));
+    CHECK_FALSE(ShowsRowsOf(shown, unknown("two")));
+    CHECK_FALSE(ShowsRowsOf(shown, older)); // could be either's
+    TrackerConfig otherTeam = cfg;
+    otherTeam.LinearTeamKey = "ops";
+    CHECK(ShowsRowsOf(shown, TrackerCacheBackendKey(otherTeam)));
+
+    cfg.LinearApiKey = "new";
+    shown = LinearRowsToShow(cfg);
+    CHECK(ShowsRowsOf(shown, unknown("new")));
+    for (const std::string& key : {keyOf("one"), keyOf("two"), unknown("two"), older}) {
+        CAPTURE(key);
+        CHECK_FALSE(ShowsRowsOf(shown, key));
+    }
+}
+
+TEST_CASE("IsAnotherLinearUser: only a key that is not known to be of the same user counts") {
+    using namespace smatchet::cache_keys;
+    const ShownLinearRows nobody;
+    TrackerConfig cfg = LinearTeam("one");
+    const ShownLinearRows before = LinearRowsToShow(cfg); // not known yet
+    cfg.LinearAccounts = {LinearEntry("one", "acme"), LinearEntry("renewed", "acme"),
+                          LinearEntry("two", "acme", "someone else")};
+    const ShownLinearRows one = LinearRowsToShow(cfg);
+    cfg.LinearApiKey = "renewed";
+    const ShownLinearRows renewed = LinearRowsToShow(cfg);
+    cfg.LinearApiKey = "two";
+    const ShownLinearRows two = LinearRowsToShow(cfg);
+    cfg.LinearApiKey = "new";
+    const ShownLinearRows unknown = LinearRowsToShow(cfg);
+    CHECK_FALSE(IsAnotherLinearUser(nobody, one));
+    CHECK_FALSE(IsAnotherLinearUser(before, one));
+    CHECK_FALSE(IsAnotherLinearUser(one, renewed));
+    CHECK(IsAnotherLinearUser(one, two));
+    CHECK(IsAnotherLinearUser(before, two));
+    CHECK(IsAnotherLinearUser(two, unknown));
+    CHECK(IsAnotherLinearUser(unknown, one));
+    CHECK(IsAnotherLinearUser(one, nobody)); // the key was removed
 }
 
 // #2971: an issue key read from a pasted link means that issue only on the link's own site.

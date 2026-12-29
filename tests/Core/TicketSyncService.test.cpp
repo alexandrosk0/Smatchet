@@ -23,6 +23,7 @@
 #include "CachedTicketTypes.h"
 #include "ITicketSyncDeps.h"
 #include "TicketSyncService.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "Sync/ChangeMonitorRosterProbe.h"
 #include "PaneSyncKickPolicy.h"
 #include "Sync/MonitorProbeConfigPure.h"
@@ -896,6 +897,29 @@ TEST_CASE("TicketSyncService site switch (#2871): the new client is installed to
     REQUIRE(deps.KeysAtInstall.size() == 2);
     CHECK(deps.KeysAtInstall[0] == keyA);
     CHECK(deps.KeysAtInstall[1] == keyB); // never site B's client under site A's key, not even for a moment
+}
+
+TEST_CASE("TicketSyncService a new pane's first client keeps its rows and ends its first load, rows or not") {
+    // The grid reads revision 0 as "the first load still runs": a first sync that brings nothing must not leave it so.
+    FakeTicketSyncDeps deps;
+    UseScriptedFactory(deps);
+    TrackerConfig cfg;
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "a.example.com";
+    deps.BackendImpl.reset(); // a new pane: its site is known, its client is not made yet
+    deps.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(cfg));
+    SUBCASE("no cached rows") {}
+    SUBCASE("cached rows are shown already") { deps.ActiveTicketsImpl.push_back(MakeTicket("KEEP-1")); }
+    const std::size_t shown = deps.ActiveTicketsImpl.size();
+    TicketSyncService svc(deps);
+    const ViewsStore views;
+    svc.SyncWithBackend(&cfg, &views);
+
+    CHECK(CurrentBackendType(deps) == "Jira");
+    CHECK(deps.ActiveTicketsImpl.size() == shown);
+    CHECK(deps.ActiveTicketsRevisionImpl > 0); // before any answer, so a first sync that fails ends the load too
+
+    svc.CancelAndJoinActiveStreamingSync();
 }
 
 TEST_CASE("TicketSyncService same-kind config change performs no backend swap and keeps active tickets") {

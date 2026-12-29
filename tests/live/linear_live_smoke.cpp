@@ -26,12 +26,14 @@
 #include "ConfigManager.h"
 #include "IssueDraft.h"
 #include "LinearClient.h"
+#include "LinearAccount.h"
 #include "LinearClientHelpers.h"
 #include "TrackerFieldSchema.h"
 
 #include <cpr/cpr.h>
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <cctype>
 #include <cstdio>
 #include <cstdlib>
@@ -189,6 +191,17 @@ int main() {
     std::string fetchWarn;
     const std::vector<CachedTicket> issues = client.FetchIssues(&fullSync, nullptr, nullptr, &fetchErr, &fetchWarn);
     Step("fetch", fetchErr.empty(), fetchErr.empty() ? (std::to_string(issues.size()) + " issue(s)") : fetchErr);
+
+    // The address of an issue names its workspace: Smatchet takes that as the proof of where a queued edit belongs.
+    smatchet::linear_account::LinearAccount account;
+    account.WorkspaceUrlName = probe.Account.WorkspaceUrlName;
+    const std::string prefix = smatchet::linear_account::IssueUrlPrefix(account);
+    const bool named = !probe.Account.WorkspaceId.empty() && !probe.Account.UserId.empty() && !prefix.empty();
+    const bool addressed = std::all_of(issues.begin(), issues.end(), [&prefix](const CachedTicket& issue) {
+        return issue.GetFieldValue("url").compare(0, prefix.size(), prefix) == 0;
+    });
+    Step("workspace", named && addressed,
+         !named ? "the check did not name the workspace and user" : (addressed ? "" : "an issue has another address"));
 
     // 3) Create a throwaway issue (requires a configured team).
     std::string createdIdentifier;

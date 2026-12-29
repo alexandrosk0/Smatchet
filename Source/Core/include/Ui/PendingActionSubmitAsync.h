@@ -27,15 +27,14 @@ inline const char* WaitsForSiteText() {
                                    "offline queue until those settings are back.");
 }
 
-/// What to tell the user about a queued write: `untilReachable`, or that it waits for its API key or its server.
+/// What to tell the user about a queued write: `untilReachable`, or that it waits for its account or its server.
 inline const char* QueuedWriteText(const PendingActionSubmitResult& result, const char* untilReachable) {
     if (result.HeldForSite) {
         return WaitsForSiteText();
     }
     return result.HeldForAccount
-               ? SmatchetLocalization::T("offline.waits_for_key",
-                                         "Not sent: the API key was changed after you saved this. It waits in the "
-                                         "offline queue until that key is back.")
+               ? SmatchetLocalization::T("offline.waits_for_key", "Not sent: the account of the API key has changed or "
+                                                                  "is not known yet. It waits in the offline queue.")
                : untilReachable;
 }
 

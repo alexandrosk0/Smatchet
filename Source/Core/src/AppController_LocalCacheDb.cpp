@@ -348,6 +348,7 @@ AppController::OpenStartupCacheOnWorker_(StartupCacheOpenRequest request) noexce
     try {
         if (request.ReadConfigOnWorker) {
             const TrackerConfig cfg = ConfigManager::Load();
+            request.FocusedCacheKey = smatchet::cache_keys::CacheKeyForUnstampedRows(cfg, request.FocusedCacheKey);
             request.Rekeys = smatchet::cache_keys::LegacyCacheKeyRekeys(cfg);
             if (request.ActiveTrackerType.empty()) {
                 request.ActiveTrackerType = cfg.TrackerType;
