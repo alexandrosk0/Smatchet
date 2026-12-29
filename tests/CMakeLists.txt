@@ -2698,7 +2698,7 @@ target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>)
 # ImGuiLib stays uninstrumented (linked as-is); MSVC ASan tolerates the mixed link.
 # Manual run THROUGH the MSVC env (the clang_rt.asan_dynamic DLL must be on PATH):
 #   with-msvc-env.sh bash -c 'ASAN_OPTIONS=abort_on_error=1 ./...SmatchetTests.exe'
-option(SMATCHET_SANITIZE_TESTS "Apply SMATCHET_SANITIZER to the SmatchetTests doctest rig" OFF)
+option(SMATCHET_SANITIZE_TESTS "Apply SMATCHET_SANITIZER to the SmatchetTests and SmatchetLuaTests doctest rigs" OFF)
 if(SMATCHET_SANITIZE_TESTS)
     smatchet_apply_sanitizers(SmatchetTests)
 endif()

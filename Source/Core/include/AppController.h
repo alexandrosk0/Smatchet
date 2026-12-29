@@ -539,6 +539,8 @@ class AppController : public IAppThreading,
     /// TEST SEAM (headless AppController tests): queues `task` among the ticket saves, e.g. to hold back the ones
     /// behind it. No production caller.
     void QueueAmongTicketSavesForTest(std::function<void()> task) { (void)ticketSaves_.Post(std::move(task)); }
+    /// TEST SEAM (headless AppController tests): the ticket saves not finished yet, the running one included.
+    std::size_t PendingTicketSavesForTest() const { return ticketSaves_.PendingCount(); }
     /// TEST SEAM (headless AppController tests): waits for the queued ticket saves. No production caller.
     bool FlushTicketSavesForTest(std::chrono::milliseconds timeout) { return ticketSaves_.Flush(timeout); }
     /// Whether LaunchPaneOwnedRestore_ still has a restore in flight (tests wait for it to finish).
@@ -2540,11 +2542,29 @@ class AppController : public IAppThreading,
     void PrefetchIssueTicketsFrom(const PendingActionTarget& target, const std::vector<std::string>& issueKeys,
                                   PrefetchPurpose purpose, const std::string& droppedFieldId = std::string());
     /// Background-task body of PrefetchIssueTicketsFrom: fetch the keys off the UI thread, clear
-    /// their in-flight markers (`inFlightKeys`, as inserted), persist results under the target's cache key,
-    /// and show them in the target's pane: FillMissing adds them to it, Reread only updates the rows it has.
+    /// their in-flight markers (`inFlightKeys`, as inserted), then queue the save of the results under the target's
+    /// cache key (SaveAndShowPrefetchedRows_) and show them in the target's pane: FillMissing adds them to it, Reread
+    /// only updates the rows it has.
     void FetchAndCachePrefetchedTickets(const std::vector<std::string>& toFetch,
                                         const std::vector<std::string>& inFlightKeys, const PendingActionTarget& target,
                                         PrefetchPurpose purpose, const std::string& droppedFieldId);
+    /// A pane of the site a read asks, and the LocalRefreshGate mark taken in it before the read. Contexts are never
+    /// freed while the app runs.
+    using HeldEditMark = std::pair<GridLiveContext*, std::shared_ptr<const std::uint64_t>>;
+    /// Any thread, before a read: marks the edits of every pane on `cacheBackendKey` for DropRowsEditedSince_.
+    std::vector<HeldEditMark> HoldEditsOfSite_(const std::string& cacheBackendKey);
+    /// Drops the rows edited since `marks` were taken, in a marked pane or in one that came to the site later: the
+    /// tracker may have answered before the edit. An edit is not known any more once its pane was closed.
+    void DropRowsEditedSince_(const std::string& cacheBackendKey, const std::vector<HeldEditMark>& marks,
+                              std::vector<CachedTicket>& rows);
+    /// Worker (`ticketSaves_`): stores the prefetched `tickets` that were not edited since `editMarks`, then shows
+    /// them. Runs among the saves of the edits, so no edit is saved between the check and the write.
+    void SaveAndShowPrefetchedRows_(LocalCacheManager& cache, const PendingActionTarget& target,
+                                    PrefetchPurpose purpose, const std::string& droppedFieldId,
+                                    const std::vector<std::string>& toFetch, const std::vector<HeldEditMark>& editMarks,
+                                    std::vector<CachedTicket> tickets);
+    /// The live panes on `cacheBackendKey`, each with its backend generation.
+    std::vector<std::pair<GridLiveContext*, std::uint64_t>> PanesOfCacheKey_(const std::string& cacheBackendKey);
     /// Clears `inFlightKeys` from the in-flight set and marks them answered, under one lock.
     void NotePrefetchAnswered_(const std::vector<std::string>& inFlightKeys);
     /// Worker: puts the saved `rows` into every live pane on `cacheBackendKey` that shows them, focused or not. The
