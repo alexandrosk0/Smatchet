@@ -1799,9 +1799,10 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
     const PendingActionTarget applyTarget = target;
     const bool probeNow = outcome.QueuedAfterTransportFailure;
     const bool applyHere = IsOnUiThread();
-    const std::uint64_t unapplied = applyHere ? 0U
-                                              : impl_->unappliedFieldEdits_.Add(applyTarget.BackendKey, issueId,
-                                                                                outcome.Apply.UpdatedDisplayValues);
+    const std::uint64_t unapplied =
+        applyHere ? 0U
+                  : impl_->unappliedFieldEdits_.Add(applyTarget.BackendKey, issueId, outcome.Apply.UpdatedDisplayValues,
+                                                    outcome.Apply.UpdatedRichValues);
     std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow,
                                        unapplied]() {
         bool afterSave = false;

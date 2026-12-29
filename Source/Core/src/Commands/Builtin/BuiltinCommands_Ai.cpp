@@ -333,18 +333,19 @@ void RunSendOnceStream(IAiClient& client, const AiClientConfig& clientCfg, const
     std::atomic<bool> done{false};
     std::thread watchdog;
     if (clientCfg.TotalTimeoutMs > 0) {
-        watchdog = std::thread([&done, cancel, host, totalMs = clientCfg.TotalTimeoutMs]() {
-            const auto start = std::chrono::steady_clock::now();
-            while (!done.load(std::memory_order_acquire)) {
-                std::this_thread::sleep_for(std::chrono::milliseconds(100));
-                const auto elapsed =
-                    std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
-                if (elapsed.count() > totalMs + 1000 || (host != nullptr && !host->AcceptsPosts())) {
-                    cancel->store(true, std::memory_order_release);
-                    return;
+        watchdog =
+            std::thread([&done, cancel, host, limitMs = static_cast<long long>(clientCfg.TotalTimeoutMs) + 1000]() {
+                const auto start = std::chrono::steady_clock::now();
+                while (!done.load(std::memory_order_acquire)) {
+                    std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                    const auto elapsed =
+                        std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - start);
+                    if (elapsed.count() > limitMs || (host != nullptr && !host->AcceptsPosts())) {
+                        cancel->store(true, std::memory_order_release);
+                        return;
+                    }
                 }
-            }
-        });
+            });
     }
 
     try {

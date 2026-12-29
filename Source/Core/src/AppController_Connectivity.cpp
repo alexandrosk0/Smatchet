@@ -14,6 +14,7 @@
 #include "Tracker/IssueDraft.h"
 #include "Tracker/QueuedDraftHoldPure.h"
 #include "ProjectComponentsCacheService.h"
+#include "Sync/QueuedRowDiscards.h"
 
 #include <chrono>
 #include <functional>
@@ -230,18 +231,24 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
         return keys::QueuedWriteHoldReason(cfg, row.BackendKey, mark).empty();
     };
     int held = 0;
-    const auto count = [&latched, &held](const std::string& rowKey, bool replayable, int& mine) {
-        ++(rowKey == latched.CacheKey && replayable ? mine : held);
+    const smatchet::sync::QueuedRowDiscards* const discards = QueueDiscards();
+    const auto count = [&latched, &held, discards](SyncQueue queue, std::int64_t id, const std::string& rowKey,
+                                                   bool replayable, int& mine) {
+        if (discards == nullptr || !discards->IsHeld(queue, id)) { // gone for the user, though its Undo is on offer
+            ++(rowKey == latched.CacheKey && replayable ? mine : held);
+        }
     };
     for (const PendingCreate& row : cache->LoadPendingCreates()) {
-        count(row.BackendKey, createMayGo(row), start.Creates);
+        const bool inDraft = offlineQueue_ && offlineQueue_->IsPendingCreateHeld(row.Id);
+        count(SyncQueue::Creates, row.Id, row.BackendKey, !inDraft && createMayGo(row), start.Creates);
     }
     for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
         const bool here = keys::QueuedWriteHoldReason(cfg, row.BackendKey, row.QueuedAccount, row.FieldId).empty();
-        count(row.BackendKey, !row.HasMergeConflict && here, start.FieldEdits);
+        count(SyncQueue::FieldEdits, row.Id, row.BackendKey, !row.HasMergeConflict && here, start.FieldEdits);
     }
     for (const PendingActionRecord& row : cache->LoadPendingActions()) {
-        count(row.BackendKey, row.State != PendingActionState::kNeedsReview && actionMayGo(row), start.Actions);
+        const bool ready = row.State != PendingActionState::kNeedsReview && actionMayGo(row);
+        count(SyncQueue::Actions, row.Id, row.BackendKey, ready, start.Actions);
     }
     if (!latched.Backend || latched.CacheKey.empty()) {
         return refuse("no-tracker", "No tracker is connected.");
@@ -255,8 +262,8 @@ OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
     if (start.Creates + start.FieldEdits + start.Actions == 0) {
         return held == 0 ? refuse("nothing-queued", "Nothing is queued.")
                          : refuse("held-rows",
-                                  "The queued changes belong to another tracker or account, or wait for your review "
-                                  "in the Offline Queue panel.");
+                                  "The queued changes belong to another tracker or account, wait for your review in "
+                                  "the Offline Queue panel, or are open as a new-issue draft.");
     }
     if (!HasFrameLoop()) {
         // The replay runs on the frame ticks, and a one-shot process ends before a pass could.

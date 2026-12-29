@@ -59,8 +59,8 @@ std::string ReplayRefusal(const std::string& reason, const std::string& message)
         text("token-withheld", "cmdpalette.replay_token",
              "The tracker site changed: enter its token in Preferences first."),
         text("held-rows", "cmdpalette.replay_held",
-             "The queued changes belong to another tracker or account, or wait for your review in the Offline Queue "
-             "panel."),
+             "The queued changes belong to another tracker or account, wait for your review in the Offline Queue "
+             "panel, or are open as a new-issue draft."),
         text("tracker-offline", "cmdpalette.replay_offline",
              "The tracker cannot be reached. The changes are sent once it answers."),
         text("cache-unavailable", "cmdpalette.replay_no_cache", "The local database is not open."),

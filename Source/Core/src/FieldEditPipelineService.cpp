@@ -36,6 +36,7 @@
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldValueUtils.h"
 #include "TrackerLabelsPure.h"
+#include "UnappliedFieldEdits.h" // PutFieldEditValues
 
 namespace {
 
@@ -880,16 +881,7 @@ VoidResult FieldEditPipelineService::ApplyFieldEditResult(const PendingActionTar
     }
 
     CachedTicket updatedTicket = *ticketIt;
-    for (const auto& pair : result.UpdatedDisplayValues) {
-        updatedTicket.fieldValues[pair.first] = pair.second;
-        // Readers and the next edit's conflict base prefer the rich value, so the old one must not outlive the edit.
-        const auto richIt = result.UpdatedRichValues.find(pair.first);
-        if (richIt != result.UpdatedRichValues.end()) {
-            updatedTicket.fieldRichValues[pair.first] = richIt->second;
-        } else {
-            updatedTicket.fieldRichValues.erase(pair.first);
-        }
-    }
+    PutFieldEditValues(result.UpdatedDisplayValues, result.UpdatedRichValues, updatedTicket);
     deps_.UpdateTicketFor(bound, updatedTicket);
     return VoidOk();
 }

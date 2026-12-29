@@ -14,6 +14,7 @@
 #include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
 #include "SmatchetWindowExpand.h"
@@ -246,7 +247,8 @@ void BulkImportReapCompletions(AppController& app, UiDrawSession& d) {
                 d.bulkImportStatus[i] += " (" + AttachmentFailureSummary(r) + ")";
             }
         } else if (r.QueuedOfflineId > 0) {
-            d.bulkImportStatus[i] = smatchet::ui::bulkimport::QueuedOfflineStatus(r.QueuedOfflineId);
+            d.bulkImportStatus[i] = smatchet::ui::bulkimport::QueuedOfflineStatus(
+                r.QueuedOfflineId, smatchet::ui::WaitsForSettingsText(r.HeldForAccount, r.HeldForSite));
         } else {
             // A create that may have landed is not resent by a re-run (it could duplicate the issue).
             std::string msg = IsAmbiguousCreateFailure(r)

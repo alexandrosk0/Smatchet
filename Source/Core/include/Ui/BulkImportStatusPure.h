@@ -23,8 +23,11 @@ constexpr const char* kSubmittingStatus = "submitting...";
 constexpr const char* kQueuedOfflinePrefix = "queued offline #";
 constexpr const char* kUnknownOutcomePrefix = "outcome unknown: ";
 
-/// The status of a row saved to the offline queue as row `queueId`.
-inline std::string QueuedOfflineStatus(std::int64_t queueId) { return kQueuedOfflinePrefix + std::to_string(queueId); }
+/// The status of a row saved to the offline queue as row `queueId`. `why` says what it waits for when that is not the
+/// tracker's answer; null otherwise.
+inline std::string QueuedOfflineStatus(std::int64_t queueId, const char* why = nullptr) {
+    return kQueuedOfflinePrefix + std::to_string(queueId) + (why != nullptr ? std::string(". ") + why : std::string());
+}
 
 /// True once a row has left the dispatch pipeline (done, failed, skipped, stopped or a parse error).
 inline bool IsStatusTerminal(const std::string& status) {

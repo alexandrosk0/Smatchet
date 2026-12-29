@@ -31,9 +31,12 @@
 #include "LocalCacheManager.h"
 #include "Logger.h"
 #include "Sync/OfflineQueueTypes.h"
+#include "Sync/PendingCreateHold.h"
+#include "Sync/QueuedRowDiscards.h"
 #include "Tracker/IssueDraft.h"
 #include "TrackerError.h"
 #include "TrackerFieldSchema.h"
+#include "UnappliedFieldEdits.h"
 
 #include <nlohmann/json.hpp>
 
@@ -844,6 +847,54 @@ TEST_CASE("the second edit of one ticket builds on the first although no frame h
     CHECK(copy.GetFieldValue(kFieldId) == "a"); // both were applied, so nothing is left to add
 }
 
+TEST_CASE("the second edit of a rich text field builds on the first although no frame has applied it (#2826)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("rich_edits_same_ticket.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    CachedTicket ticket;
+    ticket.id = "PROJ-1";
+    ticket.fieldValues[kFieldId] = "a";
+    ticket.fieldRichValues[kFieldId] = "RICH-a";
+    app->UpdateTicket(ticket);
+    REQUIRE(app->FlushPendingCacheWrites(std::chrono::seconds(20)));
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+    CachedTicket seen = ticket;
+    std::thread([&]() { // no frame between the two
+        CHECK(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"b"}).K ==
+              PendingActionSubmitResult::Kind::Queued);
+        app->AddUnappliedFieldEdits(offline, seen);
+        CHECK(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"c"}).K ==
+              PendingActionSubmitResult::Kind::Queued);
+    })
+        .join();
+    CHECK(seen.fieldValues[kFieldId] == "b");
+    CHECK(seen.fieldRichValues.count(kFieldId) == 0); // a plain edit wrote no document
+    const std::vector<PendingFieldEditRecord> rows = LocalCacheManager(db.Path).LoadPendingFieldEdits();
+    REQUIRE(rows.size() == 2);
+    CHECK(rows[0].OriginalRichValue == "RICH-a");
+    CHECK(rows[1].OriginalRichValue.empty()); // the old document would merge the first edit back in on replay
+    CHECK(rows[1].OriginalValue == "b");
+}
+
+TEST_CASE("an unapplied edit that wrote a document puts it into the ticket (#2826)") {
+    UnappliedFieldEdits edits;
+    CachedTicket ticket;
+    ticket.id = "PROJ-1";
+    ticket.fieldRichValues["description"] = "old";
+    const std::uint64_t id = edits.Add("key", "PROJ-1", {{"description", "new"}}, {{"description", "<p>new</p>"}});
+    edits.ApplyTo("key", ticket);
+    CHECK(ticket.fieldValues["description"] == "new");
+    CHECK(ticket.fieldRichValues["description"] == "<p>new</p>");
+    edits.Remove(id);
+    ticket.fieldRichValues["description"] = "old";
+    edits.ApplyTo("key", ticket);
+    CHECK(ticket.fieldRichValues["description"] == "old");
+}
+
 TEST_CASE("jobs a quit destroyed are queued as if each ran after the one before (#2826)") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db("unrun_same_ticket.sqlite");
@@ -995,6 +1046,87 @@ TEST_CASE("offline.replay_now says whether a replay starts and why not (#2989)")
     const OfflineReplayStart held = app->ReplayOfflineQueuesNow(false);
     CHECK_FALSE(held.Started);
     CHECK(held.Reason == "held-rows");
+}
+
+TEST_CASE("offline.replay_now asks at once whether a tracker that is down is back, a dry run does not (#2989)") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_probe.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    REQUIRE(app->SubmitOrQueueComment(offline, "PROJ-1", "hi").K == PendingActionSubmitResult::Kind::Queued);
+    const TrackerConfig cfg = ConfigManager::Load();
+    // The fake tracker answers every probe, so the state says whether one went out.
+    const auto backWithin = [&](int frames) {
+        for (int i = 0; i < frames; ++i) {
+            app->TickTrackerConnectivityMonitor(cfg);
+            if (app->GetLastTrackerConnectivityState() == TrackerConnectivityState::AuthenticatedReachable) {
+                return true;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+        return false;
+    };
+    GridContextDepsAdapter connectivity(*app);
+    connectivity.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+    REQUIRE(backWithin(10000)); // the first scheduled probe; the next one is many seconds away
+    connectivity.SetLastTrackerConnectivityState(ITicketSyncDeps::ConnectivityState::TransportDown);
+
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "tracker-offline");
+    CHECK_FALSE(backWithin(100));
+    CHECK(app->ReplayOfflineQueuesNow(false).Reason == "tracker-offline");
+    CHECK(backWithin(10000));
+}
+
+TEST_CASE("offline.replay_now does not promise to send a create that is open as a draft") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_open_draft.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    IssueDraft draft;
+    draft.ProjectKey = "PROJ";
+    draft.IssueTypeId = draft.IssueTypeName = "Task";
+    draft.FieldValues["summary"] = "New";
+    std::string error;
+    REQUIRE(app->QueueCreateOffline(draft, error) > 0);
+    const std::vector<PendingCreate> rows = LocalCacheManager(db.Path).LoadPendingCreates();
+    REQUIRE(rows.size() == 1);
+    std::shared_ptr<const smatchet::sync::PendingCreateHold> hold = app->HoldPendingCreate(rows.front());
+    REQUIRE(hold);
+    const OfflineReplayStart open = app->ReplayOfflineQueuesNow(true);
+    CHECK_FALSE(open.Started);
+    CHECK(open.Reason == "held-rows");
+    CHECK(open.Creates == 0);
+    hold.reset(); // the draft was closed
+    const OfflineReplayStart closed = app->ReplayOfflineQueuesNow(true);
+    CHECK(closed.Started);
+    CHECK(closed.Creates == 1);
+}
+
+TEST_CASE("offline.replay_now does not count a row whose discard can still be undone") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("replay_discarded.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+    const PendingActionSubmitResult queued = app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"b"});
+    REQUIRE(queued.K == PendingActionSubmitResult::Kind::Queued);
+    // A discarded conflict stays in the queue table until its Undo is over.
+    LocalCacheManager(db.Path).MarkFieldEditConflict(queued.QueueId, "{}");
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "held-rows");
+    smatchet::sync::QueuedRowDiscards* const discards = app->QueueDiscards();
+    REQUIRE(discards != nullptr);
+    smatchet::sync::QueuedRowRef row;
+    row.Queue = SyncQueue::FieldEdits;
+    row.Id = queued.QueueId;
+    REQUIRE(discards->Discard({row}, nullptr) != 0);
+    REQUIRE(discards->Flush(std::chrono::seconds(20)));
+    REQUIRE(LocalCacheManager(db.Path).LoadPendingFieldEdits().size() == 1);
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "nothing-queued");
 }
 
 TEST_CASE("offline.replay_now does not count what waits for another Linear account") {

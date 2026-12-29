@@ -18,15 +18,32 @@
 #include <unordered_map>
 #include <utility>
 
+/// Puts what one edit wrote into `ticket`: the display values, and the documents (FieldEditResult::UpdatedRichValues).
+/// Readers and the next edit's conflict base prefer the rich value, so the old one of an edited field must not outlive
+/// the edit.
+inline void PutFieldEditValues(const std::unordered_map<std::string, std::string>& values,
+                               const std::unordered_map<std::string, std::string>& richValues, CachedTicket& ticket) {
+    for (const auto& value : values) {
+        ticket.fieldValues[value.first] = value.second;
+        const auto rich = richValues.find(value.first);
+        if (rich != richValues.end()) {
+            ticket.fieldRichValues[value.first] = rich->second;
+        } else {
+            ticket.fieldRichValues.erase(value.first);
+        }
+    }
+}
+
 class UnappliedFieldEdits {
   public:
-    using Values = std::unordered_map<std::string, std::string>; ///< field id to its new display value
+    using Values = std::unordered_map<std::string, std::string>; ///< by field id
 
-    /// Records a saved or queued edit; returns the id to pass to Remove once the grid's ticket holds it. Any thread.
-    std::uint64_t Add(const std::string& backendKey, const std::string& issueId, Values values) {
+    /// Records a saved or queued edit; returns the id to pass to Remove once the grid's ticket holds it. `richValues`
+    /// are the documents it wrote (FieldEditResult::UpdatedRichValues). Any thread.
+    std::uint64_t Add(const std::string& backendKey, const std::string& issueId, Values values, Values richValues) {
         std::lock_guard<std::mutex> lock(mutex_);
         const std::uint64_t id = ++lastId_;
-        edits_.push_back(Edit{id, backendKey, issueId, std::move(values)});
+        edits_.push_back(Edit{id, backendKey, issueId, std::move(values), std::move(richValues)});
         return id;
     }
 
@@ -45,9 +62,7 @@ class UnappliedFieldEdits {
             if (edit.IssueId != ticket.id || edit.BackendKey != backendKey) {
                 continue;
             }
-            for (const auto& value : edit.NewValues) {
-                ticket.fieldValues[value.first] = value.second;
-            }
+            PutFieldEditValues(edit.NewValues, edit.NewRichValues, ticket);
         }
     }
 
@@ -57,6 +72,7 @@ class UnappliedFieldEdits {
         std::string BackendKey;
         std::string IssueId;
         Values NewValues;
+        Values NewRichValues;
     };
 
     mutable std::mutex mutex_; ///< leaf lock
