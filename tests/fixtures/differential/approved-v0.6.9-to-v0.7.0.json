@@ -1366,8 +1366,28 @@
         "items",
         "history"
       ],
-      "why": "The synthetic History and Comments fields are missing from the Jira field list in v0.7.0. Filed; not fixed by this gate.",
-      "sometimes": "v0.7.0 fetches the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Seen in two of three runs."
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": "<absent>",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": {
+        "id": "history",
+        "name": "History",
+        "type": ""
+      },
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "history"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
     },
     {
       "from": {
@@ -1386,8 +1406,28 @@
         "items",
         "comments"
       ],
-      "why": "The synthetic History and Comments fields are missing from the Jira field list in v0.7.0. Filed; not fixed by this gate.",
-      "sometimes": "v0.7.0 fetches the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Seen in two of three runs."
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": "<absent>",
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": {
+        "id": "comments",
+        "name": "Comments",
+        "type": "number"
+      },
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "items",
+        "comments"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
     },
     {
       "from": 7,
@@ -1401,8 +1441,23 @@
         "data",
         "total"
       ],
-      "why": "The synthetic History and Comments fields are missing from the Jira field list in v0.7.0. Filed; not fixed by this gate.",
-      "sometimes": "v0.7.0 fetches the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Seen in two of three runs."
+      "why": "v0.7.0 answers without the synthetic History and Comments fields in some runs (5 fields, not 7). A race that v0.6.9 has too, so not new in v0.7.0; fixed on develop (#2452, #2476).",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
+    },
+    {
+      "from": 5,
+      "kind": "old-build-defect",
+      "ref": "#3482",
+      "to": 7,
+      "where": [
+        "answers",
+        "reads",
+        "fields.list_available#1",
+        "data",
+        "total"
+      ],
+      "why": "v0.6.9 answers without the synthetic History and Comments fields in some runs (5 fields, not 7), and v0.7.0 answers with them in that run. The same race, seen from the other side.",
+      "sometimes": "Both builds fetch the field list once for the focused view and once for the default pane, and the pane's result, which lacks the two synthetic fields, replaces the other when it arrives last. Runs 2 and 3 showed v0.7.0 losing them, run 4 neither build, run 5 v0.6.9 losing them."
     },
     {
       "from": "C:/Users/runneradmin/AppData/Local/Programs/Smatchet/Scripts/Automation.lua",

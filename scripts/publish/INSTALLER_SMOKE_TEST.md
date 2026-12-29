@@ -132,7 +132,8 @@ one entry for each intended difference:
   justified again or left out, never carried over.
 
 Known for the first release file (candidate against v0.7.0): v0.7.0 loses the History and
-Comments fields from `fields.list_available` in some runs (#3482, fixed on develop), so the
+Comments fields from `fields.list_available` in some runs (#3482, fixed on develop; v0.6.9 has
+the same race), so the
 three lines `history`, `comments` and `total` 5 to 7 need `old-build-defect` entries with
 `sometimes`.
 

@@ -507,7 +507,7 @@ for name in ("scripts/publish/differential-approved.json", "tests/fixtures/diffe
     print(name, baseline, len(entries))
 PY
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 73"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"approved-v0.6.9-to-v0.7.0.json v0.6.9 76"* ]] || { echo "$output"; false; }
 }
 
 @test "rule build-identity: a commit that is not the build's own, and the branch as a word in a sentence, stay" {
