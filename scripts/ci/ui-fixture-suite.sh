@@ -138,7 +138,7 @@ for entry in "${DRIVERS[@]}"; do
             break
         fi
         if grep -aq '^\[ui-test\] the app had not exited' "$dir/cli.out"; then
-            echo "::error::ui-fixture: $name: $(grep -a '^\[ui-test\] the app had not exited' "$dir/cli.out" | head -n 1)" >&2
+            echo "::error::ui-fixture: $name: $(grep -a -m 1 '^\[ui-test\] the app had not exited' "$dir/cli.out")" >&2
             status=hung
             break
         fi
