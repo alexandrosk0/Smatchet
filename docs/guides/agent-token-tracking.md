@@ -19,7 +19,7 @@ Skip **A** (agent self-report) — agents guess ±30%; B's transcript-derived nu
 
 `$CLAUDE_PROJECT_DIR/.claude/.agent-tokens.jsonl` — one JSON object per line, append-only.
 
-One row per subagent stop. The row format is defined in one place, the layer's [`token-tracking/README.md` § Row format](../../agent-layer/agents/_shared/token-tracking/README.md#row-format); this guide does not copy it. What a reader needs to know:
+One row per subagent stop. The row format is defined in one place, the layer's [`token-tracking/README.md` § Row format](https://github.com/alexandrosk0/the-unwilling-agentic-bunch/blob/develop/agents/_shared/token-tracking/README.md#row-format) (in a checkout: `agent-layer/agents/_shared/token-tracking/README.md`); this guide does not copy it. What a reader needs to know:
 
 - Every row carries `"v": 2`. The report, the statusline and the cost-ceiling check skip rows without it: rows written before version 2 counted the parent session's transcript and each message more than once, so their totals were too high.
 - `in` / `out` / `cache_create` / `cache_read` are the tokens added since the previous stop of the same subagent, so a resumed subagent is not counted twice. `cache_create_1h` is the 1-hour-TTL part of `cache_create` and has its own price. `long`, when present, is the part of these totals that came from requests with a prompt over 100k tokens; only models with a long-prompt rate (today Haiku 5.5) price it differently.

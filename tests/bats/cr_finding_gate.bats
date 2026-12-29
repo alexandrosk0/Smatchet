@@ -1811,7 +1811,7 @@ post_gh() {
     command -v jq >/dev/null 2>&1 || { echo "jq is required"; false; }
     setup_post
     sleep() { :; }
-    waiver_check_ready=false
+    LABELS_FILE="$BATS_TEST_TMPDIR/labels"; : > "$LABELS_FILE"; export LABELS_FILE
     STATUSES="$BATS_TEST_TMPDIR/statuses.json"; export STATUSES
     READS="$BATS_TEST_TMPDIR/reads"; : > "$READS"; export READS
     gh() {
@@ -1823,9 +1823,13 @@ post_gh() {
                 jq -r "$filter" "$STATUSES"
                 echo >> "$READS"
                 # LATE_PASS: another run's pass lands right after the first look.
+                # LATE_WAIVER: so do the waiver labels (the pass is their run's override).
                 if [ -n "${LATE_PASS:-}" ] && [ "$(wc -l < "$READS")" -eq 1 ]; then
                     jq -c --argjson n "$LATE_PASS" '[$n] + .' "$STATUSES" > "$STATUSES.new" && mv "$STATUSES.new" "$STATUSES"
+                    [ -z "${LATE_WAIVER:-}" ] || printf '%s\n' cr-out-of-band cr-disposition:rate-limit-acked > "$LABELS_FILE"
                 fi ;;
+            */labels*) cat "$LABELS_FILE" ;;
+            */pulls/*) echo ;;
             */statuses/*) printf '%s\n' "$@" >> "$POST_LOG" ;;
         esac
     }
@@ -1861,6 +1865,14 @@ post_gh() {
     run post failure "$text"; grep -qx 'state=failure' "$POST_LOG"
     : > "$POST_LOG"; jq -nc --argjson a "$(st failure "$text")" '[$a]' > "$STATUSES"
     GH_STATUS_RC=1 run post failure "$text"; grep -qx 'state=failure' "$POST_LOG"
+    # A waiver applied during the wait is seen: the override is posted, not the failure.
+    : > "$POST_LOG"; : > "$READS"
+    jq -nc --argjson a "$(st failure "$text")" '[$a]' > "$STATUSES"
+    LATE_WAIVER=1 LATE_PASS="$(st success 'cr-out-of-band + cr-disposition set — gate overridden')" run post failure "$text"
+    [ "$status" -eq 0 ]
+    grep -qx 'state=success' "$POST_LOG"
+    ! grep -qx 'state=failure' "$POST_LOG" || false
+    : > "$LABELS_FILE"
     # The same text from another writer is not this gate's record: post.
     : > "$POST_LOG"; jq -nc --argjson a "$(st failure "$text" some-app[bot])" '[$a]' > "$STATUSES"
     run post failure "$text"; grep -qx 'state=failure' "$POST_LOG"
