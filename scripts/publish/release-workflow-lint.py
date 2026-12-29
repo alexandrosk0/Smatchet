@@ -74,13 +74,18 @@ UNDRAFT = re.compile(r"--draft=false|\"draft\"\s*:\s*false|-[fF]\s+draft=false")
 # script may do at all: delete a release or one of its files.
 PROMOTE_FILE = "release-promote.yml"
 RELEASE_WRITERS = ("release.yml", PROMOTE_FILE)
-# Read on one line per command (`_code_lines` joins a backslash continuation). A field (`-f`, `-F`,
-# `--field`, `--raw-field`, `--input`) makes `gh api` a POST without any `-X`.
-_WRITE_VERB = r"(?:-X\s*|--method[ =])[\"']?(?:PATCH|POST|PUT|DELETE)\b"
-_DELETE_VERB = r"(?:-X\s*|--method[ =])[\"']?DELETE\b"
-_GH_RELEASE = r"gh\s+(?:(?:-R|--repo)[ =]\S+\s+)?release\s+"
-_IMPLICIT_POST = (r"gh\s+api\b(?![^\n]*(?:-X\s*|--method[ =])[\"']?GET\b)(?=[^\n]*/releases\b)"
-                  r"[^\n]*\s(?:-[fF]|--field|--raw-field|--input)\b")
+# Read on one line per command (`_code_lines` joins a backslash continuation). Between two words
+# of a command there may be blanks, quotes and commas, so the argument list of a Python call
+# (`["gh", "release", "delete", ...]`) reads like the shell line. A field (`-f`, `-F`, `--field`,
+# `--raw-field`, `--input`) makes `gh api` a POST without any `-X`.
+_GAP = r"[\s\"',]+"
+_METHOD = r"(?:-X|--method|--request)[\s=\"',]*"
+_REPO_FLAG = r"(?:(?:-R|--repo)[\s=\"',]+[^\s\"',]+%s)?" % _GAP
+_WRITE_VERB = _METHOD + r"(?:PATCH|POST|PUT|DELETE)\b"
+_DELETE_VERB = _METHOD + r"DELETE\b"
+_GH_RELEASE = r"\bgh%s%srelease%s%s" % (_GAP, _REPO_FLAG, _GAP, _REPO_FLAG)
+_IMPLICIT_POST = (r"\bgh%sapi\b(?![^\n]*%sGET\b)(?=[^\n]*/releases\b)" % (_GAP, _METHOD)
+                  + r"[^\n]*[\s\"',](?:-[fF]|--field|--raw-field|--input)\b")
 RELEASE_CHANGE = re.compile(
     r"%s(?:create|edit|upload|delete|delete-asset)\b|%s[^\n]*\breleases\b|\breleases\b[^\n]*%s|%s"
     % (_GH_RELEASE, _WRITE_VERB, _WRITE_VERB, _IMPLICIT_POST), re.IGNORECASE)

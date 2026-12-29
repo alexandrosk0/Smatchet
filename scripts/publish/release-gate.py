@@ -1125,6 +1125,7 @@ def _published_by(repo, tag):
     and when an earlier attempt of it did, a re-run of all its jobs must not publish again."""
     published = []
     for run in gh_pages("repos/%s/actions/workflows/release.yml/runs" % repo, "workflow_runs"):
+        times = []
         if not isinstance(run, dict) or not isinstance(run.get("id"), int):
             raise GateError("the release workflow's run list holds an entry without an id")
         if run.get("head_branch") != tag:
@@ -1133,8 +1134,10 @@ def _published_by(repo, tag):
             if not isinstance(job, dict):
                 raise GateError("run %d holds a job that is not an object" % run["id"])
             if job.get("name") == PUBLISH_JOB_NAME and job.get("conclusion") == "success":
-                published.append({"run_id": run["id"], "head_sha": run.get("head_sha"),
-                                  "completed": _parse_time(job.get("completed_at"), "the publish job's completed_at")})
+                times.append(_parse_time(job.get("completed_at"), "the publish job's completed_at"))
+        if times:
+            # One entry per run: a later attempt that re-ran another job lists the publish job again.
+            published.append({"run_id": run["id"], "head_sha": run.get("head_sha"), "completed": min(times)})
     return published
 
 
