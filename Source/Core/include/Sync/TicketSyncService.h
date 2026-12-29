@@ -82,7 +82,9 @@ class TicketSyncService {
     /// The caller must follow with a `SyncWithBackend` right away (AppController::FinishCacheRecreate_ does, in the
     /// same call). A fold nobody consumed is dropped by the next `BeginCacheTeardown`, so it
     /// cannot turn an unrelated later refresh into a Full.
-    void EndCacheTeardown(bool foldIntoFollowUp = false);
+    /// True when the gate cut a running session off and no recorded request takes its place: a caller that starts no
+    /// sync of its own must let the pane sync again.
+    bool EndCacheTeardown(bool foldIntoFollowUp = false);
 
     /// True between `BeginCacheTeardown` and `EndCacheTeardown`. Any thread.
     bool IsCacheTeardownActive() const { return startsBlocked_.load(); }
@@ -391,6 +393,8 @@ class TicketSyncService {
     std::atomic<std::uint64_t> sessionEpoch_{0};
     /// Raised by BeginCacheTeardown, lowered by EndCacheTeardown (the cache-recreate gate).
     std::atomic<bool> startsBlocked_{false};
+    /// UI thread: BeginCacheTeardown cancelled a session that was still running.
+    bool teardownCutSessionOff_ = false;
     /// Cleared by the destructor; a worker's UI-thread post checks it before touching the service.
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     /// Saved-views reads (SyncWithBackendLoadingViews_) still running on a worker; shared so the worker can lower it

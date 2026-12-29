@@ -13,12 +13,6 @@
 
 <!-- Latest first. Append on archival. -->
 
-- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
-  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
-  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
-  Status: applied (2026-12-24; was: open): user-observable by reading the code (GitHub's reader returns every value as it is, so a visible Plane pane next to a focused GitHub pane shows any id its own caches would resolve); not reproduced in the running app. Every grid cell now asks the drawing pane's tracker (`ResolveDrawingPaneDisplayValue`).
-  Last-reviewed: 2026-12-24
-
 - 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
 
 Details:
@@ -2455,6 +2449,7 @@ composer's existing input callback in `SmatchetComposerAssist.cpp`.
 
 Status: applied (2026-12-24; was: open) — `FormatsText` in `Ui/ActionKeysPure.h` keeps the two chords from the keybinding dispatcher while a description or comment box has the caret, and `Ui/MarkdownFormatPure.h` wraps or unwraps the selection. Both keys are in `Config/FixedShortcuts.h` and `docs/guides/keyboard-shortcuts.md`.
 Last-reviewed: 2026-12-24
+
 - 2026-12-05 · W3 filter S5 review (CodeRabbit, PR #2629) · [debt] · P3 — the query autocomplete's user search asks the focused pane's tracker, not the pane that launched it
 
 Details:
@@ -2584,38 +2579,6 @@ itself was hidden under the banner too, so the command used to open a row nobody
 Status: applied
 Last-reviewed: 2026-12-25
 
-- 2026-08-07 · claude-code · [debt] · P2 — one follow-up left open by the `EnsureDockSlotAlive` audit ([PR #1984](https://github.com/alexandrosk0/Smatchet/pull/1984))
-
-  **`kSecondarySideBar` (0x10) names a slot that does not exist.** No
-  `DockBuilderSplitNode` / `DockBuilderAddNode` call anywhere in `Source/` creates it — the
-  only DockBuilder use is `SmatchetMobileShellUi.cpp:388-395`, which cuts mobile-only ids —
-  and the embedded default ini (`ConfigManager.cpp:167-175`) contains only
-  `0x08BD597D / 0x09 / 0x01 / 0x02 / 0x08 / 0x04 / 0x0A`. The assistant "Right →" swap
-  feature was built entirely on the orphan-minting behaviour this branch removes, so with the
-  guard in place that id now correctly resolves to nothing. The swap does not silently
-  no-op — [`SmatchetAiAssistantUi.cpp:1484-1498`](../../../Source/Core/src/Ui/SmatchetAiAssistantUi.cpp)
-  falls back to the side that *does* exist and rewrites `AssistantPanelOnSecondarySide` +
-  `ScheduleConfigSaveDetached` so the button label, tooltip, and persisted config describe
-  where the panel actually went. That is correct degradation, but it means the user asks for
-  "right" and durably gets "left" with no explanation. Decide explicitly: either cut a real
-  node for it in the default layout, or delete the constant and the feature that depends on
-  it. Leaving a constant that names no slot is how the original bug got written.
-
-  The constant is allow-listed in `tests/bats/dock_node_ids.bats`; that entry turns the gate red once the
-  default ini cuts the node.
-
-Re-scoped 2026-12-22: the other follow-up is done. `SmatchetDockNodeIds::DockNextWindow` takes the condition
-and reports whether the slot was live, and the hand-rolled liveness guards go through it. The one left is the
-extra grid panes' (`SmatchetActiveProjectGridUi.cpp`), whose target can be another pane's node instead of a slot.
-Needs a human: whether the assistant's right-hand dock gets a real node in the default layout, or the
-constant and the "Right" button go, is a product decision that also changes what users see.
-Resolution: The default layout cuts 0x10 at the far right, empty until the assistant is moved there; an empty node takes no room.
-Saved layouts are unchanged and get it with Reset Layout, which the disabled button's tooltip says. A side swap keeps the
-slot it leaves (`SmatchetDockNodeIds::LeaveSlotAlive`), because ImGui deletes a node a forced dock write empties. The
-allow-list in `tests/bats/dock_node_ids.bats` is empty. Covered by `AiAssistant/DockSwap_DefaultLayoutGoesRightAndBack`.
-Status: applied
-Last-reviewed: 2026-12-25
-
 - 2026-11-22 · input-ux-w2-tolerant-parsing · [debt] · P3 — Tolerant parsing leftover: a bare-number preference
 
 Details:
@@ -2636,6 +2599,7 @@ Resolution: Preferences > Editing > Time estimates has "A number without a unit 
 resolver all pass it to the parser. Covered by `TolerantParse/DurationCell_BareNumberFollowsTheSetting` and unit tests.
 Status: applied
 Last-reviewed: 2026-12-25
+
 # The Whisper banner's "Download + enable" button has no bucket-E case
 
 - **Category**: test
@@ -2812,3 +2776,27 @@ Release gate R4 ([plan](../../plans/shipped/release-gate-r4-release-fixtures.md)
 - `prove-commit` refuses a release while an earlier published one has no set in the tagged commit (`capture-release-fixtures.py published`).
 - The same capture (`scripts/publish/capture-built-release.sh`) runs on every develop commit in `windows-x64-installer`. Trying it on a current build found that `config.set` had come to need a confirmation, which would have stopped the next release at the capture; the script now confirms when the build asks.
 - Not needed yet: a reader for `smatchet_field_catalog_cache.json`. The Linear fixture backend still writes none, and `ReleaseFixturesCompat.test.cpp` fails on a file it has no reader for.
+
+# The daily sweep for red checks on `develop` stops at the first failed read
+
+- **Category**: infra
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Observed on**: #3443 (see its entry in `postmortems.md`)
+- **Status**: applied (2026-12-29): the sweep reads page by page with a time limit for each request, says why a read failed, and goes on without a commit it cannot read (agent-layer #82). The open question, how soon a compile error should get its Issue, has its own entry, `infra/2026-12-29-develop-red-sweep-runs-once-a-day.md`.
+
+## What happened
+
+`develop-red-sweep.yml` opens an Issue for a check that is red on `develop`. It is the only scheduled alarm for the jobs that run after a merge; the session-start note reads the newest commit only, and ignores jobs that still wait for a runner. Its runs of 2026-12-27 and 2026-12-28 failed with `cannot read develop's check runs` (runs 52125035337 and 52354613112), and nothing reported that either. The script asks for the check runs of up to 30 commits, and stops as a whole when one of these requests fails. The request's error text is thrown away (`2>/dev/null` in `_dt_api`), so the log does not say what failed. The likely cause is the time limit: `_dt_api` allows 10 seconds for all pages of a read together, and from this container the check runs of two of the last 30 commits took 10.4 s (`00cd9d84b`, 12 pages) and 16.1 s (`17054d52d`, 16 pages).
+
+The sweep also looks once a day, and opens an Issue only after three red runs. When `Windows x64 installer smoke` failed on `develop` from 02:06 UTC on 2026-12-29, the next sweep was hours away.
+
+## Concrete next action
+
+In `agent-layer/agents/scripts/core/develop-tip-required-green.sh`: apply the time limit to each page, or raise it; log why a request failed, a timeout (exit code 124) included; and when a commit still cannot be read, go on without it and name it in the log. Test it with a `gh` stub that fails for one commit. Then decide whether a compile error in a post-merge job should wait for three runs and for the next morning.
+- 2026-12-28 · orchestrator · [test] · P2 — A pull request that changes a contract snapshot can go stale while it waits, with every check green
+  Details: #3478 added `tests/contracts/commands-app.snap`. While it waited for runners, #3456 landed on `develop` and gave two arguments that file records (`ai.send-once timeout-ms`, `whisper.transcribe-once seconds`) a range. There was no text conflict, and the checks of #3478 had run against the `develop` from before #3456, so both pull requests could be green and `develop` red after the second merge. It was noticed by reading; no gate would have. The opposite order has the same gap: a pull request that changes a surface and branched before a snapshot of it existed holds no snapshot in its diff. The same holds for any snapshot that waits: `commands.snap`, `mcp-tools.snap`, `config-keys.snap`, `lua-api*.snap`, the tracker request files and the `*-app.snap` files.
+  Concrete next action: add a check that needs no build, before the merge and in the all-checks-green sweep. Take the `develop` commits between the one the pull request's tests ran against (first parent of the tested merge commit) and the tip. Block with "merge develop and run update-contract-snapshots.sh" in two cases: the pull request changes a `tests/contracts/*.snap` file and one of those commits touches a path the surfaces are built from; or the pull request touches such a path and one of those commits changes a `tests/contracts/*.snap` file. The enumerator is one list of paths kept in the check itself: `Source/Core/{include,src}/Commands/`, `Source/Core/{include,src}/Config/`, `Source/Core/{include,src}/Tracker/`, `Source/Core/src/AppController_LuaBindings*`, `Source/Core/include/Lua/`, `Source/Core/include/SmatchetDefaults.h`, `Source/Core/src/MarkdownToAdf.cpp`, `Source/Plugins/`, `tests/contracts/`, `tests/support/*Contract*`. Replay: for #3478 at `75d2dba0a`, `e70257e07` (#3456) touches `Source/Core/src/Commands/` and `Source/Plugins/Whisper/WhisperPlugin.cpp`, so the check blocks. Regenerating at the tip in the summary gate would be exact, but costs a build of both test binaries and, for the `*-app.snap` files, of the application. The path list is an approximation both ways: it also blocks on a commit that changes no surface (the cost is one merge of `develop`), and it misses a surface built from a path that is not on it.
+  Status: applied (2026-12-29)
+  Applied: `scripts/ci/stale-contract-snapshots.py`, started by `.github/workflows/stale-contract-snapshots.yml` when a push to `develop` touches a surface path or a snapshot. It publishes the status `Contract snapshots are current`, red on a stale head, which the merge gates block on like any other check. Two changes to the proposal. The tested `develop` commit is read from the creation time of the newest "Build and test" run, because GitHub does not keep the merge commit. The rule is narrower: a changed snapshot goes stale only when the same surface's snapshot changed on `develop`, and code only when `develop` got a NEW snapshot, since a pull request that changes a recorded surface is red in its own tests until it updates the file. A merge made before the workflow has run is still not stopped.
+  Last-reviewed: 2026-12-28

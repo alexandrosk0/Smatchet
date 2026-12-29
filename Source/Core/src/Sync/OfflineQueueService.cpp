@@ -1657,6 +1657,10 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
     if (RunFieldEditCacheMutation(
             "delete_pending_field_edit", row.Id, [&]() { cache->DeletePendingFieldEdit(row.Id); }, tally)) {
         ++tally.Successes;
+        if (!MayHaveQueuedFieldEdit(row.BackendKey, row.IssueKey,
+                                    row.FieldId)) { // else the shown value is not this one
+            depsRef.NoteFieldEditSent(row.BackendKey, row.IssueKey, row.FieldId);
+        }
         depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
         BackendAuditTrail::AppendResult("offline_replay_field_edit", "offline_field_replay", row.IssueKey,
                                         std::to_string(row.Id), true, std::string(),

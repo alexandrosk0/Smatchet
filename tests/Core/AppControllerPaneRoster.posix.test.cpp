@@ -20,6 +20,7 @@
 #include "Persistence/ISyncCache.h"
 #include "Sync/TicketSyncService.h"
 #include "TicketSyncMeta.h"
+#include "Ui/GroupReloadMarks.h"
 
 #include <SQLiteCpp/SQLiteCpp.h>
 
@@ -31,6 +32,7 @@
 #include <cstdio>
 #include <functional>
 #include <future>
+#include <iterator>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -334,6 +336,18 @@ class StoringTracker : public smatchet_tests::FakeTrackerClient {
         return answer;
     }
 
+    Result<std::vector<CachedTicket>, TrackerError>
+    FetchIssuesForKeys(const TrackerConfig&, const std::vector<std::string>& keys, const ViewsStore&) override {
+        std::unique_lock<std::mutex> lock(mutex_);
+        std::vector<CachedTicket> answer;
+        std::copy_if(rows_.begin(), rows_.end(), std::back_inserter(answer), [&keys](const CachedTicket& row) {
+            return std::find(keys.begin(), keys.end(), row.id) != keys.end();
+        });
+        answered_ = true;
+        released_.wait_for(lock, std::chrono::seconds(30), [this]() { return !hold_; });
+        return Result<std::vector<CachedTicket>, TrackerError>::Ok(std::move(answer));
+    }
+
   private:
     mutable std::mutex mutex_;
     std::condition_variable released_;
@@ -405,6 +419,14 @@ struct StoringRig {
         Tracker->Store(StatusRow(id, status, kStampSaved));
         Base.App.UpdateTicket(StatusRow(id, status, kStampHeld));
     }
+    /// A save the tracker took but does not return from a read yet.
+    void SaveNotYetSearchable(const std::string& id, const std::string& status) {
+        Base.App.UpdateTicket(StatusRow(id, status, kStampHeld));
+    }
+    /// What an edit does that only went into the offline queue: the pane shows it, the tracker does not have it.
+    void ShowQueued(const std::string& id, const std::string& status) {
+        Base.Adapter.UpdateTicketFor(Base.Adapter.LatchFocusedPaneTarget(), StatusRow(id, status, kStampHeld), true);
+    }
     std::string FieldOf(const std::string& id, const char* field) const {
         const std::shared_ptr<const std::vector<CachedTicket>> rows = Base.App.GetActiveTicketsSnapshot();
         for (const CachedTicket& t : *rows) {
@@ -474,6 +496,54 @@ TEST_CASE("pane roster: a sync the tracker answered before a save does not put t
     REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
     CHECK(rig.StatusOf("A-1") == "Done");
     CHECK(rig.FieldOf("A-1", "updated") == kStampSaved);
+}
+
+// The tracker took the save, but its search still answers with the row from before it, under the stamp from before it
+// (#3497). Unlike above, the read starts after the save, so nothing says it was on its way.
+TEST_CASE("pane roster: a change probe a lagging search answers does not put the old value back") {
+    StoringRig rig;
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved)); // how the test sees that the answer has been applied
+    rig.SaveNotYetSearchable("A-1", "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    REQUIRE(rig.StatusOf("A-2") == "To Do");
+    const std::chrono::system_clock::time_point anchor = rig.Pane->changeSinceAnchor;
+    rig.Probe();
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        CHECK(rig.StatusOf("A-1") == "Done");
+        return rig.StatusOf("A-2") == "Done";
+    }));
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-2") == "Done"; })); // what the probe took is stored
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+    CHECK(rig.Pane->changeSinceAnchor == anchor); // the version with the edit is still to be read
+
+    rig.Tracker->Store(StatusRow("A-1", "Done", kStampSaved)); // the search has caught up
+    rig.Probe();
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.FieldOf("A-1", "updated") == kStampSaved;
+    }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a sync a lagging search answers does not put the old value back") {
+    smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta;
+    SUBCASE("a refresh") {}
+    SUBCASE("a full refresh") { mode = smatchet::sync::SyncMode::Full; }
+    StoringRig rig;
+    rig.SaveNotYetSearchable("A-1", "Done");
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-1") == "Done"; }));
+    rig.Sync(mode);
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+
+    rig.Tracker->Store(StatusRow("A-1", "In Review", "2026-01-02T03:10:05.000+0000")); // a colleague's later change
+    rig.Sync(mode);
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "In Review");
+    CHECK(rig.CachedStatusOf("A-1") == "In Review");
 }
 
 TEST_CASE("pane roster: storing the shown rows again does nothing once the pane or the database was replaced") {
@@ -787,7 +857,7 @@ std::string OnlyMember(const Result<std::vector<TrackerUser>>& r) {
 
 } // namespace
 
-TEST_CASE("group members: a pane asks its tracker once and keeps the answer") {
+TEST_CASE("group members: a pane asks its tracker once and keeps the answer for that site only (#2990)") {
     Rig rig;
     GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
     REQUIRE(pane != nullptr);
@@ -798,21 +868,17 @@ TEST_CASE("group members: a pane asks its tracker once and keeps the answer") {
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
     CHECK(first->Lookups == 1);
 
-    // The first site's names do not answer for the second one (#2990), and are still there after the way back.
     const auto second = std::make_shared<GroupClient>("Bo");
     const std::string secondKey = UseSite("second.atlassian.net");
     REQUIRE(secondKey != firstKey);
-    // The first site's client reads with the second site's settings until the switch: kept for neither.
-    (void)rig.App.FetchPaneGroupMembers("p", "other team");
-    (void)rig.App.FetchPaneGroupMembers("p", "other team");
-    CHECK(first->Lookups == 3);
+    // Preferences names the new site while the pane still shows the old one: neither may be asked for the other.
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "team", true).has_value());
+    CHECK(first->Lookups == 1);
     (void)pane->InstallBackend(second, secondKey);
     REQUIRE(pane->LatchBackend().CacheKey == secondKey);
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
+    CHECK(first->Lookups == 1);
     CHECK(second->Lookups == 1);
-    (void)pane->InstallBackend(first, UseSite("first.atlassian.net"));
-    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
-    CHECK(first->Lookups == 3);
 }
 
 TEST_CASE("group members: two Linear users of one workspace do not see each other's team lists") {
@@ -825,6 +891,9 @@ TEST_CASE("group members: two Linear users of one workspace do not see each othe
     cfg.LinearApiKey = "key-1";
     cfg.LinearAccounts = {smatchet_tests::KnownLinearAccount("key-1", "org-1", "user-1"),
                           smatchet_tests::KnownLinearAccount("key-2", "org-1", "user-2")};
+    for (const smatchet::linear_account::LinearAccount& account : cfg.LinearAccounts) {
+        REQUIRE(ConfigManager::RememberLinearAccount(account)); // Save leaves them out
+    }
     const auto first = std::make_shared<GroupClient>("Ana");
     ConfigManager::Save(cfg);
     (void)pane->InstallBackend(first, smatchet::cache_keys::TrackerCacheBackendKey(cfg));
@@ -833,16 +902,35 @@ TEST_CASE("group members: two Linear users of one workspace do not see each othe
     const auto second = std::make_shared<GroupClient>("Bo");
     cfg.LinearApiKey = "key-2";
     ConfigManager::Save(cfg);
-    // The pane still has the first user's client: what is read with the second user's settings is kept for nobody.
-    (void)rig.App.FetchPaneGroupMembers("p", "other team");
-    (void)rig.App.FetchPaneGroupMembers("p", "other team");
-    CHECK(first->Lookups == 3);
+    // The pane still has the first user's client: it is not asked with the second user's settings.
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "other team").has_value());
+    CHECK(first->Lookups == 1);
     (void)pane->InstallBackend(second, smatchet::cache_keys::TrackerCacheBackendKey(cfg));
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
+    CHECK(first->Lookups == 1);
     CHECK(second->Lookups == 1);
 }
 
-TEST_CASE("group members: an answer that arrives after a site switch") {
+TEST_CASE("group members: a reload asks the tracker again and keeps the new answer (#2990)") {
+    Rig rig;
+    GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
+    REQUIRE(pane != nullptr);
+    const auto client = std::make_shared<GroupClient>("Ana");
+    (void)pane->InstallBackend(client, UseSite("first.atlassian.net"));
+    REQUIRE(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    client->SetGroupMembers("team", {Member("Cy")});
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team", true)) == "Cy");
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Cy");
+    CHECK(client->Lookups == 2);
+
+    // A reload that fails keeps the last known names.
+    client->Down = true;
+    CHECK_FALSE(rig.App.FetchPaneGroupMembers("p", "team", true).has_value());
+    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Cy");
+}
+
+TEST_CASE("group members: an answer that arrives after a site switch is not kept for the new site (#2990)") {
     Rig rig;
     GridLiveContext* const pane = rig.App.EnsurePaneContextLive("p", "Jira");
     REQUIRE(pane != nullptr);
@@ -850,9 +938,9 @@ TEST_CASE("group members: an answer that arrives after a site switch") {
     const auto second = std::make_shared<GroupClient>("Bo");
     (void)pane->InstallBackend(first, UseSite("first.atlassian.net"));
     first->OnFetch = [&]() { (void)pane->InstallBackend(second, UseSite("second.atlassian.net")); };
-    CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
+    (void)rig.App.FetchPaneGroupMembers("p", "team");
+    REQUIRE(pane->LatchBackend().Backend == second);
 
-    // The late answer of the first site is not kept for the second one (#2990).
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Bo");
     CHECK(first->Lookups == 1);
     CHECK(second->Lookups == 1);
@@ -869,4 +957,241 @@ TEST_CASE("group members: a failed lookup is reported and asked again") {
     client->Down = false;
     CHECK(OnlyMember(rig.App.FetchPaneGroupMembers("p", "team")) == "Ana");
     CHECK(client->Lookups == 2);
+}
+
+namespace {
+
+/// Keeps the ticket saves queued behind it from running until Release (or the end of the test).
+class HeldSaves {
+  public:
+    explicit HeldSaves(AppController& app) {
+        const std::shared_future<void> gate = go_.get_future().share();
+        app.QueueAmongTicketSavesForTest([gate]() { (void)gate.wait_for(std::chrono::seconds(30)); });
+    }
+    ~HeldSaves() { Release(); }
+    HeldSaves(const HeldSaves&) = delete;
+    HeldSaves& operator=(const HeldSaves&) = delete;
+    void Release() {
+        if (!released_) {
+            released_ = true;
+            go_.set_value();
+        }
+    }
+
+  private:
+    std::promise<void> go_;
+    bool released_ = false;
+};
+
+} // namespace
+
+TEST_CASE("pane roster: a ticket re-read the tracker answered before a save does not put the old value back (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    // The other ticket's change is how the test sees that the late answer has been applied.
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved));
+    rig.Tracker->HoldReads();
+    app.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+
+    SUBCASE("the save has landed before the answer arrives") {
+        rig.Save("A-1", "Done");
+        REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+        REQUIRE(rig.CachedStatusOf("A-1") == "Done");
+        rig.Tracker->ReleaseReads();
+    }
+    SUBCASE("the edit is made while the answer waits to be stored") {
+        HeldSaves saves(app);
+        rig.Tracker->ReleaseReads();
+        REQUIRE(WaitUntil([&]() { return app.PendingTicketSavesForTest() == 2; })); // the held one and the answer
+        rig.Save("A-1", "Done");
+        saves.Release();
+    }
+
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        CHECK(rig.StatusOf("A-1") == "Done"); // on no frame, not only at the end
+        return rig.StatusOf("A-2") == "Done";
+    }));
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+
+    // A later re-read takes the ticket as the tracker stored it.
+    app.PrefetchIssueTicketsForKeys({"A-1"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.FieldOf("A-1", "updated") == kStampSaved;
+    }));
+    CHECK(rig.StatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a ticket re-read a lagging search answers does not put the old value back (#3497)") {
+    StoringRig rig;
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved)); // how the test sees that the answer has been applied
+    rig.SaveNotYetSearchable("A-1", "Done");
+    rig.Base.App.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.StatusOf("A-2") == "Done";
+    }));
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a full refresh replaces the value of an edit the tracker does not have") {
+    StoringRig rig;
+    SUBCASE("the only edit") {}
+    SUBCASE("made over a saved one") { rig.SaveNotYetSearchable("A-1", "In Review"); }
+    rig.ShowQueued("A-1", "Done");
+    REQUIRE(rig.StatusOf("A-1") == "Done");
+    REQUIRE(rig.Base.App.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    rig.Sync(smatchet::sync::SyncMode::Full);
+    REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    CHECK(rig.StatusOf("A-1") == "To Do");
+    CHECK(rig.CachedStatusOf("A-1") == "To Do");
+}
+
+TEST_CASE("pane roster: a queued edit that was just sent is kept when a lagging search answers") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    // Another pane of the site shows the ticket as it was: it must not protect that value.
+    GridLiveContext* const second = app.EnsurePaneContextLive("pane-2", "Jira");
+    REQUIRE(second != nullptr);
+    (void)second->InstallBackend(std::make_shared<smatchet_tests::FakeTrackerClient>("Jira"), kKey);
+    REQUIRE(second->CacheBackendKeyCopy() == kKey);
+    {
+        std::lock_guard<std::mutex> lock(second->activeTicketsMutex_);
+        second->ActiveTickets = {StatusRow("A-1", "To Do", kStampHeld)};
+        second->activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(second->ActiveTickets);
+    }
+    rig.ShowQueued("A-1", "Done");
+    std::string error;
+    REQUIRE(app.QueueFieldEditOffline("A-1", "status", R"({"status":"Done"})", error, std::string()) > 0);
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        app.TickOfflineFieldEdits();
+        return rig.Base.Adapter.CacheShared()->LoadPendingFieldEdits().empty();
+    }));
+    REQUIRE(rig.Tracker->UpdateIssueFieldsCallCount() == 1);
+    // The row leaves the queue a moment before the pane hears of it. The end of the pass publishes the emptied queue.
+    REQUIRE(WaitUntil([&]() { return app.GetOfflineQueueSnapshot()->PendingEdits.empty(); }));
+    SUBCASE("a full refresh") {
+        rig.Sync(smatchet::sync::SyncMode::Full);
+        REQUIRE(WaitUntil([&]() { return rig.SyncDone(); }));
+    }
+    SUBCASE("a re-read of the ticket") {
+        rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved)); // how the test sees that the answer was applied
+        app.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+        REQUIRE(WaitUntil([&]() {
+            rig.Pump();
+            return rig.StatusOf("A-2") == "Done";
+        }));
+    }
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: the re-read after a dropped edit does not undo a newer edit of the ticket (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    rig.Tracker->HoldReads();
+    app.RefetchIssueOfSite(kKey, "A-1", "summary");
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return rig.Tracker->ReadAnswered();
+    }));
+    rig.Save("A-1", "Done");
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    HeldSaves saves(app);
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() { return app.PendingTicketSavesForTest() == 2; })); // the held one and the answer
+    saves.Release();
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    CHECK(rig.StatusOf("A-1") == "Done");
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a ticket re-read keeps an edit saved meanwhile in another pane of the site (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    const auto openSide = [&]() {
+        GridLiveContext* const side = app.EnsurePaneContextLive("side", "Jira");
+        REQUIRE(side != nullptr);
+        (void)side->InstallBackend(std::make_shared<StoringTracker>(), kKey);
+    };
+    bool openedDuringRead = false;
+    SUBCASE("open before the read") {}
+    SUBCASE("opened during the read") { openedDuringRead = true; }
+    if (!openedDuringRead) {
+        openSide();
+    }
+    app.SetFocusedPane("main");
+    rig.Tracker->Store(StatusRow("A-2", "Done", kStampSaved));
+    rig.Tracker->HoldReads();
+    app.PrefetchIssueTicketsForKeys({"A-1", "A-2"}, /*includeAlreadyActive=*/true);
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+
+    if (openedDuringRead) {
+        openSide();
+    }
+    app.SetFocusedPane("side");
+    rig.Save("A-1", "Done");
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    REQUIRE(rig.CachedStatusOf("A-1") == "Done");
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() { return rig.CachedStatusOf("A-2") == "Done"; })); // the answer is stored
+    CHECK(rig.CachedStatusOf("A-1") == "Done");
+}
+
+TEST_CASE("pane roster: a pane gets the ticket it asked for although another pane edited it meanwhile (#3485)") {
+    StoringRig rig;
+    AppController& app = rig.Base.App;
+    GridLiveContext* const side = app.EnsurePaneContextLive("side", "Jira");
+    REQUIRE(side != nullptr);
+    (void)side->InstallBackend(std::make_shared<StoringTracker>(), kKey);
+    app.SetFocusedPane("main");
+    rig.Tracker->Store(StatusRow("A-3", "To Do", kStampHeld)); // main does not show it
+    REQUIRE(rig.StatusOf("A-3").empty());
+    rig.Tracker->HoldReads();
+    app.PrefetchIssueTicketsForKeys({"A-3"});
+    REQUIRE(WaitUntil([&]() { return rig.Tracker->ReadAnswered(); }));
+
+    app.SetFocusedPane("side");
+    rig.Save("A-3", "Done");
+    REQUIRE(app.FlushTicketSavesForTest(std::chrono::seconds(30)));
+    app.SetFocusedPane("main");
+    REQUIRE(rig.StatusOf("A-3").empty());
+    rig.Tracker->ReleaseReads();
+    REQUIRE(WaitUntil([&]() {
+        rig.Pump();
+        return !rig.StatusOf("A-3").empty();
+    }));
+    CHECK(rig.StatusOf("A-3") == "Done");
+}
+
+TEST_CASE("User Info: a member reload that the window's close cut short is asked for again") {
+    smatchet::ui::GroupReloadMarks marks;
+    CHECK_FALSE(marks.Begin("devs")); // the first read may use the names the pane knows
+    marks.Finish();
+    CHECK_FALSE(marks.IsAsked("devs"));
+
+    marks.Ask("devs");
+    CHECK(marks.IsAsked("devs"));
+    CHECK(marks.Begin("devs"));
+    CHECK_FALSE(marks.IsAsked("devs")); // one press, one read
+    marks.CutShort();                   // the close drops the answer
+    marks.Finish();
+    CHECK(marks.IsAsked("devs"));
+    CHECK(marks.Begin("devs")); // the next open asks the tracker
+    marks.Finish();
+    marks.CutShort(); // nothing was running
+    CHECK_FALSE(marks.IsAsked("devs"));
+
+    marks.Begin("devs");
+    marks.Clear(); // another user: a read left over from the last one marks nothing
+    marks.CutShort();
+    CHECK_FALSE(marks.IsAsked("devs"));
 }

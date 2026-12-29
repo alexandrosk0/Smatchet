@@ -40,6 +40,8 @@ add_executable(SmatchetLuaTests
     LuaIssueCreateResult.test.cpp
     # Sandboxed load of a scenario's cell provider (Lua/LuaSandboxedFunctionLoad.h). Header-only.
     LuaSandboxedFunctionLoad.test.cpp
+    # The patched sol2 helper that sizes a userdata (#3481).
+    LuaSol2UserdataSpace.test.cpp
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body
     # (per the Phase-5 mcp-pure recipe -- production .cpp on the test target's
@@ -179,6 +181,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         -static-libstdc++
         -static
     )
+endif()
+
+# Sanitizer coverage of the Lua rig, on the same knob as SmatchetTests (tests/CMakeLists.txt):
+# without it a sanitizer preset would build this rig uninstrumented and its green run would
+# say nothing. No-op unless SMATCHET_SANITIZER is set.
+if(SMATCHET_SANITIZE_TESTS)
+    smatchet_apply_sanitizers(SmatchetLuaTests)
 endif()
 
 add_test(NAME smatchet_lua_tests COMMAND SmatchetLuaTests)

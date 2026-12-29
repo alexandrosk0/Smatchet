@@ -487,6 +487,7 @@ void Proceed(PopupEnv& e, const std::vector<std::string>& values) {
         // Re-run the pre-flight with the values, so the confirm text knows how many rows will really change.
         std::vector<std::vector<std::string>> rowValues;
         req.Preview = PrepareBulkFieldEditJob(e.App, req.PaneId, field, req.IssueIds, values, mode, &rowValues);
+        req.EmptiesCells = smatchet::grid::bulk::EmptiesAnyCell(req.Preview, rowValues);
         req.CurrentStage = BulkEditPopupRequest::Stage::Confirm;
         req.ConfirmPending = true;
         return;
@@ -886,6 +887,7 @@ void DrawConfirmBody(PopupEnv& e) {
     smatchet::ui::ConfirmFooterSpec footer;
     footer.PrimaryLabel = applyLabel.c_str();
     footer.CancelLabel = cancelLabel.c_str();
+    footer.PrimaryDestructive = req.EmptiesCells;
     const smatchet::dialogkeys::ConfirmPick pick = smatchet::ui::ConfirmFooter(req.ConfirmScope, footer);
     if (pick == smatchet::dialogkeys::ConfirmPick::Primary) {
         StartBulkFieldEdit(e.App, e.D, req.PaneId, EffectiveField(e.App, req), req.IssueIds, req.PendingValues,

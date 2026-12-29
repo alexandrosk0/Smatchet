@@ -19,25 +19,15 @@ Skip **A** (agent self-report) — agents guess ±30%; B's transcript-derived nu
 
 `$CLAUDE_PROJECT_DIR/.claude/.agent-tokens.jsonl` — one JSON object per line, append-only.
 
-Schema (one line per subagent completion):
+One row per subagent stop. The row format is defined in one place, the layer's [`token-tracking/README.md` § Row format](https://github.com/alexandrosk0/the-unwilling-agentic-bunch/blob/develop/agents/_shared/token-tracking/README.md#row-format) (in a checkout: `agent-layer/agents/_shared/token-tracking/README.md`); this guide does not copy it. What a reader needs to know:
 
-```json
-{"ts":"2026-05-13T22:34:56Z","session":"<id>","agent":"code-review","model":"opus","model_full":"claude-opus-4-7-20260501","in":12340,"out":2103,"cache_create":4200,"cache_read":18200,"duration_ms":42118}
-```
-
-Fields:
-- `ts` — ISO-8601 UTC; the moment the subagent stopped.
-- `session` — Claude Code session id (groups calls within one user session).
-- `agent` — subagent `name` field (e.g. `code-review`). Falls back to `unknown` if Claude Code does not pass it.
-- `model` — model family (`opus`, `sonnet`, `haiku`, or `unknown`) parsed from the full transcript model id.
-- `model_full` — full model id from the first assistant message when available; used for version-specific pricing.
-- `in` / `out` — total `input_tokens` / `output_tokens` summed across all assistant messages in the subagent transcript.
-- `cache_create` / `cache_read` — `cache_creation_input_tokens` / `cache_read_input_tokens`. Zero if absent.
-- `duration_ms` — subagent wall-clock duration if exposed; null otherwise.
+- Every row carries `"v": 2`. The report, the statusline and the cost-ceiling check skip rows without it: rows written before version 2 counted the parent session's transcript and each message more than once, so their totals were too high.
+- `in` / `out` / `cache_create` / `cache_read` are the tokens added since the previous stop of the same subagent, so a resumed subagent is not counted twice. `cache_create_1h` is the 1-hour-TTL part of `cache_create` and has its own price. `long`, when present, is the part of these totals that came from requests with a prompt over 100k tokens; only models with a long-prompt rate (today Haiku 5.5) price it differently.
+- `agent` is the hook payload's `agent_type`; `model` / `model_full` come from the counted messages.
 
 ### Hook
 
-`agent-layer/agents/_shared/token-tracking/agent-token-log.py` is the canonical Python hook source. `agent-layer/agents/scripts/core/setup-harness.sh claude-code` hardlinks it to `.claude/hooks/agent-token-log.py` so canonical edits propagate without a sync step.
+`agent-layer/agents/_shared/token-tracking/agent-token-log.py` is the canonical Python hook source. `agent-layer/agents/scripts/core/setup-harness.sh claude-code` links it to `.claude/hooks/agent-token-log.py`; re-run `setup-harness.sh` after a layer update, which replaces a stale copy.
 
 Wired to `SubagentStop` event with `matcher: ""` (all subagents) in `.claude/settings.json`:
 
@@ -55,12 +45,12 @@ Wired to `SubagentStop` event with `matcher: ""` (all subagents) in `.claude/set
 Hook responsibilities:
 
 1. Read stdin JSON from Claude Code.
-2. Extract `session_id`, `transcript_path`, and whatever subagent-identifying field Claude Code provides (`subagent_type`, `subagent_name`, `agent`, `agent_name`, or `tool_input.subagent_type`).
-3. Read the transcript file (JSONL of message objects). Sum `usage.input_tokens`, `usage.output_tokens`, `usage.cache_creation_input_tokens`, `usage.cache_read_input_tokens` across assistant messages.
+2. Take `session_id`, `agent_id`, `agent_type` and `agent_transcript_path` from it. The parent session's `transcript_path` is never read.
+3. Read the subagent's own transcript and sum `usage.input_tokens`, `usage.output_tokens`, `usage.cache_creation_input_tokens` and `usage.cache_read_input_tokens` once per assistant `message.id` (one message is written to the transcript several times while it streams).
 4. Append one JSONL line to `$CLAUDE_PROJECT_DIR/.claude/.agent-tokens.jsonl`.
 5. Silent on success; stderr on parse failure (don't block the user).
 
-Safety: append one short JSON line per hook invocation; warn but do not fail on stale transcript paths. Missing transcripts produce a zero-token row with `note:"no-transcript"` so hook problems are visible without blocking the user.
+Safety: one short JSON line per hook invocation, and the hook never fails the session. When the payload has no `agent_transcript_path`, or the file is missing, the row is all zeros with `note:"no-agent_transcript_path"` or `note:"agent-transcript-missing"`, so a hook problem is visible in the log.
 
 ### Gitignore
 
@@ -86,18 +76,7 @@ Logic:
 1. Detect current session id (read most-recent `session` from JSONL, OR pull from environment if Claude Code exposes it).
 2. Filter rows: session-only by default, lifetime with `--all`, time-window with `--since`.
 3. Group by `agent` + `model`. Sum `in` / `out` / `cache_*` / call count.
-4. Resolve pricing from `model_full` when present, falling back to the `model` family, then multiply by the hardcoded pricing table (per million tokens):
-
-   | Pricing key | Applies to | input | cache_create | cache_read | output |
-   |---|---|---|---|---|---|
-   | `opus` | Opus 4.5+ | $5 | $6.25 | $0.50 | $25 |
-   | `opus_legacy` | Opus 4.1 / 4 / 3 | $15 | $18.75 | $1.50 | $75 |
-   | `sonnet` | Sonnet 4.x / 3.7 | $3 | $3.75 | $0.30 | $15 |
-   | `haiku` | Haiku 4.5+ | $1 | $1.25 | $0.10 | $5 |
-   | `haiku_3_5` | Haiku 3.5 | $0.80 | $1.00 | $0.08 | $4 |
-   | `haiku_3` | Haiku 3 | $0.25 | $0.30 | $0.03 | $1.25 |
-
-   Pricing as of 2026-05; update both `agent-layer/agents/scripts/core/agent-tokens-report.py` and `agent-layer/agents/_shared/token-tracking/agents-statusline.py`. Document review cadence quarterly.
+4. Resolve pricing from `model_full` when present, falling back to the `model` family, and multiply by the pricing table in `agent-layer/agents/scripts/core/agent-tokens-report.py` (per million tokens; `agents-statusline.py` imports the same table). The prices live only there. Each report prints a `Pricing cutoff:` line with the date they were last checked.
 5. Emit a fixed-width table:
 
    ```
@@ -145,7 +124,7 @@ Caveats: statusline runs on every refresh — keep parsing under 100ms. Tail the
 
 - `.claude/settings.json` — `SubagentStop` hook entry pointing at `.claude/hooks/agent-token-log.py` (hardlinked to canonical).
 - `.gitignore` — ignore `.claude/.agent-tokens.jsonl`.
-- `agent-layer/agents/scripts/core/setup-harness.sh` — links the canonical `agent-layer/agents/_shared/token-tracking/` tree into `.claude/hooks/` + `.claude/skills/agent-tokens/` so the harness picks up canonical edits with no sync step.
+- `agent-layer/agents/scripts/core/setup-harness.sh` — links the canonical `agent-layer/agents/_shared/token-tracking/` tree into `.claude/hooks/` + `.claude/skills/agent-tokens/`; re-run it after a layer update, which replaces a stale copy.
 - `AGENTS.md` — § Agent file locations documents the dual-location convention for both `agents/*.md` and `agent-layer/agents/_shared/`.
 
 ## Migration / commit order
@@ -177,9 +156,8 @@ End-to-end check: invoke `code-review` once. Confirm a JSONL row appears, `/agen
 
 ## Open assumptions
 
-- `SubagentStop` usually receives `transcript_path` in stdin. If future runs produce many `note:"no-transcript"` rows, add a fallback that walks `~/.claude/projects/<sanitized-cwd>/transcripts/` for the newest transcript.
-- Subagent name usually appears as `subagent_type`, `subagent_name`, `agent`, `agent_name`, or `tool_input.subagent_type`; otherwise the hook records `unknown`.
-- Pricing accuracy: prices change. Reports print a `Pricing cutoff: 2026-05` banner so stale prices are visible. Quarterly review.
+- `SubagentStop` passes `agent_transcript_path` and `agent_type`. If many rows carry a `note`, the payload shape has changed: capture one payload and compare it with what the hook reads.
+- Pricing accuracy: prices change. Reports print the `Pricing cutoff:` date so stale prices are visible. Quarterly review.
 
 ## Out of scope
 

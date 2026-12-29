@@ -19,10 +19,6 @@
 #include <thread>
 #include <vector>
 
-#if !defined(_WIN32)
-#include <sys/stat.h>
-#endif
-
 TEST_CASE("LocalCacheManager open: an abort ends a wait on a locked file promptly") {
     smatchet_tests::TempDbFile file("smatchet_open_abort_");
     {
@@ -186,9 +182,7 @@ TEST_CASE("LocalCacheManager repair open: a failure after the move leaves the qu
     CHECK(ghc::filesystem::exists(movedTo));
     CHECK_FALSE(ghc::filesystem::exists(file.Path())); // nothing left at the database path
 
-    LocalCacheManager::OpenOptions retry;
-    retry.SalvageFrom = movedTo;
-    LocalCacheManager repaired(file.Path(), retry);
+    LocalCacheManager repaired(file.Path()); // any later open settles what the failed one left owed
     CHECK(repaired.RecoveryReport().Rebuilt);
     CHECK(repaired.RecoveryReport().SalvagedRows >= 1);
     CHECK(LocalCacheManagerTestAccess::QueryInt(repaired, "SELECT COUNT(*) FROM pending_creates") == 1);
@@ -219,36 +213,7 @@ TEST_CASE("LocalCacheManager corruption latch: a write path with its own catch r
     CHECK(mgr.CorruptionSuspected());
 }
 
-TEST_CASE("LocalCacheManager open: a left-over journal of a transaction over several files is used up (today)") {
-    smatchet_tests::TempDbFile file("smatchet_open_journal_");
-    {
-        LocalCacheManager mgr(file.Path());
-        REQUIRE(mgr.EnqueuePendingCreate("Jira@test#1", "{}") > 0);
-    }
-    const std::string journal = file.Path() + "-journal";
-    {
-        std::ofstream out(journal.c_str(), std::ios::binary);
-        out << std::string(512, 'x') << std::string("\xd9\xd5\x05\xf9\x20\xa1\x63\xd7", 8);
-        REQUIRE(out.good());
-    }
-    LocalCacheManager mgr(file.Path());
-    CHECK(LocalCacheManagerTestAccess::QueryInt(mgr, "SELECT COUNT(*) FROM pending_creates") == 1);
-    CHECK_FALSE(ghc::filesystem::exists(journal));
-}
-
-#if !defined(_WIN32)
-TEST_CASE("LocalCacheManager open: a new cache file gets the umask's permissions (today)") {
-    smatchet_tests::TempDbFile file("smatchet_open_mode_");
-    const mode_t before = ::umask(022);
-    { LocalCacheManager mgr(file.Path()); }
-    (void)::umask(before);
-    struct stat info;
-    REQUIRE(::stat(file.Path().c_str(), &info) == 0);
-    CHECK((info.st_mode & 0777) == 0644);
-}
-#endif
-
-TEST_CASE("LocalCacheManager corruption latch: a failed queue read or new create is not noticed (today, #2993)") {
+TEST_CASE("LocalCacheManager corruption latch: a damaged queue table offers the repair (#2993)") {
     smatchet_tests::TempDbFile file("smatchet_corruption_latch_queue_");
     const std::vector<const char*> tables = {"pending_creates", "pending_field_edits", "pending_actions"};
     { LocalCacheManager cache(file.Path()); }
@@ -283,16 +248,19 @@ TEST_CASE("LocalCacheManager corruption latch: a failed queue read or new create
     SUBCASE("create, read") { CHECK_THROWS(cache.LoadPendingCreates()); }
     SUBCASE("field edit, read") { CHECK_THROWS(cache.LoadPendingFieldEdits()); }
     SUBCASE("action, read") { CHECK_THROWS(cache.LoadPendingActions()); }
-    CHECK_FALSE(cache.CorruptionSuspected());
+    CHECK(cache.CorruptionSuspected());
 }
 
-TEST_CASE("LocalCacheManager corruption latch: it is lost when the same file is reopened (today, #3011)") {
-    smatchet_tests::TempDbFile file("smatchet_corruption_latch_lost_");
+TEST_CASE("LocalCacheManager corruption latch: it is carried to the object that reopens the same file (#3011)") {
+    smatchet_tests::TempDbFile file("smatchet_corruption_latch_known_");
+    { LocalCacheManager cache(file.Path()); }
+    LocalCacheManager::OpenOptions options;
+    options.CorruptionKnown = true;
     {
-        LocalCacheManager cache(file.Path());
-        CHECK_THROWS(LocalCacheManagerTestAccess::ThrowFromTxn(cache, SQLITE_CORRUPT));
-        REQUIRE(cache.CorruptionSuspected());
+        LocalCacheManager cache(file.Path(), options);
+        CHECK(cache.CorruptionSuspected());
     }
-    LocalCacheManager cache(file.Path()); // what a repair that failed puts back
+    options.QuarantineExistingFile = true; // the repair replaces the file
+    LocalCacheManager cache(file.Path(), options);
     CHECK_FALSE(cache.CorruptionSuspected());
 }

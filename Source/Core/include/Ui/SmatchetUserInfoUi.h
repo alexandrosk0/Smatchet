@@ -5,6 +5,7 @@
 #include "ITrackerActivity.h"
 #include "TrackerFieldSchema.h"
 #include "CancelToken.h"
+#include "Ui/GroupReloadMarks.h"
 #include "Ui/ShutdownCancelGate.h"
 #include "Ui/UserActivityPayload.h"
 #include "Vcs/VcsSubmission.h"
@@ -124,7 +125,6 @@ class SmatchetUserInfoUi {
 
     // Target identity (adopted from the session request).
     std::string paneId_;
-    std::string siteKey_; // the cache key of that pane when the person was opened
     std::string displayName_;
     std::string email_;
     std::string accountId_;
@@ -132,6 +132,10 @@ class SmatchetUserInfoUi {
     bool supportsActivity_ = false;
     /// Bumped on every retarget and close; stale worker payloads (older Gen) are dropped.
     int generation_ = 0;
+    std::string siteKey_; ///< cache key of the site the shown user is from; every tracker lookup is tied to it
+    /// The pane (or the focused one, when it is closed) shows that site this frame. Otherwise nothing is asked of the
+    /// tracker, and what is on screen stays under a note (#2990).
+    bool onSite_ = true;
 
     /// Point cancelGate_'s IO-cancel hook at the current pane. Called whenever
     /// appForShutdownCancel_ / paneId_ are (re)latched; the hook itself re-reads
@@ -176,6 +180,7 @@ class SmatchetUserInfoUi {
     /// exactly one of the two maps once its fetch completes.
     std::map<std::string, std::vector<TrackerUser>> membersCache_;
     std::map<std::string, std::string> membersErrors_;
+    smatchet::ui::GroupReloadMarks membersReload_;
 
     /// Worker-incremented progress for the activity scan (non-copyable; the
     /// worker holds a pointer — safe because this object is app-lifetime and

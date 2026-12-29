@@ -105,6 +105,12 @@ inline bool DecodeRecoveryReport(const std::string& text, LocalCacheRecoveryRepo
     return true;
 }
 
+/// Queued changes in an older cache file that an older version of the app left there: only that version sends them.
+struct OlderQueue {
+    std::string Path;
+    std::int64_t Rows = 0; ///< negative: the file is there and cannot be read
+};
+
 /// The cache as the rest of the app sees it. Copied out under a lock by the owner, so a plain value.
 struct LocalCacheStatus {
     /// Ready until an async open sets Opening: a cache published without an open phase is simply there.
@@ -117,11 +123,26 @@ struct LocalCacheStatus {
     std::string LegacyPath;
     std::string ImportedFrom;
     std::vector<std::string> OtherLegacyCaches;
+    /// Changes an older version queued after this cache was made. The user can take them over.
+    std::vector<OlderQueue> OlderQueues;
+    /// Older files that still list changes this cache took over, because they cannot be changed: an older version
+    /// started on one would send those changes again.
+    std::vector<std::string> OlderCachesNotTold;
     LocalCacheRecoveryReport LastRecovery;
     /// A write on the open file failed with a corruption code, so a repair (quarantine the file, carry the queues
     /// over) is on offer. Filled from the live cache when the status is read; never stored.
     bool RepairSuggested = false;
 };
+
+/// True when an older version left changes that can be taken over.
+inline bool HasOlderChanges(const LocalCacheStatus& status) {
+    for (const OlderQueue& queue : status.OlderQueues) {
+        if (queue.Rows > 0) {
+            return true;
+        }
+    }
+    return false;
+}
 
 /// Already-localized wording with `{path}`, `{error}`, `{rows}` and `{quarantined}` placeholders, so the pure
 /// builder never reaches for a localization table.
@@ -130,6 +151,8 @@ struct LocalCacheNoticeStrings {
     std::string Rebuilt;
     std::string RebuiltSalvaged;
     std::string RebuiltSalvageIncomplete;
+    std::string OlderQueue;
+    std::string OlderCacheNotTold;
 };
 
 namespace local_cache_status_detail {
@@ -180,9 +203,27 @@ inline std::string DescribeLocalCacheStartupNotice(const LocalCacheStatus& statu
         values.push_back(Placeholder{"{error}", status.LastError});
         return Expand(strings.SessionOnly, values);
     }
-    const LocalCacheRecoveryReport& recovery = status.LastRecovery;
-    if (status.State != LocalCacheState::Ready || !recovery.Rebuilt || !recovery.FromThisLaunch) {
+    if (status.State != LocalCacheState::Ready) {
         return std::string();
+    }
+    std::string older;
+    for (const OlderQueue& queue : status.OlderQueues) {
+        if (queue.Rows <= 0) {
+            continue; // only Preferences says that a file cannot be read: it may stay like that for ever
+        }
+        std::vector<Placeholder> values;
+        values.push_back(Placeholder{"{rows}", std::to_string(queue.Rows)});
+        values.push_back(Placeholder{"{path}", queue.Path});
+        older += (older.empty() ? "" : " ") + Expand(strings.OlderQueue, values);
+    }
+    for (const std::string& path : status.OlderCachesNotTold) {
+        std::vector<Placeholder> values;
+        values.push_back(Placeholder{"{path}", path});
+        older += (older.empty() ? "" : " ") + Expand(strings.OlderCacheNotTold, values);
+    }
+    const LocalCacheRecoveryReport& recovery = status.LastRecovery;
+    if (!recovery.Rebuilt || !recovery.FromThisLaunch) {
+        return older;
     }
     const std::string& tmpl = !recovery.SalvageAttempted          ? strings.Rebuilt
                               : recovery.IncompleteTables.empty() ? strings.RebuiltSalvaged
@@ -190,7 +231,7 @@ inline std::string DescribeLocalCacheStartupNotice(const LocalCacheStatus& statu
     std::vector<Placeholder> values;
     values.push_back(Placeholder{"{rows}", std::to_string(recovery.SalvagedRows)});
     values.push_back(Placeholder{"{quarantined}", recovery.QuarantinedPath});
-    return Expand(tmpl, values);
+    return Expand(tmpl, values) + (older.empty() ? "" : " ") + older;
 }
 
 } // namespace persistence

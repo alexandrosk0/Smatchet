@@ -738,7 +738,9 @@ def _compare_answers(old, new, contexts, out, notes):
             notes["timing_steps"].append(new_step["id"])
         if new_step.get("layout"):
             notes["layout_steps"].append(new_step["id"])
-        diff_values(_answer(old_step, contexts[0]), _answer(new_step, contexts[1]),
+        answer = _answer(new_step, contexts[1])
+        notes["candidate_answers"].setdefault(str(new_step.get("session")), {})[new_step["id"]] = answer
+        diff_values(_answer(old_step, contexts[0]), answer,
                     ["answers", str(new_step.get("session")), new_step["id"]], [False, False, False], out)
 
 
@@ -1084,7 +1086,7 @@ def compare(old, new, picture_dir=None):
     """Every difference between two loaded records, in stream order, and the notes a report must carry."""
     contexts = (Context(old), Context(new))
     notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [], "timing_steps": [],
-             "layout_steps": [], "read_requests_counted_differently": 0, "images": {}, "failures": [],
+             "layout_steps": [], "candidate_answers": {}, "read_requests_counted_differently": 0, "images": {}, "failures": [],
              "branches": [contexts[0].branch, contexts[1].branch], "toolchains": [toolchain(old), toolchain(new)], "log_files": [log_files(old), log_files(new)]}
     out = []
     if same_build(*contexts):
@@ -1152,8 +1154,11 @@ ALSO_KEY = "also_in"  # the later sessions that show the same difference; requir
 IMAGE_PIXELS_SLACK = 8
 IMAGE_PIXELS_SLACK_MAX = 200  # and never by more than this, however large the approved change
 # intended: the candidate changes something on purpose. regression: a known defect of a candidate that is
-# already published. old-build-defect: the OLD build does not behave the same from run to run and the
-# candidate does; accepted in a release run, and only with `sometimes`.
+# already published. old-build-defect: the OLD build does not behave the same from run to run; accepted in
+# a release run, only with `sometimes`, and only in the answers. In a run where it matches nothing the
+# candidate must hold the entry's `to` there (the old build behaved), so "both builds have the defect" does
+# not pass as "neither has". Between two published releases the candidate may have the same defect: then
+# the file holds the reverse entry as a `regression` with `sometimes`, and the candidate may hold either value.
 KINDS = ("intended", "regression", "old-build-defect")
 OLD_DEFECT = "old-build-defect"
 # Why the difference shows in some runs only. It lifts one check, "an entry that matches nothing fails",
@@ -1227,6 +1232,9 @@ def load_approved(path):
         elif entry["kind"] == OLD_DEFECT:
             raise RecordError("%s: kind %s needs `%s`: a defect of the old build that shows in every run is "
                               "an intended fix" % (label, OLD_DEFECT, SOMETIMES_KEY))
+        if entry["kind"] == OLD_DEFECT and where[0] != "answers":
+            raise RecordError("%s: kind %s is checked against the candidate's answer, so it is accepted in the "
+                              "answers only" % (label, OLD_DEFECT))
         if not isinstance(entry["why"], str) or len(entry["why"].strip()) < MIN_WHY:
             raise RecordError("%s: `why` must say what changed and why (at least %d characters)" % (label, MIN_WHY))
         if not isinstance(entry["ref"], str) or not REFERENCE.match(entry["ref"]):
@@ -1272,9 +1280,55 @@ def _drawn_matches(drawn, difference):
             and right - box[2] <= IMAGE_REGION_MARGIN and bottom - box[3] <= IMAGE_REGION_MARGIN)
 
 
-def apply_approved(differences, baseline, entries, old_tag, candidate_is_published):
+NO_PLACE = object()  # value_at: the path leaves what the answer holds before its last segment
+
+
+def value_at(root, path):
+    """The value at `path` below `root`, by the names `diff_values` gives its differences. ABSENT when only the
+    last segment is missing (a member one build has and the other does not is named that way); NO_PLACE when
+    the path names nothing: no such step, or a parent that is not there.
+    A list is read by its keys and by position (the two builds' lists decide which one a difference uses, and
+    only the candidate's is known here; a key wins), and `<order>` gives its keys."""
+    value = root
+    for position, segment in enumerate(path):
+        if isinstance(value, dict):
+            members = {_segment(key): member for key, member in value.items()}
+        elif isinstance(value, list):
+            keys = _list_keys(value)
+            members = dict(zip([str(index) for index in range(len(value))], value))
+            if keys is not None:
+                members.update(zip([_segment(key) for key in keys], value))
+                members.setdefault(ORDER, list(keys))
+        else:
+            return NO_PLACE
+        if segment not in members:
+            return ABSENT if position == len(path) - 1 else NO_PLACE
+        value = members[segment]
+    return value
+
+
+def unmatched_old_defect(entry, entries, candidate_answers, candidate_is_published):
+    """For an `old-build-defect` entry that matched nothing: (what the run showed, None) or (None, problem).
+    No difference at its place means the two builds answered alike: both well, or both with the defect."""
+    found = value_at(candidate_answers or {}, entry["where"][1:])
+    if found is NO_PLACE:
+        return None, "it names no place in the candidate's answers (no such step, or nothing above its last name)"
+    if entry["where"][-1] == ORDER and isinstance(found, list) and isinstance(entry["to"], list):
+        found = [key for key in found if key in entry["to"]]  # the order of the elements both builds hold
+    if same(found, entry["to"]):
+        return "the candidate holds the entry's new value", None
+    reverse = any(other["kind"] == "regression" and SOMETIMES_KEY in other and other["where"] == entry["where"]
+                  and same(other.get("from"), entry["to"]) and same(other.get("to"), entry["from"]) for other in entries)
+    if candidate_is_published and reverse and same(found, entry["from"]):
+        return "the candidate shows the defect the reverse entry records", None
+    return None, ("the candidate answers %s there and the entry says %s: both builds have the defect, or the entry "
+                  "is stale" % (short(found, 80), short(entry["to"], 80)))
+
+
+def apply_approved(differences, baseline, entries, old_tag, candidate_is_published, candidate_answers=None, cases=None):
     """Sorts the differences into approved and not. Returns (unapproved differences, problems, per-entry counts).
-    The run passes only when both of the first two are empty."""
+    The run passes only when both of the first two are empty. `cases`, when given, receives for each
+    `old-build-defect` entry that matched nothing what the run showed (by entry index)."""
     problems = []
     if baseline != old_tag:
         problems.append("the approved-changes file is for a candidate compared with %s, but the old build is %s"
@@ -1291,7 +1345,14 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
         for index in hits:
             counts[index] += 1
     for index, entry in enumerate(entries):
-        if counts[index] == 0 and (SOMETIMES_KEY in entry or _stands_in(entry, entries, counts)):
+        if counts[index] == 0 and entry["kind"] == OLD_DEFECT:
+            case, problem = unmatched_old_defect(entry, entries, candidate_answers, candidate_is_published)
+            if problem:
+                problems.append("entry %d (%s, %s) matches no difference, and %s"
+                                % (index + 1, " / ".join(entry["where"]), entry["ref"], problem))
+            elif cases is not None:
+                cases[index] = case
+        elif counts[index] == 0 and (SOMETIMES_KEY in entry or _stands_in(entry, entries, counts)):
             pass  # printed in every report as "matched nothing", or its place was taken (below)
         elif counts[index] == 0:
             problems.append("entry %d (%s, %s) matches no difference: remove it"
@@ -1316,16 +1377,18 @@ def _stands_in(entry, entries, counts):
         # The same place, or a place inside what the old build sometimes loses whole: then the other entry's
         # `to` is the whole element, and it must hold the intended value at the rest of the path.
         rest = entry["where"][len(other["where"]):]
-        if other["where"] != entry["where"][:len(other["where"])] or "to" not in entry or "to" not in other:
+        if (other["where"] != entry["where"][:len(other["where"])] or "to" not in entry or "to" not in other
+                or "*" in rest):  # a `*` entry names several differences: it is checked by its count, in every run
             return False
         value = other["to"]
         for position, segment in enumerate(rest):
             if not isinstance(value, dict):
                 return False  # a list inside is not walked: such an entry is stale in that run (declared)
-            if segment not in value:
+            members = {_segment(key): member for key, member in value.items()}
+            if segment not in members:
                 # A member the candidate no longer has: right only for an entry that says so, at its own place.
                 return position == len(rest) - 1 and same(entry["to"], ABSENT)
-            value = value[segment]
+            value = members[segment]
         return same(value, entry["to"])
 
     return any(SOMETIMES_KEY in other and count > 0 and other is not entry and holds(other)

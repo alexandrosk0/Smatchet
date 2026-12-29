@@ -987,6 +987,7 @@ static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine
         }
         UserInfoSessionGuard guard;
         const TrackerConfig savedCfg = g_ui.cfg;
+        const TrackerConfig savedDisk = ConfigManager::Load();
         GridContextDepsAdapter deps(*app); // the fixture's pane, as if its rows were the first user's
         const std::string savedKey = deps.CacheBackendKey();
         IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
@@ -999,7 +1000,13 @@ static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine
             known.UserHash = smatchet::linear_account::IdHashOf("user", user);
             return known;
         };
-        g_ui.cfg.LinearAccounts = {account("uitest-key", "user-1"), account("uitest-other", "user-2")};
+        IM_CHECK_NO_RET(ConfigManager::RememberLinearAccount(account("uitest-key", "user-1")));
+        IM_CHECK_NO_RET(ConfigManager::RememberLinearAccount(account("uitest-other", "user-2")));
+        g_ui.cfg.LinearAccounts = ConfigManager::Load().LinearAccounts;
+        const auto useKey = [](const char* apiKey) { // saved too: a lookup reads the saved settings
+            g_ui.cfg.LinearApiKey = apiKey;
+            ConfigManager::Save(g_ui.cfg);
+        };
         const char* const group = "//User Info/$$0/offline-devs";
         const auto open = [] {
             SmatchetUserInfoUi::Open(g_ui, g_ui.focusedPaneId, "Offline User", "offline.user@example.com",
@@ -1013,7 +1020,7 @@ static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine
             });
         };
         for (const bool closedFirst : {false, true}) {
-            g_ui.cfg.LinearApiKey = "uitest-key";
+            useKey("uitest-key");
             deps.SetCacheBackendKey(smatchet::cache_keys::ResolvePaneCacheKey(g_ui.cfg, "Linear"));
             ctx->Yield(2);
             open();
@@ -1029,7 +1036,7 @@ static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine
                 g_ui.showUserInfo = false;
                 ctx->Yield(3);
             }
-            g_ui.cfg.LinearApiKey = "uitest-other";
+            useKey("uitest-other");
             ctx->Yield(3);
             IM_CHECK_NO_RET(!g_ui.showUserInfo);
             IM_CHECK_NO_RET(g_ui.userInfoDisplayName.empty());
@@ -1044,6 +1051,7 @@ static void RegisterOfflineFirstUserInfoForgetsAnotherLinearUser(ImGuiTestEngine
         IM_CHECK_NO_RET(!g_ui.showUserInfo && !g_ui.userInfoRequestPending);
         IM_CHECK_NO_RET(g_ui.userInfoDisplayName.empty());
 
+        ConfigManager::Save(savedDisk);
         g_ui.cfg = savedCfg;
         deps.SetCacheBackendKey(savedKey);
         ctx->Yield(2);

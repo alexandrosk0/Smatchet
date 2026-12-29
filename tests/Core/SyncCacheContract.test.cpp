@@ -686,7 +686,7 @@ TEST_CASE_TEMPLATE("ISyncCache: an undone discard is the same row in the same pl
     CHECK(cache->LoadDeadPendingCreates().empty());
 
     const std::int64_t edit =
-        cache->EnqueuePendingFieldEdit("Plane", "ABC-1", "summary", "{\"a\":1}", "<p>old</p>", "old", true);
+        cache->EnqueuePendingFieldEdit("Plane", "ABC-1", "summary", "{\"a\":1}", "<p>old</p>", "old", true, "account");
     REQUIRE(cache->DiscardPendingRow(SyncQueue::FieldEdits, edit));
     REQUIRE(cache->UndoDiscardedRow(SyncQueue::FieldEdits, edit));
     const std::vector<PendingFieldEditRecord> edits = cache->LoadPendingFieldEdits();
@@ -697,6 +697,7 @@ TEST_CASE_TEMPLATE("ISyncCache: an undone discard is the same row in the same pl
     CHECK(edits[0].OriginalRichValue == "<p>old</p>");
     CHECK(edits[0].OriginalValue == "old");
     CHECK(edits[0].HasOriginalValue);
+    CHECK(edits[0].QueuedAccount == "account"); // or replay cannot tell which workspace it was written for
 
     const std::int64_t action = cache->EnqueuePendingAction("Jira", "comment_add", "ABC-1", "{}", "pending");
     REQUIRE(cache->TransitionPendingAction(action, "pending", "sending", 1, "x"));

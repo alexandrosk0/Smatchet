@@ -14,10 +14,15 @@
 
 #if defined(SMATCHET_BUILD_UI_TESTS)
 
+#include "AppController.h"
 #include "CachedTicketTypes.h"
+#include "Commands/Scenarios/UiTestScenario.h"
 #include "DictationInsertionRouter.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetUiSession.h"
 #include "SpreadsheetState.h"
+#include "TicketFieldEditor.h"
+#include "TicketGridModel.h"
 #include "Tracker/TrackerDateTimePure.h"
 #include "TrackerDateTimeFieldEditor.h"
 #include "TrackerFieldSchema.h"
@@ -416,6 +421,102 @@ void RegisterGridTimeBoxTests(ImGuiTestEngine* engine) {
 }
 
 // -----------------------------------------------------------------------------------------------------------
+// The grid cell as the grid draws it, with the edit it queues
+// -----------------------------------------------------------------------------------------------------------
+
+std::vector<PendingFieldEdit> g_cellEdits;
+
+// The same cell through TicketFieldEditor::RenderFieldCell, which builds the edit the pipeline gets.
+void DrawCellHarness(ImGuiTestContext*) {
+    AppController* app = SmatchetActiveUiTestAppController();
+    ImGui::SetNextWindowSize(ImVec2(420, 160), ImGuiCond_Appearing);
+    if (ImGui::Begin("SmatchetTest::DatePickerCell", nullptr,
+                     ImGuiWindowFlags_NoDocking | ImGuiWindowFlags_NoSavedSettings)) {
+        if (app != nullptr && g_grid.State.IsEditingField(g_grid.Ticket.id, g_grid.Field.Id)) {
+            TicketGridColumn column;
+            column.ColumnKind = TicketGridColumn::Kind::FieldValue;
+            column.FieldId = g_grid.Field.Id;
+            column.Plan = TicketGridColumn::RenderPlan::DateTimeEditor;
+            column.CatalogResolved = true;
+            static TrackerGridFieldAsyncState s_async;
+            TicketFieldEditor::RenderFieldCell(*app, g_grid.Ticket, column, 0, &g_grid.Field, g_grid.Value, 200.0f,
+                                               false, true, g_grid.State, g_cellEdits, s_async, "compact", 21, true,
+                                               std::string(), std::string());
+        } else {
+            ImGui::TextUnformatted("(not editing)");
+        }
+    }
+    ImGui::End();
+}
+
+// DatePicker/Grid_RefreshUnderTheOpenPicker (#3361): a refresh replaces the date while the picker is open on the older
+// one. What the user edited is the date they saw, so that one is the conflict base and decides whether anything
+// changed; the newer date is what the edit replaces, for an undo.
+void RegisterGridRefreshTests(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DatePicker", "Grid_RefreshUnderTheOpenPicker");
+    t->GuiFunc = DrawCellHarness;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const char* const refreshed = "2026-11-25";
+        IM_CHECK(SmatchetActiveUiTestAppController() != nullptr);
+        ResetGrid("date");
+
+        // Apply with nothing picked leaves the newer date alone.
+        g_cellEdits.clear();
+        IM_CHECK(OpenGrid(ctx, kSeedDate));
+        g_grid.Value = refreshed;
+        ctx->Yield(2);
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_EQ(static_cast<int>(g_cellEdits.size()), 0);
+
+        // A picked day is sent with the date the picker opened on as its base.
+        IM_CHECK(OpenGrid(ctx, kSeedDate));
+        g_grid.Value = refreshed;
+        ctx->Yield(2);
+        ctx->ItemClick(NovemberDay(20).c_str());
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_EQ(static_cast<int>(g_cellEdits.size()), 1);
+        IM_CHECK(g_cellEdits.front().Values == std::vector<std::string>{"2026-11-20"});
+        IM_CHECK_STR_EQ(g_cellEdits.front().OriginalValue.c_str(), kSeedDate);
+        IM_CHECK(g_cellEdits.front().HasReplacedValue);
+        IM_CHECK_STR_EQ(g_cellEdits.front().ReplacedValue.c_str(), refreshed);
+
+        // Clear too.
+        g_cellEdits.clear();
+        IM_CHECK(OpenGrid(ctx, kSeedDate));
+        g_grid.Value = refreshed;
+        ctx->Yield(2);
+        ctx->ItemClick("Clear");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_EQ(static_cast<int>(g_cellEdits.size()), 1);
+        IM_CHECK(g_cellEdits.front().Values.empty());
+        IM_CHECK_STR_EQ(g_cellEdits.front().OriginalValue.c_str(), kSeedDate);
+        IM_CHECK_STR_EQ(g_cellEdits.front().ReplacedValue.c_str(), refreshed);
+
+        // The date changes between the click that opens the picker and its first frame: it shows the date it opened on.
+        g_cellEdits.clear();
+        IM_CHECK(PopupClosed(ctx));
+        g_grid.State.StartEditingField(g_grid.Ticket.id, g_grid.Field.Id, kSeedDate);
+        g_grid.Value = refreshed;
+        IM_CHECK(RefTopPopup(ctx));
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_EQ(static_cast<int>(g_cellEdits.size()), 0);
+
+        // No refresh: nothing but the base is recorded.
+        IM_CHECK(OpenGrid(ctx, kSeedDate));
+        ctx->ItemClick(NovemberDay(20).c_str());
+        ctx->ItemClick("Apply");
+        IM_CHECK(GridClosed(ctx));
+        IM_CHECK_EQ(static_cast<int>(g_cellEdits.size()), 1);
+        IM_CHECK_STR_EQ(g_cellEdits.front().OriginalValue.c_str(), kSeedDate);
+        IM_CHECK(!g_cellEdits.front().HasReplacedValue);
+        g_cellEdits.clear();
+    };
+}
+
+// -----------------------------------------------------------------------------------------------------------
 // The compact field (worklog dialog, Annotate)
 // -----------------------------------------------------------------------------------------------------------
 
@@ -672,6 +773,7 @@ void RegisterFullPickerTests(ImGuiTestEngine* engine) {
 extern "C" void SmatchetRegisterDatePickerTests(ImGuiTestEngine* engine) {
     RegisterGridTests(engine);
     RegisterGridTimeBoxTests(engine);
+    RegisterGridRefreshTests(engine);
     RegisterCompactTests(engine);
     RegisterFullPickerTests(engine);
 }

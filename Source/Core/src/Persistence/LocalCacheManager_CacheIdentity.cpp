@@ -101,7 +101,7 @@ std::size_t LocalCacheManager::MoveQueuedRows(const std::string& from, const std
     if (!CanMove(from, to)) {
         return 0;
     }
-    return lcm_detail::LoggedQueueOp("MoveQueuedRows", 0, [&]() {
+    return LoggedQueueOp_("MoveQueuedRows", 0, [&]() {
         return RunTxn_("MoveQueuedRows", [&](const ConnGuard& guard, SQLite::Database& db) -> std::size_t {
             std::size_t rows = 0;
             for (const char* table : kQueueTables) {
@@ -124,7 +124,7 @@ std::size_t LocalCacheManager::AdoptProvenFieldEdits(const std::string& from, co
     for (std::size_t i = 0; i < accountMarks.size(); ++i) {
         marks += (i == 0 ? "?" : ", ?") + std::to_string(kFirstMark + i);
     }
-    return lcm_detail::LoggedQueueOp("AdoptProvenFieldEdits", 0, [&]() {
+    return LoggedQueueOp_("AdoptProvenFieldEdits", 0, [&]() {
         return RunTxn_("AdoptProvenFieldEdits", [&](const ConnGuard&, SQLite::Database& db) -> std::size_t {
             std::size_t rows = 0;
             for (const char* table : {"pending_field_edits", "pending_field_edits_dead"}) {

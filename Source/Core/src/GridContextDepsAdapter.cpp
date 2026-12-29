@@ -22,6 +22,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 
+#include <algorithm>
 #include <chrono>
 #include <cstdint>
 #include <functional>
@@ -195,6 +196,22 @@ void GridContextDepsAdapter::ShowCreatedIssues(const LatchedReplayBackend& latch
     app_.ShowSavedTicketsInPane_(pane, issueKeys);
 }
 
+void GridContextDepsAdapter::NoteFieldEditSent(const std::string& backendKey, const std::string& issueKey,
+                                               const std::string& fieldId) {
+    for (const std::pair<GridLiveContext*, std::uint64_t>& pane : app_.PanesOfCacheKey_(backendKey)) {
+        GridLiveContext& c = *pane.first;
+        std::lock_guard<std::mutex> lock(c.activeTicketsMutex_);
+        if (c.backendGeneration_.load() != pane.second) {
+            continue; // it switched tracker meanwhile
+        }
+        const auto shown = std::find_if(c.ActiveTickets.begin(), c.ActiveTickets.end(),
+                                        [&issueKey](const CachedTicket& row) { return row.id == issueKey; });
+        if (shown != c.ActiveTickets.end()) {
+            c.localRefreshGate_.NoteSentField(*shown, fieldId, std::chrono::steady_clock::now());
+        }
+    }
+}
+
 void GridContextDepsAdapter::RequestDeferredLiveTrackerBackendSuccessNotify() {
     app_.requestDeferredLiveTrackerBackendSuccessNotify_();
 }
@@ -365,6 +382,16 @@ std::uint64_t GridContextDepsAdapter::MarkLocalEdits() { return ctx().localRefre
 
 bool GridContextDepsAdapter::LocallyEditedSince(const std::string& id, std::uint64_t mark) const {
     return ctx().localRefreshGate_.EditedSince(id, mark);
+}
+
+void GridContextDepsAdapter::KeepRecentEdits(std::vector<CachedTicket>& rows) const {
+    const GridLiveContext& c = ctx();
+    const std::size_t kept =
+        c.localRefreshGate_.KeepRecentEdits(c.ActiveTickets, rows, std::chrono::steady_clock::now());
+    if (kept > 0) {
+        LOG_DEBUG("cache.rows: %zu fetched row(s) of the version from before a recent edit keep the edited fields",
+                  kept);
+    }
 }
 
 void GridContextDepsAdapter::ResaveShownRows(const std::vector<std::string>& ids) { app_.ResaveShownRows_(ctx(), ids); }
@@ -559,8 +586,9 @@ GridContextDepsAdapter::TicketsSnapshotFor(const PendingActionTarget& target) co
     return app_.TicketsSnapshotForTarget_(target);
 }
 
-void GridContextDepsAdapter::UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket) {
-    app_.UpdateTicketForTarget_(target, ticket);
+void GridContextDepsAdapter::UpdateTicketFor(const PendingActionTarget& target, const CachedTicket& ticket,
+                                             bool queued) {
+    app_.UpdateTicketForTarget_(target, ticket, queued);
 }
 
 // Called on the field-edit worker (CommitOrQueue); QueueFieldEditOffline latches the cache once. The

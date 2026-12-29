@@ -105,7 +105,7 @@ void LocalCacheManager::InitPendingActionsSchema_(const ConnGuard& guard) {
 std::int64_t LocalCacheManager::EnqueuePendingAction(const std::string& backendKey, const std::string& kind,
                                                      const std::string& issueKey, const std::string& payloadJson,
                                                      const std::string& state) {
-    return lcm_detail::LoggedQueueOp("EnqueuePendingAction", 0, [&]() {
+    return LoggedQueueOp_("EnqueuePendingAction", 0, [&]() {
         const ConnGuard guard(*this, "EnqueuePendingAction");
         SQLite::Database& db = conn(guard);
         // RETURNING reads the id from this statement itself: last_insert_rowid() on the shared
@@ -122,7 +122,7 @@ std::int64_t LocalCacheManager::EnqueuePendingAction(const std::string& backendK
 }
 
 std::vector<PendingActionRecord> LocalCacheManager::LoadPendingActions() {
-    return lcm_detail::LoggedQueueOp("LoadPendingActions", 0, [&]() {
+    return LoggedQueueOp_("LoadPendingActions", 0, [&]() {
         const ConnGuard guard(*this, "LoadPendingActions");
         SQLite::Database& db = conn(guard);
         std::vector<PendingActionRecord> rows;
@@ -136,7 +136,7 @@ std::vector<PendingActionRecord> LocalCacheManager::LoadPendingActions() {
 
 void LocalCacheManager::UpdatePendingAction(std::int64_t id, const std::string& state, int attempts,
                                             const std::string& lastError) {
-    lcm_detail::LoggedQueueOp("UpdatePendingAction", id, [&]() {
+    LoggedQueueOp_("UpdatePendingAction", id, [&]() {
         const ConnGuard guard(*this, "UpdatePendingAction");
         // Moving to `sending` is the claim; any other state releases it.
         const bool claim = state == PendingActionState::kSending;
@@ -150,7 +150,7 @@ void LocalCacheManager::UpdatePendingAction(std::int64_t id, const std::string& 
 bool LocalCacheManager::TransitionPendingAction(std::int64_t id, const std::string& fromState,
                                                 const std::string& toState, int attempts,
                                                 const std::string& lastError) {
-    return lcm_detail::LoggedQueueOp("TransitionPendingAction", id, [&]() {
+    return LoggedQueueOp_("TransitionPendingAction", id, [&]() {
         const ConnGuard guard(*this, "TransitionPendingAction");
         // One statement, so the state check and the write are atomic against a concurrent discard.
         const bool claim = toState == PendingActionState::kSending;
@@ -168,7 +168,7 @@ bool LocalCacheManager::TransitionPendingAction(std::int64_t id, const std::stri
 
 bool LocalCacheManager::TakeOverPendingActionClaim(std::int64_t id, std::int64_t staleClaimedAtEpochSec, int attempts,
                                                    const std::string& lastError) {
-    return lcm_detail::LoggedQueueOp("TakeOverPendingActionClaim", id, [&]() {
+    return LoggedQueueOp_("TakeOverPendingActionClaim", id, [&]() {
         const ConnGuard guard(*this, "TakeOverPendingActionClaim");
         // The claim the caller read is the identity of the take-over: whoever changes it first (another process taking
         // the row over, or finishing it) makes every later caller's statement match nothing.
@@ -189,7 +189,7 @@ void LocalCacheManager::DeletePendingAction(std::int64_t id) {
 
 void LocalCacheManager::ArchivePendingAction(std::int64_t id, const std::string& terminalReason,
                                              const std::string& terminalError) {
-    lcm_detail::LoggedQueueOp("ArchivePendingAction", id, [&]() {
+    LoggedQueueOp_("ArchivePendingAction", id, [&]() {
         // A missing row throws runtime_error, which is not a transient code: the attempt rolls back and propagates.
         RunTxn_("ArchivePendingAction", [&](const ConnGuard& guard, SQLite::Database& db) {
             // One INSERT … SELECT copies the row as stored; only last_error may be replaced.
@@ -213,7 +213,7 @@ void LocalCacheManager::ArchivePendingAction(std::int64_t id, const std::string&
 }
 
 std::vector<DeadPendingAction> LocalCacheManager::LoadDeadPendingActions() {
-    return lcm_detail::LoggedQueueOp("LoadDeadPendingActions", 0, [&]() {
+    return LoggedQueueOp_("LoadDeadPendingActions", 0, [&]() {
         const ConnGuard guard(*this, "LoadDeadPendingActions");
         SQLite::Database& db = conn(guard);
         std::vector<DeadPendingAction> rows;
@@ -232,7 +232,7 @@ std::vector<DeadPendingAction> LocalCacheManager::LoadDeadPendingActions() {
 }
 
 bool LocalCacheManager::RestoreDeadPendingAction(std::int64_t originalId) {
-    return lcm_detail::LoggedQueueOp("RestoreDeadPendingAction", originalId, [&]() {
+    return LoggedQueueOp_("RestoreDeadPendingAction", originalId, [&]() {
         return RunTxn_("RestoreDeadPendingAction", [&](const ConnGuard& guard, SQLite::Database& db) -> bool {
             SQLite::Statement newest(db, "SELECT dead_id FROM pending_actions_dead WHERE original_id = ? "
                                          "ORDER BY dead_id DESC LIMIT 1");
@@ -257,7 +257,7 @@ bool LocalCacheManager::RestoreDeadPendingAction(std::int64_t originalId) {
 }
 
 void LocalCacheManager::DeleteDeadPendingAction(std::int64_t deadId) {
-    lcm_detail::LoggedQueueOp("DeleteDeadPendingAction", deadId, [&]() {
+    LoggedQueueOp_("DeleteDeadPendingAction", deadId, [&]() {
         const ConnGuard guard(*this, "DeleteDeadPendingAction");
         ExecBound(guard, conn(guard), "DELETE FROM pending_actions_dead WHERE dead_id = ?", deadId);
     });
