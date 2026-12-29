@@ -437,11 +437,13 @@ r["steps"].append({"id": "cli one line", "session": "cli", "command": None, "cla
 r["steps"].append({"id": "cli on lines", "session": "cli", "command": None, "class": "call", "layout": "cli one line",
                    "arguments": {"argv": ["cmd", "app.version", "--spawn", "--pretty"]}, "expect": "exit 0",
                    "answer": {"exit_code": 0, "stdout": json.dumps({"data": d}, indent=2, sort_keys=True) + "\n", "stderr": ""}})'
-    _edit old 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "v0.7.0"}; d["sqlite"] = "3.3.1"'
+    _edit old 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "v0.7.0"}; d["sqlite"] = "3.3.1"
+d["build"] = {"compilerVersion": "19.44.35222.0", "cmakeVersion": "3.31.6"}'
     _edit old "$pretty"
     local pretty_again='import json
 r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": r["steps"][0]["answer"]["data"]}, indent=2, sort_keys=True) + chr(10)'
-    _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "develop"}; d["sqlite"] = "3.4.0"; d["agentDebug"] = False'
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["git"] = {"branch": "develop"}; d["sqlite"] = "3.4.0"; d["agentDebug"] = False
+d["build"] = {"compilerVersion": "19.44.35230.0", "cmakeVersion": "3.31.8"}'
     _edit new "$pretty"
     _compare --draft
     [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -459,6 +461,7 @@ PY
     # The release run: the same code, stamped with its tag.
     local stamped='import json
 d = r["steps"][0]["answer"]["data"]; d["git"]["branch"] = "v1.0.0"
+d["build"] = {"compilerVersion": "19.44.35231.0", "cmakeVersion": "3.31.9"}  # the runner image moved by a patch
 r["steps"][-2]["answer"]["stdout"] = {"data": dict(d)}
 r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": d}, indent=INDENT, sort_keys=True) + END'
     _edit new "INDENT, END = 2, chr(10); $stamped"
@@ -478,6 +481,15 @@ r["steps"][-1]["answer"]["stdout"] = json.dumps({"data": dict(r["steps"][0]["ans
     _edit new "INDENT, END = 2, str(); $stamped"
     _compare
     _fails "NOT APPROVED  answers / cli / cli on lines / stdout"
+    [[ "$output" == *'built with: the old build {"cmakeVersion": "3.31.6", "compilerVersion": "19.44.35222.0"}, the candidate {"cmakeVersion": "3.31.9", "compilerVersion": "19.44.35231.0"}'* ]] || { echo "$output"; false; }
+    # A new minor version of the compiler is a difference; so is the same member anywhere but under `build`.
+    _edit new 'd = r["steps"][0]["answer"]["data"]; d["build"]["compilerVersion"] = "19.45.1.0"; d["compilerVersion"] = "1.2.3"
+r["steps"][-2]["answer"]["stdout"] = {"data": dict(d)}'
+    _edit old 'r["steps"][0]["answer"]["data"]["compilerVersion"] = "1.2.4"'
+    _compare
+    [[ "$output" == *"app.version#1 / data / build / compilerVersion: 19.44.<patch> -> 19.45.<patch>"* && "$output" == *"app.version#1 / data / compilerVersion: 1.2.4 -> 1.2.3"* ]] || { echo "$output"; false; }
+    _edit old 'del r["steps"][0]["answer"]["data"]["compilerVersion"]'
+    _edit new "INDENT, END = 2, chr(10); del r['steps'][0]['answer']['data']['compilerVersion']; $stamped"
     # The layout itself is still compared: another indentation is a difference.
     _edit new "INDENT, END = 4, chr(10); $stamped"
     _compare
@@ -891,6 +903,40 @@ PY
     _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "tw"'
     _compare
     _passes
+    # Not when the other entry is an ordinary one, and not when the sometimes entry did not match either.
+    local plain="${entries/, \"sometimes\": \"a race in the old build\"/}"
+    _approve "${plain/old-build-defect/intended}"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference"
+    _approve "${entries/\"from\": \"tw\"/\"from\": \"t\"}"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-2 / summary, #77) matches no difference" "NOT APPROVED"
+    # Not for another place.
+    _approve "${entries/\"UPG-2\", \"summary\"], \"from\": \"two\"/\"UPG-1\", \"summary\"], \"from\": \"two\"}"
+    _compare
+    _fails "entry 1 (answers / reads / app.version#1 / data / items / UPG-1 / summary, #77) matches no difference"
+    # An intended change inside an element the old build sometimes loses whole.
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "THREE"'
+    _edit old 'del r["steps"][0]["answer"]["data"]["items"][1]'
+    "$PY" - "$W/new" "$W/approved.json" <<'PY'
+import json, os, sys
+item = json.load(open(os.path.join(sys.argv[1], "record.json")))["steps"][0]["answer"]["data"]["items"][1]
+where = ["answers", "reads", "app.version#1", "data", "items", "UPG-2"]
+json.dump({"baseline": "v0.7.0", "entries": [
+    {"where": where + ["summary"], "from": "two", "to": "THREE", "kind": "intended", "why": "the summary is renamed on purpose", "ref": "#77"},
+    {"where": where, "from": "<absent>", "to": item, "kind": "old-build-defect", "why": "the old build loses the ticket in some runs",
+     "ref": "#78", "sometimes": "a race in the old build"}]}, open(sys.argv[2], "w"))
+PY
+    _compare
+    _passes
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "FOUR"'
+    _compare
+    _fails "NOT APPROVED"
+    _records
+    _edit new 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "THREE"'
+    _edit old 'r["steps"][0]["answer"]["data"]["items"][1]["summary"] = "tw"'
+    _approve "$entries"
     # It stands in only for the same place and the same new value.
     _approve "${entries/\"to\": \"THREE\", \"kind\": \"intended\"/\"to\": \"FOUR\", \"kind\": \"intended\"}"
     _compare

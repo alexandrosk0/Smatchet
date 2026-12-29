@@ -27,7 +27,9 @@ each a function with its own tests, including a case it must not hide:
                      stderr; every line stays
   build-identity     the commit (40 hex digits), the short form of that same commit and the
                      build time (the compiler's format) that the build's own `app.version`
-                     reports -> <build ...>, wherever those exact values stand; anything else
+                     reports -> <build ...>, wherever those exact values stand; of the compiler
+                     and CMake versions it reports, major.minor stays and the rest -> <patch>
+                     (the runner image moves between a draft and the tag; both printed); anything else
                      it reports there ("unknown", a cut commit) stays and differs; the branch
                      it reports -> <build branch>, only as the whole value of a member named
                      `branch` (a draft build says its branch, the release build its tag), and
@@ -259,6 +261,22 @@ def _version_answers(record):
             yield data
 
 
+# The compiler and CMake of the runner image: the hosted image moves by patch between a draft run on develop
+# and the tag build, so an entry for `19.44.35222 -> 19.44.35230` would meet `...35231`. Major and minor
+# are compared; the rest is printed.
+TOOLCHAIN_PARENT = "build"
+TOOLCHAIN_KEYS = ("compilerVersion", "cmakeVersion")
+_TOOLCHAIN = re.compile(r"^(\d+\.\d+)\.[0-9.]+$")
+
+
+def toolchain(record):
+    """What a build's own `app.version` gives as its compiler and CMake versions: printed in the report."""
+    for data in _version_answers(record):
+        build = data.get(TOOLCHAIN_PARENT) if isinstance(data.get(TOOLCHAIN_PARENT), dict) else {}
+        return {key: build.get(key) for key in TOOLCHAIN_KEYS if isinstance(build.get(key), str)}
+    return {}
+
+
 BRANCH_KEY = "branch"
 BRANCH_PARENT = "git"
 BUILD_BRANCH = "<build branch>"
@@ -346,9 +364,15 @@ def normalise(value, context, parent=None):
     """Applies build-identity, run-clock and build-version to every string and number of a JSON value. Keys
     are left alone."""
     if isinstance(value, dict):
-        return {key: BUILD_BRANCH if (parent == BRANCH_PARENT and key == BRANCH_KEY and item == context.branch
-                                      and item is not None)
-                else normalise(item, context, key) for key, item in value.items()}
+        out = {}
+        for key, item in value.items():
+            if parent == BRANCH_PARENT and key == BRANCH_KEY and item == context.branch and item is not None:
+                out[key] = BUILD_BRANCH
+            elif parent == TOOLCHAIN_PARENT and key in TOOLCHAIN_KEYS and isinstance(item, str) and _TOOLCHAIN.match(item):
+                out[key] = _TOOLCHAIN.sub(r"\1.<patch>", item)
+            else:
+                out[key] = normalise(item, context, key)
+        return out
     if isinstance(value, list):
         return [normalise(item, context) for item in value]
     if isinstance(value, str):
@@ -1061,7 +1085,7 @@ def compare(old, new, picture_dir=None):
     contexts = (Context(old), Context(new))
     notes = {"not_compared_new_command": [], "shape_only_steps": [], "listing_steps": [], "timing_steps": [],
              "layout_steps": [], "read_requests_counted_differently": 0, "images": {}, "failures": [],
-             "branches": [contexts[0].branch, contexts[1].branch], "log_files": [log_files(old), log_files(new)]}
+             "branches": [contexts[0].branch, contexts[1].branch], "toolchains": [toolchain(old), toolchain(new)], "log_files": [log_files(old), log_files(new)]}
     out = []
     if same_build(*contexts):
         notes["failures"].append("both builds report the commit %s: the candidate is the old build, and comparing a "
@@ -1283,12 +1307,25 @@ def apply_approved(differences, baseline, entries, old_tag, candidate_is_publish
 
 
 def _stands_in(entry, entries, counts):
-    """Whether a `sometimes` entry matched in this run at the same place and with the same `to` as `entry`.
+    """Whether a `sometimes` entry matched in this run at the same place and with the same `to` as `entry`, or
+    at a place above it with a `to` that holds the entry's value there.
     A change made on purpose at a place where the old build answers in two ways shows as one of two
     differences (5 -> 8 in the runs where the old build misbehaves, 7 -> 8 in the others): the intended
     entry is not stale in the runs that show the other one."""
-    return any(SOMETIMES_KEY in other and count > 0 and other is not entry and other["where"] == entry["where"]
-               and "to" in entry and "to" in other and same(other["to"], entry["to"])
+    def holds(other):
+        # The same place, or a place inside what the old build sometimes loses whole: then the other entry's
+        # `to` is the whole element, and it must hold the intended value at the rest of the path.
+        rest = entry["where"][len(other["where"]):]
+        if other["where"] != entry["where"][:len(other["where"])] or "to" not in entry or "to" not in other:
+            return False
+        value = other["to"]
+        for segment in rest:
+            if not isinstance(value, dict) or segment not in value:
+                return False
+            value = value[segment]
+        return same(value, entry["to"])
+
+    return any(SOMETIMES_KEY in other and count > 0 and other is not entry and holds(other)
                for other, count in zip(entries, counts))
 
 

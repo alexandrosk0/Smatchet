@@ -1013,6 +1013,7 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
                    "shape_only_steps": notes.get("shape_only_steps", []), "listing_steps": notes.get("listing_steps", []),
                    "timing_steps": notes.get("timing_steps", []), "layout_steps": notes.get("layout_steps", []),
                    "branches": notes.get("branches", []), "log_files": notes.get("log_files", []),
+                   "toolchains": notes.get("toolchains", []),
                    "not_compared_new_command": notes.get("not_compared_new_command", []),
                    "images": notes.get("images", {}),
                    "old_build_steps_unlike_the_script": old_notes,
@@ -1051,6 +1052,10 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     if len(branches) == 2 and branches != [None, None]:
         say("  built from: the old build reports the branch %s, the candidate %s (printed, not compared)"
             % tuple(json.dumps(branch) for branch in branches))
+    tools = notes.get("toolchains") or []
+    if len(tools) == 2 and (tools[0] or tools[1]):
+        say("  built with: the old build %s, the candidate %s (major.minor compared, the rest printed)"
+            % tuple(json.dumps(tool, sort_keys=True) for tool in tools))
     logs = notes.get("log_files") or []
     if len(logs) == 2:
         say("  logs: %d per-process log file(s) from the old build, %d from the candidate (printed, not compared: "
