@@ -362,8 +362,9 @@ lists are in `scripts/publish/release-gate.json` (`staged_exposure`). Limits, st
 
 - Comments are not read. A regression reported as a comment on an older issue does not stop the
   promotion; give it an issue of its own or name the version in the issue's title.
-- A report that does not name the version is not seen. The check is a floor under the owner's own
-  reading of the issue list, not a replacement for it.
+- A report that does not name the version is not counted. The run's summary lists every open issue
+  created since the release became public that the rule did not count, so the person promoting
+  reads them. The check is a floor under that reading, not a replacement for it.
 - An issue that names the version for another reason (a question that quotes it) stops the
   promotion until it is closed, labelled, or waived by number. That is the intended direction.
 

@@ -1310,12 +1310,15 @@ def _unnamed(reason, numbers):
     return [number for number in numbers if not re.search(r"#%d(?![0-9])" % number, reason)]
 
 
-def _regression_issues(manifest, repo, version):
-    """Open issues that count against the version (the rule is in the manifest and SIGNING.md)."""
+def _regression_issues(manifest, repo, version, published):
+    """Open issues that count against the version (the rule is in the manifest and SIGNING.md), and the
+    open issues created since the release became public that do not count: a report that names no
+    version is not found by the rule, so the person promoting is shown those."""
     rule = manifest["staged_exposure"]["regression_issues"]
     excluded = set(rule["excluded_labels"])
     pattern = _version_pattern(version)
     counted = []
+    since = []
     for issue in gh_pages("repos/%s/issues?state=open" % repo, None):
         if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
             raise GateError("the issues list holds an entry without a number")
@@ -1325,12 +1328,13 @@ def _regression_issues(manifest, repo, version):
         if not isinstance(labels, list):
             raise GateError("issue #%d has no label list" % issue["number"])
         names = set(label.get("name") if isinstance(label, dict) else label for label in labels)
-        if names & excluded:
-            continue
         texts = [issue.get(field) for field in rule["version_in"]]
-        if any(isinstance(text, str) and pattern.search(text) for text in texts):
+        if not names & excluded and any(isinstance(text, str) and pattern.search(text) for text in texts):
             counted.append(issue)
-    return counted
+        elif isinstance(issue.get("created_at"), str) \
+                and _parse_time(issue["created_at"], "issue #%d's created_at" % issue["number"]) >= published:
+            since.append(issue)
+    return counted, since
 
 
 def _others_changed(before, repo, own_id):
@@ -1424,9 +1428,18 @@ def cmd_promote(options):
         blockers.append("too early: %s. Wait, or start the promotion with the allow_early_promotion input set "
                         "to the reason" % age_text)
 
-    regressions = _regression_issues(manifest, repo, version)
-    named = ", ".join("#%d \"%s\"" % (issue["number"], " ".join(str(issue.get("title")).split())[:80])
-                      for issue in regressions)
+    regressions, since = _regression_issues(manifest, repo, version, published)
+
+    def titles(issues):
+        return ", ".join("#%d \"%s\"" % (issue["number"], " ".join(str(issue.get("title")).split())[:80])
+                         for issue in issues)
+
+    named = titles(regressions)
+    if since:
+        # Shown, never counted: a user's report often names no version, and only a person can tell.
+        lines.append("- Open issues created since the release became public that the rule does not count "
+                     "(%d; read them before promoting): %s%s"
+                     % (len(since), titles(since[:40]), "" if len(since) <= 40 else ", and more"))
     if not regressions:
         lines.append("- No open issue names %s." % version)
     elif options.allow_open_regressions and _unnamed(options.allow_open_regressions,

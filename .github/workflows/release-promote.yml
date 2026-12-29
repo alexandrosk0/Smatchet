@@ -61,9 +61,10 @@ on:
 permissions:
   contents: read
 
-# One promotion at a time, for any tag: each compares every other release before and after.
+# The group of the release run for the same tag, so a promotion and a release run of one tag never
+# overlap. Promotions of two tags could; only the newest prerelease can be promoted.
 concurrency:
-  group: release-promote
+  group: release-${{ inputs.tag }}
   cancel-in-progress: false
 
 jobs:
