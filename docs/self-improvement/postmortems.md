@@ -34,6 +34,23 @@
 
 <!-- Latest first. Append new entries at the top. -->
 
+## 2026-12-28 · PR #3443 · post-merge break: `develop` does not compile for the DX12 host
+
+### What escaped
+Every pull-request build. #3443 made `SmatchetImGuiHost.cpp` read `g_ui` without including the header that declares it. The Windows installer and the Unreal package could not be built from `develop` (`5b0d5a862`, merged 22:42 UTC) until this fix. A manual run of the installer job on an unrelated branch found it four hours later.
+
+### Root cause
+Only `SmatchetImGuiHost_DX12` compiles that file, and no default build reaches that target. The one pull-request job for it, `Packaging graph smoke`, was a Ninja dry run: it checks that the graph resolves and compiles nothing, and it was green. The job that does compile it, `Windows x64 installer smoke`, runs only after the merge, and the runs on `develop` since then were still waiting for a runner.
+
+### Preventing gate
+`Packaging graph smoke` now also compiles, without linking, what only the DX12/Unreal targets build: the host, the DX12 plugin libraries and the core sources with Unreal-only code (`scripts/ci/compile-dx12-only-objects.sh`). It takes the list from the build graph and fails if the list is empty. Without the include it fails with the same error.
+
+### Eval case
+none — not agent-reviewable (a missing include is for the compiler to find; the diff does not show which jobs compile the file).
+
+### Filed as
+Fixed in the PR that adds this entry.
+
 ## 2026-12-28 · PR #3371 · merged with three unanswered CodeRabbit findings
 
 ### What escaped

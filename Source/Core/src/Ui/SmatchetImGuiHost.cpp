@@ -64,6 +64,7 @@
 #include "SmatchetInputModifierBridge.h"
 #include "SmatchetTheme.h"
 #include "Ui/SmatchetTooltipWheelRouter.h"
+#include "Ui/SmatchetUiSession.h"
 
 namespace {
 
