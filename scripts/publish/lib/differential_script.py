@@ -325,6 +325,9 @@ SEQUENCES = {
     ],
     # The tracker is back; the driver waits until it has received both creates before these steps.
     "replay": [
+        # The sync at start may have listed the issues before the queue delivered them and store its answer after. The
+        # issues just made then have no status and no stored fields until the next sync, in either build.
+        step("sync.incremental", settle=True),
         step("offline.list_pending", {"limit": 200}),
         step("offline.prune_dead", cls="dry-run"),
         step("tickets.list_active", {"limit": 200}),

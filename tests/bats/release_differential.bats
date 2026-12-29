@@ -1326,6 +1326,17 @@ assert not refused, refused
 PY
 }
 
+@test "coverage: a replay session syncs before it lists what the queue delivered" {
+    "$PY" - "$REPO_ROOT/scripts/publish/lib" <<'PY'
+import sys
+sys.path.insert(0, sys.argv[1])
+import differential_script as script
+for session in ("replay", "github-replay"):
+    first = script.SEQUENCES[session][0]
+    assert first["command"] == "sync.incremental" and first["settle"], session
+PY
+}
+
 @test "coverage: a command or a Lua binding the script does not know fails" {
     cp "$REPO_ROOT/tests/contracts/commands.snap" "$W/commands.snap"
     grep -m1 '^command ' "$W/commands.snap" | sed -E 's/^command [^ ]+/command zz.brand_new/' >> "$W/commands.snap"
