@@ -34,6 +34,172 @@ it as `verify-upgrade`, the installer lane runs it on every `develop` commit, an
 "Release upgrade matrix" runs it with the newest published installer as the candidate when the script changes
 (`SIGNING.md`, "What a release run checks").
 
+Whether the new build behaves like the previous release is a third check:
+`scripts/publish/differential-run.py` installs the previous release and the candidate one after
+the other, sends both the same steps and compares what they answer, send, store and draw. See
+"Differential run" below. It wipes the same per-user directories, and it too refuses to start
+without `--disposable-machine`.
+
+## Differential run
+
+```bash
+python scripts/publish/differential-run.py run --candidate-installer <setup.exe> --repo <owner/name> \
+  --work <empty dir> --approved scripts/publish/differential-approved.json --disposable-machine
+```
+
+The steps come from the candidate's own command list, expanded by
+`scripts/publish/lib/differential_script.py`: each command is sent for real, as a dry run, or
+without its confirmation (a destructive command that must not run), or is excluded with a reason.
+The same file holds the JSON-RPC calls, the command-line runs, the Lua snippets (one call for
+each binding) and the screenshot scenarios. A command the candidate lists that the file does not
+classify ends the run; `differential-run.py coverage` checks the file against the frozen surfaces
+in `tests/contracts/`.
+
+Six streams are compared, each difference at the smallest unit that can be named:
+
+| Stream | What it holds |
+|---|---|
+| `surface` | the command list with parameters, the tool schemas, the Lua globals, the scenario names |
+| `answers` | every step's answer, member by member; exit code, stdout and stderr of the command-line runs; each session's exit code |
+| `requests` | what the build sent to the tracker stand-in: the writes in order with body and headers, the reads as a set |
+| `database` | the cache after each session: where it is, its format number, its schema, every row |
+| `files` | the settings and layout files after each session, and the names of every file in the user data |
+| `images` | seven screenshot scenarios, each drawn twice by each build |
+
+Eight rules make two runs comparable, and nothing else is left out: times that fall inside the run
+itself, the build's own version, the value of a credential setting (whether it is encrypted is
+kept), three columns of the queue tables that move with each replay tick, the tracker key a row
+is filed under as the row's identity (it is still compared as a value), the port and the log
+path in two `[spawn]` lines of the command-line client (every line stays, a warning included),
+the commit, build time and branch that the build's own `app.version` reports (the branch only as
+`git.branch`, and not when it reads `unknown` or `(detached)`; the report prints both branches, because a draft build is
+stamped with its branch and the release build of the same commit with its tag), and a process
+id, a clock time or a memory address inside a name (`Smatchet-<pid>.log`,
+`perf-snapshot-<time>.json`, `sol.gc@<address>`; how many there were stays in the name, except
+for the logs, whose number is printed: Windows may give two processes one id). The
+compiler and CMake versions a build reports are compared by major and minor only (the runner
+image moves by a patch between a draft run and the tag build; the report prints both). The
+pretty-printed version answer is compared by its layout (indentation, line breaks, names); its
+values must be the ones the one-line form printed in the same build, or the run fails. The surface stream also holds the
+names of the files the installer put beside the program. Each rule is a function in `scripts/publish/lib/differential.py` with
+a test for what it replaces and a test for what it must not hide
+(`tests/bats/release_differential.bats`).
+
+Images are compared build against build, never against a stored golden: a pixel counts as
+different above 4 steps in any channel. Each build draws a scenario twice. Pixels that differ
+between the OLD build's own two captures are left out; pixels that flicker in the candidate alone
+count as a difference; a candidate whose own captures disagree in more than 0.5 % of the picture
+fails the run for that scenario, and the other scenarios and streams are still compared. An OLD
+build whose two captures disagree that much is drawn up to twice more, and the first two captures
+that agree are compared; the report names them.
+
+### The approved-changes file
+
+`scripts/publish/differential-approved.json` names the previous release (`baseline`) and lists
+one entry for each intended difference:
+
+```json
+{"where": ["surface", "commands", "view.export"], "from": "<absent>", "to": {"destructive": false},
+ "kind": "intended", "why": "new command: export the active view", "ref": "#1234"}
+```
+
+- `where` is the path the run prints; `from` and `to` are the two values, exactly. An image
+  entry has a `region` (left, top, right, bottom) and `pixels` in their place: the region must
+  contain the changed pixels and be no more than 16 pixels wider on any side, and the number of
+  changed pixels must be within a quarter of `pixels` (or within 8, and never by more than 200).
+  When the OLD build draws a scenario in more than one way from run to run (the report's notes
+  say so), the entry may list the other measured differences in `other_draws`, each a `region`
+  and `pixels`; any other difference is still unapproved.
+- A difference that stays after later sessions is listed once, with those sessions; the entry
+  repeats them in `also_in`. The same difference in one session more is another difference.
+- `*` may stand for a row key or a list position only, never for a stream, a session, a file, a
+  table, a member name or a read request, and such an entry must say with `count` how many differences it names.
+- An entry that matches nothing fails the run, and so does one difference matched by two entries.
+- `kind` is `intended`, `regression` or `old-build-defect`. A release run refuses `regression`:
+  that kind exists for the pull-request lane, which compares two releases that are already
+  published.
+- `sometimes` is for a known defect that shows in some runs only (a race in a build that is
+  already published). It holds the reason, and it lifts one check: the entry may match nothing.
+  It does not widen the entry, which still names one place and one `from`/`to`. It is refused on
+  an `intended` entry and with `*`. `old-build-defect` is the kind for the release run: the OLD
+  build misbehaves in some runs and the candidate does not; it must carry `sometimes`. Every run
+  prints each such entry with `matched` or `matched nothing`, and the job summary counts them.
+  An ordinary entry at the same place and with the same `to` (or inside an element the
+  `sometimes` entry's `to` holds whole, with the same value there; a list inside that element
+  is not followed, and the entry's `from` is not checked in such a run) is not stale in a run where the
+  `sometimes` entry matched instead (an intended change on top of such a defect shows as one of
+  two differences). A publishing run must be given the version, the commit and the ref.
+  They belong to one pair of releases: when the next release becomes the old build, each is
+  justified again or left out, never carried over.
+
+Known for the first release file (candidate against v0.7.0): v0.7.0 loses the History and
+Comments fields from `fields.list_available` in some runs (#3482, fixed on develop; v0.6.9 has
+the same race), so the
+three lines `history`, `comments` and `total` 5 to 7 need `old-build-defect` entries with
+`sometimes`.
+
+What the run is told about the candidate is asserted, not compared, and no entry can approve it
+away: the version (`--candidate-version`), the commit it was built from (`--candidate-commit`,
+the commit `release.yml` proved) and, in a publishing run, the ref (`--candidate-ref`, the tag).
+- `ref` is the pull request that made the change, or the issue that tracks it.
+
+The run writes `proposed-entries.json` with an entry for each difference no entry names;
+`kind`, `why` and `ref` are left empty for a person to fill in. After a release is published, set
+`baseline` to its tag and empty the list, as for the package contents.
+
+### What it does not cover
+
+- **The pull-request lane can fail on a draw of v0.6.9 that was not measured yet.** v0.6.9 draws
+  several scenarios in more than one way from run to run. A red lane with an unapproved
+  `images / ... / pixels` line means "measure it and add it to `other_draws`", not that the
+  harness is broken. From v0.7.0 on the captures are the same each time.
+- **An old build that draws a scenario in more than one way.** The pair that agrees is compared,
+  and it may be the old build's wrong draw: a candidate that always draws what the old build drew
+  wrongly some of the time shows no difference, only the note. `other_draws` in an image entry
+  is not tied to that note either. Releases from v0.7.0 on draw the scenarios the same way each
+  time.
+- **The draft run in the installer lane** compares with the `baseline` of
+  `differential-approved.json` and does not check that it is the newest release; the deciding
+  run in `release.yml` does (`--expect-latest`).
+- **A request body the stand-in could not read to its end** is recorded without the body and is
+  not yet a failure of its own.
+- **The ticket-change monitor.** It is switched off in the run's settings: it polls the tracker
+  on a timer of its own, so what it sends depends on how long a session took.
+- **Which ref a build was made from, and how many logs it wrote**, are printed and not compared.
+  In `release.yml` the candidate's commit is asserted; in the draft lane and the pull-request
+  lane a wrong but well-formed 40-digit commit shows no difference.
+- **A setting whose name ends in `token`, `pat`, `secret`, `password` or `api_key`** has its
+  value replaced even when it is not a credential (a `next_page_token`); only whether it is
+  empty is compared.
+- **Jira only.** The tracker is a stand-in on `127.0.0.1`, and one exists for Jira alone. The
+  GitHub, Linear and Plane clients are not compared.
+- **The screenshots are as large as the runner's desktop allows.** The scenarios ask for a
+  1920x1009 window; on a smaller desktop both builds are clipped alike and what lies outside is
+  not compared. The report prints the size drawn.
+- **Requests to other hosts are not seen.** Only what a build sends to the stand-in is recorded.
+  Both builds run with the update check off and no AI provider configured.
+- **Some files are named, not read**: logs, images, crash dumps, and everything under `perf/`,
+  `screenshots/`, `bug_reports/`, `logs/` and `crashes/` in the user-data directory. Lock files,
+  `instance.json`, rotated logs and SQLite's journal files are not even named: whether they are
+  there when the build has quit is timing.
+- **The old build is not held to the script's expected outcomes.** A step it answers differently
+  is a difference and a note. A step it does not answer at all, or a session it does not end
+  cleanly, fails the run.
+- **Steps for a command only the candidate has** run in a session of their own, after everything
+  that is compared. Their outcome is checked and what they wrote to the tracker is printed, but
+  there is no old answer to compare with.
+- **Read requests are a set.** How often a build repeats a read depends on timing; a read that
+  only one build sends is a difference, and so is one sent three times more often, but a small
+  change in a count is only reported as a number.
+- **Timing answers are compared by shape.** For `perf.*`, thread dumps and the like, the keys and
+  types are compared and the values are not.
+- **The words that describe a command** (summary, description, help text) are not compared.
+- **Guards for a local user are off.** The builds run with `--ephemeral`, as every scripted run does.
+- **Scenarios that write no image are listed, not run**, and the `imgui.*` and `ai.*` Lua
+  bindings are compared by name only.
+- **Commands that are never sent** (they leave the machine, need a microphone or an AI provider)
+  are listed with their reason by `differential-run.py coverage`.
+
 ## Scripts
 
 - `scripts/publish/test-windows-version-info.py`
@@ -43,6 +209,7 @@ it as `verify-upgrade`, the installer lane runs it on every `develop` commit, an
   scenarios and screenshots against the shipped exe on DX12)
 - `scripts/publish/package-contents.py` (file lists and their comparison)
 - `scripts/publish/upgrade-matrix.py` (upgrade from each published release, uninstall, one downgrade)
+- `scripts/publish/differential-run.py` (the previous release and the candidate driven by one script and compared)
 
 ## Prerequisites
 
