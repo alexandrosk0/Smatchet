@@ -531,6 +531,15 @@ class AppController : public IAppThreading,
     void MarkAllPaneOwnedDirtyForTest() { MarkAllPaneOwnedDirty_(); }
     bool PaneOwnedIdsKnownForTest() const { return PaneOwnedIdsKnown_(); }
     bool FlushPaneOwnedPersistForTest(std::chrono::milliseconds timeout) { return paneOwnedPersist_.Flush(timeout); }
+    /// TEST SEAM (UI tests): a mark, and whether ticket `id` of the focused pane was edited by the user after it. UI
+    /// thread. No production caller.
+    std::uint64_t MarkUserEditsForTest();
+    bool UserEditedSinceForTest(const std::string& id, std::uint64_t mark);
+    /// TEST SEAM (headless AppController tests): queues `task` among the ticket saves, e.g. to hold back the ones
+    /// behind it. No production caller.
+    void QueueAmongTicketSavesForTest(std::function<void()> task) { (void)ticketSaves_.Post(std::move(task)); }
+    /// TEST SEAM (headless AppController tests): waits for the queued ticket saves. No production caller.
+    bool FlushTicketSavesForTest(std::chrono::milliseconds timeout) { return ticketSaves_.Flush(timeout); }
     /// Whether LaunchPaneOwnedRestore_ still has a restore in flight (tests wait for it to finish).
     bool PaneOwnedRestoreInFlightForTest() const { return paneOwnedRestoreLaunched_.load(); }
     /// Runs on the drain worker for each pane, after the drain copied the pane's state and before it takes the dirty
@@ -1582,8 +1591,11 @@ class AppController : public IAppThreading,
     /// modal fetch / post or a first-hover lazy fetch, without a full re-sync. The blob is
     /// built HERE, once per fetch — the grid cell only references the stored string per
     /// frame. UI-thread only (mirrors the optimistic-update path). No-op when both values
-    /// are unchanged.
-    void UpdateCachedCommentsFromThread(const std::string& issueId, const std::vector<TrackerIssueComment>& comments);
+    /// are unchanged, unless `afterOwnPost`.
+    /// `afterOwnPost`: the thread was read again because the user posted to it, so a sync or change check answered
+    /// before the post does not take the comment away again.
+    void UpdateCachedCommentsFromThread(const std::string& issueId, const std::vector<TrackerIssueComment>& comments,
+                                        bool afterOwnPost = false);
 
     /// Group names for `accountId` via the focused backend's ITrackerActivity. `error()` carries the
     /// user-facing message on no backend / no activity support / backend error. Off-UI (blocks on HTTP).
@@ -1929,11 +1941,13 @@ class AppController : public IAppThreading,
     SubmitThroughPendingActions_(const std::function<PendingActionSubmitResult(PendingActionQueueService&)>& submit);
     /// UpdateTicket's body for `ctx`, gated on `capturedGeneration` (the #1081 capture-then-check). Patches
     /// the row in memory at once and queues the SQLite save (then the saved row's apply to the grid) on `ticketSaves_`.
-    void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket);
+    /// `userEdit` false: `ticket` only gained what was read from the tracker, so a sync's newer row still replaces it.
+    void UpdateTicketInContext_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const CachedTicket& ticket,
+                                bool userEdit = true);
     /// Replace the row with `ticket.id` in ctx's grid, unless the pane switched tracker or the row is gone.
     /// Records the edit in ctx's refresh gate and returns its number there (0: nothing recorded).
     std::uint64_t PatchActiveTicketInPlace_(GridLiveContext& ctx, std::uint64_t capturedGeneration,
-                                            const std::string& capturedKey, const CachedTicket& ticket);
+                                            const std::string& capturedKey, const CachedTicket& ticket, bool userEdit);
     /// What ReadPaneRosterFromCache_ read: the pane's rows, and whether the pane had a recorded owned-id set.
     struct PaneRosterReadResult {
         std::vector<CachedTicket> Rows;
@@ -1955,13 +1969,20 @@ class AppController : public IAppThreading,
     /// `edit` is the number PatchActiveTicketInPlace_ gave it: once a later edit of the ticket is on screen the roster
     /// row stays as it is, and only the owned id is recorded. A row read from the tracker passes 0, so any edit still
     /// waiting for its save stays on screen. `onlyIfShown`: a pane without the row is left alone.
+    /// `userEdit` as for UpdateTicketInContext_: false neither replaces a shown row of another tracker
+    /// version nor adds one that is not shown.
     void ApplySavedRowToPane_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
-                              const CachedTicket& ticket, std::uint64_t edit, bool onlyIfShown = false);
+                              const CachedTicket& ticket, std::uint64_t edit, bool onlyIfShown = false,
+                              bool userEdit = true);
     /// Worker (`ticketSaves_`): write `ticket` under `capturedKey` into the cache it was queued against, then apply
     /// the saved row to ctx's roster (ApplySavedRowToPane_).
     void SaveTicketThenRefresh_(GridLiveContext& ctx, std::uint64_t capturedGeneration, const std::string& capturedKey,
                                 const CachedTicket& ticket, const std::weak_ptr<LocalCacheManager>& queuedCache,
-                                std::uint64_t edit);
+                                std::uint64_t edit, bool userEdit);
+    /// ITicketSyncDeps::ResaveShownRows for `ctx`: queues a save of the rows it shows then for `ids` on `ticketSaves_`,
+    /// behind the edits already waiting there. Any thread, without the roster lock held. Dropped when the pane switched
+    /// tracker, was retired or the cache was replaced: the next sync then repairs the row.
+    void ResaveShownRows_(GridLiveContext& ctx, const std::vector<std::string>& ids);
     /// The live context `target` was latched from, or null when that pane was retired or switched tracker
     /// since (its backend generation moved). Any thread: the map is read under gridContextsMutex_, and a
     /// context is never freed while the app runs (retired ones become husks).
