@@ -72,6 +72,7 @@ code() { sed 's://.*::' "$1" | tr -s ' \n' ' '; }
     all="$(code "$BOOTSTRAP")"
     grep -q 'if (FAILED(hr)) { d->HoldsPacingSignal = true;' <<<"$all"
     grep -q 'HoldsPacingSignal ? dx12wait::PacingWait::Signaled' <<<"$all"
+    grep -q '!CheckDeviceLost() && !HoldsPacingSignal' <<<"$all" # and does not wait for another one
     grep -q 'if (SignalFailed) { SignalFailed = FAILED(CommandQueue->Signal(Fence.Get(), FenceLastSignaledValue));' <<<"$all"
 }
 
