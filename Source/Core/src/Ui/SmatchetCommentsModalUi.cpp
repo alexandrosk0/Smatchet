@@ -411,7 +411,7 @@ void SyncPendingComments(AppController& app) {
     const std::string commentKind = PendingActionKindWire(PendingActionKind::CommentAdd);
     std::vector<PendingCommentView> views;
     // The same issue key can be another issue on another site, and another user's comment is theirs to see.
-    const auto isOfThisPane = [&st](const std::string& key) {
+    const auto isOfThisPane = [&](const std::string& key) {
         return key == st.PaneKey ||
                smatchet::cache_keys::IsSameLinearSiteIdentified(g_ui.cfg, st.PaneKey, key) || // known since the open
                smatchet::cache_keys::IsSameLinearSiteIdentified(g_ui.cfg, key, st.PaneKey);
