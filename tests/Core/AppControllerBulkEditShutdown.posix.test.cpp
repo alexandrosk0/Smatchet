@@ -19,6 +19,7 @@
 #include "../../Source/Core/src/Commands/Builtin/BuiltinCommands_Internal.h"
 
 #include "AppController.h"
+#include "BackendAuditTrail.h"
 #include "CachedTicketTypes.h"
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
@@ -30,6 +31,7 @@
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Sync/PendingCreateHold.h"
 #include "Sync/QueuedRowDiscards.h"
@@ -44,6 +46,7 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
+#include <fstream>
 #include <functional>
 #include <memory>
 #include <mutex>
@@ -894,6 +897,47 @@ TEST_CASE("an unapplied edit that wrote a document puts it into the ticket (#282
     ticket.fieldRichValues["description"] = "old";
     edits.ApplyTo("key", ticket);
     CHECK(ticket.fieldRichValues["description"] == "old");
+}
+
+TEST_CASE("an edit job a quit destroyed is audited under the one who started it, not as the user's") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    std::vector<std::string> sources;
+    const auto lane = std::make_shared<smatchet::cmd::SerialWorkLane>();
+    PaletteThreading threading;
+    {
+        const FieldEditAuditSource::ScopedOverride byScript(FieldEditAuditSource::kLua);
+        smatchet::cmd::SerialWorkLane::Job job;
+        job.Run = []() {};
+        job.OnUnrun = [&sources]() { sources.push_back(FieldEditAuditSource::Current()); };
+        lane->Submit(threading, std::move(job));
+    }
+    threading.Held = nullptr;
+    CHECK(sources == std::vector<std::string>{"lua"});
+
+    // And the queued row's audit entry, written by the shutdown's own worker.
+    TempDb db("unrun_audit_source.sqlite");
+    {
+        CountingBackendFactory* factory = nullptr;
+        std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+        UnrunFieldEditJob unrun;
+        unrun.Target = app->LatchPendingActionTarget();
+        unrun.Field = app->FindFieldSnapshotById(kFieldId);
+        REQUIRE(unrun.Field);
+        unrun.Rows.push_back(UnrunFieldEditRow{"PROJ-1", {"b"}});
+        const FieldEditAuditSource::ScopedOverride byScript(FieldEditAuditSource::kLua);
+        app->StashUnrunFieldEdits(std::move(unrun));
+    }
+    CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-1"});
+    std::ifstream audit(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
+    int edits = 0;
+    for (std::string line; std::getline(audit, line);) {
+        if (line.find("\"field_edit_diff\"") != std::string::npos) {
+            ++edits;
+            CAPTURE(line);
+            CHECK(line.find("\"source\":\"lua\"") != std::string::npos);
+        }
+    }
+    CHECK(edits == 2); // begin and result
 }
 
 TEST_CASE("jobs a quit destroyed are queued as if each ran after the one before (#2826)") {

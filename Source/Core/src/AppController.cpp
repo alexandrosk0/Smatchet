@@ -94,6 +94,7 @@
 #include "Sync/PendingActionQueueService.h"
 
 #include "EditMetaCacheService.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "FieldEditPipelineService.h"
 #include "ConnectivityMonitorService.h"
 #include "AttachmentAppUpdateService.h"
@@ -338,6 +339,8 @@ std::size_t AppController::QueueUnrunFieldEditJobs_(const std::vector<UnrunField
             lost += job.Rows.size();
             continue;
         }
+        const FieldEditAuditSource::ScopedOverride attribution(job.AuditSource != nullptr ? job.AuditSource
+                                                                                          : FieldEditAuditSource::kUi);
         for (const UnrunFieldEditRow& row : RowsToQueue(job)) {
             // Each row is queued before the next is built, which may edit the same ticket again and needs its base.
             std::string error;
@@ -364,6 +367,7 @@ std::size_t AppController::QueueUnrunFieldEditJobs_(const std::vector<UnrunField
 
 void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
     const std::size_t rows = job.Rows.size();
+    job.AuditSource = FieldEditAuditSource::Current(); // the lane calls this under the submitter's
     bool lost = false;
     {
         std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);

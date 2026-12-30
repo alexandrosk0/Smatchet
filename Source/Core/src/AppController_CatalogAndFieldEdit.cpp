@@ -922,12 +922,6 @@ AppController::TicketsSnapshotForTarget_(const PendingActionTarget& target) cons
     return ctx != nullptr ? ctx->ActiveTicketsSnapshot() : nullptr;
 }
 
-std::shared_ptr<const std::vector<CachedTicket>>
-AppController::TicketsSnapshotForScript_(const PendingActionTarget& target) const {
-    const std::shared_ptr<const std::vector<CachedTicket>> rows = TicketsSnapshotForTarget_(target);
-    return !rows || ShowsRowsOf_(target.BackendKey) ? rows : std::make_shared<const std::vector<CachedTicket>>();
-}
-
 void AppController::UpdateTicketForTarget_(const PendingActionTarget& target, const CachedTicket& ticket, bool queued) {
     GridLiveContext* ctx = liveContextForTarget_(target);
     if (ctx == nullptr) {

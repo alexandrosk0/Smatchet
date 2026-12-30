@@ -169,7 +169,7 @@ static void LuaMergeIssueCreateSpec(IssueDraft& draft, IssueTableSerializer::Scr
 // Sol-free interface methods kept on AppController (see AppController.h); Impl forwards to app_.
 std::vector<CachedTicket> AppController::LuaGetActiveTicketsBind() {
     const PendingActionTarget target = LatchPendingActionTarget();
-    const auto snap = TicketsSnapshotForScript_(target);
+    const auto snap = TicketsSnapshotForScript(target);
     if (!snap) {
         return {};
     }
