@@ -156,6 +156,44 @@ function(smatchet_prepare_cpr)
     set(CURL_ZLIB OFF CACHE BOOL "Disable optional curl zlib support" FORCE)
 endfunction()
 
+# A git clone has no time limit of its own: when the server stops sending, the configure step waits
+# until the CI job is cancelled. With these two variables git gives up after a minute without data,
+# and FetchContent's clone script tries again (three times in all). They reach git because every
+# child process of this configure inherits them. A variable the caller has set is kept; http.lowSpeed*
+# from the git configuration is not, because git lets the environment win.
+# They count once the connection is up: a server that goes silent during the TLS handshake costs 300
+# seconds a try, a limit of libcurl for which git has no setting.
+function(smatchet_limit_stalled_git_transfers)
+    if(NOT DEFINED ENV{GIT_HTTP_LOW_SPEED_LIMIT})
+        set(ENV{GIT_HTTP_LOW_SPEED_LIMIT} 1) # bytes per second: slow is fine, silent is not
+    endif()
+    if(NOT DEFINED ENV{GIT_HTTP_LOW_SPEED_TIME})
+        set(ENV{GIT_HTTP_LOW_SPEED_TIME} 60) # seconds
+    endif()
+endfunction()
+
+# Time limits of an archive download, in seconds: without data, and for one try as a whole. The second
+# also covers the TLS handshake, which the first does not. After a timeout CMake 3.27 and later tries
+# again, up to six times in all; an older one stops.
+set(SMATCHET_ARCHIVE_TIME_LIMITS INACTIVITY_TIMEOUT 60 TIMEOUT 120)
+
+# nlohmann/json pin: the release archive (111 KB: headers, CMake files, natvis, licence), because a
+# clone brings the whole history of a header-only library (331 MB). Its files are the ones of the
+# commit below. scripts/dev/gen-sbom.py reads these three values. To bump: change the version, take
+# the archive's SHA-256 from a download of the URL below, and the commit from
+#   git ls-remote https://github.com/nlohmann/json.git refs/tags/v<version>
+set(SMATCHET_JSON_VERSION "3.11.3")
+set(SMATCHET_JSON_SHA256 "d6c65aca6b1ed68e7a182f4757257b107ae403032760ed6ef121c9d55e81757d")
+set(SMATCHET_JSON_GIT_COMMIT "9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03")
+
+function(smatchet_declare_json)
+    FetchContent_Declare(json
+        URL "https://github.com/nlohmann/json/releases/download/v${SMATCHET_JSON_VERSION}/json.tar.xz"
+        URL_HASH "SHA256=${SMATCHET_JSON_SHA256}"
+        ${SMATCHET_ARCHIVE_TIME_LIMITS}
+        DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
+endfunction()
+
 # libcurl pin. cpr 1.9.2 bundles libcurl 7.80.0 (November 2021), which has a long list of
 # published vulnerabilities; cpr itself cannot move (1.10 and later need C++17). FetchContent
 # keeps the FIRST declaration of a name, so declaring `curl` here, before cpr's CMakeLists runs,
@@ -174,6 +212,7 @@ function(smatchet_declare_curl)
     FetchContent_Declare(curl
         URL "https://github.com/curl/curl/releases/download/curl-${_curl_tag}/curl-${SMATCHET_CURL_VERSION}.tar.xz"
         URL_HASH "SHA256=${SMATCHET_CURL_SHA256}"
+        ${SMATCHET_ARCHIVE_TIME_LIMITS}
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 
     # TLS backend. cpr 1.9.2 selects it with the pre-7.81 option names (CMAKE_USE_SCHANNEL,
