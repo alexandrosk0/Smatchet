@@ -144,6 +144,16 @@ class RecordingTracker:
                     if request["method"] not in READ_METHODS
                     and not (request["method"] == "POST" and request["path"] == self.create_path and request["status"] == 201)]
 
+    def refused_since(self, mark):
+        """Copies of the requests since `mark` that did not carry the right credentials."""
+        with self._lock:
+            return [dict(request) for request in self._requests[mark:] if request["status"] == 401]
+
+    def accepted_since(self, mark):
+        """How many requests since `mark` carried the right credentials and were answered."""
+        with self._lock:
+            return sum(1 for request in self._requests[mark:] if request["status"] < 400)
+
     def requests_since(self, mark):
         """Copies of everything recorded since `mark`, in the order it arrived."""
         with self._lock:

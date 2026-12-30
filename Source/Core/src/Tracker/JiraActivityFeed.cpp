@@ -223,7 +223,7 @@ std::vector<TrackerActivityEntry> EntriesFromIssueJson(const nlohmann::json& iss
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                               const std::string& dayTo, const std::string& projectScope,
-                              TrackerActivityProgress& progress) {
+                              TrackerActivityProgress& progress, const ActivityCancelled& cancelled) {
     using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
     std::vector<TrackerActivityEntry> outEntries;
     std::string outError;
@@ -233,7 +233,7 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
     if (accountId.empty()) {
         return FeedResult::Ok(std::move(outEntries));
     }
-    activityCancel_.store(false);
+    const std::function<bool()> stopped = activityCancels_.Probe(cancelled);
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg);
@@ -245,18 +245,18 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
     const int kMaxPages =
         smatchet::limits::Get().JiraActivityMaxPages; // activity window — bounded scan, not a full sync
     for (int page = 1; page <= kMaxPages; ++page) {
-        if (activityCancel_.load()) {
+        if (stopped()) {
             break;
         }
         std::string pageUrl = baseSearchUrl;
         if (!nextPageToken.empty()) {
             pageUrl += "&nextPageToken=" + UrlEncode(nextPageToken);
         }
-        const auto fetched = TrackerGetJsonOrLogError("JiraClient", pageUrl, headers, "activity search",
-                                                      "account=" + TruncateForLog(accountId, 40), cpr::Parameters(),
-                                                      [this]() { return activityCancel_.load(); });
+        const auto fetched =
+            TrackerGetJsonOrLogError("JiraClient", pageUrl, headers, "activity search",
+                                     "account=" + TruncateForLog(accountId, 40), cpr::Parameters(), stopped);
         if (!fetched) {
-            return FeedResult::Err(activityCancel_.load() ? TrackerErrorCancelled() : fetched.error());
+            return FeedResult::Err(stopped() ? TrackerErrorCancelled() : fetched.error());
         }
         try {
             const nlohmann::json& j = fetched.value();
@@ -267,7 +267,7 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
             const nlohmann::json& issues = j["issues"];
             progress.Total.fetch_add(static_cast<int>(issues.size()));
             for (const auto& issue : issues) {
-                if (activityCancel_.load()) {
+                if (stopped()) {
                     break;
                 }
                 std::vector<TrackerActivityEntry> entries =
@@ -288,7 +288,7 @@ JiraClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accou
         }
     }
 
-    return smatchet::activityfeed::Finish(std::move(outEntries), activityCancel_.load());
+    return smatchet::activityfeed::Finish(std::move(outEntries), stopped());
 }
 
-void JiraClient::ClearUserActivity() { activityCancel_.store(true); }
+void JiraClient::ClearUserActivity() { activityCancels_.CancelRunning(); }

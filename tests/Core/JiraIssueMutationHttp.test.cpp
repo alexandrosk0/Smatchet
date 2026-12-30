@@ -8,6 +8,7 @@
 // ConfigManager::Load() per request, so cases run under TestEnvGuard with the loopback config
 // saved into the guard's private dir (PlaneIssueMutationHttp precedent).
 
+#include "AuditEventWindow.h"
 #include "HttpRequestCapture.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
@@ -22,6 +23,7 @@
 
 #include <mutex>
 #include <string>
+#include <vector>
 
 namespace {
 
@@ -208,4 +210,157 @@ TEST_CASE("JiraClient::AddIssueToSprint classifies the POST failure status into 
 
 TEST_CASE("Jira holds one assignee, so an assignee edit needs no re-read") {
     CHECK_FALSE(JiraClient().ReplacesAllAssignees());
+}
+
+TEST_CASE("JiraClient: a parent copied from a row is sent as its key") {
+    JiraClient client;
+    IssueDraft draft;
+    draft.ProjectKey = "SMT";
+    draft.IssueTypeName = "Task";
+    draft.ParentKey = "SMT-3 - Some summary";
+    draft.FieldValues["summary"] = "t";
+    const auto created = client.BuildCreatePayload(draft, {});
+    const auto updated = client.BuildUpdatePayload(draft, {});
+    REQUIRE(created.has_value());
+    REQUIRE(updated.has_value());
+    const nlohmann::json parent = {{"key", "SMT-3"}};
+    CHECK(created.value()["parent"] == parent);
+    CHECK(updated.value()["parent"] == parent);
+}
+
+// #3317: a catalog without a project lists one type per name, and its id can belong to another project.
+TEST_CASE("JiraClient::CreateIssue takes the type of the issue's own project when Jira refuses the type") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackJiraConfig(fx);
+    JiraClient client;
+    const std::string kCreate = "/rest/api/3/issue";
+    const std::string kProject = "/rest/api/3/project/SMT";
+    const std::string kTypeRefused = R"({"errorMessages":[],"errors":{"issuetype":"Specify a valid issue type"}})";
+
+    IssueDraft draft;
+    draft.ProjectKey = "SMT";
+    draft.IssueTypeId = "10004";
+    draft.IssueTypeName = "Story";
+    draft.FieldValues["summary"] = "t";
+    TrackerField types;
+    types.Id = "issuetype";
+    TrackerFieldOption story;
+    story.Id = "10004";
+    story.Value = "Story";
+    types.AllowedValueOptions.push_back(story);
+
+    std::mutex sentMutex;
+    std::vector<nlohmann::json> sent;
+    JiraCatalogHttpFixture::ScopedRequestObserver observer(fx, [&](const httplib::Request& req) {
+        if (req.method == "POST") {
+            std::lock_guard<std::mutex> lock(sentMutex);
+            sent.push_back(nlohmann::json::parse(req.body)["fields"]);
+        }
+    });
+    const auto create = [&]() {
+        const auto payload = client.BuildCreatePayload(draft, {types});
+        REQUIRE(payload.has_value());
+        return client.CreateIssue(payload.value());
+    };
+    // The project's own list; the create is accepted from then on.
+    const auto listTypes = [&](const std::vector<nlohmann::json>& listed) {
+        const nlohmann::json issueTypes(listed);
+        fx.ScriptHandler(kProject, [&fx, kCreate, issueTypes](const httplib::Request&) {
+            fx.ScriptRaw(kCreate, 201, R"({"key":"SMT-9"})", "application/json", "POST");
+            return nlohmann::json{{"key", "SMT"}, {"issueTypes", issueTypes}};
+        });
+    };
+    const auto type = [](const char* id, const char* name) { return nlohmann::json{{"id", id}, {"name", name}}; };
+    fx.ScriptRaw(kCreate, 400, kTypeRefused, "application/json", "POST");
+
+    SUBCASE("the type of the same name is sent instead") {
+        SUBCASE("named by the draft") {}
+        SUBCASE("named by the catalog only") { draft.IssueTypeName.clear(); }
+        listTypes({type("10001", "Epic"), type("10008", "Story")});
+        const auto created = create();
+        REQUIRE(created.has_value());
+        CHECK(created.value() == "SMT-9");
+        REQUIRE(sent.size() == 2);
+        CHECK(sent[0] ==
+              nlohmann::json{{"project", {{"key", "SMT"}}}, {"issuetype", {{"id", "10004"}}}, {"summary", "t"}});
+        CHECK(sent[1] ==
+              nlohmann::json{{"project", {{"key", "SMT"}}}, {"issuetype", {{"id", "10008"}}}, {"summary", "t"}});
+    }
+    SUBCASE("an accepted type is not looked up") {
+        fx.ScriptRaw(kCreate, 201, R"({"key":"SMT-9"})", "application/json", "POST");
+        CHECK(create().has_value());
+        CHECK(sent.size() == 1);
+        CHECK(fx.RequestCount(kProject) == 0);
+    }
+    SUBCASE("the refusal stands") {
+        SUBCASE("when the project has no such type") { listTypes({type("10001", "Epic")}); }
+        SUBCASE("when the name is not unique") { listTypes({type("10008", "Story"), type("10009", "Story")}); }
+        SUBCASE("when the project lists the refused id itself") {
+            listTypes({type("10004", "User Story"), type("10008", "story")});
+        }
+        SUBCASE("when the project cannot be read") { fx.ScriptStatus(kProject, 403); }
+        SUBCASE("when the project's types are unreadable") {
+            listTypes({nlohmann::json{{"id", "10008"}, {"name", nullptr}}, type("10001", "Epic")});
+        }
+        SUBCASE("when the draft names another type than its id has") {
+            draft.IssueTypeName = "Bug";
+            listTypes({type("10008", "Bug")});
+        }
+        const auto created = create();
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().Kind == TrackerErrorKind::InvalidRequest);
+        CHECK(created.error().Detail.find("Specify a valid issue type") != std::string::npos);
+        CHECK(sent.size() == 1);
+    }
+    SUBCASE("a lookup that may work later leaves the create to be repeated, since nothing was created") {
+        TrackerErrorKind kind = TrackerErrorKind::Transport;
+        SUBCASE("the connection is lost") { fx.ScriptCutOff(kProject, 200, R"({"issueTypes":[)"); }
+        SUBCASE("the server fails") {
+            fx.ScriptStatus(kProject, 503);
+            kind = TrackerErrorKind::ServerError;
+        }
+        const auto created = create();
+        REQUIRE_FALSE(created.has_value());
+        CHECK(created.error().Kind == kind);
+        CHECK(created.error().RequestNotSent);
+        CHECK(created.error().CanRepeatQueuedWrite());
+        CHECK(sent.size() == 1);
+    }
+    SUBCASE("a second send whose answer is lost may have created the issue") {
+        fx.ScriptHandler(kProject, [&](const httplib::Request&) {
+            fx.ScriptCutOff(kCreate, 201, R"({"key":)", "POST");
+            return nlohmann::json{{"issueTypes", nlohmann::json::array({type("10008", "Story")})}};
+        });
+        const auto created = create();
+        REQUIRE_FALSE(created.has_value());
+        CHECK_FALSE(created.error().CanRepeatQueuedWrite());
+        CHECK(sent.size() == 2);
+    }
+    SUBCASE("the audit trail has one result, with the type sent last") {
+        fx.ScriptHandler(kProject, [&](const httplib::Request&) {
+            return nlohmann::json{{"issueTypes", nlohmann::json::array({type("10008", "Story")})}};
+        });
+        const smatchet_tests::AuditEventWindow audit;
+        CHECK_FALSE(create().has_value());
+        bool read = false;
+        const std::vector<nlohmann::json> failed = audit.FailedResults("issue_create", read);
+        CHECK(read);
+        REQUIRE(failed.size() == 1);
+        const std::string event = failed[0].dump();
+        CHECK(event.find("10008") != std::string::npos);
+        CHECK(event.find("10004") == std::string::npos);
+        CHECK(event.find("__issuetype_name") == std::string::npos);
+    }
+    SUBCASE("only a refusal of the type is answered with another type") {
+        SUBCASE("another field") {
+            fx.ScriptRaw(kCreate, 400, R"({"errors":{"summary":"too long"}})", "application/json", "POST");
+        }
+        SUBCASE("a server error, after which the issue may exist") {
+            fx.ScriptRaw(kCreate, 500, kTypeRefused, "application/json", "POST");
+        }
+        listTypes({type("10008", "Story")});
+        CHECK_FALSE(create().has_value());
+        CHECK(fx.RequestCount(kProject) == 0);
+    }
 }

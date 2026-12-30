@@ -51,7 +51,7 @@ Result<nlohmann::json, TrackerError> FetchOrgTeams(const std::string& baseUrl, c
     using TeamsResult = Result<nlohmann::json, TrackerError>;
     TeamsResult teams = TrackerGetJson("GitHubClient", baseUrl + "/orgs/" + org + "/teams?per_page=100", headers,
                                        "org teams", cpr::Parameters(), cancelled);
-    if (cancelled()) {
+    if (cancelled && cancelled()) {
         return TeamsResult::Err(TrackerErrorCancelled());
     }
     if (!teams) {
@@ -70,10 +70,10 @@ Result<nlohmann::json, TrackerError> FetchOrgTeams(const std::string& baseUrl, c
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                                 const std::string& dayTo, const std::string& projectScope,
-                                TrackerActivityProgress& progress) {
+                                TrackerActivityProgress& progress, const ActivityCancelled& cancelled) {
     using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
     std::vector<TrackerActivityEntry> outEntries;
-    const CancelCallback cancelled = ActivityCancelProbe();
+    const std::function<bool()> stopped = activityCancels_.Probe(cancelled);
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return FeedResult::Err(TrackerErrorAuth("GitHub PAT is not configured."));
@@ -94,15 +94,15 @@ GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
 
     const int kMaxPages = smatchet::limits::Get().GitHubActivityMaxPages; // bounded scan, not a full sync
     for (int page = 1; page <= kMaxPages; ++page) {
-        if (cancelled()) {
+        if (stopped()) {
             break;
         }
         const std::string pageUrl = eventsBase + "?per_page=100&page=" + std::to_string(page);
         const auto fetched =
             TrackerGetJsonOrLogError("GitHubClient", pageUrl, headers, "issue-events fetch",
-                                     "account=" + TruncateForLog(accountId, 40), cpr::Parameters(), cancelled);
+                                     "account=" + TruncateForLog(accountId, 40), cpr::Parameters(), stopped);
         if (!fetched) {
-            return FeedResult::Err(cancelled() ? TrackerErrorCancelled() : fetched.error());
+            return FeedResult::Err(stopped() ? TrackerErrorCancelled() : fetched.error());
         }
         const nlohmann::json& events = fetched.value();
         if (!events.is_array()) {
@@ -123,14 +123,14 @@ GitHubClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
         }
     }
 
-    return smatchet::activityfeed::Finish(std::move(outEntries), cancelled());
+    return smatchet::activityfeed::Finish(std::move(outEntries), stopped());
 }
 
 Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                                 const std::string& accountId) {
+                                                                                 const std::string& accountId,
+                                                                                 const ActivityCancelled& cancelled) {
     using GroupsResult = Result<std::vector<std::string>, TrackerError>;
     std::vector<std::string> outGroupNames;
-    const CancelCallback cancelled = ActivityCancelProbe();
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return GroupsResult::Err(TrackerErrorAuth("GitHub PAT is not configured."));
@@ -168,7 +168,7 @@ Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames
             const std::string membershipUrl =
                 auth.BaseUrl + "/orgs/" + org + "/teams/" + slug + "/memberships/" + UrlEncode(accountId);
             const cpr::Response membership = TrackerGetLogged("GitHubClient", membershipUrl, headers, cancelled);
-            if (cancelled()) {
+            if (cancelled && cancelled()) {
                 return GroupsResult::Err(TrackerErrorCancelled());
             }
             if (membership.status_code == 200) {
@@ -186,10 +186,10 @@ Result<std::vector<std::string>, TrackerError> GitHubClient::FetchUserGroupNames
 }
 
 Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(const TrackerConfig& cfg,
-                                                                               const std::string& groupName) {
+                                                                               const std::string& groupName,
+                                                                               const ActivityCancelled& cancelled) {
     using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outMembers;
-    const CancelCallback cancelled = ActivityCancelProbe();
     const smatchet::github::GitHubRequestAuth auth = ResolveAuth(&cfg);
     if (auth.Pat.empty()) {
         return MembersResult::Err(TrackerErrorAuth("GitHub PAT is not configured."));
@@ -232,7 +232,7 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
 
     const std::string membersUrl = auth.BaseUrl + "/orgs/" + org + "/teams/" + slug + "/members?per_page=100";
     const cpr::Response resp = TrackerGetLogged("GitHubClient", membersUrl, headers, cancelled);
-    if (cancelled()) {
+    if (cancelled && cancelled()) {
         return MembersResult::Err(TrackerErrorCancelled());
     }
     if (resp.status_code != 200) {
@@ -265,9 +265,4 @@ Result<std::vector<TrackerUser>, TrackerError> GitHubClient::FetchGroupMembers(c
     return MembersResult::Ok(std::move(outMembers));
 }
 
-void GitHubClient::ClearUserActivity() { activityCancels_.fetch_add(1); }
-
-ITrackerIssueReader::CancelCallback GitHubClient::ActivityCancelProbe() const {
-    const unsigned before = activityCancels_.load();
-    return [this, before]() { return activityCancels_.load() != before; };
-}
+void GitHubClient::ClearUserActivity() { activityCancels_.CancelRunning(); }

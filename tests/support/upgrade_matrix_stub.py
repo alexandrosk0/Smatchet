@@ -49,6 +49,9 @@ FAULTS = (
     "uninstall-deletes-scripts", "uninstall-deletes-logged-scripts", "uninstall-ignores-held-script", "refused-uninstall-removes", "refused-uninstall-unregisters", "refused-uninstall-never-ends", "dangling-user-file", "rebind-panes", "stale-query", "replay-again-at-quit", "requeue-at-quit", "replay-also-edits", "edit-at-second-start", "views-emptied-at-offline-quit", "views-emptied-at-replay-quit", "panes-rebound-at-offline-quit", "views-emptied-at-last-quit", "panes-rebound-at-last-quit", "requeue-at-last-quit", "old-edits-online", "settings-reset-at-offline-quit", "settings-reset-at-replay-quit", "settings-reset-at-last-quit", "tickets-dropped-at-last-quit", "ticket-fields-dropped-at-last-quit", "second-key-at-last-quit", "rekeyed-at-last-quit", "uninstall-ends-late", "uninstall-never-ends", "uninstall-exits-nonzero", "old-installer-resets-hooks", "hooks-rewritten-around-edit", "hooks-rewritten-at-start", "known-exit-crash", "candidate-exit-crash", "old-exit-other", "old-exit-crash-online", "old-dies-idle-offline",
     "older-queue-stays", "older-queue-not-told", "older-queue-unreadable",
     "old-forgets-setting", "old-drops-newer-setting",
+    "token-lost", "token-lost-at-replay-quit", "token-not-saved", "token-of-other-site", "old-loses-token",
+    "old-pane-goes-back", "pane-never-follows",
+    "token-garbled", "token-site-lost-at-replay-quit", "token-lost-at-last-quit",
 )
 FAULT = os.environ.get("STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -87,6 +90,18 @@ def read_json(path, default):
 
 
 # --------------------------------------------------------------------------- installer and uninstaller
+
+
+def sealed(token):
+    """A saved token as a real build writes it: a new value at each save, and never the token in plain."""
+    pad = os.urandom(32)
+    raw = token.encode("utf-8").ljust(32, b"\0")
+    return (pad + bytes(a ^ b for a, b in zip(raw, pad))).hex() if token else ""
+
+
+def unsealed(text):
+    raw = bytes.fromhex(text)
+    return bytes(a ^ b for a, b in zip(raw[:32], raw[32:])).rstrip(b"\0").decode("utf-8")
 
 
 def install(version):
@@ -207,6 +222,10 @@ class App:
             write(os.path.join(INSTALL_DIR, HOOKS), "-- hooks\n")
         self.config_path = os.path.join(USER_DATA, "smatchet_config.json")
         self.config = read_json(self.config_path, {})
+        # The environment wins over the saved token, and is saved in its place, as in a real build.
+        given = os.environ.get("SMATCHET_TRACKER_TOKEN", "")
+        self.tracker_token = given or unsealed(self.config.get("token_enc", ""))
+        self.token_site = None if given else self.config.get("token_site")  # None: the site in use
         self.config.setdefault("read_only_mode", True)
         self.config.setdefault("layout_schema_version", 10)
         if self.current:  # a setting no older build has; one that finds it in the file leaves it there
@@ -304,6 +323,13 @@ class App:
         write(self.drafts_path, json.dumps({"version": 1, "drafts": rows}, ensure_ascii=False))
 
     def apply_faults_on_start(self):
+        # A build that cannot read the token another version saved. (Only a candidate's own data has a drafts file.)
+        if not os.environ.get("SMATCHET_TRACKER_TOKEN") and (
+                FAULT == "token-lost" and self.current
+                or FAULT == "old-loses-token" and not self.current and os.path.exists(self.drafts_path)):
+            self.tracker_token = ""
+        if FAULT == "token-garbled" and self.current and not os.environ.get("SMATCHET_TRACKER_TOKEN"):
+            self.tracker_token = "garbled"
         if not self.current:
             if FAULT == "old-empties-drafts" and os.path.exists(self.drafts_path):
                 self.save_drafts([])
@@ -363,8 +389,18 @@ class App:
         if FAULT == "lose-config" and self.config.get("domain"):
             self.config["log_min_level"] = "info"
 
+    def with_token(self, config):
+        """`config` as it is written: with the token, encrypted anew."""
+        written = dict(config, token_enc=sealed(self.tracker_token))
+        if self.current:  # no build up to 0.7.0 notes the site
+            written["token_site"] = ("http://other.invalid" if FAULT == "token-of-other-site"
+                                     else self.token_site or config.get("domain", ""))
+        if FAULT == "token-not-saved":
+            del written["token_enc"]
+        return written
+
     def save(self):
-        write(self.config_path, json.dumps(self.config, indent=1))
+        write(self.config_path, json.dumps(self.with_token(self.config), indent=1))
         write(os.path.join(USER_DATA, "smatchet_views.json"), json.dumps(self.views, indent=1))
         write(os.path.join(USER_DATA, "smatchet_panes.json"), json.dumps(self.panes, indent=1))
         lines = ["[Window][Log]", "Pos=0,0", "DockId=0x0000000A,1", ""]
@@ -378,7 +414,9 @@ class App:
         domain = self.config.get("domain")
         if not domain or self.config.get("tracker_type") != "Jira":
             raise OSError("no tracker configured")
-        credentials = "%s:%s" % (self.config.get("email", ""), os.environ.get("SMATCHET_TRACKER_TOKEN", ""))
+        if not self.tracker_token or self.current and self.token_site not in (None, domain):
+            raise OSError("no token for this site")  # as a real build: it sends nothing at all
+        credentials = "%s:%s" % (self.config.get("email", ""), self.tracker_token)
         request = urllib.request.Request(
             domain + path, data=None if body is None else json.dumps(body).encode("utf-8"), method=method,
             headers={"Authorization": "Basic " + base64.b64encode(credentials.encode()).decode(),
@@ -461,6 +499,12 @@ class App:
         return {"creates": {"items": [{"id": r[0], "attempts": r[1], "payload": r[2]} for r in rows], "total": len(rows)},
                 "fieldEdits": {"items": [], "total": 0}}
 
+    def activate(self, view):
+        """Makes `view` the active one; the pane with the focus follows it."""
+        for pane in self.panes["panes"]:
+            if pane["id"] == self.panes["focused"]:
+                pane["viewId"], pane["title"] = view["id"], view["name"]
+
     def run(self, name, args):
         """Returns the command's data, or raises ValueError(code) for a refusal."""
         if name == "app.version":
@@ -497,11 +541,15 @@ class App:
             view = {"id": args["name"].lower().replace(" ", "_"), "name": args["name"], "jql": args.get("jql", ""),
                     "fields": ["summary", "status"]}
             self.views.append(view)
-            for pane in self.panes["panes"]:  # a new view becomes the active one; the focused pane follows it
-                if pane["id"] == self.panes["focused"]:
-                    pane["viewId"], pane["title"] = view["id"], view["name"]
+            if not (FAULT == "old-pane-goes-back" and not self.current or FAULT == "pane-never-follows"):
+                self.activate(view)
             self.save()
             return dict(view, created=True)
+        if name == "view.activate":
+            if FAULT != "pane-never-follows":
+                self.activate(next(v for v in self.views if v["id"] == args["id"]))
+            self.save()
+            return {"activated": args["id"]}
         if name == "view.list":
             return {"items": self.views}
         if name == "pane.new":
@@ -568,8 +616,14 @@ class App:
                 write(os.path.join(USER_DATA, "smatchet_panes.json"),
                       json.dumps({"focused": first["id"], "panes": rebound}, indent=1))
             if self.current and self.config.get("domain"):
+                if FAULT == "token-lost-at-replay-quit" and getattr(self, "delivered", None):
+                    self.tracker_token = ""
+                if FAULT == "token-site-lost-at-replay-quit" and getattr(self, "delivered", None):
+                    self.token_site = "http://other.invalid"
+                if FAULT == "token-lost-at-last-quit" and settled:
+                    self.tracker_token = ""
                 # A real build encrypts its secrets again at each save: the value differs, the secret does not.
-                saved = dict(self.config, token_enc=os.urandom(8).hex())
+                saved = self.with_token(self.config)
                 # A build that saves a setting back at its default as it goes; the next start reads the default.
                 if (FAULT == "settings-reset-at-offline-quit" and self.started_offline
                         or FAULT == "settings-reset-at-replay-quit" and getattr(self, "delivered", None)
@@ -633,7 +687,7 @@ def serve(app):
         def do_GET(self):
             if not self.authorised():
                 return
-            names = ["app.version", "config.get", "config.set", "tickets.list_active", "view.create", "view.list",
+            names = ["app.version", "config.get", "config.set", "tickets.list_active", "view.activate", "view.create", "view.list",
                      "pane.new", "pane.list", "pane.rename", "ticket.create", "offline.list_pending", "app.quit"]
             if app.current and FAULT != "draft-commands-gone":
                 names += ["draft.save"] if FAULT == "draft-save-only" else ["draft.save", "draft.list"]

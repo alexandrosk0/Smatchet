@@ -170,7 +170,8 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.perf == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 30
+    # The slowest good run took 27 minutes.
+    timeout-minutes: 40
 
     steps:
       - name: Checkout

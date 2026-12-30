@@ -445,7 +445,7 @@ bool BuildIssueTypeOptionsFromProjectJson(const nlohmann::json& projectJson,
             continue;
         }
         const std::string tid = JsonIdToDecimalString(it);
-        const std::string tname = it.value("name", std::string());
+        const std::string tname = JsonStringFieldOr(it, "name");
         if (tid.empty() || tname.empty()) {
             continue;
         }

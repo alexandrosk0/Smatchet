@@ -955,6 +955,7 @@ const TranslationEntry kEntries[] = {
      u8"Une version antérieure de Smatchet a laissé %lld modification(s) non envoyée(s) dans %s. Seule cette ancienne "
      u8"version les envoie, sauf si vous les reprenez."},
     {"prefs.local_db.take_over", "Take over unsent changes", u8"Reprendre les modifications non envoyées"},
+    {"prefs.local_db.taking_over", "Taking over the changes...", u8"Reprise des modifications..."},
     {"prefs.local_db.take_over_tooltip",
      "Move them to this version's offline queue, which sends them. The older version lists them as failed and does not "
      "send them.",
@@ -1563,8 +1564,8 @@ const TranslationEntry kEntries[] = {
     {"whisper.preferences.autoSend.label", "Auto-send AI chat on punctuation (\".\", \"!\", \"?\")",
      u8"Envoi automatique du chat IA sur ponctuation (« . », « ! », « ? »)"},
     {"whisper.preferences.rerunSetup.button", "Re-run setup banner", u8"Relancer la bannière de configuration"},
-    {"whisper.preferences.rerunSetup.tooltip", "Forces WhisperSetupCompleted=false; banner appears next launch",
-     u8"Force WhisperSetupCompleted=false ; la bannière réapparaît au prochain lancement"},
+    {"whisper.preferences.rerunSetup.tooltip", "Shows the voice dictation setup banner again",
+     u8"Affiche de nouveau la bannière de configuration de la dictée vocale"},
     {"whisper.preferences.testE2E.hint",
      "(records 4 s; the cloud route uploads audio to OpenAI, the local route stays on-device)",
      u8"(enregistre 4 s ; la voie cloud envoie l'audio à OpenAI, la voie locale reste sur l'appareil)"},

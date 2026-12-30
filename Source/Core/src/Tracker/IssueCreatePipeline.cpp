@@ -438,6 +438,11 @@ IssueCreateResult RunUpdateExisting(ITrackerIssueMutations& client, ISyncCache* 
         if (!updateErr.IsOk()) {
             result.Error = updateErr.Detail.empty() ? "Update failed." : updateErr.Detail;
             result.ErrorTransient = updateErr.IsRetryable(); // N12 item 13b — kind, not text
+            result.ErrorWaits = updateErr.WaitsForSetup;
+            if (result.ErrorWaits) { // the queue asks again on every pass
+                LOG_INFO("IssueCreatePipeline: the update of %s waits: %s", issueKey.c_str(), result.Error.c_str());
+                return result;
+            }
             LOG_ERROR("IssueCreatePipeline: UpdateIssue failed: %s", result.Error.c_str());
             return result;
         }

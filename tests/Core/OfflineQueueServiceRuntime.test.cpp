@@ -3314,6 +3314,36 @@ TEST_CASE("OfflineQueueServiceRuntime: an edit whose project is not known yet wa
     CHECK(deps.CacheImpl->LoadPendingFieldEdits().empty());
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: an imported update that the client holds back waits and is never archived" *
+          doctest::test_suite("[high-risk]")) {
+    OfflineQueueTestEnvGuard guard;
+    FakeOfflineQueueDeps deps;
+    PrimeCreatePipelineHappy(deps);
+    deps.BackendImpl->SetBuildUpdatePayloadResult(true, nlohmann::json{{"summary", "new"}});
+    OfflineQueueService svc(deps);
+    IssueDraft draft = MakeBasicCreateDraft();
+    draft.ExistingIssueKey = "PROJ-1"; // an import row for an issue that exists
+    REQUIRE(svc.QueueCreateOffline(draft) > 0);
+    TrackerError busy = TrackerErrorTransport("an earlier bulk edit is still running");
+    busy.RequestNotSent = true;
+    busy.WaitsForSetup = true;
+    for (int pass = 0; pass < OfflineQueueReplayPolicy::kMaxReplayAttempts + 1; ++pass) {
+        deps.BackendImpl->EnqueueUpdateIssueFieldsError(busy);
+        ReplayQueuedNow(svc);
+    }
+    const std::vector<PendingCreate> rows = deps.CacheImpl->LoadPendingCreates();
+    REQUIRE(rows.size() == 1u);
+    CHECK(rows[0].Attempts == 0);
+    CHECK(rows[0].ClaimedAtEpochSec == 0); // a claim left behind would count as a send that was cut off
+    CHECK(rows[0].LastError == "an earlier bulk edit is still running");
+    CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
+
+    ReplayQueuedNow(svc); // the bulk edit has ended
+    CHECK(deps.CacheImpl->LoadPendingCreates().empty());
+    CHECK(deps.CacheImpl->LoadDeadPendingCreates().empty());
+    CHECK(deps.BackendImpl->CreateIssueCallCount() == 0u);
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a Linear edit queued before accounts were stored waits, also with a team id") {
     OfflineQueueTestEnvGuard guard;
     smatchet_tests::RememberTwoLinearUsers();

@@ -1003,8 +1003,11 @@ TEST_CASE("IssueCreatePipeline: a transient set-replace update can still queue")
     client.SetBuildUpdatePayloadResult(true, nlohmann::json{{"summary", "new"}});
     IssueDraft draft = MakeBasicCreateDraft();
     draft.ExistingIssueKey = "PROJ-1";
+    SUBCASE("a failed send") {}
+    SUBCASE("held back by the client") { client.Failure.WaitsForSetup = true; }
     const auto result = IssueCreatePipeline::Run(client, nullptr, "Jira", draft, EmptyRequired(), BasicCatalog());
     CHECK(IsOfflineQueueableFailure(result));
+    CHECK(result.ErrorWaits == client.Failure.WaitsForSetup);
 }
 
 TEST_CASE("IssueCreatePipeline: created without a key must never queue") {

@@ -172,6 +172,7 @@ class SmatchetUserInfoUi {
     // Adopted (current-generation) payloads.
     VcsPayload vcs_;
     ActivityPayload activity_;
+    std::vector<int> shownActivity_; ///< indices into activity_.Entries the day filter keeps, filled in each frame
     GroupsPayload groups_;
     bool vcsLoaded_ = false;
     bool activityLoaded_ = false;

@@ -41,6 +41,10 @@ namespace banner {
 /// viewport's work-area so the menu bar stays clickable above it.
 bool Render(IAppThreading& app, TrackerConfig& cfg);
 
+/// Starts the banner over: closes the picker, drops the last error and forgets "Decide later". It draws again
+/// once `cfg.WhisperSetupCompleted` is false; a download that is running goes on. UI thread, like Render.
+void Reset();
+
 /// Returns a reference to the banner-owned ModelDownloader. Same instance
 /// used by Preferences for the "Download" button so a fetch started from
 /// the banner shows progress on the Preferences tab if the user opens it

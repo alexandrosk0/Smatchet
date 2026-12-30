@@ -102,6 +102,43 @@ void ApplyKeyValueToDraft(IssueDraft& draft, const std::string& key, const std::
     }
 }
 
+void ApplyScriptCreateKey(IssueDraft& draft, ScriptIssueType& type, const std::string& rawKey, const std::string& value,
+                          const std::vector<TrackerField>& catalog) {
+    const std::string low = ToLowerAsciiCopy(rawKey);
+    if (low == "issuetypeid" || low == "issue_type_id") {
+        type.Id = TrimCopyIsspace(value);
+        type.Given = true;
+        return;
+    }
+    if (low == "existingissuekey" || low == "existing_issue_key") {
+        draft.ExistingIssueKey = value;
+        return;
+    }
+    std::string key;
+    if (low == "issuetypename" || low == "issue_type_name") {
+        key = "issuetype";
+    } else if (low == "projectkey" || low == "project_key") {
+        key = "project";
+    } else if (low == "parentkey" || low == "parent_key") {
+        key = "parent";
+    } else {
+        key = ResolveColumnKey(rawKey, catalog);
+    }
+    if (key == "issuetype") {
+        type.Name = TrimCopyIsspace(value);
+        type.Given = true;
+        return;
+    }
+    ApplyKeyValueToDraft(draft, key, value); // ignores an empty key
+}
+
+void ApplyIssueTypeToDraft(IssueDraft& draft, const ScriptIssueType& type) {
+    if (type.Given) {
+        draft.IssueTypeId = type.Id;
+        draft.IssueTypeName = type.Name;
+    }
+}
+
 namespace {
 
 // RFC4180-ish CSV parse: respects quoted fields with "" escapes and embedded

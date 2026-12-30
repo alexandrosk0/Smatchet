@@ -858,7 +858,8 @@ class GroupClient : public smatchet_tests::FakeTrackerClient {
         SetGroupMembers("team", {Member(member)});
     }
     Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
-                                                                     const std::string& groupName) override {
+                                                                     const std::string& groupName,
+                                                                     const std::function<bool()>& cancelled) override {
         ++Lookups;
         const std::function<void()> act = std::move(OnFetch);
         OnFetch = nullptr;
@@ -868,7 +869,7 @@ class GroupClient : public smatchet_tests::FakeTrackerClient {
         if (Down) {
             return Result<std::vector<TrackerUser>, TrackerError>::Err(TrackerErrorTransport("unreachable"));
         }
-        return FakeTrackerClient::FetchGroupMembers(cfg, groupName);
+        return FakeTrackerClient::FetchGroupMembers(cfg, groupName, cancelled);
     }
 };
 

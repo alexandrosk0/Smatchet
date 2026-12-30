@@ -948,6 +948,11 @@ if [ "$PUBLISH" -eq 1 ]; then
         gh "${create_args[@]}"
     else
         [ "$CLOBBER" -eq 1 ] || die "Release '$EFFECTIVE_TAG' already exists. Re-run with --clobber to overwrite assets."
+        # A public release is what users and the in-app updater already have: its files are never
+        # replaced. Only a draft, which nobody could download, may get new ones. Anything but an
+        # exact "true" (a public release, or an answer that could not be read) stops here.
+        is_draft="$(gh release view "$EFFECTIVE_TAG" --json isDraft --jq .isDraft 2>/dev/null || true)"
+        [ "$is_draft" = "true" ] || die "Release '$EFFECTIVE_TAG' is public (or its state could not be read). The files of a public release are never replaced: publish the fix as a higher version."
         gh release upload "$EFFECTIVE_TAG" "${ASSET_PATHS[@]}" --clobber
     fi
 

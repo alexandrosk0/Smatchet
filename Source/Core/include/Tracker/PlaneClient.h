@@ -7,6 +7,7 @@
 #include "ITrackerFieldCatalog.h"
 #include "ITrackerIssueMutations.h"
 #include "ITrackerIssueReader.h"
+#include "Tracker/ActivityCancelCounter.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "ConfigManager.h"
 #include <atomic>
@@ -142,18 +143,20 @@ class PlaneClient : public ITrackerBackend,
      */
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
-                      const std::string& dayTo, const std::string& projectScope,
-                      TrackerActivityProgress& progress) override;
+                      const std::string& dayTo, const std::string& projectScope, TrackerActivityProgress& progress,
+                      const ActivityCancelled& cancelled = nullptr) override;
 
     /** Plane has no group concept — Ok-empty (supported, nothing to show). */
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                       const std::string& accountId) override;
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& cfg, const std::string& accountId,
+                        const ActivityCancelled& cancelled = nullptr) override;
 
     /** Plane has no group concept — Ok-empty. */
-    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
-                                                                     const std::string& groupName) override;
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchGroupMembers(const TrackerConfig& cfg, const std::string& groupName,
+                      const ActivityCancelled& cancelled = nullptr) override;
 
-    /** Raise the cancel flag for any in-flight FetchUserActivity run. */
+    /** End the FetchUserActivity that is running. */
     void ClearUserActivity() override;
 
   private:
@@ -204,9 +207,7 @@ class PlaneClient : public ITrackerBackend,
     // held across a request.
     mutable std::recursive_mutex planeCacheMutex_;
 
-    // Cancel flag for the in-flight FetchUserActivity run (checked inside the discovery
-    // + per-issue activity loops; raised by ClearUserActivity from any thread).
-    std::atomic<bool> activityCancel_{false};
+    smatchet::tracker::ActivityCancelCounter activityCancels_; // ends the running FetchUserActivity
 
     // Shutdown/abort cancel token shared with AppController (set via SetMutationCancelToken). When
     // raised, an in-flight UpdateIssueFields PATCH retry loop aborts promptly so an automation worker
