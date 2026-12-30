@@ -989,10 +989,10 @@ _escapes() {
     jq '.releases = [{tag_name: "v1.3.0", draft: false, prerelease: true}, {tag_name: "v1.2.3", draft: false},
                      {tag_name: "v2.0.0", draft: true}, {tag_name: "nightly", draft: false}]
         | .open_issues += [{number: 41, title: "Crash on start in 1.2.3", body: "", labels: ["bug"], author: "a-user",
-                            html_url: "https://example.invalid/issues/41"}]
+                            html_url: "https://example.invalid/o/r/issues/41"}]
         | .closed_issues = [{number: 42, title: "Layout lost", body: "Seen with v1.3.0 on Windows.", labels: [],
                              author: "a-user", state_reason: "completed", closed_at: "2026-12-01T00:00:00Z",
-                             html_url: "https://example.invalid/issues/42"}]' "$W/green.json" | jq "${1:-.}"
+                             html_url: "https://example.invalid/o/r/issues/42"}]' "$W/green.json" | jq "${1:-.}"
 }
 # Writes a record into the stand-in tree. <issue> <state> [jq filter]
 _ledger() {
@@ -1172,6 +1172,23 @@ _tree_test() {
     _escapes '.closed_issues += [{number: 44, title: "Crash in 1.2.3", body: "", labels: [], author: "u", closed_at: "yesterday"}]' > "$W/p1.json"
     _gate_run
     [ "$status" -eq 3 ] || { echo "$output"; false; }
+    # An address that is not an issue's is not printed.
+    _escapes '.open_issues[-1].html_url = "https://example.invalid/o/r/issues/41) [click](https://evil.invalid"' > "$W/p1.json"
+    rm "$TREE/tests/release-escapes/41.json"
+    _gate_run
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"41.json (no url)"* ]] || { echo "$output"; false; }
+    if grep -F 'evil.invalid' <<<"$output"; then false; fi
+    _escapes > "$W/p1.json"
+    _gate_run
+    [[ "$output" == *"41.json (https://example.invalid/o/r/issues/41)"* ]] || { echo "$output"; false; }
+    _ledger 41 no-test-possible
+    # A closed listing longer than the gate reads refuses and says which date to move.
+    _escapes '.closed_issues = [range(0; 5000) | {number: (. + 100), title: "x", body: "", labels: [], author: "u", pull_request: true}]' > "$W/p1.json"
+    _gate_run
+    [ "$status" -eq 3 ] || { echo "$output"; false; }
+    [[ "$output" == *"did not end within 50 pages"*"Move that date forward in release-gate.json"* ]] || { echo "$output"; false; }
+    _escapes > "$W/p1.json"
     # The closed listing asks from the manifest's date on.
     _escapes > "$W/p1.json"
     FAKE_GH_CALLS_LOG=1 _gate_run

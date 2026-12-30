@@ -666,8 +666,9 @@ def gh_json(path):
         raise GateError("`gh api %s` did not return JSON" % path)
 
 
-def gh_pages(path, list_key, cap=None):
+def gh_pages(path, list_key, cap=None, too_long=""):
     """All items of a paged list endpoint. `list_key` None means the body is the list.
+    `too_long` is added to the refusal when the list does not end within MAX_PAGES pages.
 
     `cap` is for an endpoint that stops at that many results without saying so (the runs
     listing): reaching it raises ListingCut. Every endpoint is also held to its total_count."""
@@ -686,7 +687,7 @@ def gh_pages(path, list_key, cap=None):
                 raise ListingCut("`gh api %s` returned %d results and there are more; the list is cut short, "
                                  "so it proves nothing" % (path, len(items)), items)
             return items
-    raise GateError("`gh api %s` did not end within %d pages" % (path, MAX_PAGES))
+    raise GateError("`gh api %s` did not end within %d pages%s" % (path, MAX_PAGES, too_long))
 
 
 def _run_count(path):
@@ -904,6 +905,14 @@ def _named_versions(issue, rule, patterns):
             if any(isinstance(text, str) and pattern.search(text) for text in texts)]
 
 
+# An issue's address as GitHub gives it; anything else is not printed.
+ISSUE_URL = re.compile(r"^https://[A-Za-z0-9.-]{1,100}/[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}/issues/[0-9]{1,10}\Z")
+# The closed listing holds pull requests too and grows with every merge.
+ESCAPES_TOO_LONG = (": more issues and pull requests were closed since release_escapes.closed_since than the gate "
+                    "reads. Move that date forward in release-gate.json, to a day before which every closed issue "
+                    "that names a published version has its record (scripts/publish/SIGNING.md, \"Release escapes\")")
+
+
 def collect_escapes(manifest, repo, tree, ref):
     """What the escape decision needs from GitHub, as part of the snapshot: the issues that report
     a defect of a released version. Open ones, and ones closed as fixed since `closed_since`: a
@@ -919,7 +928,7 @@ def collect_escapes(manifest, repo, tree, ref):
     listings = (("open", "repos/%s/issues?state=open" % repo),
                 ("closed", "repos/%s/issues?state=closed&since=%s" % (repo, settings["closed_since"])))
     for state, path in listings:
-        for issue in gh_pages(path, None):
+        for issue in gh_pages(path, None, too_long=ESCAPES_TOO_LONG if state == "closed" else ""):
             named = _named_versions(issue, rule, patterns)
             if not named or issue.get("state") != state:
                 continue
@@ -931,8 +940,11 @@ def collect_escapes(manifest, repo, tree, ref):
                 if issue.get("state_reason") in settings["uncounted_close_reasons"]:
                     settled.add(number)
                     continue
-            reports[number] = {"number": number, "title": issue.get("title") if isinstance(issue.get("title"), str) else "",
-                               "state": state, "versions": named, "html_url": issue.get("html_url")}
+            title = issue.get("title")
+            url = issue.get("html_url")
+            reports[number] = {"number": number, "title": title if isinstance(title, str) else "",
+                               "state": state, "versions": named,
+                               "html_url": url if isinstance(url, str) and ISSUE_URL.match(url) else None}
     return {"published_versions": versions, "escape_reports": [reports[number] for number in sorted(reports)],
             "escape_settled": sorted(settled - set(reports))}
 

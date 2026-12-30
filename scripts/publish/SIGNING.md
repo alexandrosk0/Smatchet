@@ -498,6 +498,14 @@ leaves one out waives none, so an escape reported after the reason was written i
 The run summary records who asked, the reason and each issue. A tag push has no inputs and
 cannot waive. The ledger that is read is the one in the tagged commit.
 
+**Keeping `closed_since` current.** The list of closed issues that GitHub returns holds pull
+requests too, about 1,500 entries from 2026-08-05 to the end of 2026, and the gate reads at most
+5,000. Beyond that it ends "could not decide" and says so. Before then, move
+`release_escapes.closed_since` in `release-gate.json` forward to a day before which every closed
+issue that names a published version has its record (`release-gate.py escapes` shows none owed).
+Records stay in force whatever the date is. An issue closed before the date and edited afterwards
+to name a version is no longer found.
+
 **Each run summary lists**, whether it refuses or not: the records in state `no-test-possible`
 and `not-an-escape` with who decided, every record whose root cause is `not established`, the
 private records by reference, and the issues that were not counted because of how they were
