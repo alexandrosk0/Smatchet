@@ -39,8 +39,7 @@ class UnappliedFieldEdits {
     using Values = std::unordered_map<std::string, std::string>; ///< by field id
 
     /// Records a saved or queued edit; returns the id to pass to Remove once the grid's ticket holds it. `richValues`
-    /// are the documents it wrote (FieldEditResult::UpdatedRichValues). An edit whose completion a quit discards stays
-    /// recorded on purpose: the jobs that quit left unrun are queued afterwards and build on it. Any thread.
+    /// are the documents it wrote (FieldEditResult::UpdatedRichValues). Any thread.
     std::uint64_t Add(const std::string& backendKey, const std::string& issueId, Values values, Values richValues) {
         std::lock_guard<std::mutex> lock(mutex_);
         const std::uint64_t id = ++lastId_;

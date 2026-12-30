@@ -31,6 +31,7 @@
 #include "Interfaces/IAppTicketMutations.h"
 #include "LocalCacheManager.h"
 #include "Logger.h"
+#include "MainThreadDispatcher.h"
 #include "Persistence/FieldEditAuditSource.h"
 #include "Sync/OfflineQueueTypes.h"
 #include "Sync/PendingCreateHold.h"
@@ -372,6 +373,37 @@ TEST_CASE("a bulk edit builds on an edit of the same ticket that no frame has ap
     const std::vector<PendingFieldEditRecord> rows = reopened.LoadPendingFieldEdits();
     REQUIRE(rows.size() == 2);
     CHECK(rows[1].OriginalValue == "b"); // "a" would conflict with the user's own first edit on replay
+}
+
+TEST_CASE("an edit whose grid update is dropped from a full queue does not go into later edits") {
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("unapplied_dropped.sqlite");
+    CountingBackendFactory* factory = nullptr;
+    std::unique_ptr<AppController> app = MakeApp(db.Path, factory);
+    GridLiveContext* const pane = OpenJiraPane(*app);
+    ShowTickets(*pane, {{"PROJ-1", {{kFieldId, "a"}}}});
+    const std::shared_ptr<const TrackerField> field = app->FindFieldSnapshotById(kFieldId);
+    REQUIRE(field);
+    PendingActionTarget offline = app->LatchPendingActionTarget();
+    offline.Connectivity = TrackerConnectivityState::TransportDown;
+    const auto shown = [&]() {
+        CachedTicket ticket;
+        ticket.id = "PROJ-1";
+        ticket.fieldValues[kFieldId] = "synced";
+        app->AddUnappliedFieldEdits(offline, ticket);
+        return ticket.GetFieldValue(kFieldId);
+    };
+
+    std::thread([&]() { // no frame runs, so its update waits in the queue
+        CHECK(app->SubmitFieldEditOrQueue(offline, "PROJ-1", *field, {"b"}).K ==
+              PendingActionSubmitResult::Kind::Queued);
+    })
+        .join();
+    CHECK(shown() == "b");
+    for (std::size_t i = 0; i < std::size_t{MainThreadDispatcher::kMaxCompletionQueueSize}; ++i) {
+        app->PostCompletionToMainThread([]() {});
+    }
+    CHECK(shown() == "synced");
 }
 
 TEST_CASE("a late row of a bulk edit takes the ticket's current estimate along, and keeps its conflict base") {
