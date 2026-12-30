@@ -422,3 +422,33 @@ TEST_CASE("FitDraftToEditor: a kept edit stays in the mode it was typed in (#331
     CHECK(fit("<img src=x> see </b>", false, false) == std::make_pair(std::string("<img src=x> see </b>"), false));
     CHECK(fit("<img src=x> see </b>", false, true).first.find("<img") == std::string::npos);
 }
+
+TEST_CASE("ComputeLongTextSeed: formatting that a save would remove needs an acknowledgement (#3313)") {
+    std::vector<std::string> dropped;
+    bool rawMode = false;
+    const std::string adf = R"({"type":"doc","version":1,"content":[{"type":"panel"},{"type":"paragraph","content":[)"
+                            R"({"type":"text","text":"x","marks":[{"type":"underline"}]}]}]})";
+    CHECK(ComputeLongTextSeed(LongTextRichKind::Adf, adf, "", dropped, rawMode) == "x");
+    CHECK(dropped == std::vector<std::string>{"panel", "underline"});
+
+    CHECK(ComputeLongTextSeed(LongTextRichKind::Html, "<p style=\"text-align:center\"><u>x</u></p>", "", dropped,
+                              rawMode) == "x\n\n");
+    CHECK_FALSE(rawMode);
+    CHECK(dropped == std::vector<std::string>{"alignment", "underline"});
+    const auto fidelity =
+        TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(rawMode, dropped, false, false, false);
+    CHECK(fidelity.RequireAck);
+    CHECK(fidelity.ToastSummary.find("alignment, underline") != std::string::npos);
+
+    // Names come from the server: short and plain.
+    const std::string oddMark = std::string(R"({"type":"doc","version":1,"content":[{"type":"paragraph","content":[)") +
+                                R"({"type":"text","text":"x","marks":[{"type":"a\nb)" + std::string(500, 'c') +
+                                R"("}]}]}]})";
+    (void)ComputeLongTextSeed(LongTextRichKind::Adf, oddMark, "", dropped, rawMode);
+    CHECK(dropped == std::vector<std::string>{"a?b" + std::string(37, 'c')});
+
+    // Raw mode keeps the HTML, so nothing is lost there.
+    (void)ComputeLongTextSeed(LongTextRichKind::Html, "<p><u>x</u><mark>y</mark></p>", "", dropped, rawMode);
+    CHECK(rawMode);
+    CHECK(dropped.empty());
+}

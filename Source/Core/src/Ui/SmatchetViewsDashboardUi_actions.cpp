@@ -17,6 +17,7 @@
 #include "SmatchetViewsDashboardUi_detail.h"
 #include "StringUtil.h"
 #include "Tracker/JqlQueryValidatePure.h"
+#include "Tracker/NamedIssueView.h"
 #include "Tracker/TrackerBackendKind.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/SmatchetGridPaneWindows.h"
@@ -83,9 +84,14 @@ TrackerParseExplain::ParseMessage ViewsEditorQueryProblem(const AppController& a
     // "in" are plain text.
     const bool isJql = smatchet::tracker::BackendIndexFromType(d.cfg.TrackerType) == smatchet::tracker::kBackendJira;
     const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
-    return JqlQueryValidate::ValidateQuery(
+    TrackerParseExplain::ParseMessage problem = JqlQueryValidate::ValidateQuery(
         d.viewJqlEditor.buf, isJql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue,
         catalog.get());
+    if (!problem.IsError() && smatchet::named_view::IsDamagedNamedView(d.cfg.TrackerType, d.viewJqlEditor.buf)) {
+        problem = TrackerParseExplain::MakeParseMessage(TrackerParseExplain::ParseMessageId::QueryFixedListDamaged,
+                                                        std::string(), 0, 0);
+    }
+    return problem;
 }
 
 void SyncOtherPanesOffQuery(AppController& app, const UiDrawSession& d, const Views& views, const std::string& viewId,

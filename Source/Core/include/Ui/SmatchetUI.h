@@ -24,9 +24,9 @@
 class AppController; // Forward declaration
 struct UiDrawSession;
 namespace smatchet {
-namespace jira_links {
-struct GesturePlan;
-} // namespace jira_links
+namespace linkgesture {
+struct OpenedView;
+} // namespace linkgesture
 } // namespace smatchet
 /// Opaque re-declaration of the SmatchetUiSession.h enum (layout-reset confirm flow) so
 /// the member signatures below can take it without pulling the full session header here.
@@ -532,7 +532,7 @@ class SmatchetUI {
     /// Delete twin of applyPendingViewCreate — Views::DeleteActive erases from the same
     /// vector (same invalidation class). Defined in SmatchetViewsDashboardUi_actions.cpp.
     void applyPendingViewDelete(AppController& app, UiDrawSession& d);
-    /// The Jira link gesture (work item 02, Ui/LinkGestureSession.h), top of Draw after the view latches: takes
+    /// The link gesture (work items 02 and 04, Ui/LinkGestureSession.h), top of Draw after the view latches: takes
     /// a pasted or dropped text, plans it, and moves the gesture through consent, the edit drain, the view and
     /// pane request and the wait for the pane. Defined in SmatchetLinkGestureUi.cpp.
     void applyPendingLinkGesture(AppController& app, UiDrawSession& d);
@@ -543,10 +543,10 @@ class SmatchetUI {
     /// drawn) and writes whether a dropped text is taken next. End of the desktop Draw. Defined in
     /// SmatchetLinkGestureUi.cpp.
     void noteLinkGesturePasteChord(UiDrawSession& d);
-    /// Adds the gesture's `key in (...)` view to the Jira views bucket without activating it, or finds the one
+    /// Adds the gesture's `key in (...)` view to its tracker's views bucket without activating it, or finds the one
     /// with that query (outReused). Top of Draw only: it can resize the views store. Defined in
     /// SmatchetViewsDashboardUi_LinkView.cpp.
-    std::string addOrReuseLinkView(UiDrawSession& d, const smatchet::jira_links::GesturePlan& plan, bool& outReused);
+    std::string addOrReuseLinkView(UiDrawSession& d, const smatchet::linkgesture::OpenedView& view, bool& outReused);
     /// True when no grid edit is queued for a Jira pane (or for no pane), none is in flight, no issue create is
     /// being sent and no bulk write waits for its confirm: the active Jira site may change without the
     /// result of one of them landing on a pane that already shows the new site. Defined in SmatchetGridPaneWindows.cpp.

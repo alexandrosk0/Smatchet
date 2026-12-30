@@ -160,7 +160,7 @@ tool-argument attach.open filename => required=yes schema={"type":"string"}
 tool-argument attach.open mimeType => required=no schema={"type":"string"}
 tool-argument attach.open url => required=yes schema={"type":"string"}
 tool-argument automation.run-flat script => required=yes schema={"type":"string"}
-tool-argument automation.run-script ids => required=no schema={"type":"object"}
+tool-argument automation.run-script ids => required=no schema={"items":{},"type":"array"}
 tool-argument automation.run-script process_all => required=no schema={"type":"boolean"}
 tool-argument automation.run-script script => required=yes schema={"type":"string"}
 tool-argument bug.report description => required=no schema={"type":"string"}
@@ -241,10 +241,10 @@ tool-argument ticket.set_field field => required=yes schema={"type":"string"}
 tool-argument ticket.set_field id => required=yes schema={"type":"string"}
 tool-argument ticket.set_field value => required=yes schema={"type":"string"}
 tool-argument ticket.set_field_bulk field => required=yes schema={"type":"string"}
-tool-argument ticket.set_field_bulk ids => required=yes schema={"type":"object"}
+tool-argument ticket.set_field_bulk ids => required=yes schema={"items":{},"type":"array"}
 tool-argument ticket.set_field_bulk mode => required=no enum=restricted schema={"default":"replace","type":"string"}
 tool-argument ticket.set_field_bulk value => required=no schema={"type":"string"}
-tool-argument ticket.set_field_bulk values => required=no schema={"type":"object"}
+tool-argument ticket.set_field_bulk values => required=no schema={"items":{},"type":"array"}
 tool-argument ticket.set_fields fields => required=yes schema={"type":"object"}
 tool-argument ticket.set_fields id => required=yes schema={"type":"string"}
 tool-argument ticket.transition id => required=yes schema={"type":"string"}
@@ -267,8 +267,8 @@ tool-argument users.search query => required=yes schema={"type":"string"}
 tool-argument users.votes ticketId => required=yes schema={"type":"string"}
 tool-argument users.watchers ticketId => required=yes schema={"type":"string"}
 tool-argument view.activate id => required=yes schema={"type":"string"}
-tool-argument view.create columns => required=no schema={"type":"object"}
-tool-argument view.create fields => required=no schema={"type":"object"}
+tool-argument view.create columns => required=no schema={"items":{},"type":"array"}
+tool-argument view.create fields => required=no schema={"items":{},"type":"array"}
 tool-argument view.create jql => required=no schema={"type":"string"}
 tool-argument view.create name => required=yes schema={"type":"string"}
 tool-argument view.create triggerSync => required=no schema={"default":false,"type":"boolean"}
@@ -280,12 +280,12 @@ tool-argument view.panel.grow panel => required=no enum=restricted schema={"defa
 tool-argument view.panel.shrink panel => required=no enum=restricted schema={"default":"focused","type":"string"}
 tool-argument view.refresh_active full => required=no schema={"default":false,"type":"boolean"}
 tool-argument view.set_column_order id => required=no schema={"type":"string"}
-tool-argument view.set_column_order order => required=yes schema={"type":"object"}
+tool-argument view.set_column_order order => required=yes schema={"items":{},"type":"array"}
 tool-argument view.set_column_width id => required=no schema={"type":"string"}
 tool-argument view.set_column_width key => required=yes schema={"type":"string"}
 tool-argument view.set_column_width width => required=yes schema={"type":"number"}
-tool-argument view.update columns => required=no schema={"type":"object"}
-tool-argument view.update fields => required=no schema={"type":"object"}
+tool-argument view.update columns => required=no schema={"items":{},"type":"array"}
+tool-argument view.update fields => required=no schema={"items":{},"type":"array"}
 tool-argument view.update jql => required=no schema={"type":"string"}
 tool-argument view.update name => required=no schema={"type":"string"}
 tool-enum debug.log level debug => allowed

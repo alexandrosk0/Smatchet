@@ -329,8 +329,9 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     const std::string account = AccountOf(cfg, target);
     // Another account can have an issue with the same key: the row waits until the first one is back.
     const bool otherAccount = smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, account);
-    // The Plane and Linear clients refuse another site themselves; GitHub's sends to the server of the settings.
-    const bool otherSite = smatchet::cache_keys::ConfigNamesOtherGitHubServer(cfg, target.BackendKey);
+    // The GitHub client reads its site when it sends, and that one can have an issue with the same key too. Plane's and
+    // Linear's refuse another site themselves, but only after the attempt.
+    const bool otherSite = !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey).empty();
     if (route == smatchet::offline::WriteRoute::QueueImmediately || otherAccount || otherSite ||
         IsOffSiteUpload(kind, target.BackendKey)) {
         out = Enqueue(account, kind, target.BackendKey, issueKey, payloadJson, PendingActionState::kPending);

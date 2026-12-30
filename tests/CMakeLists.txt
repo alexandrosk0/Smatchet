@@ -182,11 +182,14 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # untrusted-input string code, no threads, no cpr/ImGui. Closure: JqlEscape +
         # TrackerFieldValueParseExplain, both linked above.
         Core/JiraLinkGesturePure.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/HttpsAuthorityPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
         # Work item 02 — the link gesture's session data and pure predicates (Ui/LinkGestureSession.h) and
         # its text slot (Ui/SmatchetLinkGesture.h): ImGui-free; closure is the parser above, the Config TUs
         # and Logger, all linked in this subset.
         Core/LinkGestureSession.test.cpp
+        Core/LinkGestureTrackers.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureTrackers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureDrop.cpp"
         # Grid text-filter predicate lifted out of SmatchetActiveProjectGridTable.cpp — full-text
         # match over the ticket id + every displayable field value (raw JSON payloads are skipped;
@@ -215,13 +218,17 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/QueryFacetClausesPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
         # Views that name their issues: the exact query form, the place it belongs to, and its sync. The key parsers
-        # (GitHubClientHelpers.cpp) and the host grammar (JiraLinkGesturePure.cpp) are linked here already.
+        # (GitHubClientHelpers.cpp) and the host grammar (HttpsAuthorityPure.cpp) are linked here already.
         Core/NamedIssueView.test.cpp
         Core/TrackerWebAddressPure.test.cpp
         Core/NamedIssueSync.test.cpp
         Core/PaneRowRule.test.cpp
+        Core/TrackerLinkGesturePure.test.cpp
+        Core/TrackerLinkPlaces.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/NamedIssueView.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PaneRowRule.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerLinkPlaces.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLinkGesturePure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerWebAddressPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMappingPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
@@ -598,6 +605,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownToAdf.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownToHtml.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/AdfToMarkdown.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownLostFormatting.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipeline.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueCreatePipelineHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerFieldPayload.cpp"
@@ -885,10 +893,13 @@ add_executable(SmatchetTests
     # Work item 02 (Jira link gesture) — which dropped / pasted strings are a Jira link, which
     # host may be offered the saved account, which site one gesture opens, and the caps.
     Core/JiraLinkGesturePure.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/HttpsAuthorityPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraLinkGesturePure.cpp"
     # Work item 02 — the link gesture's session data, first-fetch resolution, site table and text slot
     # (Ui/LinkGestureSession.h, Ui/SmatchetLinkGesture.h).
     Core/LinkGestureSession.test.cpp
+    Core/LinkGestureTrackers.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureTrackers.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetLinkGestureDrop.cpp"
     # JQL search result guards (Pillar 3 — never crash, Pillar 5 — DRY memory protection).
     # Guard constant verification + memory-exhaustion prevention checks across all backends.
@@ -1120,6 +1131,8 @@ add_executable(SmatchetTests
     Core/IconNegativeCacheBackoff.test.cpp
     Core/ResultExceptionSafety.test.cpp
     Core/McpSpawnTokenRetention.test.cpp
+    # Which `cmd` calls carry the saved MCP token (CliMcpTokenPolicy.h, header-only).
+    Core/CliMcpTokenPolicy.test.cpp
     Core/ViewsSaveMergeAndDelete.test.cpp
     Core/FieldEditorInlineTruncateGuard.test.cpp
     Core/LocalCacheManager.test.cpp
@@ -1689,13 +1702,17 @@ add_executable(SmatchetTests
     Core/QueryFacetClausesPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
     # Views that name their issues: the exact query form, the place it belongs to, and its sync. The key parsers
-    # (GitHubClientHelpers.cpp) and the host grammar (JiraLinkGesturePure.cpp) are linked here already.
+    # (GitHubClientHelpers.cpp) and the host grammar (HttpsAuthorityPure.cpp) are linked here already.
     Core/NamedIssueView.test.cpp
     Core/TrackerWebAddressPure.test.cpp
     Core/NamedIssueSync.test.cpp
     Core/PaneRowRule.test.cpp
+    Core/TrackerLinkGesturePure.test.cpp
+    Core/TrackerLinkPlaces.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/NamedIssueView.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PaneRowRule.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerLinkPlaces.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerLinkGesturePure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerWebAddressPure.cpp"
     # PR4 follow-up — pure helper ComputeGitHubFetchPlan deciding repo-scoped vs
     # cross-repo fetch + the empty-config fallback warning. Pure TU (no cpr).
@@ -1945,6 +1962,7 @@ add_executable(SmatchetTests
     Plugins/Mcp/McpHostOrigin.test.cpp
     Plugins/Mcp/McpRateLimit.test.cpp
     Plugins/Mcp/McpAuthFailureLimit.test.cpp
+    Plugins/Mcp/McpListenSocket.test.cpp
     Core/SecureRandom.test.cpp
     Core/P4ArgumentPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/SecureRandom.cpp"
@@ -1998,6 +2016,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownToAdf.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownToHtml.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AdfToMarkdown.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/MarkdownLostFormatting.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Lookup.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Tickets.cpp"
@@ -3079,6 +3098,10 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/TrackerDownloadRedirect.posix.test.cpp
         # The controller's edit-meta prune also bounds the live transitions map (#2537): the call site itself.
         Core/AppControllerTransitionsPrune.posix.test.cpp
+        # The MCP server's stop, restart, port and instance.json over real loopback HTTP (#3031, #3053, #3055, #3056).
+        # The plugin's own sources: SMATCHET_WITH_MCP is off in this lane, which only drops their activity-panel calls.
+        Plugins/Mcp/McpPluginLifecycle.posix.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp/McpPlugin.cpp"
         # Frozen contract surfaces (release gate R6): the snapshot helper's own cases, then one TU per surface.
         # Each compares what the running code exposes with a checked-in file under tests/contracts/.
         Commands/ContractSnapshotHelper.posix.test.cpp
@@ -3101,6 +3124,7 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
     target_compile_definitions(SmatchetCommandsTests PRIVATE
         "SMATCHET_TESTS_REPO_ROOT=\"${CMAKE_SOURCE_DIR}\"")
     target_include_directories(SmatchetCommandsTests PRIVATE
+        "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp"
         "${CMAKE_SOURCE_DIR}/Source/Plugins/Mcp" # McpJsonRpcPure.h
         "${CMAKE_SOURCE_DIR}/Source/Core/include"
         "${CMAKE_SOURCE_DIR}/Source/Core/include/Tracker"

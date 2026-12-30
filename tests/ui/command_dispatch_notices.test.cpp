@@ -166,12 +166,16 @@ void CheckEndings(ImGuiTestContext* ctx, AppController& app) {
                 "zztest.dispatch.destructive: Waits for its server.", ToastType::Warning);
     CheckEnding(ctx, app, json{{"saved", 1}, {"queued", 0}, {"failed", 2}, {"skipped", 3}}, "Command finished",
                 "zztest.dispatch.destructive: 2 failed, 0 queued, 3 skipped", ToastType::Error);
-    json results = json::object(); // ticket.set_fields: one entry per field
+    json results = json::object(); // one entry per field
     results["a"] = json{{"ok", false}, {"error", "no"}};
     results["b"] = json{{"ok", true}, {"queued", true}};
     results["c"] = json{{"ok", true}};
     json perField = json::object();
     perField["results"] = results;
+    CheckEnding(ctx, app, perField, "Command finished", "zztest.dispatch.destructive: 1 failed, 1 queued, 0 skipped",
+                ToastType::Error);
+    perField["failed"] = 1; // ticket.set_fields gives the totals too: nothing is counted twice
+    perField["queued"] = 1;
     CheckEnding(ctx, app, perField, "Command finished", "zztest.dispatch.destructive: 1 failed, 1 queued, 0 skipped",
                 ToastType::Error);
     CheckEnding(ctx, app, json{{"ok", true}, {"queued", true}, {"needsReview", true}}, "Check whether it was done",

@@ -363,7 +363,7 @@ namespace {
 class SwitchingCreateClient : public smatchet_tests::FakeTrackerClient {
   public:
     std::function<void()> OnMutations; ///< runs once, on the thread that starts the create
-    std::function<void()> OnCreate;    ///< runs while the create is being sent, on its worker
+    std::function<void()> OnCreate;    ///< runs on the worker, while the tracker creates the issue
     const std::shared_ptr<std::atomic<int>> Rereads = std::make_shared<std::atomic<int>>(0); ///< outlives the client
     SwitchingCreateClient() : FakeTrackerClient("Jira") {
         SetBuildCreatePayloadResult(true, nlohmann::json{{"fields", {{"summary", "X"}}}});

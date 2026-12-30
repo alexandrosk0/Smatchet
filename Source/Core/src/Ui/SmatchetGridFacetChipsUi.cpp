@@ -132,6 +132,9 @@ std::string OtherConditionsText(const std::string& query, bool hasDialect, qf::F
 
 // The read-only chip's text: "Custom query" for a query the chips cannot read, else how many conditions it holds.
 std::string OtherConditionsLabel(const qf::FacetParse& p) {
+    if (p.FixedIssues) {
+        return SmatchetLocalization::T("gridfacet.fixed_issues", "Fixed list of issues");
+    }
     if (!p.Chippable) {
         return SmatchetLocalization::T("gridfacet.custom_query", "Custom query");
     }
@@ -441,6 +444,9 @@ const char* MenuBlockReason(gf::FacetMenuBlock block) {
                                        "conditions.");
     case gf::FacetMenuBlock::NoView:
         return SmatchetLocalization::T("gridfacet.block.no_view", "This pane's view is not loaded yet.");
+    case gf::FacetMenuBlock::FixedIssues:
+        return SmatchetLocalization::T("gridfacet.block.fixed_issues",
+                                       "This view lists fixed issues, so it takes no filter conditions.");
     case gf::FacetMenuBlock::NotChippableSubset:
         return SmatchetLocalization::T("gridfacet.block.custom",
                                        "This tracker would drop the parentheses a new condition needs around this "

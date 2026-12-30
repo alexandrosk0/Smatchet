@@ -142,6 +142,8 @@ class OfflineQueueService {
     /// opened as (IssueDraft::ReplacesPending). Null when the row is being sent or was sent, also by another
     /// Smatchet or by one that was cut off. Any thread.
     std::shared_ptr<const smatchet::sync::PendingCreateHold> HoldPendingCreate(const PendingCreate& row);
+    /// True while queued create `id` is open as a draft, so no pass sends it. Any thread.
+    bool IsPendingCreateHeld(std::int64_t id) const { return createHolds_->IsHeld(id); }
 
     /// Persist a tracker field payload for later replay when connectivity returns.
     /// `originalRichValue` is the rich (ADF/HTML) base for the 3-way merge; `originalValue` is

@@ -3,6 +3,7 @@
 #include "StringUtil.h"
 #include "Tracker/GitHubQueryFromJql.h"
 #include "Tracker/LinearQueryFromJql.h"
+#include "Tracker/NamedIssueView.h"
 #include "Tracker/TrackerQuerySuggestCommon.h"
 
 #include <algorithm>
@@ -554,10 +555,23 @@ bool IsAndAt(const std::string& q, std::size_t pos) {
     return (pos == 0 || boundary(q[pos - 1])) && (pos + 3 == q.size() || boundary(q[pos + 3]));
 }
 
+/// A view of fixed issues, whole or damaged. Jira has none.
+bool HasFixedIssues(const std::string& query, FacetDialect d) {
+    if (d == FacetDialect::Jql) {
+        return false;
+    }
+    const char* const tracker = d == FacetDialect::GitHubSubset ? "GitHub" : "Linear";
+    return smatchet::named_view::ReadNamedView(tracker, query).Kind != smatchet::named_view::NamedViewKind::NotNamed;
+}
+
 } // namespace
 
 FacetParse ParseFacetClauses(const std::string& query, FacetDialect d, const std::vector<std::string>& facetFieldIds) {
     FacetParse out;
+    if (HasFixedIssues(query, d)) {
+        out.FixedIssues = true;
+        return out;
+    }
     const TokenList list = Tokenise(query, d);
     const std::size_t tail = FindOrderByToken(list.Tokens);
     if (tail < list.Tokens.size()) {
@@ -693,7 +707,7 @@ const std::vector<std::string>& FacetFieldIds(FacetDialect d) {
 }
 
 std::string IgnoredClauseNote(const std::string& query, FacetDialect d) {
-    if (d == FacetDialect::Jql) {
+    if (d == FacetDialect::Jql || HasFixedIssues(query, d)) {
         return std::string();
     }
     const TokenList list = Tokenise(query, d);

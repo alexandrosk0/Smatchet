@@ -64,6 +64,7 @@ extern "C" void SmatchetRegisterFuncSizeMainUiSmokeTests(ImGuiTestEngine* engine
 extern "C" void SmatchetRegisterFuncSizeGridRenderTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterJiraLinkGestureTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterTrackerLinkGestureTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridParentHierarchyTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridHeaderDragTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterGridWheelRouteOwnershipTests(ImGuiTestEngine* engine);
@@ -114,6 +115,7 @@ extern "C" void SmatchetRegisterWhisperHotkeyCaptureTests(ImGuiTestEngine* engin
 extern "C" void SmatchetRegisterAiAssistantPanelDockSwapTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiChatPanelTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiComposerTests(ImGuiTestEngine* engine);
+extern "C" void SmatchetRegisterAiCommandsOffUiThreadTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiAssistantEnterSendTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiAssistantInputPasteOverflowTests(ImGuiTestEngine* engine);
 extern "C" void SmatchetRegisterAiPrefsAutosaveFlowTests(ImGuiTestEngine* engine);
@@ -183,6 +185,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterFuncSizeGridRenderTests(engine);
     SmatchetRegisterGridPaneWindowsTests(engine);
     SmatchetRegisterJiraLinkGestureTests(engine);
+    SmatchetRegisterTrackerLinkGestureTests(engine);
     SmatchetRegisterGridParentHierarchyTests(engine);
     SmatchetRegisterGridHeaderDragTests(engine);
     SmatchetRegisterGridWheelRouteOwnershipTests(engine);
@@ -233,6 +236,7 @@ extern "C" void SmatchetRegisterAllUiTests(ImGuiTestEngine* engine) {
     SmatchetRegisterAiAssistantPanelDockSwapTests(engine);
     SmatchetRegisterAiChatPanelTests(engine);
     SmatchetRegisterAiComposerTests(engine);
+    SmatchetRegisterAiCommandsOffUiThreadTests(engine);
     SmatchetRegisterAiAssistantEnterSendTests(engine);
     SmatchetRegisterAiAssistantInputPasteOverflowTests(engine);
     SmatchetRegisterAiPrefsAutosaveFlowTests(engine);

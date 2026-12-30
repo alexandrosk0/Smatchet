@@ -200,6 +200,10 @@ NamedView ReadNamedView(const std::string& trackerType, const std::string& query
     return refused;
 }
 
+bool IsDamagedNamedView(const std::string& trackerType, const std::string& query) {
+    return ReadNamedView(trackerType, query).Kind == NamedViewKind::Malformed;
+}
+
 std::string BuildNamedQuery(const std::string& trackerType, const std::vector<std::string>& keys,
                             const std::string& place) {
     const Kind kind = KindOf(trackerType);

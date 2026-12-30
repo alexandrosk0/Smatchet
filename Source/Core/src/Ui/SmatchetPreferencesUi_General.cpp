@@ -88,7 +88,16 @@ bool UiTestHoldsAppQuit() {
 #endif
 }
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+bool (*s_relaunchForTest)() = nullptr;
+#endif
+
 bool LaunchDetachedSelf() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    if (s_relaunchForTest != nullptr) {
+        return s_relaunchForTest();
+    }
+#endif
     const std::string exe = GetCurrentExePath();
     if (exe.empty()) {
         return false;
@@ -126,6 +135,11 @@ bool LaunchDetachedSelf() {
 #endif
 }
 } // namespace
+
+#if defined(SMATCHET_BUILD_UI_TESTS)
+// `relaunch` answers instead of a second instance being started; null gives the real one back. UI thread.
+extern "C" void SmatchetUiTestSetRelaunch(bool (*relaunch)()) { s_relaunchForTest = relaunch; }
+#endif
 #endif // !SMATCHET_EMBEDDED_IN_UNREAL
 
 namespace {
@@ -275,13 +289,12 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
     int prefIndex = d.storageSnapshotPrefIndex;
     const char* items[] = {SmatchetLocalization::T("prefs.storage.portable", "Portable (next to runtime files)"),
                            SmatchetLocalization::T("prefs.storage.shared", "Shared (OS user-data folder)")};
-    static bool s_storageModeChanged = false;
     if (ImGui::Combo("Storage mode", &prefIndex, items, IM_ARRAYSIZE(items))) {
         const ConfigManager::StoragePreference chosen =
             (prefIndex == 0) ? ConfigManager::StoragePreference::Portable : ConfigManager::StoragePreference::Shared;
         const VoidResult stored = ConfigManager::SetStoragePreference(runtimeAssetDir, chosen);
         if (stored.has_value()) {
-            s_storageModeChanged = true;
+            d.storageModeChanged = true;
             // The marker file just changed underneath the snapshot — re-resolve next frame
             // (rather than assuming `chosen` landed verbatim; the file is the authority).
             d.storageSnapshotValid = false;
@@ -305,7 +318,7 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
                 ToastType::Error, 6000);
         }
     }
-    if (s_storageModeChanged) {
+    if (d.storageModeChanged) {
         ImGui::Spacing();
 #if defined(SMATCHET_EMBEDDED_IN_UNREAL)
         ImGui::TextWrapped("Restart Unreal Editor for the storage-mode change to take effect.");
@@ -314,7 +327,7 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
             if (UiTestHoldsAppQuit()) {
                 meta.RequestAppQuit(); // counted and dropped by the hold; nothing is relaunched
             } else if (LaunchDetachedSelf()) {
-                s_storageModeChanged = false;
+                d.storageModeChanged = false;
                 meta.RequestAppQuit();
             } else {
                 SmatchetToastManager::Instance().Push(

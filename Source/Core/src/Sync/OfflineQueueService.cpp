@@ -27,6 +27,7 @@
 #include "PendingActionPolicyPure.h"
 #include "ScopeExit.h"
 #include "TextMerge.h"
+#include "Tracker/QueuedDraftHoldPure.h"
 #include "Tracker/TrackerFieldDisplayTextPure.h"
 #include "TrackerFieldPayloadPure.h" // sprint_add + timetracking queued payloads
 
@@ -37,6 +38,7 @@
 #include <functional>
 #include <memory>
 #include <nlohmann/json.hpp>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
@@ -629,6 +631,23 @@ RowTally ApplyToRows(const std::vector<std::int64_t>& ids, const char* auditActi
 constexpr const char* kRowNotFound = "Row not found.";
 constexpr const char* kRowGoneOrSending = "The row is gone, or is being sent right now.";
 
+// ApplyToRows for `deleteAll`, one delete of all the failed rows `ids` that returns the ids it removed (#2985).
+RowTally DeleteDeadRowsTogether(const std::vector<std::int64_t>& ids, const char* auditAction, const char* idMember,
+                                const std::function<std::vector<std::int64_t>()>& deleteAll) {
+    std::unordered_set<std::int64_t> removed;
+    std::string error;
+    try {
+        const std::vector<std::int64_t> gone = deleteAll();
+        removed.insert(gone.begin(), gone.end());
+    } catch (const std::exception& ex) {
+        error = *ex.what() != '\0' ? ex.what() : "Unknown error.";
+    } catch (...) { // catch-all-ok: every row is reported as failed below
+        error = "Unknown exception.";
+    }
+    return ApplyToRows(ids, auditAction, idMember, error.empty() ? kRowNotFound : error.c_str(),
+                       [&removed](std::int64_t id) { return removed.count(id) != 0; });
+}
+
 } // namespace
 
 ::DeadLetterRestoreSummary
@@ -687,8 +706,8 @@ OfflineQueueService::RestoreDeadPendingFieldEdits_(const std::shared_ptr<ISyncCa
     if (!cache || deadIds.empty()) {
         return summary;
     }
-    const RowTally rows = ApplyToRows(deadIds, "offline_dead_letter_delete", "dead_id", kRowNotFound,
-                                      [&](std::int64_t id) { return cache->DeleteDeadPendingCreate(id); });
+    const RowTally rows = DeleteDeadRowsTogether(deadIds, "offline_dead_letter_delete", "dead_id",
+                                                 [&]() { return cache->DeleteDeadPendingCreates(deadIds); });
     summary.Deleted = rows.Done;
     summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
@@ -1095,8 +1114,8 @@ OfflineQueueService::DeleteDeadPendingFieldEdits_(const std::shared_ptr<ISyncCac
     if (!cache || deadIds.empty()) {
         return summary;
     }
-    const RowTally rows = ApplyToRows(deadIds, "offline_dead_field_edit_delete", "dead_field_edit_id", kRowNotFound,
-                                      [&](std::int64_t id) { return cache->DeleteDeadPendingFieldEdit(id); });
+    const RowTally rows = DeleteDeadRowsTogether(deadIds, "offline_dead_field_edit_delete", "dead_field_edit_id",
+                                                 [&]() { return cache->DeleteDeadPendingFieldEdits(deadIds); });
     summary.Deleted = rows.Done;
     summary.Failed = rows.Failed;
     RefreshSnapshotAsync(true);
@@ -1133,8 +1152,8 @@ void OfflineQueueService::TickOfflineFieldEdits() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    // One latch for the key, the client and the generation: this tick also runs on an MCP thread
-    // (offline.replay_now), where a site switch between separate reads would send these rows to the other site (#2871).
+    // One latch for the key, the client and the generation: a site switch between separate reads would
+    // send these rows to the other site (#2871).
     // The role handles are strong (debt 2026-06-07): the background task below captures them, so a live backend swap
     // or pane-context retirement mid-replay cannot dangle them, and the replay completes against this client.
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
@@ -1545,8 +1564,8 @@ bool OfflineQueueService::ApplyOrRecordMergeResult(const PendingFieldEditRecord&
 
 bool OfflineQueueService::HoldFieldEditForOtherSite(const PendingFieldEditRecord& row, ISyncCache& cache,
                                                     FieldEditReplayTally& tally) {
-    const std::string hold =
-        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), row.BackendKey, row.QueuedAccount);
+    const std::string hold = smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), row.BackendKey,
+                                                                         row.QueuedAccount, row.FieldId);
     if (hold.empty()) {
         return false;
     }
@@ -2318,8 +2337,7 @@ void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache
 
 bool OfflineQueueService::HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache,
                                      const std::string& backendKey, bool claimed, CreateReplayTally& tally) {
-    const std::string hold =
-        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), backendKey, draft.QueuedAccount);
+    const std::string hold = smatchet::cache_keys::DraftHoldReason(ConfigManager::Load(), backendKey, draft);
     if (hold.empty()) {
         return false;
     }
@@ -2518,12 +2536,11 @@ void OfflineQueueService::TickOfflineCreates() {
     if (!EnsureSnapshotLoaded()) {
         return;
     }
-    // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): this tick also runs
-    // on an MCP thread (offline.replay_now), where a site switch between separate reads would create these issues on
-    // the other site. The captured key is passed through ReplayOneCreate into IssueCreatePipeline::Run so a successful
-    // create seeds the cache under the backend the rows were QUEUED against — a write-time CacheBackendKey() re-read
-    // after a mid-replay swap landed Jira rows in the GitHub namespace (proven TOCTOU). The generation gates the
-    // post-replay RefreshLocalData.
+    // Capture key + client + generation in ONE latch at work-capture time (issues #1081, #2871): a site switch between
+    // separate reads would create these issues on the other site. The captured key is passed through ReplayOneCreate
+    // into IssueCreatePipeline::Run so a successful create seeds the cache under the backend the rows were QUEUED
+    // against — a write-time CacheBackendKey() re-read after a mid-replay swap landed Jira rows in the GitHub namespace
+    // (proven TOCTOU). The generation gates the post-replay RefreshLocalData.
     const LatchedReplayBackend latched = deps_.LatchReplayBackend();
     const std::string& capturedBackendKey = latched.CacheKey;
     // Asked for the latched site: a separate read could clear one site and send to another.

@@ -132,7 +132,9 @@ class ISyncCache {
     virtual std::vector<DeadPendingCreate> LoadDeadPendingCreates() = 0;
     virtual std::size_t GetDeadPendingCreateCount() = 0;
     virtual bool RestoreDeadPendingCreate(std::int64_t originalPendingId) = 0;
-    virtual bool DeleteDeadPendingCreate(std::int64_t deadId) = 0;
+    /// Delete these failed creates in one transaction: all of them, or (on a throw) none. Returns the ids that had a
+    /// row.
+    virtual std::vector<std::int64_t> DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) = 0;
 
     // --- Pending field edits ---
     /// Queues `edit` and returns its row id. Id, Attempts, LastError, CreatedAtEpochSec and the conflict fields are
@@ -165,7 +167,8 @@ class ISyncCache {
                                          const std::string& terminalError) = 0;
     virtual std::vector<DeadPendingFieldEdit> LoadDeadPendingFieldEdits() = 0;
     virtual bool RestoreDeadPendingFieldEdit(std::int64_t originalPendingId) = 0;
-    virtual bool DeleteDeadPendingFieldEdit(std::int64_t deadId) = 0;
+    /// Like DeleteDeadPendingCreates.
+    virtual std::vector<std::int64_t> DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) = 0;
 
     // --- cache_meta flags (idempotent, set-once) ---
     virtual bool HasCacheMetaFlag(const std::string& key) = 0;

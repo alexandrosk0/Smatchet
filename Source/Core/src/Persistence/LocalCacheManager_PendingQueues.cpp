@@ -344,24 +344,41 @@ bool LocalCacheManager::RestoreDeadPendingCreate(const std::int64_t originalPend
     }
 }
 
-bool LocalCacheManager::DeleteDeadPendingCreate(const std::int64_t deadId) {
-    try {
-        const ConnGuard guard(*this, "DeleteDeadPendingCreate");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement del(db, "DELETE FROM pending_creates_dead WHERE dead_id = ?");
+namespace {
+
+// The caller's one transaction covers all rows: a commit per row is a disk write per row (#2985).
+std::vector<std::int64_t> DeleteDeadRows(SQLite::Database& db, const char* sql,
+                                         const std::vector<std::int64_t>& deadIds) {
+    std::vector<std::int64_t> removed;
+    removed.reserve(deadIds.size());
+    SQLite::Statement del(db, sql);
+    for (const std::int64_t deadId : deadIds) {
         del.bind(1, deadId);
-        const bool removed = del.exec() > 0;
-        if (!removed) {
-            LOG_WARN("LocalCacheManager::DeleteDeadPendingCreate: no row for dead_id=%lld",
-                     static_cast<long long>(deadId));
+        if (del.exec() > 0) {
+            removed.push_back(deadId);
+        } else {
+            LOG_WARN("LocalCacheManager: no failed row with dead_id=%lld to delete", static_cast<long long>(deadId));
         }
-        return removed;
+        del.reset();
+    }
+    return removed;
+}
+
+} // namespace
+
+std::vector<std::int64_t> LocalCacheManager::DeleteDeadRows_(const char* op, const char* sql,
+                                                             const std::vector<std::int64_t>& deadIds) {
+    try {
+        return RunTxn_(
+            op, [sql, &deadIds](const ConnGuard&, SQLite::Database& db) { return DeleteDeadRows(db, sql, deadIds); });
     } catch (const std::exception& ex) {
-        NoteIfCorruption_("DeleteDeadPendingCreate", ex);
-        LOG_ERROR("LocalCacheManager::DeleteDeadPendingCreate failed dead_id=%lld err=%s",
-                  static_cast<long long>(deadId), ex.what());
+        LOG_ERROR("LocalCacheManager::%s failed rows=%zu err=%s", op, deadIds.size(), ex.what());
         throw;
     }
+}
+
+std::vector<std::int64_t> LocalCacheManager::DeleteDeadPendingCreates(const std::vector<std::int64_t>& deadIds) {
+    return DeleteDeadRows_("DeleteDeadPendingCreates", "DELETE FROM pending_creates_dead WHERE dead_id = ?", deadIds);
 }
 
 std::int64_t LocalCacheManager::AddPendingFieldEdit(const PendingFieldEditRecord& edit) {
@@ -688,22 +705,7 @@ bool LocalCacheManager::RestoreDeadPendingFieldEdit(const std::int64_t originalP
     }
 }
 
-bool LocalCacheManager::DeleteDeadPendingFieldEdit(const std::int64_t deadId) {
-    try {
-        const ConnGuard guard(*this, "DeleteDeadPendingFieldEdit");
-        SQLite::Database& db = conn(guard);
-        SQLite::Statement del(db, "DELETE FROM pending_field_edits_dead WHERE dead_id = ?");
-        del.bind(1, deadId);
-        const bool removed = del.exec() > 0;
-        if (!removed) {
-            LOG_WARN("LocalCacheManager::DeleteDeadPendingFieldEdit: no row for dead_id=%lld",
-                     static_cast<long long>(deadId));
-        }
-        return removed;
-    } catch (const std::exception& ex) {
-        NoteIfCorruption_("DeleteDeadPendingFieldEdit", ex);
-        LOG_ERROR("LocalCacheManager::DeleteDeadPendingFieldEdit failed dead_id=%lld err=%s",
-                  static_cast<long long>(deadId), ex.what());
-        throw;
-    }
+std::vector<std::int64_t> LocalCacheManager::DeleteDeadPendingFieldEdits(const std::vector<std::int64_t>& deadIds) {
+    return DeleteDeadRows_("DeleteDeadPendingFieldEdits", "DELETE FROM pending_field_edits_dead WHERE dead_id = ?",
+                           deadIds);
 }

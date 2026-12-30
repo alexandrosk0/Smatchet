@@ -41,6 +41,9 @@ struct FacetParse {
     /// would replace or contradict it, so the field cannot be added. On Linear also `team` next to a key clause,
     /// because the key names its own team. Empty for Jql.
     std::vector<std::string> LockedFieldIds;
+    /// The query names its issues (Tracker/NamedIssueView.h), or has a place without that form. Such a view takes no
+    /// condition: with one it would be refused. Then not chippable, and no clause is added.
+    bool FixedIssues = false;
     /// Start of the top-level ORDER BY tail, npos when there is none. Set for a non-chippable query too.
     std::size_t OrderByAt = std::string::npos;
 };
@@ -87,9 +90,10 @@ bool ValueSupported(FacetDialect d, const std::string& value, bool inList);
 /// The facet field ids a dialect can filter by, in menu order. The ids are the names a query writes.
 const std::vector<std::string>& FacetFieldIds(FacetDialect d);
 
-/// What the dialect's translator will ignore in `query`, as its own warning text; empty for Jql or when nothing
-/// is ignored. Runs TranslateJqlToGitHubSearch / TranslateJqlToLinearFilter on the query without its ORDER BY
-/// tail, which both always report and which is not a filter.
+/// What the dialect's translator will ignore in `query`, as its own warning text; empty for Jql, for a query of fixed
+/// issues (no translator reads it) or when nothing is ignored. Runs TranslateJqlToGitHubSearch /
+/// TranslateJqlToLinearFilter on the query without its ORDER BY tail, which both always report and which is not a
+/// filter.
 std::string IgnoredClauseNote(const std::string& query, FacetDialect d);
 
 } // namespace query_facets

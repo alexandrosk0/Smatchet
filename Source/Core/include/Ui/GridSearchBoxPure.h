@@ -14,6 +14,7 @@
 
 #include "Sync/SyncSessionStats.h"
 #include "Tracker/JqlQueryValidatePure.h"
+#include "Tracker/NamedIssueView.h"
 #include "Tracker/QueryFacetClausesPure.h"
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "Ui/GridSearchInputClassifier.h"
@@ -72,16 +73,27 @@ inline bool ClearTakesBackQuery(const std::string& appliedQuery, const std::stri
 
 /// What the line says about `input` read as a query on a pane of `backend`, before Enter: a structural fault (it
 /// blocks the apply), an unknown field, or the part of the query a GitHub or Linear translator will ignore
-/// (QueryClausesDropped); ParseMessageId::None when there is nothing to say. Jira is JQL with its field names
-/// checked against `jiraFields` (may be null). Linear is JQL structure only: the validator's built-in field names
-/// are Jira's and do not include `team`. GitHub and Plane are field:value structure.
+/// (QueryClausesDropped), or a view of fixed issues whose list was damaged; ParseMessageId::None when there is nothing
+/// to say. Jira is JQL with its field names checked against `jiraFields` (may be null). Linear is JQL structure only:
+/// the validator's built-in field names are Jira's and do not include `team`. GitHub and Plane are field:value
+/// structure.
 inline TrackerParseExplain::ParseMessage GridSearchQueryProblem(const std::string& input, GridSearchBackend backend,
                                                                 const std::vector<TrackerField>* jiraFields) {
     const bool jql = backend == GridSearchBackend::Jira || backend == GridSearchBackend::Linear;
     TrackerParseExplain::ParseMessage problem = JqlQueryValidate::ValidateQuery(
         input, jql ? JqlQueryValidate::QueryDialect::Jql : JqlQueryValidate::QueryDialect::FieldValue,
         backend == GridSearchBackend::Jira ? jiraFields : nullptr);
-    if (problem.IsError() || (backend != GridSearchBackend::GitHub && backend != GridSearchBackend::Linear)) {
+    if (problem.IsError() || backend == GridSearchBackend::Jira) {
+        return problem;
+    }
+    const char* const tracker = backend == GridSearchBackend::GitHub   ? "GitHub"
+                                : backend == GridSearchBackend::Linear ? "Linear"
+                                                                       : "Plane";
+    if (named_view::IsDamagedNamedView(tracker, input)) {
+        return TrackerParseExplain::MakeParseMessage(TrackerParseExplain::ParseMessageId::QueryFixedListDamaged,
+                                                     std::string(), 0, 0);
+    }
+    if (backend == GridSearchBackend::Plane) {
         return problem;
     }
     // A GitHub or Linear view query is a translated JQL subset: say before Enter what its translator will drop.

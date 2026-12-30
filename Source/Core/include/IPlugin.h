@@ -21,6 +21,11 @@ class IPlugin {
     /** Same frame as main UI (ImGui). */
     virtual void OnDraw(AppController&) {}
 
+    /** UI thread. The first half of a stop while the app keeps running (RetiredPlugins): take no new work and give
+     *  back what a replacement needs (a listen port), without waiting for work in flight. OnStop follows on another
+     *  thread and does the waiting. Not called at exit, where OnStop alone does both. */
+    virtual void BeginStop() {}
+
     /** Clean shutdown before ImGui teardown. */
     virtual void OnStop() {}
 
