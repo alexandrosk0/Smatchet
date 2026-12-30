@@ -386,7 +386,7 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         ctx->KeyChars("Typed");
         ctx->Yield(2);
         // Hidden behind another tab: it comes to the front again.
-        const ImGuiWindow* const window = ImGui::FindWindowByName("Quick Create Issue");
+        ImGuiWindow* const window = ImGui::FindWindowByName("Quick Create Issue");
         const ImGuiWindow* const grid = ImGui::FindWindowByName("Smatchet - Active Project");
         IM_CHECK(window != nullptr && grid != nullptr);
         const ImVec2 oldPos = window->Pos;
@@ -409,8 +409,10 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(GImGui->ActiveId != 0 &&
                         GImGui->ActiveId == ctx->ItemInfo("##quickcreate_summary", ImGuiTestOpFlags_NoError).ID);
         IM_CHECK_NO_RET(!window->Hidden && !window->SkipItems);
-        // The layout as it was, for the tests after this one.
-        ctx->UndockWindow("//Quick Create Issue");
+        // The layout as it was, for the tests after this one. Without the mouse: a banner can cover the tab.
+        ImGui::DockContextQueueUndockWindow(GImGui, window);
+        ctx->Yield(3);
+        IM_CHECK_NO_RET(!window->DockIsActive);
         ImGui::SetWindowPos("Quick Create Issue", oldPos);
         ImGui::SetWindowSize("Quick Create Issue", oldSize);
         if (ImGuiDockNode* const node = ImGui::DockBuilderGetNode(gridDockId)) {
