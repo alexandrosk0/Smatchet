@@ -758,3 +758,184 @@ TEST_CASE("Mention token -> ADF -> token round trip is stable") {
     CHECK(back == md);
     CHECK(MarkdownConvert::AdfToMarkdown(MarkdownConvert::MarkdownToAdf(back), nullptr, true) == md);
 }
+
+namespace {
+json AdfBlock(const char* type, json content) {
+    json node;
+    node["type"] = type;
+    node["content"] = std::move(content);
+    return node;
+}
+json TextPara(const std::string& text) { return AdfPara(json::array({AdfText(text)})); }
+json Item(json blocks) { return AdfBlock("listItem", std::move(blocks)); }
+json Code(const std::string& text) { return AdfBlock("codeBlock", json::array({AdfText(text)})); }
+json OrderedFrom(int start, json items) {
+    json list = AdfBlock("orderedList", std::move(items));
+    list["attrs"]["order"] = start;
+    return list;
+}
+json HardBreak() {
+    json node;
+    node["type"] = "hardBreak";
+    return node;
+}
+
+// The blocks Jira would store after the description is opened and saved, with nothing reported as lost.
+json SavedAdf(const json& blocks) {
+    std::vector<std::string> dropped;
+    const std::string md = MarkdownConvert::AdfToMarkdown(AdfDoc(blocks), &dropped);
+    CAPTURE(md);
+    CHECK(dropped.empty());
+    return MarkdownConvert::MarkdownToAdf(md)["content"];
+}
+
+// The same for the blocks of one table cell.
+json SavedCell(const json& blocks) {
+    const json table = AdfTable(json::array({AdfRow(json::array({AdfCell("tableHeader", blocks)}))}));
+    const json saved = SavedAdf(json::array({table}));
+    REQUIRE(saved.size() == 1);
+    REQUIRE(CountByType(saved, "tableHeader") == 1);
+    return (*FindFirst(saved, "tableHeader"))["content"];
+}
+} // namespace
+
+TEST_CASE("ADF round trip: a code block that contains backtick fences (#3131)") {
+    const json blocks = json::array({Code("a\n```\nb `````\n"), TextPara("after")});
+    CHECK(SavedAdf(blocks) == blocks);
+    CHECK(Adf2Md(AdfDoc(json::array({Code("a ``` b")}))) == "````\na ``` b\n````");
+}
+
+TEST_CASE("AdfToMarkdown: a code language that would break the fence is left out") {
+    json code = Code("x");
+    code["attrs"]["language"] = "a`b";
+    CHECK(Adf2Md(AdfDoc(json::array({code}))) == "```\nx\n```");
+    code["attrs"]["language"] = "a\n# b";
+    CHECK(Adf2Md(AdfDoc(json::array({code}))) == "```\nx\n```");
+}
+
+TEST_CASE("ADF round trip: the blocks of a list item stay in the item (#3086)") {
+    for (const char* type : {"bulletList", "orderedList"}) {
+        CAPTURE(type);
+        const json nested = AdfBlock("bulletList", json::array({Item(json::array({TextPara("n")}))}));
+        const auto roundTrips = [&](const json& itemBlocks) {
+            const json list = json::array({AdfBlock(type, json::array({Item(itemBlocks), AdfListItemPara("next")}))});
+            CHECK(SavedAdf(list) == list);
+        };
+        roundTrips(json::array({TextPara("step"), Code("int a;\n\n  int b;\n")}));
+        roundTrips(json::array({TextPara("a"), TextPara("b"), TextPara("c")}));
+        roundTrips(json::array({TextPara("a"), nested, TextPara("b")}));
+        roundTrips(json::array({TextPara("a"), Code("x\n"), TextPara("b")}));
+        roundTrips(json::array({Code("x\n")})); // no paragraph first
+        const json deep = AdfBlock("orderedList", json::array({Item(json::array({TextPara("m"), nested}))}));
+        roundTrips(json::array({TextPara("a"), deep}));
+        roundTrips(json::array({TextPara("a"), OrderedFrom(9, json::array({AdfListItemPara("m")}))}));
+        const json blankFirst =
+            AdfBlock(type, json::array({Item(json::array({TextPara(" "), TextPara("b")})), AdfListItemPara("next")}));
+        CHECK(SavedAdf(json::array({blankFirst})) ==
+              json::array({AdfBlock(type, json::array({AdfListItemPara("b"), AdfListItemPara("next")}))}));
+        // An empty first paragraph is not kept, but what follows it stays in the item.
+        const json emptyFirst = AdfBlock(
+            type, json::array({Item(json::array({AdfPara(json::array()), TextPara("b")})), AdfListItemPara("next")}));
+        CHECK(SavedAdf(json::array({emptyFirst})) ==
+              json::array({AdfBlock(type, json::array({AdfListItemPara("b"), AdfListItemPara("next")}))}));
+    }
+    // The marker gets wider at 10.
+    const json wide = json::array({OrderedFrom(9, json::array({Item(json::array({TextPara("a"), Code("x\n")})),
+                                                               Item(json::array({TextPara("b"), Code("y\n")}))}))});
+    CHECK(SavedAdf(wide) == wide);
+}
+
+TEST_CASE("ADF round trip: paragraphs and lists in a table cell (#3293)") {
+    const json bullets = AdfBlock("bulletList", json::array({AdfListItemPara("a"), AdfListItemPara("b")}));
+    const json numbers = AdfBlock("orderedList", json::array({AdfListItemPara("c"), AdfListItemPara("d")}));
+    const json later = OrderedFrom(7, json::array({AdfListItemPara("e")}));
+    json bold = AdfText("bold");
+    bold["marks"] = json::array({{{"type", "strong"}}});
+    json boldItem = AdfBlock("bulletList", json::array({Item(json::array({AdfPara(json::array({bold}))}))}));
+    for (const json& cell : {
+             json::array({TextPara("one"), TextPara("two")}),
+             json::array({bullets}),
+             json::array({TextPara("one"), bullets, TextPara("two"), numbers, later}),
+             json::array({AdfPara(json::array({AdfText("x"), HardBreak(), AdfText("y")})), TextPara("two")}),
+             json::array({AdfPara(json::array({bold})), boldItem}),
+             // Text that only looks like the markup written for these.
+             json::array({TextPara("a<br>b\\<br/>c <BR />"), TextPara("- d"), TextPara("12. e")}),
+             json::array({TextPara("a\\"), TextPara("-"), TextPara("-1. x"), TextPara("1234567890. y")}),
+             json::array({AdfBlock("bulletList", json::array({AdfListItemPara("- a"), AdfListItemPara("1. b")}))}),
+         }) {
+        CAPTURE(cell.dump());
+        CHECK(SavedCell(cell) == cell);
+    }
+}
+
+TEST_CASE("ADF round trip: links in a table cell stay links next to a break") {
+    const std::string url = "https://ex.com/a";
+    json link = AdfText(url);
+    link["marks"] = json::array({{{"type", "link"}, {"attrs", {{"href", url}}}}});
+    const json linkPara = AdfPara(json::array({link}));
+    const json links = json::array({AdfPara(json::array({link, HardBreak(), AdfText("tail")})), linkPara, linkPara});
+    CHECK(SavedCell(links) == links);
+    json card;
+    card["type"] = "inlineCard";
+    card["attrs"]["url"] = url;
+    const json cards = json::array({AdfPara(json::array({card})), AdfPara(json::array({card}))});
+    CHECK(SavedCell(cards) == json::array({linkPara, linkPara})); // a card is saved as its link, as outside a table
+}
+
+TEST_CASE("ADF round trip: an exclamation mark before a link stays, and an odd address stays whole in a cell") {
+    const auto linkTo = [](const std::string& url) {
+        json link = AdfText(url);
+        link["marks"] = json::array({{{"type", "link"}, {"attrs", {{"href", url}}}}});
+        return link;
+    };
+    const json bang = json::array({AdfPara(json::array({AdfText("wow!"), linkTo("https://ex.com/a")}))});
+    CHECK(SavedCell(bang) == bang);
+    json named = linkTo("https://ex.com/a");
+    named["text"] = "here";
+    const json bangNamed = json::array({AdfPara(json::array({AdfText("wow!"), named}))});
+    CHECK(SavedAdf(bangNamed) == bangNamed);
+
+    const json linkPara = AdfPara(json::array({linkTo("https://ex.com/w/A_(b)")}));
+    CHECK(SavedCell(json::array({linkPara, linkPara})) == json::array({linkPara, linkPara}));
+
+    const std::string odd = "https://ex.com/a b)";
+    CHECK(MarkdownConvert::AdfToMarkdown(AdfPara(json::array({linkTo(odd)}))).find("](") == std::string::npos);
+    json card;
+    card["type"] = "inlineCard";
+    card["attrs"]["url"] = odd;
+    CHECK(SavedCell(json::array({AdfPara(json::array({card}))})).dump().find("](") == std::string::npos);
+}
+
+TEST_CASE("AdfToMarkdown: a smart link in a table cell becomes a link only for a web address") {
+    for (const char* url : {"mention:someone", "javascript:alert(1)"}) {
+        json card;
+        card["type"] = "inlineCard";
+        card["attrs"]["url"] = url;
+        CHECK(SavedCell(json::array({AdfPara(json::array({card}))})) == json::array({TextPara(url)}));
+    }
+}
+
+TEST_CASE("MarkdownToAdf: text that starts with blanks and a list marker is no list item in a cell") {
+    CHECK(SavedCell(json::array({TextPara(" - d")})) == json::array({TextPara("- d")}));
+}
+
+TEST_CASE("AdfToMarkdown: the paragraphs of a list item in a table cell stay apart (#3132)") {
+    const json list = AdfBlock("bulletList", json::array({Item(json::array({TextPara("foo"), TextPara("bar")}))}));
+    const json saved = SavedCell(json::array({list}));
+    const json line = AdfPara(json::array({AdfText("foo"), HardBreak(), AdfText("bar")}));
+    CHECK(saved == json::array({AdfBlock("bulletList", json::array({Item(json::array({line}))}))}));
+}
+
+TEST_CASE("MarkdownToAdf: a break in a table cell is read in every spelling, and only there") {
+    const json cells = MarkdownConvert::MarkdownToAdf("| a<BR>**b<br />c** | `<br>` |\n| --- | --- |");
+    CHECK(CountByType(cells, "paragraph") == 3);
+    CHECK(CountByType(cells, "hardBreak") == 1);
+    const json* code = FindFirst((*FindFirst(cells, "tableRow"))["content"][1], "text");
+    REQUIRE(code != nullptr);
+    CHECK((*code)["text"] == "<br>");
+    const json para = MarkdownConvert::MarkdownToAdf("a<br>b\n\n- <br>");
+    CHECK(CountByType(para, "paragraph") == 2);
+    CHECK(CountByType(para, "hardBreak") == 0);
+    // An empty cell stays empty.
+    CHECK((*FindFirst(MarkdownConvert::MarkdownToAdf("|  | b |\n| --- | --- |"), "tableHeader"))["content"].empty());
+}

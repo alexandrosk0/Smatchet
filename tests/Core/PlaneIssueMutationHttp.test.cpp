@@ -13,6 +13,7 @@
 #include "PlaneClient.h"
 #include "Sync/RefusalIsolatingFetchPure.h"
 #include "TestEnvGuard.h"
+#include "TicketFieldEditorLongTextPure.h"
 
 #include "DefaultTrackerBackendFactory.h"
 
@@ -669,6 +670,19 @@ TEST_CASE("Plane BuildFieldPayload — the body each grid edit sends") {
         CHECK(build("assignee", {"u1", "u2"}) == nlohmann::json{{"assignee", "u1, u2"}});
         CHECK(build("assignee", {"u1, u2"}) == nlohmann::json{{"assignee", "u1, u2"}});
         CHECK(build("assignee", {}) == nlohmann::json{{"assignee", ""}});
+    }
+    SUBCASE("a description edited as HTML is sent as it is, Markdown is converted (#3314)") {
+        const auto rawEdit = [&build](const std::string& html) {
+            return build("description", TicketFieldEditorLongTextPure::ValuesToSend({html}, true));
+        };
+        CHECK(rawEdit("<p>a</p>") == nlohmann::json{{"description_html", "<p>a</p>"}});
+        CHECK(rawEdit("\n <p>a</p>") == nlohmann::json{{"description_html", "\n <p>a</p>"}});
+        CHECK(rawEdit("Note: <b>a</b>") == nlohmann::json{{"description_html", "<div>Note: <b>a</b></div>"}});
+        CHECK(rawEdit("<hr>*a* &lt;") == nlohmann::json{{"description_html", "<div><hr>*a* &lt;</div>"}});
+        CHECK(rawEdit("") == nlohmann::json{{"description_html", ""}});
+        const auto typed = TicketFieldEditorLongTextPure::ValuesToSend({"Note: <b>*a*</b>"}, false);
+        CHECK(build("description", typed) ==
+              nlohmann::json{{"description_html", "<p>Note: &lt;b&gt;<em>a</em>&lt;/b&gt;</p>"}});
     }
     SUBCASE("a cycle is on its own") { CHECK(build("sprint", {"c1"}) == nlohmann::json{{"cycle", "c1"}}); }
 }

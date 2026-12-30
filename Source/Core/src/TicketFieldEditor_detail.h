@@ -2,7 +2,7 @@
 
 // Private header for TicketFieldEditor split TUs. Not installed — included only by
 // TicketFieldEditor.cpp, TicketFieldEditor_InlineText.cpp, TicketFieldEditor_Modal.cpp and
-// TicketFieldEditor_Worklog.cpp.
+// TicketFieldEditor_Worklog.cpp, and by Ui/SmatchetCommentsModalUi.cpp for LatchDrawingPaneTarget.
 
 #include "Tracker/TrackerFieldValueParseExplain.h"
 #include "TrackerFieldSchema.h"
@@ -82,6 +82,7 @@ struct LongTextEditorTestSnapshot {
     bool DraftRestored = false;
     /// That kept edit started from text other than this open's seed.
     bool DraftBaseChanged = false;
+    bool RawMode = false;
     std::string Buffer;
     /// The draft-store scope of this open (empty: nothing is kept).
     std::string DraftScope;

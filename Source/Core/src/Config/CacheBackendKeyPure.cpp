@@ -543,6 +543,15 @@ std::string CacheBackendKeyKind(const std::string& key) {
     return sep == std::string::npos ? key : key.substr(0, sep);
 }
 
+bool StartedKeyCoversKey(const std::string& startedKey, const std::string& nowKey) {
+    // CacheBackendKeyKind returns a bare kind unchanged, so equality holds only for a key that names no site.
+    return startedKey.empty() || startedKey == nowKey || startedKey == CacheBackendKeyKind(nowKey);
+}
+
+bool StartedKeyCoversKey(const TrackerConfig& cfg, const std::string& startedKey, const std::string& nowKey) {
+    return StartedKeyCoversKey(startedKey, nowKey) || IsSameLinearSiteIdentified(cfg, startedKey, nowKey);
+}
+
 namespace {
 
 // The host users see: a hosted tracker's API and its web app differ only in the first label

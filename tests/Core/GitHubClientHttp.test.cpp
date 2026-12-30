@@ -586,6 +586,8 @@ TEST_CASE("GitHubClient: the search page of a query") {
           "https://github.com/search?q=repo%3Ao%2Fr%20is%3Amerged&type=pullrequests");
     CHECK(client.BuildQueryBrowseUrl(cfg, "type:all") == "https://github.com/search?q=repo%3Ao%2Fr&type=issues");
     CHECK(client.BuildQueryBrowseUrl(cfg, "key = \"o/r#7\"") == "https://github.com/o/r/issues/7");
+    CHECK(client.BuildQueryBrowseUrl(cfg, "key in (\"o/r#7\",\"o/r#8\")") ==
+          "https://github.com/search?q=repo%3Ao%2Fr&type=issues");
     CHECK(client.BuildQueryBrowseUrl(cfg, "type:commit").empty());
     CHECK(client.BuildQueryBrowseUrl(cfg, "").empty());
     CHECK(client.BuildQueryBrowseUrl(cfg, "labels = \"unclosed").empty());

@@ -146,10 +146,8 @@ struct PendingFieldEdit {
     std::string IssueId;
     SharedTrackerField Field;
     std::vector<std::string> Values;
-    /// When true, `Values[0]` is already in the backend's target format (ADF JSON / HTML /
-    /// final string) and the payload layer must NOT run MarkdownConvert on it. Set by the
-    /// long-text modal editor's raw-mode path when it can't safely round-trip through Markdown.
-    /// See docs/plans/rich-text-editing-v2-remaining.md.
+    /// The long-text editor was in raw mode: `Values[0]` is HTML as the user typed it, not Markdown. The commit request
+    /// marks it (TicketFieldEditorLongTextPure::ValuesToSend); here it stays the text the draft store holds.
     bool Preformatted = false;
     /// Original rich payload (ADF JSON or HTML) at the time the user opened the editor.
     /// Persisted alongside the offline queue entry so replay can perform a real 3-way merge:

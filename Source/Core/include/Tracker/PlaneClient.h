@@ -21,6 +21,10 @@
 #include <mutex>
 
 namespace smatchet {
+namespace named_view {
+struct NamedIssueRead;
+struct NamedView;
+} // namespace named_view
 namespace plane {
 struct ListQuery;
 struct UserDisplayLookup;
@@ -294,6 +298,21 @@ class PlaneClient : public ITrackerBackend,
     /// workspace's only one.
     /// "" when neither says. A project list that could not be read is an error with its kind.
     Result<std::string, TrackerError> SyncProject(const TrackerConfig& cfg, const std::string& viewQuery);
+
+    /// The issues `issueKeys` name; one that does not exist is left out. With `outRefused` the keys of a project this
+    /// account may not read go there; without it they are left out, and it is an error when that is all of them.
+    Result<std::vector<CachedTicket>, TrackerError> ReadIssuesByKey(const TrackerConfig& cfg,
+                                                                    const std::vector<std::string>& issueKeys,
+                                                                    const CancelCallback& shouldCancel,
+                                                                    std::vector<std::string>* outRefused);
+    /// The issues of a view that names them, or the refusal of a view of another place. `view` is not NotNamed.
+    Result<smatchet::named_view::NamedIssueRead, TrackerError>
+    ReadNamedIssues(const TrackerConfig& cfg, const smatchet::named_view::NamedView& view,
+                    const CancelCallback& shouldCancel);
+    /// Makes the project of the first of `keys` that has a row the project of the view, for edits and lists. Only a
+    /// sync of the view does so: the ticket monitor's read can end after another view was opened.
+    void AdoptProjectOfNamedView(const TrackerConfig& cfg, const std::vector<std::string>& keys,
+                                 const std::vector<CachedTicket>& rows, const CancelCallback& shouldCancel);
 
     /// The first step of a fetch: finds the project `projectKey` names and remembers it; with `ofView` it becomes the
     /// project of the view. `outUsers` gets the members loaded so far. False with the failure in `summary`.

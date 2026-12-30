@@ -28,6 +28,31 @@ template <typename RunFetch> std::vector<CachedTicket> CollectStreamedTickets(Ru
     return tickets;
 }
 
+/// ITrackerIssueReader::FetchIssues by way of `reader`'s own stream, run to its end.
+inline std::vector<CachedTicket> FetchThroughStream(ITrackerIssueReader& reader, bool* outFullSyncCompleted,
+                                                    const TrackerConfig* configOverride,
+                                                    const ViewsStore* viewsOverride, std::string* outFetchError,
+                                                    std::string* outWarning, TrackerError* outFetchErrorStructured) {
+    TrackerIssueFetchSummary summary;
+    std::vector<CachedTicket> tickets = CollectStreamedTickets(
+        [&](const ITrackerIssueReader::BatchCallback& onBatch, const ITrackerIssueReader::CancelCallback& neverCancel) {
+            summary = reader.FetchIssuesStreamed(onBatch, neverCancel, configOverride, viewsOverride);
+        });
+    if (outFullSyncCompleted) {
+        *outFullSyncCompleted = summary.FullSyncCompleted;
+    }
+    if (outFetchError) {
+        *outFetchError = summary.FetchError;
+    }
+    if (outWarning) {
+        *outWarning = summary.Warning;
+    }
+    if (outFetchErrorStructured) {
+        *outFetchErrorStructured = summary.Error;
+    }
+    return tickets;
+}
+
 /// The key of every row of `rows`, in order, or its error.
 inline Result<std::vector<std::string>, TrackerError> KeysOfRows(Result<std::vector<CachedTicket>, TrackerError> rows) {
     using KeysResult = Result<std::vector<std::string>, TrackerError>;
@@ -50,24 +75,8 @@ class StreamedIssueReader : public ITrackerIssueReader {
                                           const ViewsStore* viewsOverride = nullptr,
                                           std::string* outFetchError = nullptr, std::string* outWarning = nullptr,
                                           TrackerError* outFetchErrorStructured = nullptr) override {
-        TrackerIssueFetchSummary summary;
-        std::vector<CachedTicket> tickets =
-            CollectStreamedTickets([&](const BatchCallback& onBatch, const CancelCallback& neverCancel) {
-                summary = FetchIssuesStreamed(onBatch, neverCancel, configOverride, viewsOverride);
-            });
-        if (outFullSyncCompleted) {
-            *outFullSyncCompleted = summary.FullSyncCompleted;
-        }
-        if (outFetchError) {
-            *outFetchError = summary.FetchError;
-        }
-        if (outWarning) {
-            *outWarning = summary.Warning;
-        }
-        if (outFetchErrorStructured) {
-            *outFetchErrorStructured = summary.Error;
-        }
-        return tickets;
+        return FetchThroughStream(*this, outFullSyncCompleted, configOverride, viewsOverride, outFetchError, outWarning,
+                                  outFetchErrorStructured);
     }
 
     /// Pure again: the interface's default streams through FetchIssues, which would recurse into this class.

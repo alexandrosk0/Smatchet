@@ -10,10 +10,13 @@
 #include "../support/FakeTrackerClient.h"
 #include "../support/LinearTestAccounts.h"
 #include "../support/OfflineQueueTestEnv.h"
+#include "../support/ScopedTempDir.h"
 
 #include "BackendAuditTrail.h"
+#include "CommentDraftKeys.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/ConfigManager.h"
+#include "DraftStore.h"
 #include "OfflineQueueReplayPolicy.h"
 #include "PendingActionPolicyPure.h"
 #include "PendingActionTypes.h"
@@ -32,6 +35,7 @@
 #include <iterator>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -1844,4 +1848,30 @@ TEST_CASE("CollectStagedReferences finds ids in queued and failed actions and cr
     std::set<std::string> ids;
     REQUIRE(smatchet::sync::CollectStagedReferences(rig.Cache(), ids));
     CHECK(ids == std::set<std::string>{kIdA, kIdB, idC, idD, idE});
+}
+
+TEST_CASE("CollectStagedReferencesInDrafts finds the files of kept comments once the drafts are known") {
+    namespace drafts = smatchet::drafts;
+    OfflineQueueTestEnvGuard env;
+    smatchet_tests::ScopedTempDir dir("staged_drafts_");
+    drafts::Stop();
+    drafts::ResetForTests();
+    IssueDraft files;
+    files.StagedAttachments.resize(2);
+    files.StagedAttachments[0].StagedId = kIdA;
+    files.StagedAttachments[1].StagedId = "../not-an-id";
+    REQUIRE(drafts::Put(drafts::kCommentsAttachmentsSurface, "Jira@x|ABC-1", IssueDraftHelpers::ToJson(files)));
+    REQUIRE(drafts::Put(drafts::kCommentsAttachmentsSurface, "Jira@x|ABC-2", "{\"attachments\":[{"));
+    files.StagedAttachments[0].StagedId = kIdB;
+    REQUIRE(drafts::Put("comments", "Jira@x|ABC-1", IssueDraftHelpers::ToJson(files))); // a text, whatever it says
+    std::set<std::string> ids;
+    CHECK_FALSE(smatchet::sync::CollectStagedReferencesInDrafts(ids)); // the file may hold more
+    drafts::Start(dir.File("drafts.json"));
+    for (int i = 0; i < 1000 && !drafts::IsLoaded(); ++i) {
+        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+    }
+    CHECK(smatchet::sync::CollectStagedReferencesInDrafts(ids));
+    CHECK(ids == std::set<std::string>{kIdA});
+    drafts::Stop();
+    drafts::ResetForTests();
 }

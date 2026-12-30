@@ -43,6 +43,10 @@ namespace sync {
 /// not be read; the set is then incomplete and must not be used to delete anything.
 bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out);
 
+/// Adds to `out` every staged id the file list of a kept comment draft names (DraftStore.h). False while the drafts are
+/// not known (their file was not read yet, or cannot be read): nothing may then be deleted as unused.
+bool CollectStagedReferencesInDrafts(std::set<std::string>& out);
+
 /// Worker only. Delete each copy in `stagedIds` that no queued or failed row names and no live create leases. A draft
 /// queued twice names one copy in two rows, so the row that used a copy cannot delete it alone. Call after the caller's
 /// own row is gone. When the rows cannot be read nothing is deleted; the startup sweep removes the copies later. Unlike

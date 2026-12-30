@@ -898,11 +898,10 @@ Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubReque
 }
 
 // SMATCHET_DEVIATION(rule=duplication; reason=empty-input prologue shared with the Linear key fetch, an independent client; owner=tracker; revisit=never)
-Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(const std::string& baseUrl,
-                                                                             const std::string& pat,
-                                                                             const std::vector<std::string>& issueKeys,
-                                                                             const std::function<bool()>& shouldCancel,
-                                                                             TrackerError* outSkipped) {
+Result<std::vector<CachedTicket>, TrackerError>
+FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
+                             const std::vector<std::string>& issueKeys, const std::function<bool()>& shouldCancel,
+                             TrackerError* outSkipped, std::vector<std::string>* outMoved) {
     using FetchResult = Result<std::vector<CachedTicket>, TrackerError>;
     std::vector<CachedTicket> outTickets;
     if (issueKeys.empty()) {
@@ -941,6 +940,13 @@ Result<std::vector<CachedTicket>, TrackerError> FetchIssuesForKeysViaRestApi(con
                                                                    static_cast<long>(lim.TrackerOverallTimeoutMs));
         if (resp.status_code != 200 && IsCancelled(shouldCancel)) {
             return FetchResult::Err(TrackerErrorCancelled());
+        }
+        // Any other redirect is a sign-in or a captive portal's page, which says nothing about the issue.
+        if (outMoved != nullptr && (resp.status_code == 301 || resp.status_code == 307 || resp.status_code == 308)) {
+            LOG_WARN("GitHubIssueSearch::FetchIssuesForKeysViaRestApi: HTTP %ld for %s: the issue was moved",
+                     resp.status_code, key.c_str());
+            outMoved->push_back(key);
+            continue;
         }
         if (resp.status_code != 200) {
             const std::string msg = ExtractGitHubErrorMessage(static_cast<int>(resp.status_code), resp.text);

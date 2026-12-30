@@ -98,6 +98,20 @@ LongTextSeedPlan PlanSeedCopy(const std::string& seed, std::size_t bufferCapacit
  */
 std::string FitInsertion(const std::string& text, std::size_t keptBytes, std::size_t bufferCapacity);
 
+/// A kept draft as the editor opened now can show and save it.
+struct LongTextDraftFit {
+    std::string Text;
+    bool RawMode = false; ///< the mode to edit it in
+};
+
+/// Fits a draft typed in raw mode or not (`rawDraft`) to an editor that opened in raw mode or not (`rawEditor`). A
+/// Markdown draft in a raw editor becomes HTML, which is what a raw save sends; a raw draft switches to raw mode.
+LongTextDraftFit FitDraftToEditor(std::string text, bool rawDraft, bool rawEditor);
+
+/// The values to send for an edit. One made in raw mode (`preformatted`) is HTML however it starts, so it is marked as
+/// such (MarkdownConvert::AsRawHtml): the tracker payload must not convert it as Markdown (#3314).
+std::vector<std::string> ValuesToSend(std::vector<std::string> values, bool preformatted);
+
 /// True when the Save action should queue a PendingFieldEdit: the edited buffer differs from
 /// `shownSeed` (the LongTextSeedPlan::Shown actually loaded, NOT the untruncated original).
 /// A no-op Save on a truncated seed must never PUT — CPP_CODE_AUDIT.md #1.

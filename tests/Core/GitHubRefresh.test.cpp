@@ -91,6 +91,27 @@ TEST_CASE("GitHub refresh: a view with a part GitHub cannot search by is checked
     CHECK(nlohmann::json::parse(sent[2])["variables"]["q"] == query);
 }
 
+TEST_CASE("GitHub refresh: a view with a list of keys is the whole repository") {
+    GitHubSite github;
+    github.Answer = [](const nlohmann::json&) { return SearchPage({Node("r", 1, "One"), Node("r", 2, "Two")}); };
+    github.Config.JqlQuery = "key in (\"o/r#1\")";
+    std::string error;
+    bool complete = false;
+    CHECK(github.View(error, complete).size() == 2);
+    CHECK(complete);
+    const auto rows = Changed(github);
+    REQUIRE(rows.has_value());
+    CHECK(rows.value().size() == 2);
+    const auto keys = KeysOfView(github);
+    REQUIRE(keys.has_value());
+    CHECK(keys.value().size() == 2);
+    // Nor does the search itself name the issue.
+    for (const std::string& body : github.Capture.Snapshot()) {
+        CHECK(nlohmann::json::parse(body)["variables"]["q"].get<std::string>().find("repo:o/r") == 0);
+        CHECK(body.find("#1") == std::string::npos);
+    }
+}
+
 TEST_CASE("GitHub refresh: the check for issues that left asks for keys only") {
     GitHubSite github;
     github.Config.JqlQuery = "type:all is:open";

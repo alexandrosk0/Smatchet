@@ -290,9 +290,9 @@ SQLite::Database OpenDatabaseFile(const std::string& dbPath, bool ownFile, const
     }
     if (ownFile && lock == FirstLock::Held) {
         FinishInterruptedQuarantine(dbPath);
-    } else if (ownFile && smatchet::persistence::WalBesideEmptyDatabase(dbPath)) {
-        // SQLite may get the lock that failed here, and would then delete the WAL.
-        throw std::runtime_error("the database cannot be locked, and a WAL that is not its own is beside it");
+    } else if (smatchet::persistence::WalBesideEmptyDatabase(dbPath)) {
+        // A borrowed file is not tidied up, and where the lock failed SQLite may still get it: it would delete the WAL.
+        throw std::runtime_error("the database is empty, and a WAL that is not its own is beside it");
     }
     return db;
 }

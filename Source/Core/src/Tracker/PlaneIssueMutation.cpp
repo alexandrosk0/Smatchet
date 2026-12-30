@@ -83,17 +83,10 @@ TrackerError NotSent(TrackerError error) {
     return error;
 }
 
-// Markdown (or the raw HTML the modal keeps when it cannot round-trip it) as the HTML subset Plane accepts. HTML is
-// sniffed by "starts with `<` and contains a closing tag", which is essentially never true for typed Markdown. See
-// docs/plans/rich-text-editing-v2-remaining.md.
+// Markdown, or the raw HTML the long-text editor keeps when it cannot round-trip it (MarkdownConvert::AsRawHtml), as
+// the HTML subset Plane accepts. See docs/plans/rich-text-editing-v2-remaining.md.
 std::string ToPlaneHtml(const std::string& text) {
-    if (text.empty()) {
-        return text;
-    }
-    const auto first =
-        std::find_if(text.begin(), text.end(), [](char c) { return std::isspace(static_cast<unsigned char>(c)) == 0; });
-    const bool rawHtml = first != text.end() && *first == '<' && text.find("</") != std::string::npos;
-    return rawHtml ? text : MarkdownConvert::MarkdownToHtml(text);
+    return text.empty() || MarkdownConvert::IsRawHtml(text) ? text : MarkdownConvert::MarkdownToHtml(text);
 }
 
 // The non-blank draft value of `fieldId`, or nullptr.

@@ -21,6 +21,7 @@
 #include "Sync/LazyEnrichmentCarryForwardPure.h" // keeps a lazily fetched comment thread across syncs
 #include "Sync/TicketRosterFilterPure.h"         // shared keep-set roster filter (also used by the local-data refresh)
 #include "Tracker/ParentHierarchyPure.h"         // ParentKeyOf — the one parent-field contract
+#include "Tracker/NamedIssueView.h"
 
 #include <algorithm>
 #include <chrono>
@@ -619,15 +620,21 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     bool fetchErrorTransient = false;
     TrackerErrorKind fetchErrorKind = TrackerErrorKind::None;
     std::string fetchWarning;
+    NamedOutcome named;
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
+        named.Refused = activeStreamingSync_.ViewRefused;
+        named.Unanswered = activeStreamingSync_.UnansweredKeys;
         fetchError = activeStreamingSync_.FetchError;
         fetchErrorTransient = activeStreamingSync_.FetchErrorTransient;
         fetchErrorKind = activeStreamingSync_.FetchErrorKind;
         fetchWarning = activeStreamingSync_.Warning;
     }
 
-    bool fullSyncCompleted = activeStreamingSync_.FullSyncCompleted;
+    named.Failed = !fetchError.empty();
+    const bool namesItsIssues = sessionNamedView_.Kind != smatchet::named_view::NamedViewKind::NotNamed;
+    // A list of keys is no answer about the rows it does not name, whatever the client says.
+    const bool fullSyncCompleted = activeStreamingSync_.FullSyncCompleted && !namesItsIssues;
 
     // Classification travels with the error from the worker-side seam (N12 slice 1).
     if (!fetchError.empty() && fetchErrorTransient) {
@@ -639,6 +646,10 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
         deps_.SetNextTrackerConnectivityProbeAt(nowProbe);
         deps_.PushOfflineReplayTimersDuringTransportOutage(nowProbe);
         deps_.NotifySyncStatus("Sync Failed", fetchError, ITicketSyncDeps::SyncNotifyLevel::Error, 5000);
+    } else if (!fetchError.empty() && named.Refused) {
+        // The pane shows no rows of a view that belongs to another place: there are no cached issues to speak of.
+        deps_.SetLastTrackerTicketSyncWarning(fetchError, /*transient=*/false);
+        deps_.NotifySyncStatus("Sync Warning", fetchError, ITicketSyncDeps::SyncNotifyLevel::Warning, 5000);
     } else if (!fetchError.empty()) {
         // A refused sync is not repeated by itself (#3008), so the banner says that the rows are the saved ones.
         deps_.SetLastTrackerTicketSyncWarning("Showing cached issues — live refresh did not complete: " + fetchError,
@@ -672,13 +683,19 @@ void TicketSyncService::FinalizeStreamingSessionIfDone() {
     NoteFullSyncEmptiness(fullSyncCompleted, keptThisSession == 0);
 
     mergeIndex_.Release();
-    RecordSessionStats(fetchError, fetchErrorTransient, fetchErrorKind, fullSyncCompleted);
+    RecordSessionStats(fetchError, fetchErrorTransient, fetchErrorKind,
+                       namesItsIssues ? named.Complete(keptThisSession) : fullSyncCompleted);
     std::vector<std::string> listed; // taken before the roster lock
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
         listed.swap(activeStreamingSync_.ViewListedIds);
     }
-    ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted && (keptThisSession != 0 || EmptyAnswerTrusted()), listed);
+    if (namesItsIssues) {
+        ConvergeActiveTicketsToNamedIssues(named);
+    } else {
+        ConvergeActiveTicketsToSessionKeepSet(fullSyncCompleted && (keptThisSession != 0 || EmptyAnswerTrusted()),
+                                              listed);
+    }
     PublishViewListing(fullSyncCompleted, std::move(listed));
 
     LOG_INFO("TicketSyncService::TickStreamingApply finished sync session. saved_or_kept=%zu fullSync=%d err=%s",
@@ -712,7 +729,7 @@ smatchet::sync::SyncSessionStats TicketSyncService::LastSessionStats() const {
 }
 
 void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool fetchErrorTransient,
-                                           TrackerErrorKind fetchErrorKind, bool fullSyncCompleted) {
+                                           TrackerErrorKind fetchErrorKind, bool completed) {
     smatchet::sync::SyncSessionStats stats;
     {
         std::lock_guard<std::mutex> qLock(activeStreamingSync_.QueueMutex);
@@ -740,7 +757,7 @@ void TicketSyncService::RecordSessionStats(const std::string& fetchError, bool f
         static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
                                    std::chrono::steady_clock::now() - activeStreamingSync_.SessionStartedAt)
                                    .count());
-    stats.Completed = fullSyncCompleted;
+    stats.Completed = completed;
     LOG_INFO("TicketSyncService: sync stats req=%llu mode=%s roster=%zu bodies=%zu unchanged=%zu requests=%llu "
              "down=%llu up=%llu durationMs=%lld completed=%d fallback='%s' err='%s'",
              static_cast<unsigned long long>(stats.RequestId), stats.Mode.c_str(), stats.RosterSize,
@@ -818,6 +835,66 @@ void TicketSyncService::ConvergeActiveTicketsToSessionKeepSet(bool answerTrusted
     appliedIdsRecorded_ = true;
 }
 
+void TicketSyncService::ConvergeActiveTicketsToNamedIssues(const NamedOutcome& outcome) {
+    // The worker has exited: the same lock-free read as in ConvergeActiveTicketsToSessionKeepSet.
+    const std::unordered_set<std::string>& answered = activeStreamingSync_.KeepIds;
+    const std::vector<std::string>& keys = sessionNamedView_.Keys; // empty for a damaged query
+    const bool answer = !outcome.Failed &&
+                        std::any_of(answered.begin(), answered.end(),
+                                    [&keys](const std::string& id) { return smatchet::named_view::HasKey(keys, id); });
+    // Rows of the view the pane showed before never stay, however the read ended.
+    const auto stays = [&](const CachedTicket& row) {
+        if (outcome.Refused || !smatchet::named_view::HasKey(keys, row.id)) {
+            return false;
+        }
+        return !answer || answered.count(row.id) != 0 || smatchet::named_view::HasKey(outcome.Unanswered, row.id);
+    };
+    std::vector<std::string> ownedIds;
+    {
+        std::lock_guard<std::mutex> lock(deps_.ActiveTicketsMutex());
+        std::vector<CachedTicket>& rows = deps_.ActiveTickets();
+        const std::size_t before = rows.size();
+        rows.erase(std::remove_if(rows.begin(), rows.end(), [&stays](const CachedTicket& row) { return !stays(row); }),
+                   rows.end());
+        const auto inOrder = [&keys](const CachedTicket& a, const CachedTicket& b) {
+            return smatchet::named_view::IndexOfKey(keys, a.id) < smatchet::named_view::IndexOfKey(keys, b.id);
+        };
+        const bool reordered = !std::is_sorted(rows.begin(), rows.end(), inOrder);
+        if (reordered) {
+            std::stable_sort(rows.begin(), rows.end(), inOrder);
+        }
+        for (const CachedTicket& row : rows) {
+            ownedIds.push_back(row.id);
+        }
+        if (reordered || rows.size() != before) {
+            deps_.SetActiveTicketsPublished(std::make_shared<const std::vector<CachedTicket>>(rows));
+            deps_.BumpActiveTicketsRevision();
+            deps_.SetPendingLuaWindowBump(true);
+            LOG_INFO("TicketSyncService::TickStreamingApply left the pane %zu named issue(s) of %zu row(s).",
+                     rows.size(), before);
+        }
+    }
+    if (!answer) {
+        return; // the recorded ids stay: they are what the pane falls back on
+    }
+    // An answered row the grid lacks for any reason is still this pane's (#2987).
+    std::unordered_set<std::string> recorded(ownedIds.begin(), ownedIds.end());
+    for (const std::string& id : answered) {
+        if (smatchet::named_view::HasKey(keys, id) && recorded.insert(id).second) {
+            ownedIds.push_back(id);
+        }
+    }
+    deps_.PublishOwnedTicketIds(ownedIds);
+    appliedIdsRecorded_ = true;
+    std::vector<std::string> absent;
+    const std::vector<std::string> answeredIds(answered.begin(), answered.end());
+    std::copy_if(keys.begin(), keys.end(), std::back_inserter(absent), [&](const std::string& key) {
+        return !smatchet::named_view::HasKey(answeredIds, key) &&
+               !smatchet::named_view::HasKey(outcome.Unanswered, key);
+    });
+    deps_.OnNamedIssuesAnswered(sessionCfg_, absent);
+}
+
 void TicketSyncService::PublishViewListing(bool fullSyncCompleted, std::vector<std::string> listed) {
     if (fullSyncCompleted) {
         deps_.PublishViewListedIds(listed);
@@ -852,6 +929,8 @@ void TicketSyncService::DropSessionState_() {
         activeStreamingSync_.FetchErrorTransient = false;
         activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
+        activeStreamingSync_.UnansweredKeys.clear();
+        activeStreamingSync_.ViewRefused = false;
     }
     activeStreamingSync_.FullSyncCompleted = false;
     activeStreamingSync_.TotalFetchedCount = 0;
@@ -893,6 +972,7 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
     }
     TrackerConfig cfgCopy = *configOverride;
     ViewsStore viewsCopy = *viewsOverride;
+    deps_.OnViewAsked(cfgCopy); // every request passes here once its files are read
 
     const bool isWorkerActive = activeStreamingSync_.Active.load();
     const bool isSessionBusy = isWorkerActive || activeStreamingSync_.ActiveSessionRunning;
@@ -903,7 +983,7 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
         // Full is sticky: neither a queued Full nor a Full whose fetch is still running is downgraded by a later
         // ordinary refresh (once the fetch is done, the session only drains and a Delta is enough).
         const smatchet::sync::SyncMode held = hasPendingSyncRequest_ ? pendingMode_
-                                              : isWorkerActive       ? activeMode_
+                                              : isWorkerActive       ? requestedMode_
                                                                      : smatchet::sync::SyncMode::Delta;
         pendingMode_ = smatchet::sync::CombineSyncModes(held, mode);
         hasPendingSyncRequest_ = true;
@@ -918,6 +998,21 @@ void TicketSyncService::SyncWithBackendNow_(const TrackerConfig* configOverride,
 }
 
 namespace {
+/// The settings file can still hold the query of the view shown before, since the two files are written one after the
+/// other. For a view that names its issues that query would list something else, so the view's own one counts.
+void UseQueryOfNamedActiveView(const ViewsStore& views, TrackerConfig& cfg) {
+    for (const ViewDefinition& view : views.Views) {
+        if (view.Id == views.ActiveViewId) {
+            const smatchet::named_view::NamedView named =
+                smatchet::named_view::ReadNamedView(cfg.TrackerType, view.Jql);
+            if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+                cfg.JqlQuery = view.Jql;
+            }
+            return;
+        }
+    }
+}
+
 /// Lowers the count of saved-views reads in flight when the last copy goes (see SyncWithBackendLoadingViews_).
 struct ViewsLoadCount {
     explicit ViewsLoadCount(std::shared_ptr<std::atomic<int>> count) : count_(std::move(count)) {}
@@ -960,6 +1055,9 @@ void TicketSyncService::SyncWithBackendLoadingViews_(const TrackerConfig* config
         // A missing config file loads as the defaults, the same as sync.full.
         TrackerConfig cfg = haveCfg ? cfgGiven : ConfigManager::Load();
         ViewsStore views = haveViews ? viewsGiven : ConfigManager::LoadViewsOrBootstrap(cfg);
+        if (!haveCfg) {
+            UseQueryOfNamedActiveView(views, cfg);
+        }
         if (alive->load()) { // a destroyed service has nothing to sync, and its deps may be gone
             try {
                 // May wait for the network. Without an answer the sync goes ahead under the API key's own cache key.
@@ -1138,6 +1236,12 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
 
     const std::uint64_t reqId = ++currentFetchRequestId_;
     ++sessionEpoch_;
+    requestedMode_ = mode;
+    sessionNamedView_ = smatchet::named_view::ReadNamedView(cfgCopy.TrackerType, cfgCopy.JqlQuery);
+    if (sessionNamedView_.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+        // Every issue is read anyway. In a delta session a cached copy that looks newer would replace the answer.
+        mode = smatchet::sync::SyncMode::Full;
+    }
     activeMode_ = mode;
     sessionCfg_ = cfgCopy;
     sessionViews_ = std::make_shared<const ViewsStore>(viewsCopy);
@@ -1176,6 +1280,8 @@ void TicketSyncService::StartStreamingSync(const TrackerConfig& cfgCopy, const V
         activeStreamingSync_.FetchErrorTransient = false;
         activeStreamingSync_.FetchErrorKind = TrackerErrorKind::None;
         activeStreamingSync_.Warning.clear();
+        activeStreamingSync_.UnansweredKeys.clear();
+        activeStreamingSync_.ViewRefused = false;
         activeStreamingSync_.PendingBatches.clear();
         activeStreamingSync_.ViewListedIds.clear();
         activeStreamingSync_.WorkerStats = smatchet::sync::SyncSessionStats();
@@ -1298,13 +1404,21 @@ void TicketSyncService::RunFullFetch(std::uint64_t reqId, const TrackerConfig& c
         return activeStreamingSync_.Cancelled || activeStreamingSync_.RequestId != reqId;
     };
 
-    TrackerIssueFetchSummary summary =
-        deps_.Backend()->FetchIssuesStreamed(onBatch, shouldCancel, &cfgCopy, &viewsCopy);
+    TrackerIssueFetchSummary summary;
+    if (sessionNamedView_.Kind == smatchet::named_view::NamedViewKind::Malformed) {
+        // Refused here for every client: read as an ordinary query it would list a whole repository or project.
+        summary.Error = smatchet::named_view::CheckNamedView(sessionNamedView_, std::string());
+        summary.FetchError = summary.Error.Detail;
+    } else {
+        summary = deps_.Backend()->FetchIssuesStreamed(onBatch, shouldCancel, &cfgCopy, &viewsCopy);
+    }
 
-    if (summary.FetchError.empty() && !shouldCancel()) {
+    // A view that names its issues shows those alone, without their parents and sub-issues.
+    const bool walks = sessionNamedView_.Kind == smatchet::named_view::NamedViewKind::NotNamed;
+    if (walks && summary.FetchError.empty() && !shouldCancel()) {
         FetchMissingParentsIntoQueue(reqId, cfgCopy, viewsCopy, workerParentRefs, workerKeepIds, summary);
     }
-    if (summary.FetchError.empty() && !shouldCancel()) {
+    if (walks && summary.FetchError.empty() && !shouldCancel()) {
         FetchChildrenIntoQueue(reqId, cfgCopy, viewsCopy, workerStreamedIds, workerKeepIds, summary);
     }
 
@@ -1332,6 +1446,9 @@ void TicketSyncService::PublishWorkerResult(std::uint64_t reqId, const TrackerIs
     activeStreamingSync_.FetchErrorTransient = !summary.FetchError.empty() && summary.Error.IsRetryable();
     activeStreamingSync_.FetchErrorKind = smatchet::sync::KindOfFetchError(summary.FetchError, summary.Error.Kind);
     activeStreamingSync_.Warning = summary.Warning;
+    activeStreamingSync_.UnansweredKeys = summary.UnansweredKeys;
+    activeStreamingSync_.ViewRefused = !summary.FetchError.empty() && summary.Error.RequestNotSent &&
+                                       summary.Error.Kind == TrackerErrorKind::InvalidRequest;
     activeStreamingSync_.TotalFetchedCount = summary.FetchedCount;
     activeStreamingSync_.WorkerStats = partialStats;
     activeStreamingSync_.WorkerStats.RequestId = reqId;

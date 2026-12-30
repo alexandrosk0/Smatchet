@@ -124,6 +124,14 @@ class ITicketSyncDeps {
     /// held, before the session starts; an implementation reads the cache on a worker. Defaulted no-op for the test
     /// fakes.
     virtual void OnRosterClearedByBackendSwap() {}
+
+    /// A sync of the view in `cfg` was asked for, and starts or is queued next: from here on the pane shows only rows
+    /// of that view (Sync/PaneRowRule.h). UI thread, before OnRosterClearedByBackendSwap.
+    virtual void OnViewAsked(const TrackerConfig& /*cfg*/) {}
+
+    /// The tracker answered a view that names its issues, with rows; it does not have the issues in `absent`. `cfg` is
+    /// the session's, valid for the call. UI thread, after PublishOwnedTicketIds.
+    virtual void OnNamedIssuesAnswered(const TrackerConfig& /*cfg*/, const std::vector<std::string>& /*absent*/) {}
     /// A complete, non-empty reload of this pane finished: the history of issues that left a view diffs its listing
     /// against the view's saved one. UI thread, once per such session, after PublishViewListedIds. Defaulted no-op for
     /// the test fakes.

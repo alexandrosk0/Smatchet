@@ -33,6 +33,8 @@ struct LinearAccount {
 
 /// 48 bits of a digest: enough to tell a user's accounts apart, short enough to read in a log.
 constexpr std::size_t kHashHexChars = 12;
+/// A longer name or address is not one Linear gives: it is not kept, and the account stays usable.
+constexpr std::size_t kMaxTextBytes = 256;
 /// The list keeps the entries used last.
 constexpr std::size_t kMaxAccounts = 32;
 
@@ -74,9 +76,10 @@ inline const LinearAccount* LastIdentified(const std::vector<LinearAccount>& acc
 /// match "acme-two"); "" when it is not known.
 inline std::string IssueUrlPrefix(const LinearAccount& account) {
     const std::string& name = account.WorkspaceUrlName;
-    const bool plain = !name.empty() && std::all_of(name.begin(), name.end(), [](char c) {
-        return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
-    });
+    const bool plain =
+        !name.empty() && name.size() <= kMaxTextBytes && std::all_of(name.begin(), name.end(), [](char c) {
+            return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '-' || c == '_';
+        });
     return plain ? "https://linear.app/" + name + "/" : std::string();
 }
 

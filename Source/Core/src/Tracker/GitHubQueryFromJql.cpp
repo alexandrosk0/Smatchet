@@ -186,6 +186,22 @@ bool Tokenize(const std::string& src, std::vector<Tok>& out, std::string& error)
     return true;
 }
 
+// Whether `text` has the word `lowerField` outside a longer word, in any case.
+bool HasWord(const std::string& text, const std::string& lowerField) {
+    const std::string lower = ToLower(text);
+    std::size_t i = 0;
+    while (i < lower.size()) {
+        const std::string word = ScanBareword(lower, i);
+        if (word == lowerField) {
+            return true;
+        }
+        if (word.empty()) {
+            ++i;
+        }
+    }
+    return false;
+}
+
 // Detect `currentUser()` starting at tokens[i] (Word "currentUser" then LParen
 // then RParen). On match consumes through ')' and returns true; otherwise i is
 // untouched.
@@ -556,6 +572,39 @@ bool IsOwnerRepoToken(const std::string& token) {
     return slashCount == 1 && slashPos > 0 && slashPos + 1 < token.size();
 }
 
+// Whether a quoted text holds a condition on the field, as it does when the quote before it has no end.
+bool HasConditionInText(const std::string& text, const std::string& lowerField) {
+    const std::string lower = ToLower(text);
+    std::size_t i = 0;
+    while (i < lower.size()) {
+        const std::string word = ScanBareword(lower, i);
+        if (word.empty()) {
+            ++i;
+        } else if (word == lowerField) {
+            const std::size_t next = lower.find_first_not_of(" \t\r\n", i);
+            if (next != std::string::npos && std::string("=~:!<>").find(lower[next]) != std::string::npos) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// Whether the query has a list of issue keys: `key in (`, also with `not`.
+bool HasKeyList(const std::vector<Tok>& tokens) {
+    for (std::size_t i = 0; i + 2 < tokens.size(); ++i) {
+        if (tokens[i].Kind == TokKind::Word && EqualsIgnoreCaseAscii(tokens[i].Text, "key") &&
+            tokens[i + 1].Kind == TokKind::Word) {
+            const std::size_t in = EqualsIgnoreCaseAscii(tokens[i + 1].Text, "not") ? i + 2 : i + 1;
+            if (in + 1 < tokens.size() && tokens[in].Kind == TokKind::Word &&
+                EqualsIgnoreCaseAscii(tokens[in].Text, "in") && tokens[in + 1].Kind == TokKind::LParen) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
 // Compose the final query: optional `repo:<owner>/<repo>` prefix, then body.
 std::string ComposeQuery(const std::string& owner, const std::string& repo, const std::string& body) {
     std::string out;
@@ -572,6 +621,47 @@ std::string ComposeQuery(const std::string& owner, const std::string& repo, cons
 }
 
 } // namespace
+
+bool JqlHasConditionOn(const std::string& jql, const std::string& lowerField) {
+    std::vector<Tok> tokens;
+    std::string error;
+    if (!Tokenize(jql, tokens, error)) {
+        return HasWord(jql, lowerField);
+    }
+    const bool listsKeys = HasKeyList(tokens);
+    std::size_t i = 0;
+    while (i + 1 < tokens.size()) { // the last token is End
+        const Tok& token = tokens[i];
+        const Tok& next = tokens[i + 1];
+        if (token.Kind == TokKind::String && HasConditionInText(token.Text, lowerField)) {
+            return true;
+        }
+        if (token.Kind == TokKind::Word && ToLower(token.Text) == lowerField) {
+            const std::string following = next.Kind == TokKind::Word ? ToLower(next.Text) : std::string();
+            const bool nextIsField = i + 2 < tokens.size() && tokens[i + 2].Kind == TokKind::Op; // as in `is:open`
+            if (listsKeys || next.Kind == TokKind::Op || next.Kind == TokKind::String ||
+                (!nextIsField && (following == "in" || following == "not" || following == "is"))) {
+                return true;
+            }
+        }
+        // As in TranslateClauses: only the value of a field is passed over, not the word after a stray operator.
+        const bool isField = token.Kind == TokKind::Word && next.Kind == TokKind::Op &&
+                             !EqualsIgnoreCaseAscii(token.Text, "AND") && !EqualsIgnoreCaseAscii(token.Text, "OR");
+        std::size_t value = i + 2;
+        std::string text;
+        bool isCurrentUser = false;
+        if (!isField || !ReadValue(tokens, value, text, isCurrentUser)) {
+            ++i;
+            continue;
+        }
+        // `AN: place = ...` was an AND: a value is not followed by an operator of its own.
+        if (ToLower(text) == lowerField && tokens[value].Kind == TokKind::Op) {
+            return true;
+        }
+        i = value;
+    }
+    return false;
+}
 
 JqlToGitHubResult TranslateJqlToGitHubSearch(const std::string& jql, const std::string& owner,
                                              const std::string& repo) {

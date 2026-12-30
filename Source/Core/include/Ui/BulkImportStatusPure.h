@@ -6,6 +6,8 @@
 // Quality Pillar 6), or sent with its outcome unknown ("outcome unknown: …", it may have been created).
 // Any other text is a failed or stopped row.
 
+#include "Tracker/IssueCreatePipeline.h" // IssueCreateResult
+
 #include <cstdint>
 #include <deque>
 #include <map>
@@ -27,6 +29,12 @@ constexpr const char* kUnknownOutcomePrefix = "outcome unknown: ";
 /// tracker's answer; null otherwise.
 inline std::string QueuedOfflineStatus(std::int64_t queueId, const char* why = nullptr) {
     return kQueuedOfflinePrefix + std::to_string(queueId) + (why != nullptr ? std::string(". ") + why : std::string());
+}
+
+/// The status of a created or updated row. It names the fields and files that did not reach the issue, so a re-run is
+/// not trusted to fix them.
+inline std::string DoneStatus(const IssueCreateResult& result) {
+    return "ok " + result.IssueKey + (HasPartialFailure(result) ? " (" + PartialFailureSummary(result) + ")" : "");
 }
 
 /// True once a row has left the dispatch pipeline (done, failed, skipped, stopped or a parse error).

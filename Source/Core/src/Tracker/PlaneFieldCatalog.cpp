@@ -8,6 +8,7 @@
 #include "StringUtil.h"
 #include "TrackerHttpClient.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerWebAddressPure.h"
 
 #include <nlohmann/json.hpp>
 
@@ -23,9 +24,8 @@
 
 using smatchet::plane_detail::JsonFieldToString;
 using smatchet::plane_detail::NormalizePlaneApiBase;
-using smatchet::plane_detail::ParseHttpAuthority;
 using smatchet::plane_detail::ResolvePlaneProject;
-using smatchet::plane_detail::TrimAsciiWs;
+using smatchet::web_address::NormalizePlaneWebBase;
 
 namespace {
 
@@ -43,34 +43,6 @@ bool IsPlanePlanGatedCatalogStatus(int statusCode) { return statusCode == 402; }
 
 bool IsPlanePlanGatedCatalogWarn(const std::string& warn) {
     return warn.find("not available on current Plane plan") != std::string::npos;
-}
-
-/// Browser deep links use app.plane.so; strip accidental /api paths on cloud api host.
-std::string NormalizePlaneWebBase(std::string base) {
-    TrimAsciiWs(base);
-    while (!base.empty() && (base.back() == '/' || base.back() == '\\')) {
-        base.pop_back();
-    }
-    const auto scheme = base.find("://");
-    if (scheme == std::string::npos) {
-        return base;
-    }
-    const size_t hostStart = scheme + 3;
-    size_t hostEnd = base.find('/', hostStart);
-    if (hostEnd == std::string::npos) {
-        hostEnd = base.size();
-    }
-    std::string hostLower;
-    std::string portSuffix;
-    ParseHttpAuthority(base, hostStart, hostEnd, hostLower, portSuffix);
-    const std::string schemePrefix = base.substr(0, hostStart);
-    if (hostLower == "api.plane.so") {
-        return schemePrefix + std::string("app.plane.so") + portSuffix;
-    }
-    if (hostLower == "app.plane.so") {
-        return schemePrefix + std::string("app.plane.so") + portSuffix;
-    }
-    return base;
 }
 
 // True when a list Plane rejected must fail the whole catalog: the caller then keeps the one it has, where an empty or

@@ -364,6 +364,78 @@ static void RegisterOfflineFirstStatusEditOfflineQueuesThenReplays(ImGuiTestEngi
     };
 }
 
+// OfflineFirst/RawHtmlEdit_IsSentAsHtml (#3314): a description edited in raw mode goes out marked as HTML even when it
+// starts with text, both in the offline queue and in the replay of it.
+static void RegisterOfflineFirstRawHtmlEditIsSentAsHtml(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "RawHtmlEdit_IsSentAsHtml");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OfflineFirstFixtureActive(ctx)) {
+            return;
+        }
+        smatchet_tests::ScopedFakeNetworkReset reset;
+        BucketE::UiTestWriteScope writeScope;
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK_NO_RET(app != nullptr);
+        const std::shared_ptr<ITrackerBackend> backend = app ? app->BackendShared() : nullptr;
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(backend.get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (!fake) {
+            return;
+        }
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::TransportDown));
+        const std::size_t updatesBefore = fake->UpdateIssueFieldsCallCount();
+
+        TrackerField description;
+        description.Id = "description";
+        description.Name = "Description";
+        description.Type = "string";
+        description.Family = TrackerFieldFamily::Text; // the offline queue takes known families only
+        PendingFieldEdit edit;
+        edit.IssueId = "OFF-1";
+        edit.Field = description;
+        edit.Values = {"Note: <b>a</b>"};
+        edit.Preformatted = true;
+        edit.OriginalValue = "";
+        edit.HasOriginalValue = true;
+        g_ui.gridEditError.clear();
+        ProcessGridFieldEdits(*app, g_ui, {edit}, false);
+
+        // The fake's BuildFieldPayload encodes the edit as {"values": [...]}.
+        const nlohmann::json expected = nlohmann::json::array({"<div>Note: <b>a</b></div>"});
+        const bool queued = YieldUntil(ctx, 120, [app]() {
+            return FindQueuedEdit(app->GetPendingFieldEdits(), "OFF-1", "description") != nullptr;
+        });
+        if (!queued) {
+            ctx->LogError("the edit was not queued: in_flight=%d error='%s'", g_ui.hasInFlightEdit ? 1 : 0,
+                          g_ui.gridEditError.c_str());
+        }
+        IM_CHECK_NO_RET(queued);
+        const std::vector<PendingFieldEditRecord> rows = app->GetPendingFieldEdits();
+        const PendingFieldEditRecord* row = FindQueuedEdit(rows, "OFF-1", "description");
+        if (row) {
+            nlohmann::json payload;
+            payload["values"] = expected;
+            IM_CHECK_STR_EQ_NO_RET(row->FieldsPayloadJson.c_str(), payload.dump().c_str());
+        }
+
+        smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::Up);
+        IM_CHECK_NO_RET(WaitForConnectivity(ctx, *app, TrackerConnectivityState::AuthenticatedReachable));
+        const bool drained = YieldUntil(ctx, 900, [app]() {
+            return FindQueuedEdit(app->GetPendingFieldEdits(), "OFF-1", "description") == nullptr;
+        });
+        IM_CHECK_NO_RET(drained);
+        if (!drained && row) {
+            app->DeletePendingFieldEdits({row->Id}); // never leak the row into a retry or a later test
+        }
+        IM_CHECK_NO_RET(fake->UpdateIssueFieldsCallCount() == updatesBefore + 1);
+        if (fake->UpdateIssueFieldsCallCount() > updatesBefore) {
+            IM_CHECK_NO_RET(fake->UpdateIssueFieldsCalls().back().Fields.value("values", nlohmann::json()) == expected);
+        }
+    };
+}
+
 // OfflineFirst/Comments_OfflineShowsCachedThread: the thread a sync or an online modal fetch saved
 // with the ticket is what the comments modal shows offline — at once, marked as saved data, with no
 // request made (it used to sit on "Loading comments..." and then say "No comments yet.").
@@ -1896,6 +1968,7 @@ extern "C" void SmatchetRegisterOfflineFirstTests(ImGuiTestEngine* engine) {
     RegisterOfflineFirstCatalogSurvivesTransportDown(engine);
     RegisterOfflineFirstStatusComboOfflineShowsOptions(engine);
     RegisterOfflineFirstStatusEditOfflineQueuesThenReplays(engine);
+    RegisterOfflineFirstRawHtmlEditIsSentAsHtml(engine);
     RegisterOfflineFirstCommentsOfflineShowsCachedThread(engine);
     RegisterOfflineFirstCommentsPostedOfflineReplays(engine);
     RegisterOfflineFirstWorklogOfflineQueues(engine);

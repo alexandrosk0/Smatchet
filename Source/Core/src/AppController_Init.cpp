@@ -227,7 +227,8 @@ void AppController::WireCoreServices() {
         impl_->attachmentStaging_->SetOwner(smatchet::persistence::CacheFileOwnerId(
             localCacheDbPath_, smatchet::fileio::PathToUtf8(ConfigManager::GetUserDataDirectory())));
         impl_->attachmentStaging_->SetReferencedIdsProvider(
-            [this](std::set<std::string>& out) { return impl_->CollectStagedReferences(out); }, &impl_->stagedLeases_);
+            [this](std::set<std::string>& out) { return impl_->CollectStagedReferencesForCleanup(out); },
+            &impl_->stagedLeases_);
     }
     InitAttachmentStagingTickets_();
     // EditMetaCacheService — every editmeta delegator (CanEditFieldForIssue, EnsureIssueEditMetaLoaded,

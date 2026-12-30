@@ -662,8 +662,8 @@ OfflineQueueService::RestoreDeadPendingCreates_(const std::shared_ptr<ISyncCache
     if (!cache || originalIds.empty()) {
         return summary;
     }
-    // Restored creates are re-queued as FRESH creates: the cache restore applies the
-    // `ExistingIssueKey` + issuekey/key scrub (`IssueDraftHelpers::ScrubFreshCreatePayload`)
+    // A new issue is re-queued as a FRESH create, an update as the update it was: the cache
+    // restore applies `IssueDraftHelpers::ScrubFreshCreatePayload`
     // INSIDE its own transaction (CR-951-1, CR-959) — atomic with the restore, no full
     // dead-table pre-load, and no exception path that can skip the scrub.
     const RowTally rows =
@@ -1844,9 +1844,17 @@ void RemoveStagedCopies(IOfflineQueueDeps& deps, const std::vector<std::string>&
     }
 }
 
+// The fields a replayed create still has to store: the local database refused their row. One without a payload has
+// nothing to send again.
+std::size_t FieldsWithoutRow(const IssueCreateResult& result) {
+    return static_cast<std::size_t>(
+        std::count_if(result.FieldFailures.begin(), result.FieldFailures.end(),
+                      [](const FieldStepFailure& f) { return !f.Kept && !f.FieldsPayloadJson.empty(); }));
+}
+
 // What failed, and what happens to it: without this the user would attach a waiting file a second time.
 std::string ReplayedAttachmentsMessage(const IssueCreateResult& result, const CreateLeftoverOutcome& leftovers) {
-    std::string text = AttachmentFailureSummary(result);
+    std::string text = PartialFailureSummary(result);
     if (leftovers.Queued > 0) {
         text += " Waiting in the offline queue to be sent: " + std::to_string(leftovers.Queued) + ".";
     }
@@ -1856,8 +1864,9 @@ std::string ReplayedAttachmentsMessage(const IssueCreateResult& result, const Cr
     if (leftovers.NeedsReview > 0) {
         text += " In the offline queue, needs your review: " + std::to_string(leftovers.NeedsReview) + ".";
     }
-    if (!leftovers.Unsaved.empty()) {
-        text += " Waiting for the local database: " + std::to_string(leftovers.Unsaved.size()) + ".";
+    const std::size_t waiting = leftovers.Unsaved.size() + FieldsWithoutRow(result);
+    if (waiting > 0) {
+        text += " Waiting for the local database: " + std::to_string(waiting) + ".";
     }
     if (!leftovers.Lost.empty()) {
         text += " Could not be kept for a retry: " + std::to_string(leftovers.Lost.size()) + " (" +
@@ -2099,6 +2108,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
         result.StagedLease = std::move(lease); // the draft, or the row it is queued as, still owns its files
         return result;
     }
+    KeepFieldFailures(backendKey, draft.QueuedAccount, nullptr, result);
     if (!result.AttachmentLeftovers.empty()) {
         const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(deps_, backendKey, result);
         result.AttachmentsQueued = leftovers.Queued;
@@ -2114,6 +2124,45 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
     return result;
 }
 
+void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, const std::string& account,
+                                            ISyncCache* failedList, IssueCreateResult& result) {
+    for (FieldStepFailure& failure : result.FieldFailures) {
+        // As for an edit queued by itself: also what the client held back until it can tell where the request belongs.
+        const bool retryable = failure.Error.CanRepeatQueuedWrite() || failure.Error.WaitsForSetup;
+        if (failure.Kept || failure.FieldsPayloadJson.empty() || (!retryable && failedList == nullptr)) {
+            continue; // nothing to send again, or the caller is here to be told
+        }
+        try {
+            if (retryable) {
+                std::string error;
+                if (QueueFieldEditOffline(result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, error,
+                                          std::string(), failure.OriginalValue, failure.HasOriginalValue, backendKey,
+                                          account) > 0) {
+                    failure.Kept = true;
+                    ++result.FieldsQueued;
+                } else {
+                    LOG_WARN("OfflineQueueService: %s of %s was not queued: %s", failure.FieldId.c_str(),
+                             result.IssueKey.c_str(), error.c_str());
+                }
+                continue;
+            }
+            // Both writes on one handle: after a cache recreate the id would name another row of the new file.
+            const std::int64_t id = failedList->EnqueuePendingFieldEdit(
+                backendKey, result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, std::string(),
+                failure.OriginalValue, failure.HasOriginalValue, account);
+            failure.Kept = true; // also when it cannot be archived: the queue sends it, and archives it when refused
+            failedList->ArchivePendingFieldEdit(
+                id, "replay_rejected",
+                FormatOfflineQueueTerminalLine("offline_replay", "field_step", "tracker_error", failure.Error.Detail));
+            ++result.FieldsInFailedList;
+            RefreshSnapshotAsync(true);
+        } catch (const std::exception& ex) {
+            LOG_ERROR("OfflineQueueService: keeping %s of %s failed: %s", failure.FieldId.c_str(),
+                      result.IssueKey.c_str(), ex.what());
+        }
+    }
+}
+
 void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache,
                                                const std::string& backendKey, const IssueCreateResult& result,
                                                IOfflineQueueDeps& depsRef, CreateReplayTally& tally) {
@@ -2121,7 +2170,7 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
     // copies go last, because a row that could not be deleted is replayed and needs them.
     const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(depsRef, backendKey, result);
     const bool deleted = SettleSentCreate(pc, cache, result, leftovers.Unsaved, depsRef, tally);
-    if (!result.AttachmentFailures.empty()) {
+    if (HasPartialFailure(result)) {
         depsRef.NotifyReplayedCreateAttachmentFailures(result.IssueKey, ReplayedAttachmentsMessage(result, leftovers));
     }
     depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
@@ -2138,6 +2187,20 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
         detail["attachment_failures"] = result.AttachmentFailures.size();
         detail["attachment_failure_summary"] = AttachmentFailureSummary(result);
     }
+    if (!result.FieldFailures.empty()) {
+        detail["field_failures"] = result.FieldFailures.size();
+        detail["fields_queued"] = result.FieldsQueued;
+        // Every one: the message names the first only, and one without a payload has no queue row.
+        nlohmann::json failed = nlohmann::json::array();
+        for (const FieldStepFailure& failure : result.FieldFailures) {
+            nlohmann::json entry = nlohmann::json::object();
+            entry["field"] = failure.FieldName;
+            entry["value"] = failure.ShownValue;
+            entry["error"] = failure.Error.Detail;
+            failed.push_back(std::move(entry));
+        }
+        detail["failed_fields"] = std::move(failed);
+    }
     BackendAuditTrail::AppendResult("offline_replay_create", "offline_replay", result.IssueKey, std::to_string(pc.Id),
                                     true, std::string(), detail);
 }
@@ -2145,14 +2208,15 @@ void OfflineQueueService::FinishReplayedCreate(const PendingCreate& pc, ISyncCac
 bool OfflineQueueService::SettleSentCreate(const PendingCreate& pc, ISyncCache& cache, const IssueCreateResult& result,
                                            const std::vector<std::size_t>& unsaved, IOfflineQueueDeps& depsRef,
                                            CreateReplayTally& tally) {
-    // Held for a later pass, with only the files that still have no row: each file is queued once.
+    // Held for a later pass, with only the files that still have no row: each file is queued once. A field says itself
+    // whether it has one.
     const std::shared_ptr<IssueCreateResult> held = std::make_shared<IssueCreateResult>(result);
     held->AttachmentLeftovers.clear();
     for (const std::size_t i : unsaved) {
         held->AttachmentLeftovers.push_back(result.AttachmentLeftovers.at(i));
     }
     unsavedCreateResults_[pc.Id] = held;
-    if (!unsaved.empty()) {
+    if (!unsaved.empty() || FieldsWithoutRow(result) > 0) {
         ++tally.Failures;
         return false;
     }
@@ -2181,11 +2245,12 @@ bool OfflineQueueService::SettleClaimedCreate(const PendingCreate& pc, ISyncCach
     const auto known = pc.ClaimIsOwn ? unsavedCreateResults_.find(pc.Id) : unsavedCreateResults_.end();
     if (known != unsavedCreateResults_.end()) {
         const std::shared_ptr<const IssueCreateResult> held = known->second; // both calls below erase the entry
-        const IssueCreateResult& result = *held;
+        IssueCreateResult result = *held;
         tally.RanCreate = true; // retry soon: the row waits for the database, not for the user
         LOG_INFO("OfflineQueueService: create id=%lld was already sent (%s); storing its outcome again",
                  static_cast<long long>(pc.Id), result.Ok ? result.IssueKey.c_str() : "not created");
         if (result.Ok) {
+            KeepFieldFailures(backendKey, smatchet::pendingaction::QueuedAccountOf(pc.Payload), &cache, result);
             const CreateLeftoverOutcome leftovers = result.AttachmentLeftovers.empty()
                                                         ? CreateLeftoverOutcome()
                                                         : QueueLeftoversNoThrow(depsRef, backendKey, result);
@@ -2417,6 +2482,7 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         std::make_shared<const IssueCreateResult>(result); // until the write below has stored it
     if (result.Ok) {
         result.AttachmentFailures.insert(result.AttachmentFailures.end(), files.Refused.begin(), files.Refused.end());
+        KeepFieldFailures(backendKey, draft.QueuedAccount, cache, result);
         FinishReplayedCreate(pc, *cache, backendKey, result, depsRef, tally);
         return;
     }
