@@ -647,7 +647,7 @@ static void ApplyGridColumnRequest(UiDrawSession& d, Views& viewState, GridPane&
             return;
         }
         const float em = ImGui::GetFontSize();
-        it->Width = StepColumnWidth(table->Columns[index].WidthGiven,
+        it->Width = StepColumnWidth(smatchet::ui::GridColumnWidthBeforeCap(*table, index),
                                     request.Kind == GridColumnRequest::Op::Narrow ? -1 : 1, em * 2.0f, em * 3.0f);
     }
     if (isActiveColumn && gs.ActiveRow >= 0) {
@@ -1487,7 +1487,8 @@ void SmatchetUI::drawActiveProjectGridPost(ActiveProjectDrawCtx& ctx) {
             if (table) {
                 for (int i = 0; i < static_cast<int>(columns.size()); ++i) {
                     const std::string& key = columns[static_cast<size_t>(i)].Key;
-                    const float given = (i < table->ColumnsCount) ? table->Columns[i].WidthGiven : 0.0f;
+                    // Not WidthGiven: that is also smaller while the frozen Key column has too little room (#3535).
+                    const float given = smatchet::ui::GridColumnWidthBeforeCap(*table, i);
                     const float requested = (static_cast<size_t>(i) < ctx.requestedColumnWidths.size())
                                                 ? ctx.requestedColumnWidths[static_cast<size_t>(i)]
                                                 : given;
