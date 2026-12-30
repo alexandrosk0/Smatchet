@@ -11,6 +11,7 @@
 #include "Config/ConfigManager.h" // GetUserDataDirectory, AtomicWriteTextFile (temp + fsync + rename, 0600)
 #include "Logger.h"
 #include "Persistence/LocalCacheQueueLedger.h" // FileLease
+#include "QuickCreateDraftKeys.h"
 
 #include <ghc/filesystem.hpp>
 
@@ -43,6 +44,12 @@ constexpr std::chrono::seconds kRetryFirstRead(1);
 constexpr std::chrono::milliseconds kBusyFileWait(1500);
 constexpr std::chrono::milliseconds kBusyFilePoll(50);
 constexpr std::size_t kMaxEarlyErases = 1000;
+/// Windows that can each keep a new issue of their own at once. One more shares the first one's.
+constexpr int kMaxWindows = 32;
+/// While the Create issue window waits for the new issue of an ended window: how often the worker looks for one, and
+/// how long it goes on, and keeps what it found on offer, after the window last asked.
+constexpr std::chrono::seconds kLeftBehindCheck(2);
+constexpr std::chrono::seconds kLeftBehindAskLasts(3);
 
 /// An erase asked for before the drafts file could be read: the draft may be in the file.
 struct EarlyErase {
@@ -51,6 +58,16 @@ struct EarlyErase {
     std::string Text;
     bool WholeSurface = false;
     bool OnlyIfText = false;
+};
+
+/// Which window this process is, and the locks that say so to the others. Worker only.
+struct WindowSlot {
+    int Index = 0;
+    bool Locked = false; ///< false where the folder has no locks: nothing then tells which window has ended
+    std::unique_ptr<persistence::FileLease> Own;
+    /// The ended window's whose new issue is on offer here, until it was saved as this window's or the offer is over: a
+    /// window that starts meanwhile takes another number, and would not find its draft.
+    std::unique_ptr<persistence::FileLease> Offered;
 };
 
 struct StoreState {
@@ -62,6 +79,9 @@ struct StoreState {
     DraftMap onDisk;
     bool fileKnown = true; ///< false from Start until the file was read once
     std::vector<EarlyErase> earlyErases;
+    std::string leftBehindScope;              ///< the new issue on offer, of a window that has ended, or empty
+    Clock::time_point leftBehindAskedUntil{}; ///< the Create issue window waits for one until then
+    Clock::time_point nextLeftBehindCheck{};
     std::thread worker;
     bool running = false;
     bool stopRequested = false;
@@ -124,7 +144,56 @@ enum class FileRead {
     Unusable    ///< it is not a drafts file this build reads
 };
 
-FileRead ReadDraftFile(const std::string& path, DraftMap& out) {
+// The scope of window `index`'s new issue in the drafts file. The first window has the name every version uses.
+std::string WindowScopeInFile(int index) {
+    const std::string scope = kQuickCreateScope;
+    return index == 0 ? scope : scope + "." + std::to_string(index + 1);
+}
+
+// The same in this process, where kQuickCreateScope is this window's own: it changed places with the first one's.
+std::string WindowScopeHere(const WindowSlot& slot, int index) {
+    return WindowScopeInFile(index == slot.Index ? 0 : (index == 0 ? slot.Index : index));
+}
+
+std::string WindowLockPath(const std::string& path, int index) {
+    return path + ".window" + std::to_string(index + 1) + ".lock";
+}
+
+bool KeepsNewIssue(const DraftMap& map, const std::string& scope) {
+    const std::vector<std::string>& texts = QuickCreateTextSurfaces();
+    return std::any_of(texts.begin(), texts.end(),
+                       [&map, &scope](const std::string& surface) { return map.Contains(surface, scope); });
+}
+
+// Takes the first window number no running window holds.
+WindowSlot TakeWindowSlot(const std::string& path) {
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 1ms - opens and locks one small file, on the draft store worker
+    WindowSlot slot;
+    std::unique_ptr<persistence::FileLease> lease;
+    for (int index = 0; index < kMaxWindows; ++index) {
+        persistence::FileLease::Result result = persistence::FileLease::TryAcquire(WindowLockPath(path, index), lease);
+        // On Windows the lock file of a window that just ended refuses for a moment.
+        for (int again = 0; again < 4 && result == persistence::FileLease::Result::Unavailable; ++again) {
+            std::this_thread::sleep_for(kBusyFilePoll);
+            result = persistence::FileLease::TryAcquire(WindowLockPath(path, index), lease);
+        }
+        if (result == persistence::FileLease::Result::Held) {
+            slot.Index = index;
+            slot.Locked = true;
+            slot.Own = std::move(lease);
+            return slot;
+        }
+        if (result == persistence::FileLease::Result::Unavailable) {
+            break;
+        }
+    }
+    LOG_WARN("DraftStore: no window lock beside '%s'; the unsent new issue is shared with the first window",
+             path.c_str());
+    return slot;
+}
+
+// `out` gets the drafts as this process names them (WindowScopeHere).
+FileRead ReadDraftFile(const std::string& path, const WindowSlot& slot, DraftMap& out) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - one small file read, on the draft store worker
     out.Clear();
     std::error_code ec;
@@ -160,6 +229,7 @@ FileRead ReadDraftFile(const std::string& path, DraftMap& out) {
         out.Clear();
         return FileRead::Unusable;
     }
+    out.SwapScopes(WindowScopeInFile(0), WindowScopeInFile(slot.Index));
     return FileRead::Read;
 }
 
@@ -169,10 +239,11 @@ bool StopRequested(StoreState& s) {
 }
 
 // Reads the file, waiting a moment for one that is held by another program.
-FileRead ReadDraftFileWaiting(StoreState& s, const std::string& path, bool evenWhenStopping, DraftMap& out) {
+FileRead ReadDraftFileWaiting(StoreState& s, const std::string& path, const WindowSlot& slot, bool evenWhenStopping,
+                              DraftMap& out) {
     const Clock::time_point deadline = Clock::now() + kBusyFileWait;
     for (;;) {
-        const FileRead read = ReadDraftFile(path, out);
+        const FileRead read = ReadDraftFile(path, slot, out);
         if (read != FileRead::Unreadable || Clock::now() >= deadline || (!evenWhenStopping && StopRequested(s))) {
             return read;
         }
@@ -212,9 +283,9 @@ bool MoveDraftFileAside(const std::string& path) {
     return true;
 }
 
-void LoadOnWorker(StoreState& s, const std::string& path) {
+void LoadOnWorker(StoreState& s, const std::string& path, const WindowSlot& slot) {
     DraftMap disk(s.map.Limits());
-    const FileRead read = ReadDraftFileWaiting(s, path, false, disk);
+    const FileRead read = ReadDraftFileWaiting(s, path, slot, false, disk);
     if (read == FileRead::Unreadable) {
         LOG_WARN("DraftStore: '%s' cannot be read now; the worker keeps trying", path.c_str());
     }
@@ -226,13 +297,13 @@ void LoadOnWorker(StoreState& s, const std::string& path) {
 }
 
 // Tries once more to read the file that could not be read at the start. Called with the lock released.
-void RetryFirstReadOnWorker(StoreState& s, const std::string& path) {
+void RetryFirstReadOnWorker(StoreState& s, const std::string& path, const WindowSlot& slot) {
     std::unique_ptr<persistence::FileLease> lease; // without it, another instance could be replacing the file now
     if (persistence::FileLease::TryAcquire(path + ".lock", lease) == persistence::FileLease::Result::InUse) {
         return;
     }
     DraftMap disk(s.map.Limits());
-    if (ReadDraftFile(path, disk) == FileRead::Unreadable) {
+    if (ReadDraftFile(path, slot, disk) == FileRead::Unreadable) {
         return;
     }
     std::lock_guard<std::mutex> lk(s.mu);
@@ -258,7 +329,7 @@ bool LockDraftFile(const std::string& path, std::unique_ptr<persistence::FileLea
 }
 
 // Merges `snapshot` with what the file holds now and writes the result. Called with the lock released.
-bool SaveOnWorker(StoreState& s, const std::string& path, DraftMap snapshot, bool finalWrite) {
+bool SaveOnWorker(StoreState& s, const std::string& path, const WindowSlot& slot, DraftMap snapshot, bool finalWrite) {
     /* PILLAR2_WORKER_ONLY */ // est-latency: 10ms - read, merge and atomically replace one small file, on the worker
     std::unique_ptr<persistence::FileLease> lease;
     if (!LockDraftFile(path, lease)) {
@@ -268,7 +339,7 @@ bool SaveOnWorker(StoreState& s, const std::string& path, DraftMap snapshot, boo
         }
     }
     DraftMap disk(snapshot.Limits());
-    const FileRead read = ReadDraftFileWaiting(s, path, finalWrite, disk);
+    const FileRead read = ReadDraftFileWaiting(s, path, slot, finalWrite, disk);
     if (read == FileRead::Unreadable && !finalWrite) {
         LOG_WARN("DraftStore: '%s' cannot be read now, so it is not written over", path.c_str());
         return false;
@@ -287,8 +358,12 @@ bool SaveOnWorker(StoreState& s, const std::string& path, DraftMap snapshot, boo
         merged = DraftMap::Merge(s.onDisk, snapshot, read == FileRead::Read ? disk : s.onDisk);
     }
     const bool alreadyThere = read == FileRead::Read && merged.SameDrafts(disk);
-    if (!alreadyThere && !ConfigManager::AtomicWriteTextFile(path, merged.ToJson())) {
-        return false;
+    if (!alreadyThere) {
+        DraftMap image = merged;
+        image.SwapScopes(WindowScopeInFile(0), WindowScopeInFile(slot.Index));
+        if (!ConfigManager::AtomicWriteTextFile(path, image.ToJson())) {
+            return false;
+        }
     }
     std::lock_guard<std::mutex> lk(s.mu);
     s.map = DraftMap::Merge(snapshot, s.map, merged); // keeps what was typed since the snapshot
@@ -297,9 +372,10 @@ bool SaveOnWorker(StoreState& s, const std::string& path, DraftMap snapshot, boo
 }
 
 // Saves `snapshot` and records the outcome. Called with the lock released.
-void WriteOnWorker(StoreState& s, const std::string& path, const DraftMap& snapshot, bool finalWrite) {
-    if (SaveOnWorker(s, path, snapshot, finalWrite)) {
-        return;
+bool WriteOnWorker(StoreState& s, const std::string& path, const WindowSlot& slot, const DraftMap& snapshot,
+                   bool finalWrite) {
+    if (SaveOnWorker(s, path, slot, snapshot, finalWrite)) {
+        return true;
     }
     LOG_WARN("DraftStore: could not save drafts to '%s'%s", path.c_str(), finalWrite ? "" : "; retrying later");
     std::lock_guard<std::mutex> lk(s.mu);
@@ -309,6 +385,66 @@ void WriteOnWorker(StoreState& s, const std::string& path, const DraftMap& snaps
         s.lastChange = s.firstUnsavedChange;
     }
     s.notBefore = Clock::now() + kRetryAfterFailedWrite;
+    return false;
+}
+
+enum class Offer {
+    Made,
+    NothingLeft, ///< that window still runs, or sent its issue
+    NotNow       ///< its last text cannot be read now: neither can that of any other window
+};
+
+// Puts the new issue of window `index` on offer if that window has ended. Called with the lock released.
+Offer OfferLeftBehindOnWorker(StoreState& s, const std::string& path, WindowSlot& slot, int index) {
+    std::unique_ptr<persistence::FileLease> lease;
+    if (persistence::FileLease::TryAcquire(WindowLockPath(path, index), lease) !=
+        persistence::FileLease::Result::Held) {
+        return Offer::NothingLeft;
+    }
+    DraftMap known;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        known = s.map;
+    }
+    if (!SaveOnWorker(s, path, slot, known, false)) { // brings in what that window saved last
+        return Offer::NotNow;
+    }
+    const std::string scope = WindowScopeHere(slot, index);
+    std::lock_guard<std::mutex> lk(s.mu);
+    if (!KeepsNewIssue(s.map, scope)) {
+        return Offer::NothingLeft;
+    }
+    slot.Offered = std::move(lease);
+    s.leftBehindScope = scope;
+    return Offer::Made;
+}
+
+// Looks for the new issue of a window that has ended, or takes back an offer nobody waits for any more. Called with the
+// lock released.
+void LeftBehindOnWorker(StoreState& s, const std::string& path, WindowSlot& slot) {
+    std::unique_ptr<persistence::FileLease> over; // closes its file after the mutex is free: the UI waits for that
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (!s.leftBehindScope.empty()) {
+            s.leftBehindScope.clear();
+            over = std::move(slot.Offered);
+            return;
+        }
+        s.nextLeftBehindCheck = Clock::now() + kLeftBehindCheck;
+    }
+    if (slot.Offered) {
+        return; // taken, and not saved as this window's own yet
+    }
+    DraftMap disk(s.map.Limits());
+    if (ReadDraftFile(path, slot, disk) != FileRead::Read) {
+        return;
+    }
+    for (int index = 0; index < kMaxWindows && !StopRequested(s); ++index) {
+        if (index != slot.Index && KeepsNewIssue(disk, WindowScopeHere(slot, index)) &&
+            OfferLeftBehindOnWorker(s, path, slot, index) != Offer::NothingLeft) {
+            return;
+        }
+    }
 }
 
 // The next time the worker should look again while a change is waiting.
@@ -317,52 +453,98 @@ Clock::time_point NextWakeLocked(const StoreState& s) {
     return due < s.notBefore ? s.notBefore : due;
 }
 
+enum class Work {
+    Stop,
+    Save,
+    FirstRead, ///< try again to read the file that could not be read at the start
+    LeftBehind ///< LeftBehindOnWorker
+};
+
+// Whether LeftBehindOnWorker has something to do at `now`; if not, `wake` is when it will, unless that is never.
+bool LeftBehindDueLocked(const StoreState& s, const WindowSlot& slot, Clock::time_point now, Clock::time_point& wake) {
+    const bool asked = now < s.leftBehindAskedUntil;
+    if (!s.leftBehindScope.empty()) {
+        wake = s.leftBehindAskedUntil;
+        return !asked;
+    }
+    if (!asked || !slot.Locked) {
+        return false;
+    }
+    wake = s.nextLeftBehindCheck;
+    return now >= s.nextLeftBehindCheck;
+}
+
+// Waits until there is something to do.
+Work NextWork(StoreState& s, const WindowSlot& slot, std::unique_lock<std::mutex>& lk) {
+    for (;;) {
+        if (s.stopRequested) {
+            return s.dirty ? Work::Save : Work::Stop;
+        }
+        const Clock::time_point now = Clock::now();
+        if (now >= s.notBefore && DraftWriteDue(s.dirty, s.lastChange, s.firstUnsavedChange, now)) {
+            return Work::Save;
+        }
+        if (!s.dirty && !s.fileKnown) {
+            // Nothing to save, so no save will read the file: until it is known, draft commands are refused.
+            const bool timeout = s.cv.wait_for(lk, kRetryFirstRead) == std::cv_status::timeout;
+            if (timeout && !s.stopRequested && !s.dirty) {
+                return Work::FirstRead;
+            }
+            continue;
+        }
+        Clock::time_point wake{};
+        if (s.fileKnown && LeftBehindDueLocked(s, slot, now, wake)) {
+            return Work::LeftBehind;
+        }
+        if (s.dirty) {
+            const Clock::time_point due = NextWakeLocked(s); // the save reads the file first
+            wake = wake == Clock::time_point{} ? due
+                                               : (std::min)(wake, due); // in parentheses: windows.h may define a macro
+        }
+        if (wake == Clock::time_point{}) {
+            s.cv.wait(lk);
+        } else {
+            s.cv.wait_until(lk, wake);
+        }
+    }
+}
+
 void WorkerMain(const std::string& path) {
     StoreState& s = State();
-    LoadOnWorker(s, path);
+    WindowSlot slot = TakeWindowSlot(path); // until this function returns: after the last save
+    LoadOnWorker(s, path, slot);
     for (;;) {
+        Work work = Work::Stop;
         DraftMap snapshot;
         bool finalWrite = false;
-        bool readAgain = false;
+        bool nothingOffered = false;
         {
             std::unique_lock<std::mutex> lk(s.mu);
-            for (;;) {
-                if (s.stopRequested) {
-                    break;
-                }
-                const Clock::time_point now = Clock::now();
-                if (now >= s.notBefore && DraftWriteDue(s.dirty, s.lastChange, s.firstUnsavedChange, now)) {
-                    break;
-                }
-                if (s.dirty) {
-                    s.cv.wait_until(lk, NextWakeLocked(s)); // the save reads the file first
-                } else if (!s.fileKnown) {
-                    // Nothing to save, so no save will read the file: until it is known, draft commands are refused.
-                    readAgain = s.cv.wait_for(lk, kRetryFirstRead) == std::cv_status::timeout;
-                    if (readAgain) {
-                        break;
-                    }
-                } else {
-                    s.cv.wait(lk);
-                }
-            }
-            if (s.stopRequested && !s.dirty) {
-                return;
-            }
-            readAgain = readAgain && !s.stopRequested && !s.dirty;
-            if (!readAgain) {
+            work = NextWork(s, slot, lk);
+            if (work == Work::Save) {
                 finalWrite = s.stopRequested;
+                nothingOffered = s.leftBehindScope.empty();
                 snapshot = s.map;
                 s.dirty = false;
             }
         }
-        if (readAgain) {
-            RetryFirstReadOnWorker(s, path);
-            continue;
-        }
-        WriteOnWorker(s, path, snapshot, finalWrite);
-        if (finalWrite) {
+        switch (work) {
+        case Work::Stop:
             return;
+        case Work::FirstRead:
+            RetryFirstReadOnWorker(s, path, slot);
+            break;
+        case Work::LeftBehind:
+            LeftBehindOnWorker(s, path, slot);
+            break;
+        case Work::Save:
+            if (WriteOnWorker(s, path, slot, snapshot, finalWrite) && nothingOffered) {
+                slot.Offered.reset(); // it was taken, and the file has it as this window's own now
+            }
+            if (finalWrite) {
+                return;
+            }
+            break;
         }
     }
 }
@@ -413,6 +595,8 @@ void Start(const std::string& path) {
     s.fileKnown = false;
     s.onDisk.Clear();
     s.earlyErases.clear();
+    s.leftBehindScope.clear();
+    s.leftBehindAskedUntil = Clock::time_point{};
     s.notBefore = Clock::time_point{};
     try {
         s.worker = std::thread(WorkerEntry, path);
@@ -660,6 +844,35 @@ bool List(std::vector<DraftInfo>& out) {
         out.push_back(std::move(info));
     });
     return true;
+}
+
+bool TakeLeftBehindNewIssue() {
+    StoreState& s = State();
+    bool taken = false;
+    {
+        std::lock_guard<std::mutex> lk(s.mu);
+        if (!ReadyLocked(s) || KeepsNewIssue(s.map, kQuickCreateScope)) {
+            return false;
+        }
+        const Clock::time_point now = Clock::now();
+        const bool alreadyAsked = now < s.leftBehindAskedUntil;
+        if (!s.leftBehindScope.empty()) {
+            s.map.EraseScope(kQuickCreateScope); // a note without its text
+            s.map.SwapScopes(s.leftBehindScope, kQuickCreateScope);
+            s.leftBehindScope.clear();
+            s.leftBehindAskedUntil = Clock::time_point{};
+            MarkChangedLocked(s);
+            taken = true;
+        } else {
+            s.leftBehindAskedUntil = now + kLeftBehindAskLasts;
+            if (alreadyAsked) {
+                return false; // the worker is looking
+            }
+            s.nextLeftBehindCheck = now;
+        }
+    }
+    s.cv.notify_one();
+    return taken;
 }
 
 void ResetForTests() {

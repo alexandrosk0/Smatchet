@@ -139,7 +139,10 @@ The ceiling is the human's number: tune or disable (0) in config.
 The second cost lever is **per-agent model tiering**
 ([`delegation.md § Model tiering`](agent-layer/docs/agent-rules/delegation.md)): the three
 agents pin `model: opus` at high effort instead of inheriting the session
-model; a cheaper model is chosen only by an explicit spawn for mechanical work.
+model; a cheaper model is chosen only by an explicit spawn or child session, for
+mechanical edits, read-only survey and status work, or implementing an approved
+plan that was written on Opus. Planning, review, hard-bug diagnosis, and changes
+to security, consent, stored data or threading stay on Opus.
 
 ## Scope of this charter
 

@@ -33,6 +33,7 @@
 #include "imgui_te_engine.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdint>
 #include <cstdlib>
 #include <cstring>
@@ -208,6 +209,60 @@ void RegisterCommandDraft(ImGuiTestEngine* engine) {
         ctx->Yield(3);
         IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From a command");
         CloseQuickCreate(ctx);
+    };
+
+    t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_ShowsTheDraftOfAWindowThatHasEnded");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        // The store works on its own thread, in real time: the engine's sleep only advances the test's clock.
+        const auto waitReally = [ctx](std::chrono::milliseconds time) {
+            const auto deadline = std::chrono::steady_clock::now() + time;
+            while (std::chrono::steady_clock::now() < deadline) {
+                ctx->Yield();
+            }
+        };
+        // What a second window kept, which no longer runs.
+        const auto leaveBehind = [&waitReally] {
+            smatchet::drafts::Put("quickcreate.summary", "popup.2", "Left behind");
+            // Until the store has written it: another window's is read from the file.
+            waitReally(std::chrono::milliseconds(2500));
+        };
+        const auto comesUp = [ctx] {
+            const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(20);
+            while (SummaryText().empty() && std::chrono::steady_clock::now() < deadline) {
+                ctx->Yield();
+            }
+            return SummaryText() == "Left behind";
+        };
+        const auto stillThere = [] {
+            smatchet::drafts::DraftEntry entry;
+            return smatchet::drafts::Get("quickcreate.summary", "popup.2", entry);
+        };
+
+        // An open that passes its own text neither shows it nor costs it, also once that text was edited.
+        leaveBehind();
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        g_ui.quickCreateArgSummary = "From the caller";
+        ctx->Yield(5);
+        ctx->SetRef("Quick Create Issue");
+        ctx->ItemClick("##quickcreate_summary");
+        ctx->KeyPress(ImGuiKey_End);
+        ctx->KeyChars("!");
+        waitReally(std::chrono::milliseconds(1500));
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), "From the caller!");
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+        ctx->KeyPress(ImGuiKey_Backspace);
+        waitReally(std::chrono::milliseconds(1500));
+        IM_CHECK_STR_EQ_NO_RET(SummaryText().c_str(), ""); // nor after the user emptied the field
+        IM_CHECK_NO_RET(stillThere());
+        CloseQuickCreate(ctx);
+
+        IM_CHECK_NO_RET(OpenQuickCreate(ctx));
+        IM_CHECK_NO_RET(comesUp());
+        IM_CHECK_STR_EQ_NO_RET(KeptQuickCreate("quickcreate.summary").c_str(), "Left behind");
+        IM_CHECK_NO_RET(!stillThere());
+        CloseQuickCreate(ctx);
+        smatchet::drafts::Erase("quickcreate.summary", "popup.2");
     };
 
     t = IM_REGISTER_TEST(engine, "DescriptionComposer", "QuickCreate_LateDraftShowsInTheOpenWindow");

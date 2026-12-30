@@ -172,8 +172,10 @@ struct Dx12Bootstrap::Impl {
     int SkippedFrames = 0; // in a row
     int SkippedFramesTotal = 0;
     bool ResizePending = false;
-    bool PresentedThisPass = false; // since the last NewFrame()
-    bool HoldsPacingSignal = false; // taken from the frame-latency object, and its Present failed
+    bool HasRenderTargets = false;
+    bool LoggedResizeFailure = false; // since the last resize that worked
+    bool PresentedThisPass = false;   // since the last NewFrame()
+    bool HoldsPacingSignal = false;   // taken from the frame-latency object, and its Present failed
     bool LoggedPresentFailure = false;
     bool SignalFailed = false; // FenceLastSignaledValue is not on the queue yet
     bool DeviceLost = false;
@@ -184,7 +186,7 @@ struct Dx12Bootstrap::Impl {
 
     bool CreateDevice(HWND hwnd, std::string& err);
     bool CreateSwapChain(IDXGIFactory4* factory, HWND hwnd, std::string& err);
-    void CreateRenderTargets();
+    bool CreateRenderTargets();
     void CleanupRenderTargets();
     bool CheckDeviceLost();
     void SignalQueue();
@@ -278,7 +280,10 @@ bool Dx12Bootstrap::Impl::CreateDevice(HWND hwnd, std::string& err) {
     if (!CreateSwapChain(factory.Get(), hwnd, err)) {
         return false;
     }
-    CreateRenderTargets();
+    if (!CreateRenderTargets()) {
+        err = "The swap chain gave no back buffers.";
+        return false;
+    }
     return true;
 }
 
@@ -311,16 +316,23 @@ bool Dx12Bootstrap::Impl::CreateSwapChain(IDXGIFactory4* factory, HWND hwnd, std
     return true;
 }
 
-void Dx12Bootstrap::Impl::CreateRenderTargets() {
+// All back buffers or none: a frame must not be recorded into a missing one.
+bool Dx12Bootstrap::Impl::CreateRenderTargets() {
     for (int i = 0; i < NUM_BACK_BUFFERS; ++i) {
         ComPtr<ID3D12Resource> backBuffer;
-        SwapChain->GetBuffer(static_cast<UINT>(i), IID_PPV_ARGS(&backBuffer));
+        if (FAILED(SwapChain->GetBuffer(static_cast<UINT>(i), IID_PPV_ARGS(&backBuffer)))) {
+            CleanupRenderTargets();
+            return false;
+        }
         Device->CreateRenderTargetView(backBuffer.Get(), nullptr, RtvHandles[i]);
         RenderTargets[i] = backBuffer;
     }
+    HasRenderTargets = true;
+    return true;
 }
 
 void Dx12Bootstrap::Impl::CleanupRenderTargets() {
+    HasRenderTargets = false;
     for (int i = 0; i < NUM_BACK_BUFFERS; ++i) {
         RenderTargets[i].Reset();
     }
@@ -410,7 +422,10 @@ Dx12Bootstrap::Impl::FrameContext* Dx12Bootstrap::Impl::WaitForNextFrameResource
         ++SkippedFramesTotal;
         if (!DeviceLost && dx12wait::ShouldLogStall(SkippedFrames)) {
             LOG_WARN("Standalone DX12: no new frame for %d attempts (GPU %s). Drawing waits; the app keeps running.",
-                     SkippedFrames, slotFree ? "idle, the swap chain takes no frame" : "still busy");
+                     SkippedFrames,
+                     !HasRenderTargets ? "has no back buffers"
+                     : slotFree        ? "idle, the swap chain takes no frame"
+                                       : "still busy");
         }
         // A skip that did not wait would let the frame loop spin.
         const std::uint64_t waited = NowMs() - start;
@@ -578,7 +593,7 @@ void Dx12Bootstrap::Resize(int width, int height, bool frameIsCaptured) {
     if (width <= 0 || height <= 0) {
         return;
     }
-    if (width == d->Width && height == d->Height) {
+    if (!dx12wait::NeedsResize(width == d->Width && height == d->Height, d->HasRenderTargets)) {
         d->ResizePending = false;
         return;
     }
@@ -591,13 +606,21 @@ void Dx12Bootstrap::Resize(int width, int height, bool frameIsCaptured) {
     const HRESULT hr =
         d->SwapChain->ResizeBuffers(Impl::NUM_BACK_BUFFERS, static_cast<UINT>(width), static_cast<UINT>(height),
                                     DXGI_FORMAT_R8G8B8A8_UNORM, DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT);
-    if (FAILED(hr)) {
-        LOG_ERROR("Standalone DX12: ResizeBuffers failed (0x%08lx).", static_cast<unsigned long>(hr));
+    // A failed call leaves the buffers of the old size: draw on with them. Without any, no frame is drawn. The next
+    // frame tries the resize again in both cases.
+    d->ResizePending = !d->CreateRenderTargets();
+    if (FAILED(hr) || d->ResizePending) {
+        if (!d->LoggedResizeFailure) {
+            d->LoggedResizeFailure = true;
+            LOG_ERROR("Standalone DX12: ResizeBuffers to %dx%d failed (0x%08lx), %s.", width, height,
+                      static_cast<unsigned long>(hr),
+                      d->ResizePending ? "and there is no back buffer to draw into" : "the old size stays");
+        }
         return;
     }
+    d->LoggedResizeFailure = false;
     d->Width = width;
     d->Height = height;
-    d->CreateRenderTargets();
 }
 
 bool Dx12Bootstrap::CaptureBackbuffer(std::vector<uint8_t>& rgba, int& width, int& height) {

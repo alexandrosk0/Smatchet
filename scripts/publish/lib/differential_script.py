@@ -32,12 +32,16 @@ Tracker data is the stand-in's (scripts/publish/lib/recording_jira.py): project 
 UPG-1 to UPG-3. Nothing here names a real tracker, account or token.
 """
 
+import re
+import urllib.parse
+
 PROJECT = "UPG"
 FIRST, SECOND = "UPG-1", "UPG-2"
 VIEW_NAME = "Differential view"
 VIEW_JQL = "project = %s ORDER BY created DESC" % PROJECT
 QUEUED_SUMMARIES = ("Differential queued create one", "Differential queued create two \u2014 \u00e9\u00f1\u00fc \u65e5\u672c")
 NO_SUCH_SCRIPT = "differential-no-such-script.lua"
+NO_UNSAVED_QUERY = "has no unsaved query change"
 
 GITHUB_PROJECT = "fixture/differential"
 GITHUB_FIRST, GITHUB_SECOND = GITHUB_PROJECT + "#1", GITHUB_PROJECT + "#2"
@@ -49,17 +53,20 @@ GITHUB_SESSIONS = ("github-reads", "github-writes", "github-queue", "github-repl
 
 
 def step(command, arguments=None, cls="call", expect="ok", confirm=False, settle=False, note="", shape=False, lead=(),
-         timings=()):
+         timings=(), refusal="", uncovered=""):
     """`shape`: the answer is compared by its keys and types (it holds a process id or a path of the run).
     `timings`: the members of the answer that are measured durations, compared by type; the rest stays exact.
-    `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command."""
+    `lead`: steps sent first when this one is sent on its own, to a build whose predecessor lacks the command.
+    `refusal`: text the refusal's message must hold, for a step that can only be driven to a refusal; any other
+    refusal fails the step. `uncovered`: what of the command no step reaches, printed with every report."""
     assert cls in ("call", "dry-run", "unconfirmed", "shape", "listing"), cls
     if cls == "unconfirmed":
         assert expect == "ok" and not confirm
         expect = "confirm-required"
+    assert not refusal or (expect != "ok" and uncovered), command
     return {"command": command, "arguments": dict(arguments or {}), "class": cls, "expect": expect,
             "confirm": bool(confirm), "settle": bool(settle), "note": note, "shape": bool(shape or cls == "shape"),
-            "lead": list(lead), "timings": list(timings)}
+            "lead": list(lead), "timings": list(timings), "refusal": refusal, "uncovered": uncovered}
 
 
 def lua(code, expect="ok", note=""):
@@ -180,6 +187,7 @@ SWEEP = {
     "debug.dock.reset": _interface(step("debug.dock.reset", cls="unconfirmed"), step("debug.dock.reset", confirm=True)),
     "debug.window.resize": _interface(step("debug.window.resize", {"width": 1280, "height": 800})),
     "grid.clear_selection": _interface(step("grid.clear_selection")),
+    # A column is named by its key, as view.set_column_order names it: "id" or "field:<id>".
     "grid.column.move_left": _interface(step("grid.column.move_left", {"column": "field:status"})),
     "grid.column.move_right": _interface(step("grid.column.move_right", {"column": "field:status"})),
     "grid.column.narrow": _interface(step("grid.column.narrow", {"column": "field:summary"})),
@@ -214,8 +222,11 @@ SWEEP = {
     "view.panel.grow": _interface(step("view.panel.grow", {"panel": "bottom"})),
     "view.panel.shrink": _interface(step("view.panel.shrink", {"panel": "bottom"})),
     "view.previous": _interface(step("view.previous", settle=True)),
-    "view.save_active": _interface(step("view.save_active", expect="handler-error", note="no step leaves an unsaved query")),
-    "view.save_as_new": _interface(step("view.save_as_new", expect="handler-error", note="no step leaves an unsaved query")),
+    # Both act on a query typed into the grid and not saved yet. No command types one, so what is driven is the refusal.
+    "view.save_active": _interface(step("view.save_active", expect="handler-error", refusal=NO_UNSAVED_QUERY,
+                                        uncovered="the saving path is not covered")),
+    "view.save_as_new": _interface(step("view.save_as_new", expect="handler-error", refusal=NO_UNSAVED_QUERY,
+                                        uncovered="the saving path is not covered")),
     "view.sidebar.primary": _interface(step("view.sidebar.primary")),
     "view.sidebar.secondary": _interface(step("view.sidebar.secondary")),
     "view.switcher": _interface(step("view.switcher")),
@@ -527,13 +538,63 @@ LUA_BINDINGS = {
     "unregister_field_display_cached_by_name": "unregister_field_display_cached_by_name(",
     "unregister_field_icon_map": "unregister_field_icon_map(",
 }
-# The walk that lists a state's globals and the members of its tables, as "name=type" joined by commas. A
-# result is cut at 800 characters by debug.lua_eval, so the driver asks for it a slice at a time.
+# Globals asked for by name besides the ones above: a sandbox reaches what it lets a script use through a lookup
+# that `pairs` does not list, and holds `false` for what it blocks.
+LUA_PROBED_ALSO = ("debug", "dofile", "io", "loadfile", "loadstring", "os", "package", "require")
+
+
+LUA_BY_LOOKUP = " (by lookup, not listed)"
+
+
+def lua_probed_names():
+    """Every top-level name the walk looks up: Lua's own, and the first part of each binding this file names."""
+    names = set(LUA_STANDARD) | set(LUA_PROBED_ALSO)
+    for binding in list(LUA_BINDINGS) + list(LUA_EXCLUDED):
+        names.add(binding.split(".")[0])
+    assert all(re.match(r"^[A-Za-z_][A-Za-z0-9_]*$", name) for name in names), sorted(names)
+    return sorted(names)
+
+
+# The walk that lists a state's globals and the members of its tables, as "name=type" joined by commas, after
+# its length in bytes and a colon. A name is listed when `pairs` finds it, or when lua_probed_names() has it and
+# it holds a value: then its type ends in `*`, read as LUA_BY_LOOKUP, because a script that lists the globals
+# does not see it and a script that calls it does. For every probed name the value is the one a script gets by
+# that name: a state whose `_G` lists Lua's own `load` while the sandbox holds `false` for it reports `boolean`. Every byte of a name outside [A-Za-z0-9_] is written as a percent sign and two hex digits, so a slice never ends inside
+# a character and a name may hold a comma, a dot or an equals sign. A result is cut at 800 characters by
+# debug.lua_eval, so the driver asks for it a slice at a time, until it holds the length the build stated.
 LUA_WALK = (
-    "local out = {} for k, v in pairs(_G) do if type(k) == 'string' then out[#out + 1] = k .. '=' .. type(v) "
+    "local function e(n) return (string.gsub(n, '[^%%w_]', function(c) return string.format('%%%%%%02X', string.byte(c)) "
+    "end)) end local g, h, out = {}, {}, {} for k, v in pairs(_G) do if type(k) == 'string' then g[k] = v end end "
+    "for n in string.gmatch('%(probed)s', '[^ ]+') do local v = _ENV[n] if v ~= nil then "
+    "if g[n] == nil then h[n] = '*' end g[n] = v end end for k, v in pairs(g) do out[#out + 1] = e(k) .. '=' .. type(v) .. (h[k] or '') "
     "if type(v) == 'table' and k ~= '_G' and k ~= 'base' then for m, mv in pairs(v) do if type(m) == 'string' then "
-    "out[#out + 1] = k .. '.' .. m .. '=' .. type(mv) end end end end end table.sort(out) "
-    "return string.sub(table.concat(out, ','), %d, %d)")
+    "out[#out + 1] = e(k) .. '.' .. e(m) .. '=' .. type(mv) end end end end table.sort(out) "
+    "local s = table.concat(out, ',') return #s .. ':' .. string.sub(s, %(first)d, %(last)d)")
+
+
+def lua_walk_code(first, last):
+    return LUA_WALK % {"probed": " ".join(lua_probed_names()), "first": first, "last": last}
+
+
+_LUA_NAME_PART = r"(?:[A-Za-z0-9_]|%[0-9A-F]{2})+"
+_LUA_LISTED_NAME = re.compile(r"^%s(?:\.%s)?$" % (_LUA_NAME_PART, _LUA_NAME_PART))
+
+
+def lua_walk_names(text):
+    """name -> Lua type from the walk's whole text. Raises ValueError for text the walk cannot have written."""
+    names = {}
+    for pair in filter(None, text.split(",")):
+        name, sep, kind = pair.partition("=")
+        if not sep or not name or not re.match(r"^[a-z]+\*?$", kind) or not _LUA_LISTED_NAME.match(name):
+            raise ValueError("not a name and its type: %r" % pair[:60])
+        top, dot, member = name.partition(".")
+        decoded = ".".join(urllib.parse.unquote(part, errors="replace") for part in ((top, member) if dot else (top,)))
+        if decoded in names:
+            raise ValueError("listed twice: %r" % decoded[:60])
+        names[decoded] = kind[:-1] + LUA_BY_LOOKUP if kind.endswith("*") else kind
+    return names
+
+
 LUA_WALK_SLICE = 700
 LUA_WALK_MAX_SLICES = 60
 
@@ -549,6 +610,11 @@ def all_steps():
     for session, entries in SEQUENCES.items():
         for entry in entries:
             yield session.replace("-end", ""), entry
+
+
+def refusal_only():
+    """(command, what is not covered) for every step that can only be driven to its refusal."""
+    return sorted({(entry["command"], entry["uncovered"]) for _, entry in all_steps() if entry["refusal"]})
 
 
 def classified_commands():

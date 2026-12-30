@@ -86,8 +86,9 @@ class Dx12Bootstrap {
 
     // Resize the swapchain to a new client size. No-op when unchanged or when
     // either dimension is 0 (minimised); caller should skip rendering at 0x0.
-    // Keeps the old size while the GPU is busy, and BeginFrame skips until it could change: pass
-    // the size every frame. `frameIsCaptured` as for BeginFrame.
+    // Keeps the old size while the GPU is busy, and BeginFrame skips until it could change. Keeps
+    // it after a failure too, and BeginFrame skips only if that left no back buffers. Either way
+    // the next call tries again: pass the size every frame. `frameIsCaptured` as for BeginFrame.
     void Resize(int width, int height, bool frameIsCaptured);
 
     // Read the most-recently-presented back buffer into `rgba` as tightly-packed
