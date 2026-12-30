@@ -1457,12 +1457,12 @@ static void RegisterOfflineFirstQuickCreateQueuedSaysWhyItWaits(ImGuiTestEngine*
             for (const PendingCreate& row : rows) {
                 app->DeletePendingCreates({row.Id});
             }
-            const auto& toasts = SmatchetToastManager::Instance().History();
+            const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
             const char* const text =
                 held ? reason
                      : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
             const ToastType type = held ? ToastType::Warning : ToastType::Info;
-            IM_CHECK_NO_RET(std::any_of(toasts.begin(), toasts.end(), [text, type](const ToastHistoryEntry& toast) {
+            IM_CHECK_NO_RET(std::any_of(history.begin(), history.end(), [text, type](const ToastHistoryEntry& toast) {
                 return toast.Message == text && toast.Type == type;
             }));
         }

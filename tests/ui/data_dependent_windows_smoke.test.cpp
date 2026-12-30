@@ -1003,11 +1003,13 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
             g_ui.newIssueCreateInFlight = true;
             ctx->Yield(2);
             IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
-            const auto& toasts = SmatchetToastManager::Instance().History();
-            const bool warned = std::any_of(toasts.begin(), toasts.end(), [reason](const ToastHistoryEntry& toast) {
-                return toast.Type == ToastType::Warning && (reason == nullptr || toast.Message == reason);
-            });
-            IM_CHECK_EQ_NO_RET(warned, reason != nullptr);
+            const std::vector<ToastHistoryEntry>& history = SmatchetToastManager::Instance().History();
+            for (const char* const text : {reasons[1], reasons[2]}) {
+                const bool warned = std::any_of(history.begin(), history.end(), [text](const ToastHistoryEntry& toast) {
+                    return toast.Type == ToastType::Warning && toast.Message == text;
+                });
+                IM_CHECK_EQ_NO_RET(warned, text == reason);
+            }
         }
 
         // A create that may have gone through, finishing after a view change closed the row.

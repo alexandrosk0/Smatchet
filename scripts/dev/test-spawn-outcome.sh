@@ -11,6 +11,7 @@
 #   attach: `--spawn` says so when it uses that running app instead of launching one.
 #   token:  the run works on a platform profile with a saved MCP token, which the CLI does not read.
 #   late:   an app that is not ready in time is stopped, not left running.
+#   who:    the saved token goes only to an app tied to this profile (test-cmd-operator-token.sh).
 #
 # The UI-test cases are SpawnOutcome/* in tests/ui/spawn_warmup_deterministic_gate.test.cpp;
 # they skip unless SMATCHET_UITEST_SPAWN_OUTCOME names them, as it does here.
@@ -216,6 +217,11 @@ if [ -n "$port" ]; then
     done
     check "the app that was given up on is gone" "$ok"
 fi
+
+echo "[test-spawn-outcome] who receives the saved token ..."
+ui_test_capture "$((RUN_TIMEOUT * 2))" env SMATCHET_EXE="$EXE" bash "$(dirname "$0")/test-cmd-operator-token.sh"
+echo "$UI_TEST_OUTPUT"
+check "the saved token goes only where it may (exit $UI_TEST_RC)" "$UI_TEST_RC"
 
 PASSED="$checks_ok"
 FAILED="$checks_bad"

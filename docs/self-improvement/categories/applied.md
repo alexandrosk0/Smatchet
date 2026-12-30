@@ -25,14 +25,9 @@
 
 - The server writes `instance.json` only after it has the port (#3031).
 - `Source/Standalone/CliMcpTokenPolicy.h` `DecideMcpToken` sends the token only to `127.0.0.1`, on a port that `instance.json` records for a running process or that the user named. `localhost` connects to `127.0.0.1`. Any other address needs `--mcp-send-token`.
-- Preventing check: `tests/Core/CliMcpTokenPolicy.test.cpp` and phase 3 of `scripts/dev/test-spawn-mcp-default-auth.sh`, which asks the real app.
+- Preventing check: `tests/Core/CliMcpTokenPolicy.test.cpp` and `scripts/dev/test-cmd-operator-token.sh`, which asks the real app.
 
 Last-reviewed: 2026-12-25
-- 2026-10-04 · orchestrator (backlog-sweep-2026-10) · [debt] · P2 — a non-focused grid pane resolves display values through the FOCUSED pane's backend reader
-  Details: residue split out of the archived 2026-06-08 "per-pane catalog VALUE-read routing" entry (now in applied.md). Per-pane catalog population and value routing shipped (`ChoosePaneCatalogSource` + `resolvePaneCatalog`, `populatePaneCatalogAfterSync_` in `Source/Core/src/AppController_PaneCatalog.cpp`), but backend `Reader().ResolveDisplayValue` stays focused-backend-routed — the only tracking is the comment at `Source/Core/src/Ui/SmatchetGridPaneWindows_detail.cpp:203-206` ("remains focused-backend-routed (separate follow-up)"). With two panes on different trackers, a value the catalog cannot render (user / option ids resolved by the reader) would be looked up against the wrong backend.
-  Concrete next action: confirm whether it is user-observable (two panes, different backends, a reader-resolved field visible in the unfocused pane). If it is, file a GitHub Issue per ADR-0014 and delete this entry; if not, route the reader per pane alongside the catalog.
-  Status: applied (2026-12-24; was: open): user-observable by reading the code (GitHub's reader returns every value as it is, so a visible Plane pane next to a focused GitHub pane shows any id its own caches would resolve); not reproduced in the running app. Every grid cell now asks the drawing pane's tracker (`ResolveDrawingPaneDisplayValue`).
-  Last-reviewed: 2026-12-24
 
 - 2026-12-17 · shortcut-parity · [debt] · P3 — the fixed-key texts and the Help menu item have no French entry
 
