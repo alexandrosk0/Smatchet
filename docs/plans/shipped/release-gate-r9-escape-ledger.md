@@ -156,7 +156,7 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 
 ## Open questions
 
-1. Owner: #3454, #3482 and #3535 are `open` and wait for a person: `not-an-escape` for #3454 (no published build moves the cache) and #3535 (a defect of develop that names 0.7.0 as its baseline), a test or a decision for #3482. A finding of the differential run always names the release it compared with, so each one will need this decision or a wording without the version.
+1. Owner: #3454, #3482 and #3535 are `open` and wait for a person: `not-an-escape` for #3454 (no published build moves the cache) and #3535 (a defect of develop that names 0.7.0 as its baseline), a test or a decision for #3482. A finding of the differential run always names the release it compared with, so each one will need this decision or a wording without the version. **Decided 2026-12-30:** the owner answered that #3454 and #3535 are not faults of a published version; both records are `not-an-escape` with that owner and date. #3482 still waits.
 2. Owner: a tag-push release is refused while a record is open, since a tag push cannot waive (#3525 was closed by #3536 before this merged; #3168 still has no fix). Release by hand with `allow_owed_escapes`, or fix them first.
 3. Owner: should closed Issues be read at all (as built: yes, from `closed_since` on)?
 4. Owner: `agentic-selftests.yml` is `checked`, not `required`, in `release-gate.json`. `prove-commit` runs the ledger proof itself, so the release does not depend on it; making the workflow required would be a separate change.
