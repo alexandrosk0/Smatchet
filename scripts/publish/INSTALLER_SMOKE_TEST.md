@@ -246,9 +246,9 @@ The run writes `proposed-entries.json` with an entry for each difference no entr
 - **After the replay the script waits for the result**, each wait bounded: the two creates at the
   tracker and the queue empty (a failure otherwise), then a build that has sent nothing for three
   seconds (a failure when that does not come within 60). The session then sends a sync of its own
-  before it lists anything: the sync at start may have listed the issues before the queue
-  delivered them, and only the next sync gives the new issues their status and fields. That a
-  build reads them back with no sync asked for is therefore not compared.
+  before it lists anything: a build from before the read-back (#3511) shows the new issues without
+  status and fields until the next sync, and the one at start may have come before the queue
+  delivered them. That a build reads them back with no sync asked for is therefore not compared.
 - **Two commands are driven to their refusal only.** `view.save_active` and `view.save_as_new`
   act on a query typed into the grid and not saved yet, and no command types one. The step must
   be refused with that reason and no other, and every report prints both as `REFUSAL ONLY` (or as

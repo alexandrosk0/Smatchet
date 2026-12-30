@@ -2884,7 +2884,8 @@ Wait for the app's exit in `run-release-ui-suite.sh` too, and move the wait and 
 
 ## Resolution
 
-`run-release-ui-suite.sh` waits up to 120 s for the app after the CLI returns (`wait_started_from_gone`, `scripts/publish/lib/own-processes.sh`). A report written meanwhile and an app that never exits are failures, and neither is tried again. The sanitizer pattern is one shared function there, used by this script and by `ui-fixture-suite.sh`. The rules for what is tried again were left apart on purpose: this script repeats an attempt that ran no test, the fixture suite a driver that failed. `ui-monkey-soak.sh` keeps its own copies until #3504, which changes the same lines, has landed; that is point 9 of `2026-12-28-release-soak-gate-follow-ups.md`.
+`run-release-ui-suite.sh` waits up to 120 s for the app after the CLI returns (`wait_started_from_gone`, `scripts/publish/lib/own-processes.sh`). A report written meanwhile and an app that never exits are failures, and neither is tried again. The sanitizer pattern is one shared function there, used by this script and by `ui-fixture-suite.sh`. The rules for what is tried again were left apart on purpose: this script repeats an attempt that ran no test, the fixture suite a driver that failed. `ui-monkey-soak.sh` uses both too (point 9 of `2026-12-28-release-soak-gate-follow-ups.md`).
+
 # The upgrade matrix cannot put a draft in the data it upgrades
 
 - **Category**: test
