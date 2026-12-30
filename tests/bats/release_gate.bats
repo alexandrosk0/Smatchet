@@ -933,3 +933,46 @@ PY
     [ "$status" -eq 0 ]
     [[ "$output" == *"GateError:"*"failed 2 times (no answer within"* ]] || { echo "$output"; false; }
 }
+
+# ---------------------------------------------------------------- pinned before R9 (release escapes)
+
+@test "a snapshot key the gate does not know changes no decision" {
+    jq '.something_new = [{"number": 1}]' "$W/green.json" > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    _with_issue "Monkey nightly found a defect" | jq '.something_new = "x"' > "$W/case.json"
+    _eval "$W/case.json"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+}
+
+@test "findings: a title that carries a workflow command is never printed as one" {
+    _with_issue 'Monkey nightly ##[error]stop ##[set-env name=A]b' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#3400"* ]]
+    if grep -nF '##[' <<<"$output"; then false; fi
+    if grep -nF '##[' "$W/summary.md"; then false; fi
+}
+
+@test "run: an open finding refuses at once: no lane is started and nothing is waited for" {
+    # The nightly lanes are missing too; alone they would be dispatched.
+    jq --arg t "Fuzz smoke nightly crash" '.open_issues += [{number: 3400, title: $t, author: "github-actions[bot]"}]' \
+        "$FIX/develop-6d471bd.json" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --dispatch --wait-minutes 5
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"#3400"* ]]
+    [ -z "$(_posts)" ]
+}
+
+@test "run: report and override modes read the findings waiver and still never refuse" {
+    _with_issue "TSan Linux nightly failed" > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    _gate_run --mode report --allow-open-findings 'the finding is fixed and the issue stays open'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"waived"*"#3400"* ]] || { echo "$output"; false; }
+    _gate_run --mode override --reason 'the release cannot wait for the proof today'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"finding"*"#3400"* ]] || { echo "$output"; false; }
+}
