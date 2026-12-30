@@ -43,7 +43,8 @@ std::vector<CachedTicket> Rows(const Ids& ids) {
 
 Ids Kept(const PaneRowRule& rule, const Ids& ids, const std::string& cacheKey = kKey) {
     std::vector<CachedTicket> rows = Rows(ids);
-    CHECK(rule.Filter(rows, cacheKey) == (rows.size() != ids.size()));
+    const bool removed = rule.Filter(rows, cacheKey); // on its own: it changes `rows`, which the check reads
+    CHECK(removed == (rows.size() != ids.size()));
     Ids kept;
     for (const CachedTicket& row : rows) {
         kept.push_back(row.id);
