@@ -144,6 +144,31 @@ TEST_CASE("JiraClient: a merged status moves the issue through the transition of
     }
 }
 
+TEST_CASE("JiraClient: a status whose lookups gave no usable answer was not sent and can wait in the queue") {
+    smatchet_tests::TestEnvGuard guard;
+    JiraCatalogHttpFixture fx;
+    SaveLoopbackJiraConfig(fx);
+    JiraClient client;
+    const nlohmann::json noTransition = {{"transitions", nlohmann::json::array()}};
+    const std::string signInPage = "<html>Sign in</html>";
+    TrackerErrorKind expected = TrackerErrorKind::Parse;
+
+    SUBCASE("the transitions are a sign-in page") { fx.ScriptRaw(kTransitionsPath, 200, signInPage, "text/html"); }
+    SUBCASE("the transitions have another shape") { fx.ScriptJson(kTransitionsPath, {{"transitions", 1}}); }
+    SUBCASE("the current status is a sign-in page") {
+        fx.ScriptJson(kTransitionsPath, noTransition);
+        fx.ScriptRaw(kIssuePath, 200, signInPage, "text/html");
+    }
+    SUBCASE("the current status is redirected to a sign-in page") {
+        fx.ScriptJson(kTransitionsPath, noTransition);
+        fx.ScriptStatus(kIssuePath, 302);
+        expected = TrackerErrorFromHttpStatus(302, std::string()).Kind;
+    }
+    const TrackerError error = client.UpdateIssueFields("SMT-1", {{"status", {{"id", "4"}, {"name", "Done"}}}});
+    CHECK(error.Kind == expected);
+    CHECK(error.CanRepeatQueuedWrite());
+}
+
 TEST_CASE("Jira create through the pipeline: the draft's status is reached by a transition") {
     smatchet_tests::TestEnvGuard guard;
     JiraCatalogHttpFixture fx;
