@@ -500,7 +500,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraCommentMappingPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClientHelpers.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentBlobFormatPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentHtmlPure.cpp"
         Core/CommentBlobFormatPure.test.cpp
+        Core/CommentHtmlPure.test.cpp
         Core/PublishedSnapshot.test.cpp
         Core/SerialTaskQueue.test.cpp
         Core/LaunchClaim.test.cpp
@@ -1731,6 +1733,8 @@ add_executable(SmatchetTests
     Core/StatusComboOptionsPure.test.cpp
     Core/IssueTransitionsCacheService.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentBlobFormatPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/CommentHtmlPure.cpp"
+    Core/CommentHtmlPure.test.cpp
     Core/OfflineFirstPure.test.cpp
     Core/DraftStore.test.cpp
     Core/KeyedLookupCache.test.cpp

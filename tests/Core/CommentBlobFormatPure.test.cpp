@@ -183,8 +183,9 @@ TEST_CASE("CloseOpenCodeFence — appends the matching fence for an open block")
 TEST_CASE("CloseOpenCodeFence — only a same-char, long-enough, bare fence closes") {
     // A ~~~ line inside a ``` block, a shorter run, and a run with trailing text do not close it.
     CHECK(CloseOpenCodeFence("````\n~~~\n```\n```` x") == "````\n~~~\n```\n```` x\n````");
-    // Two backticks are not a fence; indent of 4+ spaces is not a fence.
-    CHECK(CloseOpenCodeFence("``not\n    ```") == "``not\n    ```");
+    // Two backticks are not a fence. Four spaces are: the preview has no indented code, so any indent opens one.
+    CHECK(CloseOpenCodeFence("``not\n    ``") == "``not\n    ``");
+    CHECK(CloseOpenCodeFence("``not\n    ```") == "``not\n    ```\n    ```");
 }
 
 TEST_CASE("CloseOpenCodeFence — a backtick run with a backtick after it is inline code, not a fence") {

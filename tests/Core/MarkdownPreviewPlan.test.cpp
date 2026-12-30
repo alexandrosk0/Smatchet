@@ -12,11 +12,15 @@
 
 #include "MarkdownPreviewRender.h"
 #include "SmatchetImGuiFonts.h"
+#include "Tracker/CommentBlobFormatPure.h"
+#include "GitHubCommentMappingPure.h"
 
 #include <doctest/doctest.h>
+#include <nlohmann/json.hpp>
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 // Test-only stubs — MarkdownPreviewRender.cpp's RenderPlan path references
 // these production symbols, but the pure-logic tests never invoke RenderPlan
@@ -183,4 +187,57 @@ TEST_CASE("BuildPlan — a mention run keeps its href and is non-opening") {
     }
     CHECK(sawMention);
     CHECK(sawUrl);
+}
+
+// The whole way of a GitHub comment to the screen: mapped from the reply, made into Markdown, parsed by the preview.
+TEST_CASE("BuildPlan — a GitHub comment that holds HTML shows its text, not its markup (#3168)") {
+    nlohmann::json node = nlohmann::json::object();
+    node["id"] = 1;
+    node["body"] = "<!-- bot marker -->\r\n"
+                   "> [!IMPORTANT]\r\n> Read <b>this</b>\r\n\r\n"
+                   "<h3>Walkthrough</h3>\r\n"
+                   "<picture><source srcset=\"d.svg\"><img alt=\"logo\" src=\"l.svg\"></picture>\r\n"
+                   "<details>\r\n<summary>More</summary>\r\n\r\nfirst<br>second\r\n\r\n"
+                   "```html\r\n<p>kept</p>\r\n```\r\n</details>\r\n"
+                   "std::vector<int> stays, <script>inert()</script> too";
+    nlohmann::json reply = nlohmann::json::array();
+    reply.push_back(node);
+    const std::vector<TrackerIssueComment> comments = smatchet::github::MapGitHubIssueComments(reply);
+    REQUIRE(comments.size() == 1);
+
+    // The comments window shows the body, the tooltip the blob with its author line.
+    const std::string shown[] = {smatchet::tracker::CommentBodyDisplayMarkdown(comments[0]),
+                                 smatchet::tracker::FormatCommentBlob(comments)};
+    for (const std::string& markdown : shown) {
+        CAPTURE(markdown);
+        PreviewPlanPtr planPtr = MakePlan();
+        BuildPlan(markdown, *planPtr);
+        std::string prose;
+        std::string code;
+        std::string headings;
+        bool boldAlert = false;
+        for (const PreviewPlan::Block& block : planPtr->blocks) {
+            code += block.codeBuffer;
+            for (const StyledRun& run : block.runs) {
+                (block.kind == PreviewPlan::Block::kHeading ? headings : prose) += run.text;
+                boldAlert = boldAlert || (run.text == "Important" && (run.marks & kMarkBold) != 0);
+                CHECK(run.href.empty());
+            }
+            prose += '\n';
+        }
+        CAPTURE(prose);
+        CHECK(headings == "Walkthrough");
+        CHECK(boldAlert);
+        for (const char* const text :
+             {"Read this", "logo", "More", "first\nsecond", "std::vector<int> stays", "<script>inert()</script>"}) {
+            CAPTURE(text);
+            CHECK(prose.find(text) != std::string::npos);
+        }
+        for (const char* const markup :
+             {"bot marker", "<!--", "[!", "<b>", "<h3>", "<br>", "picture", "details", "summary"}) {
+            CAPTURE(markup);
+            CHECK(prose.find(markup) == std::string::npos);
+        }
+        CHECK(code.find("<p>kept</p>") != std::string::npos);
+    }
 }

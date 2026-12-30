@@ -23,6 +23,7 @@
 #include "StringUtil.h"
 #include "TicketFieldEditor.h"
 #include "TicketGridModel.h"
+#include "Tracker/CommentBlobFormatPure.h"
 #include "Ui/IssueWebAddress.h"
 #include "Ui/SmatchetFieldViewerKindPure.h"
 #include "Ui/SmatchetFieldViewerModalUi.h"
@@ -163,11 +164,17 @@ void KickCommentsTooltipFetch(AppController& app, UiDrawSession& d, const std::s
     });
 }
 
-// The first-hover lazy fetch runs only for a blob not yet fetched, from the focused pane, and never
+// The first-hover lazy fetch runs only for a blob not yet fetched or one an older version made from
+// GitHub HTML (it stays on screen until the new one is there), from the focused pane, and never
 // while the tracker is offline (Pillar 6): it would only spend the retry window, and with no kick
 // recorded the first hover after reconnecting fetches.
-bool ShouldLazyFetchCommentsTooltip(const AppController& app, const GridPane& pane, const std::string& commentBlob) {
-    return commentBlob.empty() && pane.focused && !app.IsTrackerOffline();
+bool ShouldLazyFetchCommentsTooltip(const AppController& app, const GridPane& pane, const std::string& backendKey,
+                                    const CachedTicket& ticket) {
+    static const std::string kNoThread;
+    const auto thread = ticket.fieldRichValues.find(kCommentThreadRichKey);
+    return smatchet::tracker::ShouldFetchCommentsForTooltip(
+        pane.focused, app.IsTrackerOffline(), backendKey, ticket.GetFieldValueRef("comment"),
+        thread != ticket.fieldRichValues.end() ? thread->second : kNoThread);
 }
 
 // Hover tooltip for the comments cell. `commentBlob` is the precomputed Markdown thread
@@ -491,7 +498,7 @@ void SmatchetUI::drawActiveProjectGridValueCell(ActiveProjectDrawCtx& ctx, const
             // Kick only from the FOCUSED pane: the fetch resolves the focused backend and the
             // post-back writes the focused snapshot, so an unfocused pane's hover keeps the
             // static hint until the pane is focused (see KickCommentsTooltipFetch).
-            if (ShouldLazyFetchCommentsTooltip(app, pane, commentBlob)) {
+            if (ShouldLazyFetchCommentsTooltip(app, pane, ctx.cacheBackendKey, ticket)) {
                 // New snapshot for this pane (re-sync / backend swap / project switch) → allow
                 // one fresh kick per issue: the rebuilt cache may have wiped a lazily-fetched
                 // blob. Keyed on the (backendKey, revision) PAIR: per-context revision counters

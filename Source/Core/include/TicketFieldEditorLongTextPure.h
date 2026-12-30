@@ -1,6 +1,8 @@
 #ifndef SMATCHET_TICKET_FIELD_EDITOR_LONG_TEXT_PURE_H
 #define SMATCHET_TICKET_FIELD_EDITOR_LONG_TEXT_PURE_H
 
+#include "LineEndingsPure.h"
+
 #include <string>
 #include <vector>
 
@@ -70,9 +72,9 @@ RoundTripPreview ComputeRoundTripPreview(LongTextRichKind kind, const std::strin
 /// Falls back to `strippedFallback` when empty, plain, or HTML outside the supported subset.
 std::string RichValueToTooltipMarkdown(const std::string& rich, const std::string& strippedFallback);
 
-/// `text` with every line ending as a lone "\n". The text editor drops "\r", so a text that keeps one never equals
-/// what the editor holds, and would be loaded into it again on every frame (#3001).
-std::string NormalizeLineEndings(std::string text);
+/// For text that goes into the editor. It drops "\r", so a text that keeps one never equals what the editor holds, and
+/// would be loaded into it again on every frame (#3001).
+using smatchet::NormalizeLineEndings;
 
 /// What SeedLongTextBuffer (TicketFieldEditor_Modal.cpp) actually loads into the fixed-size
 /// edit buffer: the seed, or as many whole characters of it as fit, plus whether anything was cut.

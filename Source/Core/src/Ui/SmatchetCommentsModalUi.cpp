@@ -358,7 +358,7 @@ void EnsureCommentBodyPlans(float fontSize, float width) {
         st.BodyPlans.reserve(st.Comments.size());
         for (const TrackerIssueComment& c : st.Comments) {
             MarkdownPreviewRender::PreviewPlanPtr plan = MarkdownPreviewRender::MakePlan();
-            MarkdownPreviewRender::BuildPlan(smatchet::tracker::CommentBodyDisplayMarkdown(c.Body), *plan);
+            MarkdownPreviewRender::BuildPlan(smatchet::tracker::CommentBodyDisplayMarkdown(c), *plan);
             st.BodyPlans.push_back(std::move(plan));
         }
         st.BodyPlansFontSize = fontSize;
@@ -456,7 +456,8 @@ void DrawPendingComments() {
     if (st.PendingPlansFontSize != fontSize) {
         for (PendingCommentView& view : st.PendingComments) {
             view.Plan = MarkdownPreviewRender::MakePlan();
-            MarkdownPreviewRender::BuildPlan(smatchet::tracker::CommentBodyDisplayMarkdown(view.Body), *view.Plan);
+            MarkdownPreviewRender::BuildPlan(smatchet::tracker::CommentBodyDisplayMarkdown(view.Body, false),
+                                             *view.Plan);
         }
         st.PendingPlansFontSize = fontSize;
     }
