@@ -160,10 +160,10 @@ BATS_SETUP_SKIP_OK = re.compile(
 BATS_SKIP = re.compile(r"(?<![A-Za-z0-9_.$-])skip(?![A-Za-z0-9_.=-])")
 # The same on a line as it is written, where the word stands as a command. It is the second
 # reading: should the first lose track of a quote, a skip is still seen here.
-BATS_SKIP_RAW = re.compile(r"(?:^|[;&|{()]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
+BATS_SKIP_RAW = re.compile(r"(?:^\s*|[;&|{()]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
 # A word that ends the file for bats while it is read, when it stands outside every case.
 BATS_LEAVES = re.compile(r"(?<![A-Za-z0-9_.$-])(?:exit|return)(?![A-Za-z0-9_.=-])")
-SHELL_HEREDOC = re.compile(r"<<(-?)\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|\\?([A-Za-z_][A-Za-z0-9_]*))")
+SHELL_HEREDOC = re.compile(r"<<(-?)\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|\\?([A-Za-z0-9_][A-Za-z0-9_.-]*))")
 # Where a unit of a bats file starts: a case, or a shell function. A unit runs to the next start,
 # so a `}` inside a here-document does not end it early.
 BATS_CASE = re.compile(r'^@test "(.*)" \{\s*$')
@@ -791,18 +791,30 @@ def shell_code(text):
     """Shell text with what is not a command taken out, line for line: comments, the inside of
     every quoted string (also one that runs over several lines) and the body of every
     here-document become blanks. A command substitution inside a string is code again, with
-    quotes of its own. Returns (code lines, plain): plain[n] says that line n begins outside
-    every string, substitution and here-document, so it can start a case or a function."""
+    quotes of its own.
+
+    Returns (code lines, plain, lost). plain[n] says that line n begins outside every string,
+    substitution and here-document. lost holds the numbers (from 1) of the lines where the
+    reading was not at such a place although it must be: the start of a bats case, which bats
+    takes for one wherever it stands, and the end of the text. There the reading starts afresh;
+    the caller refuses the file, because what was read before such a line cannot be relied on."""
     code = []
     plain = []
-    # Innermost last: '"' and "'" and "$'" are strings; an integer is a `$(` substitution and
-    # counts the round brackets open inside it.
+    lost = []
+    # Innermost last: '"' and "'" and "$'" are strings; a list is a `$(` substitution or an
+    # arithmetic `((`, with the count of round brackets open inside it.
     stack = []
-    pending = []     # here-document end words announced on the line just read
-    for line in text.split("\n"):
-        if pending and not stack:
+    pending = []     # here-documents announced and not yet read: (end word, tabs are stripped)
+    lines = text.split("\n")
+    for number, line in enumerate(lines, 1):
+        if (stack or pending) and BATS_CASE.match(line):
+            lost.append(number)
+            stack = []
+            pending = []
+        if pending:
             plain.append(False)
-            if line.strip() == pending[0]:
+            word, tabs = pending[0]
+            if (line.lstrip("\t") if tabs else line) == word:
                 pending.pop(0)
             code.append("")
             continue
@@ -823,7 +835,7 @@ def shell_code(text):
                     index += 2
                     continue
                 if top == '"' and line.startswith("$(", index):
-                    stack.append(1)
+                    stack.append(["arith" if line.startswith("$((", index) else "sub", 1])
                     out.append("$(")
                     index += 2
                     continue
@@ -844,29 +856,35 @@ def shell_code(text):
             elif char in "\"'":
                 stack.append(char)
                 out.append('"')
-            elif char == "#" and (index == 0 or line[index - 1].isspace()):
+            elif char == "#" and (index == 0 or line[index - 1].isspace() or line[index - 1] in ";&|("):
                 break
             elif line.startswith("$(", index):
-                stack.append(1)
+                stack.append(["arith" if line.startswith("$((", index) else "sub", 1])
                 out.append("$(")
                 index += 2
                 continue
+            elif line.startswith("((", index):
+                stack.append(["arith", 2])
+                out.append("((")
+                index += 2
+                continue
             elif char == "(" and top is not None:
-                stack[-1] += 1
+                top[1] += 1
                 out.append(char)
             elif char == ")" and top is not None:
-                stack[-1] -= 1
-                if stack[-1] == 0:
+                top[1] -= 1
+                if top[1] == 0:
                     stack.pop()
                 out.append(char)
             elif line.startswith("<<<", index):
                 out.append("   ")
                 index += 3
                 continue
-            elif line.startswith("<<", index):
+            elif line.startswith("<<", index) and not any(isinstance(entry, list) and entry[0] == "arith" for entry in stack):
+                # Inside (( )) it is a shift.
                 word = SHELL_HEREDOC.match(line, index)
                 if word:
-                    pending.append(word.group(2) or word.group(3) or word.group(4))
+                    pending.append((word.group(2) or word.group(3) or word.group(4), bool(word.group(1))))
                     out.append(" " * (word.end() - index))
                     index = word.end()
                     continue
@@ -875,16 +893,19 @@ def shell_code(text):
                 out.append(char)
             index += 1
         code.append("".join(out))
-    return code, plain
+    if stack or pending:
+        lost.append(len(lines))
+    return code, plain, lost
 
 
 def _bats_units(text):
     """The file cut at every case and function start: [(kind, name, body)], where kind is "case"
     or "function" and body is a list of (line as written, its code). What stands before the first
     start is left out; what follows a unit up to the next start belongs to it, so nothing that
-    can skip is between two units unseen. Also returns the lines outside every unit's braces."""
+    can skip is between two units unseen. Also returns the lines outside every unit's braces,
+    and the line numbers where the reading lost its place (shell_code)."""
     lines = text.split("\n")
-    code, plain = shell_code(text)
+    code, plain, lost = shell_code(text)
     starts = []
     for index, line in enumerate(lines):
         if not plain[index]:
@@ -916,7 +937,7 @@ def _bats_units(text):
             outside.append((lines[index], line[1:]))
         elif not inside:
             outside.append((lines[index], line))
-    return units, outside
+    return units, outside, lost
 
 
 def _skips(raw, code):
@@ -935,7 +956,9 @@ def _bats_skips(body, hook):
 
 
 def _code(body):
-    return "\n".join(code for _, code in body)
+    """What a call is looked for in: the code, and every line as written as well (comment lines
+    apart), so a call that a misreading blanked is still found."""
+    return "\n".join(code for _, code in body) + "\n" + "\n".join(raw for raw, _ in body if not raw.lstrip().startswith("#"))
 
 
 def _bats_skipping_functions(units):
@@ -975,7 +998,11 @@ def prove_bats(tree, path, name):
     text = tree.text(path)
     if text is None:
         return ["%s does not exist" % path], None
-    units, outside = _bats_units(text)
+    units, outside, lost = _bats_units(text)
+    if lost:
+        return ["%s cannot be read as shell: at line %s a string, a substitution or a here-document is "
+                "still open where a case starts or the file ends, so no case of the file is proven"
+                % (path, ", ".join("%d" % number for number in lost[:5]))], None
     # A case runs to the next case: a line inside it that looks like the start of a function (in
     # a here-document, say) does not end it, so a skip after such a line is still the case's.
     cases = []
@@ -994,7 +1021,8 @@ def prove_bats(tree, path, name):
     skipping = _bats_skipping_functions(units)
     for raw, code in outside:
         # bats runs such a line while it reads the file: the file then has no case at all.
-        called = [function for function in sorted(skipping) if _calls(code, function)]
+        called = [function for function in sorted(skipping)
+                  if _calls(code, function) or (not raw.lstrip().startswith("#") and _calls(raw, function))]
         if _skips(raw, code) or called or BATS_LEAVES.search(code):
             problems.append("%s skips or leaves outside every case (`%s`): the whole file can pass without running"
                             % (path, raw.strip()[:120]))

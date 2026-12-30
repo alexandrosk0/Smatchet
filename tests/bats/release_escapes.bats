@@ -224,9 +224,11 @@ for file_name in sorted(os.listdir(os.path.join(sys.argv[2], "tests", "bats"))):
         continue
     path = "tests/bats/" + file_name
     text = tree.text(path)
-    units, _ = module._bats_units(text)
+    units, _, lost = module._bats_units(text)
     names = [name for kind, name, _ in units if kind == "case"]
-    code, plain = module.shell_code(text)
+    code, plain, _ = module.shell_code(text)
+    if lost:
+        wrong.append("%s: the reading loses its place at line %s" % (path, lost))
     written = sum(1 for index, line in enumerate(text.split("\n")) if plain[index] and module.BATS_CASE.match(line))
     if written != len(names):
         wrong.append("%s: %d cases written, %d read" % (path, written, len(names)))
@@ -419,13 +421,48 @@ EOF
     _tree
     _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    echo "we skip nothing"\n    cat > f <<EOF\nfiles to skip: none\n}\nexit 0\nEOF\n    x="\n}\n"\n    [ -f Scripts/a.lua ]'
     _ok
-    # A line of a string that looks like the start of a case is not a second case of that name.
+    # A line of a string that looks like the start of a case: bats takes it for one, and here it
+    # shows that the reading is not where it must be, so nothing of the file is proven.
     local at='@test'
     _tree
     _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    x="\n'"$at"$' \\"a package holds the scripts\\" {\n"\n    [ -f Scripts/a.lua ]'
     _sub tests/bats/pkg.bats $'    x="\n'"$at"$' \\"a package' $'    x="\n'"$at"' "a package'
     _sub tests/bats/pkg.bats 'the scripts\" {' 'the scripts" {'
-    _ok
+    _refused 'tests/bats/pkg.bats cannot be read as shell: at line'
+    # Where the reading loses its place, the skip after it is still found, or the file refused.
+    local lines
+    for lines in $'    x=$(cat <<EOF\nhello\nEOF\n)\n    skip "no tool"' $'    x=$((1 << n))\n    skip "no tool"' \
+                 $'    (( x = 1 << n ))\n    skip "no tool"' $'    true;# it\'s\n    skip "no tool"' \
+                 $'    cat <<END-X\nit\'s\nEND-X\n    skip "no tool"' $'    x=`echo \'"\'`\n    skip "no tool"'; do
+        _tree
+        _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$lines"
+        _refused 'can skip itself (`skip "no tool"`)'
+    done
+    # The same for a call of a helper that skips.
+    for lines in $'    x=$(cat <<EOF\nhello\nEOF\n)\n    _need' $'    x=`echo \'"\'`\n    _need'; do
+        _tree
+        _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$lines"
+        printf '%s\n' '_need() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
+        _refused 'can skip itself: it calls _need'
+    done
+    # Shell the reading does lose its place in, and finds it again before the case ends: the
+    # line between is blanked as if it were a string. Each line is read a second time as written.
+    local off=$'    y="${x%\'"\'}"'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$off"$'\n    skip "no tool"\n'"$off"
+    _refused 'can skip itself (`skip "no tool"`)'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$off"$'\n    _need\n'"$off"
+    printf '%s\n' '_need() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
+    _refused 'can skip itself: it calls _need'
+    # Lost to the end of the file.
+    _tree
+    _sub tests/bats/pkg.bats '    true' "$off"
+    _refused 'tests/bats/pkg.bats cannot be read as shell'
+    # A here-document that never ends leaves the file unreadable.
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    cat <<NEVER\n    [ -f Scripts/a.lua ]'
+    _refused 'tests/bats/pkg.bats cannot be read as shell'
     # A skip outside every case and function: bats then finds no case in the file at all.
     _tree
     _sub tests/bats/pkg.bats 'setup() {' $'[ -n "$X" ] || skip "no X"\nsetup() {'
