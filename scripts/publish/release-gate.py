@@ -1587,7 +1587,8 @@ def build_parser():
     run_parser.add_argument("--reason", default=None, help="why the proof is waived (required with --mode override)")
     run_parser.add_argument("--allow-open-findings", default="", metavar="REASON",
                             help="waive the open-findings check only (gate R7): a sentence saying why an issue "
-                                 "a scheduled lane filed may stay open for this release. Empty keeps the check")
+                                 "a scheduled lane filed may stay open for this release, naming each such issue as #N. "
+                                 "An issue it does not name still refuses. Empty keeps the check")
     run_parser.add_argument("--snapshot-out", default=None, help="write what was read from GitHub to this file")
     run_parser.set_defaults(handler=cmd_run)
 

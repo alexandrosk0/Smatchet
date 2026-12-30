@@ -39,6 +39,7 @@
 #include "SmatchetUiSession.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetSubmitKeys.h"
+#include "ToastPressTestHelpers.h"
 #include "Ui/SmatchetToast.h"
 
 #include <string>
@@ -321,16 +322,111 @@ void RegisterMouseOnNonDefaultButton(ImGuiTestEngine* engine) {
         IM_CHECK_NO_RET(OpenDiscardConfirm(ctx));
         // A click on a button that does not hold the keyboard registers: the opening focus is placed once,
         // not again on every frame, so it does not take the press away from the clicked button.
-        // A toast drawn over the button would be focused by the engine to clear the way, which closes the modal
-        // unanswered.
-        SmatchetToastManager::Instance().DismissAllLive();
-        ctx->Yield(2);
         ctx->SetRef("Discard changes?");
         ctx->ItemClick("Cancel");
         IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive("Discard changes?"); }, 30));
         IM_CHECK_NO_RET(g_ui.viewsPendingActivateId.empty());
         IM_CHECK_NO_RET(g_ui.viewsDirty);
         ctx->Yield();
+    };
+}
+
+// True when the hit window of a live toast is drawn over `point`.
+bool ToastCovers(const ImVec2& point) {
+    const SmatchetToastManager& toasts = SmatchetToastManager::Instance();
+    for (std::size_t i = 0; i < toasts.LiveCount(); ++i) {
+        const ImGuiWindow* const win = ImGui::FindWindowByName(toasts.HitWindowName(i).c_str());
+        if (win != nullptr && win->Active && win->Rect().Contains(point)) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Tall enough to reach a button near the bottom right corner wherever a toast from elsewhere moves it.
+void PushTallErrorToast() {
+    std::string text;
+    for (int i = 0; i < 12; ++i) {
+        text += "A line of the error.\n";
+    }
+    SmatchetToastManager::Instance().Push("Tall probe", text, ToastType::Error);
+}
+
+// A toast over a dialog's button lets the click through: ImGui gives the mouse to nothing outside the dialog, so the
+// button would be blocked by a toast that cannot be clicked away.
+void RegisterClickThroughToastOverDialog(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DialogContract", "ClickReachesTheButtonUnderAToast");
+    t->GuiFunc = DrawDestructiveProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const toast_ui_test::ToastTestScope toastScope(ctx);
+        IM_CHECK(OpenDestructiveProbe(ctx));
+        const ImGuiWindow* const dialog = ImGui::FindWindowByName(kDestructiveProbe);
+        const ImVec2 display = ImGui::GetIO().DisplaySize;
+        ImGui::SetWindowPos(kDestructiveProbe,
+                            ImVec2(display.x - dialog->Size.x - 40.0f, display.y - dialog->Size.y - 40.0f));
+        PushTallErrorToast();
+        const std::string toast = toast_ui_test::NewestToastWindow();
+        toast_ui_test::FinishToastSlideIn(ctx);
+        ctx->SetRef(kDestructiveProbe);
+        const ImVec2 cancel = ctx->ItemInfo("Cancel").RectFull.GetCenter();
+        IM_CHECK(ToastCovers(cancel));
+        ctx->MouseMoveToPos(cancel);
+        ctx->MouseClick();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !WindowIsLive(kDestructiveProbe); }, 30));
+        IM_CHECK_NO_RET(g_destructiveProbePick == smatchet::dialogkeys::ConfirmPick::Cancel);
+        // The click was the dialog's alone. With the dialog closed the toast takes the mouse again, and keeps it while
+        // the button is held on it.
+        IM_CHECK(toast_ui_test::IsLiveToastWindow(toast));
+        ctx->Yield(2);
+        IM_CHECK(toast_ui_test::PressToast(ctx, toast, "/body", toast_ui_test::ToastAim::CloseCross));
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(GImGui->HoveredWindow == ImGui::FindWindowByName(toast.c_str()));
+        ctx->MouseUp();
+    };
+}
+
+const char* const kPressProbe = "Press probe";
+int g_pressProbeClicks = 0;
+
+void DrawPressProbe(ImGuiTestContext* /*ctx*/) {
+    const ImVec2 display = ImGui::GetIO().DisplaySize;
+    ImGui::SetNextWindowPos(ImVec2(display.x - 240.0f, display.y - 160.0f));
+    ImGui::SetNextWindowSize(ImVec2(200.0f, 120.0f));
+    if (ImGui::Begin(kPressProbe, nullptr, ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking) &&
+        ImGui::Button("Probe", ImVec2(160.0f, 60.0f))) {
+        ++g_pressProbeClicks;
+    }
+    ImGui::End();
+}
+
+// A toast that arrives over a button while the mouse is down on it does not take the release.
+void RegisterToastDuringAPress(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "DialogContract", "ToastArrivingDuringAPressDoesNotTakeTheClick");
+    t->GuiFunc = DrawPressProbe;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const toast_ui_test::ToastTestScope toastScope(ctx);
+        g_pressProbeClicks = 0;
+        ctx->SetRef(kPressProbe);
+        ctx->WindowFocus("");
+        const ImVec2 button = ctx->ItemInfo("Probe").RectFull.GetCenter();
+        const ImGuiID id = ctx->GetID("Probe");
+        // The background sync may raise a toast of its own before the press: aim again then.
+        for (int attempt = 0; attempt < 10 && ImGui::GetActiveID() != id; ++attempt) {
+            ctx->MouseUp();
+            SmatchetToastManager::Instance().DismissAllLive();
+            ctx->Yield(2);
+            ctx->MouseMoveToPos(button);
+            ctx->MouseDown();
+        }
+        IM_CHECK(ImGui::GetActiveID() == id);
+        PushTallErrorToast();
+        toast_ui_test::FinishToastSlideIn(ctx);
+        IM_CHECK_NO_RET(ToastCovers(button));
+        const std::size_t live = SmatchetToastManager::Instance().LiveCount();
+        ctx->MouseUp();
+        ctx->Yield(2);
+        IM_CHECK_EQ_NO_RET(g_pressProbeClicks, 1);
+        IM_CHECK_GE_NO_RET(SmatchetToastManager::Instance().LiveCount(), live); // the release dismissed none
     };
 }
 
@@ -377,6 +473,8 @@ extern "C" void SmatchetRegisterMobileViewsConfirmModalTests(ImGuiTestEngine* en
     RegisterShortcutsMutedUnderModal(engine);
     RegisterOpeningEnterDoesNotAnswer(engine);
     RegisterMouseOnNonDefaultButton(engine);
+    RegisterClickThroughToastOverDialog(engine);
+    RegisterToastDuringAPress(engine);
 }
 
 #endif // SMATCHET_BUILD_UI_TESTS
