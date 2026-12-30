@@ -221,7 +221,7 @@ std::string SendOnceError(AppController& app, WorkerView& view, int timeoutMs) {
 // A quit waits for the workers, so a provider that does not answer must not hold it for the whole timeout.
 void RegisterQuitCase(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "AiCommands_QuitEndsTheRequest");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
+    t->TestFunc = [](ImGuiTestContext* /*ctx*/) {
         AppController* const app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
         const StubScope stub;
@@ -235,7 +235,7 @@ void RegisterQuitCase(ImGuiTestEngine* engine) {
 // The longest timeout the command takes must not wrap into one that has already passed.
 void RegisterLongestTimeoutCase(ImGuiTestEngine* engine) {
     ImGuiTest* t = IM_REGISTER_TEST(engine, "CommandPalette", "AiCommands_LongestTimeoutDoesNotCancel");
-    t->TestFunc = [](ImGuiTestContext* ctx) {
+    t->TestFunc = [](ImGuiTestContext* /*ctx*/) {
         AppController* const app = SmatchetActiveUiTestAppController();
         IM_CHECK(app != nullptr);
         const StubScope stub;
