@@ -96,11 +96,15 @@ The proof is by reading the sources. It does not run the test.
   called only `if (...)`, a ctest with `WILL_FAIL` or `SKIP_RETURN_CODE`. A call counts as made
   wherever it stands.
 - **Shell the reader loses its place in.** Strings, here-documents and `$(...)` are followed
-  across lines; some shell is not read right (a `case` pattern inside `$(...)`, say). A second
-  reading of every line as it is written still finds a `skip` that stands as a command and a
-  call of a helper that skips, and a file in which a string or here-document is still open
-  where a case starts is refused whole. So the usual result of a misreading is a refusal that
-  should not be: a line of a string that begins with `skip` or reads `; skip` is refused too.
+  across lines; some shell is not read right (`"${x%'"'}"`, a `case` pattern inside `$(...)`).
+  Three things stand against a wrong reading. Every line is read a second time as written, and
+  a file in which that reading finds the word `skip` where the first sees text is refused whole,
+  so a bats file with a recorded case cannot say "skip" in a here-document or in a string that
+  runs over lines. A file in which a string or here-document is still open where a case starts
+  is refused whole. A call of a helper that skips is looked for in the lines as written too.
+  A function starts where a line as written says so, whatever the first reading takes the line
+  for. What is left: a second function on the line of another, and an `exit` at the top of a
+  file behind a quote the reading lost.
 - **A skip that is built at run time** (`eval`, a variable that holds the word), and **a skip
   from another file**: a helper that a bats file loads or sources, and a UI test that
   ends early with its own "SKIP:" line (the job "Every UI test runs in a lane" fails for that).

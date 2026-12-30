@@ -162,6 +162,8 @@ BATS_SKIP = re.compile(r"(?<![A-Za-z0-9_.$-])skip(?![A-Za-z0-9_.=-])")
 # reading: should the first lose track of a quote, a skip is still seen here.
 BATS_SKIP_RAW = re.compile(r"(?:^\s*|[;&|{()]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
 # A word that ends the file for bats while it is read, when it stands outside every case.
+# Quoted text that opens and closes on one line, for the reading of a line as it is written.
+BATS_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
 BATS_LEAVES = re.compile(r"(?<![A-Za-z0-9_.$-])(?:exit|return)(?![A-Za-z0-9_.=-])")
 SHELL_HEREDOC = re.compile(r"<<(-?)\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|\\?([A-Za-z0-9_][A-Za-z0-9_.-]*))")
 # Where a unit of a bats file starts: a case, or a shell function. A unit runs to the next start,
@@ -908,13 +910,14 @@ def _bats_units(text):
     code, plain, lost = shell_code(text)
     starts = []
     for index, line in enumerate(lines):
-        if not plain[index]:
-            continue
-        case = BATS_CASE.match(line)
+        case = BATS_CASE.match(line) if plain[index] else None
         if case:
             starts.append((index, "case", case.group(1)))
             continue
-        function = BATS_FUNCTION.match(code[index])
+        # A function starts where the line as written says so, also inside what is read as text:
+        # in a here-document that is a function of a script the test writes, which costs
+        # nothing; after a quote the reading lost it is a real one, setup() perhaps.
+        function = BATS_FUNCTION.match(code[index] if plain[index] else line)
         if function:
             starts.append((index, "function", function.group(1) or function.group(2)))
     units = []
@@ -925,7 +928,7 @@ def _bats_units(text):
     # itself requires for a case) to the next start. A one-line function closes where it opens.
     outside = []
     inside = False
-    opened = set(index for index, _, _ in starts)
+    opened = set(index for index, _, _ in starts if plain[index])
     for index, line in enumerate(code):
         if index in opened:
             # A one-line function closes where it opens and leaves things as they were: inside
@@ -938,6 +941,12 @@ def _bats_units(text):
         elif not inside:
             outside.append((lines[index], line))
     return units, outside, lost
+
+
+def _as_written(raw):
+    """A line by itself: without the quoted text that opens and closes on it, and without what
+    follows a ` #`. It knows nothing of the lines before it, so nothing before it can mislead it."""
+    return re.split(r"(?:^|\s)#", BATS_QUOTED.sub(" ", raw), maxsplit=1)[0]
 
 
 def _skips(raw, code):
@@ -1018,12 +1027,23 @@ def prove_bats(tree, path, name):
         return ["%s has %s case named \"%s\" (a line `@test \"%s\" {`)"
                 % (path, "no" if not cases else "%d" % len(cases), name, name)], None
     problems = []
+    # The two readings must agree. Where a line as written holds the word and the reading across
+    # lines took it for text, either may be right (a here-document that says "skip", or a quote
+    # the reading lost): which functions and cases the file has is then not known for sure.
+    apart = [number for number, (raw, code) in enumerate(zip(text.split("\n"), shell_code(text)[0]), 1)
+             if not raw.lstrip().startswith("#") and not BATS_SKIP.search(code)
+             and (BATS_SKIP_RAW.search(raw) or BATS_SKIP.search(_as_written(raw)))]
+    if apart:
+        return ["%s cannot be read for sure: line %s holds the word `skip` where the reading across lines sees "
+                "text (a string or a here-document). Keep the word out of such text in a file that holds a "
+                "recorded case, so no case of the file is proven on a guess"
+                % (path, ", ".join("%d" % number for number in apart[:5]))], None
     skipping = _bats_skipping_functions(units)
     for raw, code in outside:
         # bats runs such a line while it reads the file: the file then has no case at all.
         called = [function for function in sorted(skipping)
                   if _calls(code, function) or (not raw.lstrip().startswith("#") and _calls(raw, function))]
-        if _skips(raw, code) or called or BATS_LEAVES.search(code):
+        if _skips(raw, code) or called or BATS_LEAVES.search(code) or BATS_LEAVES.search(_as_written(raw)):
             problems.append("%s skips or leaves outside every case (`%s`): the whole file can pass without running"
                             % (path, raw.strip()[:120]))
     body = cases[0][1:]

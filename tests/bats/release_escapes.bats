@@ -239,7 +239,7 @@ for file_name in sorted(os.listdir(os.path.join(sys.argv[2], "tests", "bats"))):
         proven += not problems
         wrong.extend(problem for problem in problems if "outside every case" in problem)
 print("%d cases, %d tried, %d proven" % (cases, tried, proven))
-if wrong or cases < 1000 or proven < 0.6 * tried:
+if wrong or cases < 1000 or proven < 0.5 * tried:
     sys.exit("\n".join(wrong[:20]) or "too few are proven")
 EOF
     [ "$status" -eq 0 ] || { echo "$output"; false; }
@@ -419,8 +419,23 @@ EOF
     # The word in a message, in a here-document or behind a brace in a string is no command, and
     # a brace in the first column of a string does not end the case.
     _tree
-    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    echo "we skip nothing"\n    cat > f <<EOF\nfiles to skip: none\n}\nexit 0\nEOF\n    x="\n}\n"\n    [ -f Scripts/a.lua ]'
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    echo "we skip nothing"\n    cat > f <<EOF\nfiles: none\n}\nexit 0\nEOF\n    x="\n}\n"\n    [ -f Scripts/a.lua ]'
     _ok
+    # The word in text that runs over lines: the reading may be right, or may have lost a quote.
+    # The file is refused instead of proven on a guess.
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    cat > f <<EOF\nfiles to skip: none\nEOF'
+    _refused 'tests/bats/pkg.bats cannot be read for sure: line'
+    # A quote the reading loses and finds again hides the start of setup(): the skip in it would
+    # be taken for a line of the function above.
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'fmt() {\n    v="${x//\'"\'/}"\n}\n\nsetup() {\n    # don\'t run without the tool\n    skip x'
+    _refused 'tests/bats/pkg.bats: setup can skip every case (`skip x`)'
+    # The same for a helper the case calls.
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'fmt() {\n    v="${x//\'"\'/}"\n}\n\n_need() {\n    # don\'t run without the tool\n    false || skip x\n}\n\nsetup() {'
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' '    _need'
+    _refused 'can skip itself: it calls _need'
     # A line of a string that looks like the start of a case: bats takes it for one, and here it
     # shows that the reading is not where it must be, so nothing of the file is proven.
     local at='@test'
@@ -439,7 +454,7 @@ EOF
         _refused 'can skip itself (`skip "no tool"`)'
     done
     # The same for a call of a helper that skips.
-    for lines in $'    x=$(cat <<EOF\nhello\nEOF\n)\n    _need' $'    x=`echo \'"\'`\n    _need'; do
+    for lines in $'    x=$(cat <<EOF\nhello\nEOF\n)\n    _need' $'    x=`echo \'"\'`\n    _need' $'    (( x = 1 << n ))\n    _need'; do
         _tree
         _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$lines"
         printf '%s\n' '_need() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
@@ -450,7 +465,7 @@ EOF
     local off=$'    y="${x%\'"\'}"'
     _tree
     _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$off"$'\n    skip "no tool"\n'"$off"
-    _refused 'can skip itself (`skip "no tool"`)'
+    _refused 'tests/bats/pkg.bats cannot be read for sure: line'
     _tree
     _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "$off"$'\n    _need\n'"$off"
     printf '%s\n' '_need() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
@@ -473,6 +488,10 @@ EOF
     _tree
     printf '%s\n' '_need() { command -v tool >/dev/null || skip "no tool"; }' '_need' >> "$T/tests/bats/pkg.bats"
     _refused 'skips or leaves outside every case (`_need`)'
+    # A function of a script the file writes at its top does not open anything.
+    _tree
+    printf '%s\n' 'cat > stub.sh <<EOF' 'stub() {' '  true; }' 'EOF' '[ -s stub.sh ] || skip "no stub"' >> "$T/tests/bats/pkg.bats"
+    _refused 'skips or leaves outside every case (`[ -s stub.sh ] || skip "no stub"`)'
     _tree
     _sub tests/bats/pkg.bats 'setup() {' $'[ -n "$X" ] || return 0\nsetup() {'
     _refused 'skips or leaves outside every case (`[ -n "$X" ] || return 0`)'
