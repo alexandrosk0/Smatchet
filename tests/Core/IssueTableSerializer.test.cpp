@@ -19,6 +19,7 @@
 #include "IssueTableSerializer.h"
 
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace IssueTableSerializer;
@@ -153,6 +154,70 @@ TEST_CASE("ApplyKeyValueToDraft: project, issuetype, parent, attachments, generi
         ApplyKeyValueToDraft(d, "", "ignored");
         CHECK(d.ProjectKey == "PRJ");
     }
+}
+
+// #3036: a script's draft starts with the type of the last row; the id and the name must not come from two types.
+TEST_CASE("ApplyScriptCreateKey: a script's issue type replaces the id and the name of the draft together") {
+    TrackerField typeField;
+    typeField.Id = "issuetype";
+    typeField.Name = "Vorgangstyp";
+    std::vector<std::pair<std::string, std::string>> spec;
+    std::string id;
+    std::string name;
+    SUBCASE("only a name") {
+        SUBCASE("issue_type_name") { spec = {{"issue_type_name", " Bug "}}; }
+        SUBCASE("issueTypeName") { spec = {{"issueTypeName", "Bug"}}; }
+        SUBCASE("issuetype") { spec = {{"issuetype", "Bug"}}; }
+        SUBCASE("type") { spec = {{"Type", "Bug"}}; }
+        SUBCASE("the field's name in the catalog") { spec = {{"vorgangstyp", "Bug"}}; }
+        name = "Bug";
+    }
+    SUBCASE("only an id") {
+        SUBCASE("issue_type_id") { spec = {{"issue_type_id", " 10020 "}}; }
+        SUBCASE("issueTypeId") { spec = {{"issueTypeId", "10020"}}; }
+        id = "10020";
+    }
+    SUBCASE("both, in either order") {
+        SUBCASE("id first") { spec = {{"issue_type_id", "10020"}, {"issuetype", "Bug"}}; }
+        SUBCASE("name first") { spec = {{"issuetype", "Bug"}, {"issue_type_id", "10020"}}; }
+        id = "10020";
+        name = "Bug";
+    }
+    SUBCASE("an empty type is no type, so the tracker's own check refuses it") { spec = {{"issuetype", ""}}; }
+    SUBCASE("a script that names no type keeps the draft's") {
+        spec = {{"summary", "t"}};
+        id = "10001";
+        name = "Task";
+    }
+    IssueDraft d;
+    d.IssueTypeId = "10001";
+    d.IssueTypeName = "Task";
+    ScriptIssueType type;
+    for (const auto& entry : spec) {
+        ApplyScriptCreateKey(d, type, entry.first, entry.second, {typeField});
+    }
+    ApplyIssueTypeToDraft(d, type);
+    CHECK(d.IssueTypeId == id);
+    CHECK(d.IssueTypeName == name);
+}
+
+TEST_CASE("ApplyScriptCreateKey: the other keys of a script's create table") {
+    IssueDraft d;
+    ScriptIssueType type;
+    const auto apply = [&](const char* key, const char* value) { ApplyScriptCreateKey(d, type, key, value, {}); };
+    apply("Project_Key", "PRJ");
+    apply("parentKey", "PRJ-1");
+    apply("existing_issue_key", "PRJ-2");
+    apply("title", "A title");
+    apply("customfield_1", "8");
+    apply("", "ignored");
+    CHECK(d.ProjectKey == "PRJ");
+    CHECK(d.ParentKey == "PRJ-1");
+    CHECK(d.ExistingIssueKey == "PRJ-2");
+    CHECK(d.FieldValues["summary"] == "A title");
+    CHECK(d.FieldValues["customfield_1"] == "8");
+    CHECK(d.FieldValues.size() == 2);
+    CHECK_FALSE(type.Given);
 }
 
 TEST_CASE("ApplyKeyValueToDraft: __existing_issue_key__ skips empty value") {

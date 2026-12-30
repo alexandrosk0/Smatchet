@@ -1415,6 +1415,28 @@ TEST_CASE("FieldEditPipelineService refuses a parent link to another site, onlin
     }
 }
 
+TEST_CASE("FieldEditPipelineService refuses a parent link to another Plane workspace") {
+    OfflineQueueTestEnvGuard env;
+    Rig rig;
+    const std::shared_ptr<DocumentPayloadClient> client = std::make_shared<DocumentPayloadClient>();
+    client->SetDefaultIssueEditMetaSuccess({{"parent", true}});
+    client->Payload["parent"] = "WEB-7";
+    for (const TrackerConnectivityState connectivity : {kOnline, kOffline}) {
+        FieldEditCommitRequest req =
+            MakeCommit(MakeTextField("parent"), {"https://app.plane.so/other/browse/WEB-7/"}, connectivity);
+        req.Target = rig.fieldDeps.FocusedTarget();
+        req.Target.Backend = client;
+        req.Target.BackendKey = "Plane@api.plane.so/acme";
+        req.Target.Connectivity = connectivity;
+        const FieldEditCommitOutcome refused = rig.svc.CommitOrQueue(req);
+        CHECK(refused.Kind == FieldEditCommitKind::Failed);
+        CHECK(refused.Error.find("another site or workspace") != std::string::npos);
+
+        req.Values = {"https://app.plane.so/acme/browse/WEB-7/"};
+        CHECK(rig.svc.CommitOrQueue(req).Kind != FieldEditCommitKind::Failed);
+    }
+}
+
 TEST_CASE("FieldEditPipelineService refuses an edit that keeps only a part of a label with a comma in its name") {
     OfflineQueueTestEnvGuard env;
     Rig rig;
