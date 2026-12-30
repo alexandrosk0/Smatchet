@@ -11,7 +11,7 @@ an image difference carries "region" and "count" in place of the two values. `wh
 the stream. A segment that is a row key or a list position is "keyed": those, and only
 those, may be written as "*" in an approved-changes entry.
 
-Nothing here hides a difference unless a NORMALISATION RULE below says so. There are twelve,
+Nothing here hides a difference unless a NORMALISATION RULE below says so. There are fifteen,
 each a function with its own tests, including a case it must not hide:
 
   run-clock          a date-time or epoch number inside the record's own run window -> <now ...>
@@ -55,6 +55,16 @@ each a function with its own tests, including a case it must not hide:
                      the repository are read again is not compared (a build that finds them stored reads
                      them at start or not), unless one build sends it more than READ_COUNT_MIN_EXTRA
                      times; the first session's reads, and every other tracker's, stay
+  connect-time       how long libcurl says a connection took to fail (`Failed to connect to <host> after 3 ms`)
+                     -> `<n> ms`; the rest of the text stays
+  key-hash           the hash of the run's API key, as the build's own settings name it
+                     (`linear_accounts[].key_hash`) -> `<api key hash>`, wherever that exact value stands, in a
+                     key and in a row's identity too: the key is a new one in every run. Only a value that begins
+                     the key's SHA-256 is replaced: a build that computes it another way has lost the user's
+                     accounts, and differs
+  unnamed-catalog    the field catalog stored under that hash (`#k<api key hash>`) is not compared: the build
+                     files the catalog there when it arrives before the tracker has said whose key it is, and
+                     again under the account; the one under the account stays
 
 Four limits are declared, counted in every report, and are not rules: read requests are
 compared as a set of distinct requests per session (how often one is sent is a difference only
@@ -217,6 +227,7 @@ class Context:
         self.identity = build_identity(record)
         self.branch = build_branch(record)
         self.ports = run_ports(meta.get("ports"))
+        self.key_hashes = run_key_hashes(record)
 
     def in_window(self, epoch_seconds):
         return self.start <= epoch_seconds <= self.end
@@ -440,9 +451,60 @@ def run_port_text(text, context):
     return text
 
 
+CONFIG_FILE = "smatchet_config.json"
+CATALOG_FILE = "smatchet_field_catalog_cache.json"
+API_KEY_HASH = "<api key hash>"
+_KEY_HASH = re.compile(r"^[0-9a-f]{12,64}$")
+
+
+def run_key_hashes(record):
+    """key-hash, what to replace: patterns for the hashes of the run's key the build's settings name after any session."""
+    found = set()
+    digest = record["meta"].get("api_key_sha256") if isinstance(record.get("meta"), dict) else None
+    if not isinstance(digest, str) or not re.match(r"^[0-9a-f]{64}$", digest):
+        return ()
+    files = record.get("files")
+    for parts in files.values() if isinstance(files, dict) else ():
+        read = parts.get("json") if isinstance(parts, dict) else None
+        settings = read.get(CONFIG_FILE) if isinstance(read, dict) else None
+        accounts = settings.get("linear_accounts") if isinstance(settings, dict) else None
+        for account in accounts if isinstance(accounts, list) else ():
+            value = account.get("key_hash") if isinstance(account, dict) else None
+            if isinstance(value, str) and _KEY_HASH.match(value) and digest.startswith(value):
+                found.add(value)
+    return tuple(re.compile(r"(?<![0-9a-f])%s(?![0-9a-f])" % value) for value in sorted(found))
+
+
+_CONNECT_TIME = re.compile(r"(Failed to connect to \S+(?: port \d+)? after )\d+(?= ms\b)")
+
+
+def connect_time_text(text):
+    """connect-time: the measured part of libcurl's message for a refused connection."""
+    return _CONNECT_TIME.sub(r"\1<n>", text) if "Failed to connect" in text else text
+
+
+def run_place_text(text, context):
+    """run-port and key-hash: the two that are part of a site's name, so they are applied to keys as well."""
+    text = run_port_text(text, context)
+    for pattern in context.key_hashes:
+        text = pattern.sub(API_KEY_HASH, text)
+    return text
+
+
+def _named_catalogs(catalog):
+    """unnamed-catalog: the stored field catalogs without the ones under the run's API key hash."""
+    unnamed = lambda text: isinstance(text, str) and "#k" + API_KEY_HASH in text  # noqa: E731
+    if not isinstance(catalog, dict):
+        return catalog
+    kept = {key: item for key, item in catalog.items() if not unnamed(key)}
+    if isinstance(kept.get("entries"), list):
+        kept["entries"] = [item for item in kept["entries"] if not (isinstance(item, dict) and unnamed(item.get("cacheKey")))]
+    return kept
+
+
 def normalise(value, context, parent=None):
-    """Applies build-identity, run-clock, build-version and run-port to every string and number of a JSON
-    value. Of these only run-port is applied to keys (a cache keyed by site carries the port in the key)."""
+    """Applies build-identity, run-clock, build-version, run-port, key-hash and connect-time to every string and
+    number of a JSON value. Only run-port and key-hash are applied to keys (a cache keyed by site carries them in the key)."""
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -452,16 +514,17 @@ def normalise(value, context, parent=None):
                 out[key] = _TOOLCHAIN.sub(r"\1.<patch>", item)
             else:
                 out[key] = normalise(item, context, key)
-        # A port names one role, so two keys cannot become one; the check is for a key that already reads so.
+        # Each stands for one value of the run, so two keys cannot become one; the check is for a key that already reads so.
         for key in [key for key in out if isinstance(key, str) and LOOPBACK in key]:
-            renamed = run_port_text(key, context)
+            renamed = run_place_text(key, context)
             if renamed != key and renamed not in out:
                 out[renamed] = out.pop(key)
         return out
     if isinstance(value, list):
         return [normalise(item, context) for item in value]
     if isinstance(value, str):
-        return run_port_text(build_version_text(run_clock_text(build_identity_text(value, context), context), context), context)
+        text = connect_time_text(run_clock_text(build_identity_text(value, context), context))
+        return run_place_text(build_version_text(text, context), context)
     return run_clock_number(value, context)
 
 
@@ -822,13 +885,14 @@ def floor_problems(record, scenarios, captures):
     for name in drawn:
         if len((record.get("images") or {}).get(name) or []) != captures:
             problems.append("%s: scenario %s was not drawn %d times" % (tag, name, captures))
-    for session in ("reads", "github-reads"):
+    for session in ("reads", "github-reads", "plane-reads", "linear-reads"):
         database = (record.get("database") or {}).get(session)
         tables = database.get("tables") if isinstance(database, dict) else None
         if not isinstance(tables, dict) or not any(isinstance(table, dict) and table.get("rows")
                                                    for name, table in tables.items() if name.startswith("tickets")):
             problems.append("%s: no cache database with stored tickets was found after the session `%s`" % (tag, session))
-    for session in ("writes", "replay", "github-writes", "github-replay"):
+    for session in ("writes", "replay", "github-writes", "github-replay", "plane-writes", "plane-replay",
+                    "linear-writes", "linear-replay"):
         requests = (record.get("requests") or {}).get(session)
         if not isinstance(requests, list) or not any(
                 isinstance(request, dict) and not is_read(request) for request in requests):
@@ -959,9 +1023,9 @@ def _rows(table, description, context):
         keys = keys_by(full_key) if full_key else []
     if not full_key or len(set(keys)) != len(keys):
         keys = [canonical(row) for row in kept]
-    # The run's ports leave the identity only now, with the kind of key decided on the stored values; two rows
+    # The run's ports and key hash leave the identity only now, with the kind of key decided on the stored values; two rows
     # that become one identity by it are numbered like any other pair, so neither is lost.
-    keys = [run_port_text(key, context) for key in keys]
+    keys = [run_place_text(key, context) for key in keys]
     rows, seen = {}, {}
     for key, row in zip(keys, kept):
         seen[key] = seen.get(key, 0) + 1
@@ -1027,8 +1091,10 @@ def _files(record, context):
         if isinstance(parts, dict) and "names" in parts:
             files[session] = dict(parts, names=run_identity_names(parts["names"], FILE_NAME_PATTERNS))
         read = parts.get("json") if isinstance(parts, dict) else None
-        if isinstance(read, dict) and AUDIT_LOG in read:
-            files[session]["json"] = dict(read, **{AUDIT_LOG: _by_writer(read[AUDIT_LOG])})
+        if isinstance(read, dict):
+            for name, rule in ((AUDIT_LOG, _by_writer), (CATALOG_FILE, _named_catalogs)):
+                if name in read:
+                    read[name] = rule(read[name])
     return files
 
 
