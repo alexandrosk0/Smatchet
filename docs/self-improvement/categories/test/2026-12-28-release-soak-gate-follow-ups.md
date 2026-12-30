@@ -4,7 +4,7 @@
 - **Priority**: P3
 - **Date**: 2026-12-28
 - **Status**: open
-- **Last-reviewed**: 2026-12-29 (points 5 to 9 are done; 1, 2 and 4 wait for #3506, which changes the same files; 3 needs a test seam)
+- **Last-reviewed**: 2026-12-29 (points 5 to 9 are done; 1, 2 and 4 wait for #3521, which changes the same files; 3 needs a test seam)
 
 ## What happened
 

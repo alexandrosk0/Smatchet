@@ -262,6 +262,9 @@ Smatchet.exe cmd view.delete --id=high_priority --yes
 Scripts the dockable grid panes (multi-grid-tabs). Registered once grid panes are loaded
 (first render frame). All mutations route through the same request latches the pane UI uses,
 applied by the host on the next frame — so a `pane.new` / `pane.close` takes effect one frame later.
+A `view.create` or `view.activate` sent right after `pane.new`, `pane.reopen` or `pane.focus` applies to
+the pane that is about to get the focus, and a `view.refresh_active` after that refreshes it there. A view of
+another tracker than that pane's goes to the pane being left.
 
 | Command | Params | Notes |
 |---|---|---|

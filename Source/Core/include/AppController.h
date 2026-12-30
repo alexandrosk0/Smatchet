@@ -2219,7 +2219,8 @@ class AppController : public IAppThreading,
     /// Kick a sync on ONE pane's context with its own (config, views) pair — the per-pane
     /// twin of SyncWithBackend (which targets the focused context).
     void SyncPaneWithBackend(const std::string& paneId, const TrackerConfig* configOverride,
-                             const ViewsStore* viewsOverride);
+                             const ViewsStore* viewsOverride,
+                             smatchet::sync::SyncMode mode = smatchet::sync::SyncMode::Delta);
     /// Once per frame (replaces the bare TickStreamingApply call): drain every live
     /// context's streaming applies under one shared deadline (rotating start order so a
     /// busy early context cannot systematically starve later ones), then retire contexts

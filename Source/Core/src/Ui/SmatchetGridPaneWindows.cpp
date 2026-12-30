@@ -194,6 +194,45 @@ struct ScopedActivePaneForDraw {
 
 } // namespace
 
+namespace {
+
+smatchet::sync::SyncMode SyncModeOf(PaneViewRun run) {
+    return run == PaneViewRun::Full ? smatchet::sync::SyncMode::Full : smatchet::sync::SyncMode::Delta;
+}
+
+/// Runs the views that panes without the focus owe (GridPane::viewRunOwed): a script gave the pane a view on its way to
+/// another one, so no focus switch will. The focused pane is skipped while a switch to it is replayed, which runs its
+/// view, and while a pane is requested, because it is left at the end of this frame. Call before that switch: it can
+/// load another tracker's views.
+void RunViewsOwedByPanesLeft(AppController& app, UiDrawSession& d, const Views& views, bool focusSwitched) {
+    const bool focusIsMoving = focusSwitched || !d.paneAddRequest.sourceId.empty();
+    for (GridPane& pane : d.gridPanes) {
+        if (pane.viewRunOwed == PaneViewRun::None || (pane.id == d.focusedPaneId && focusIsMoving) ||
+            !SmatchetGridPaneWindows::detail::PaneViewSelfRepairAllowed(pane.backendKey, views.Backend())) {
+            continue; // of another tracker: owed until its views are loaded, by the switch to it at the latest
+        }
+        const smatchet::sync::SyncMode mode = SyncModeOf(pane.viewRunOwed);
+        pane.viewRunOwed = PaneViewRun::None;
+        const ViewDefinition* const view = views.Find(pane.viewId);
+        if (view == nullptr) {
+            continue; // deleted since: the pane falls back to another view on its own
+        }
+        if (!pane.titleOverridden && pane.title != view->Name) {
+            pane.title = view->Name; // the focused pane follows the active view's name by itself
+            SmatchetGridPaneWindows::MarkPanesDirty(d);
+        }
+        TrackerConfig cfg = d.cfg;
+        cfg.JqlQuery = view->Jql;
+        cfg.SelectedFields = view->Fields;
+        ViewsStore store = views.GetStore();
+        store.ActiveViewId = view->Id;
+        app.RecordPaneSyncKick(pane.id, view->Jql);
+        app.SyncPaneWithBackend(pane.id, &cfg, &store, mode);
+    }
+}
+
+} // namespace
+
 void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
     SmatchetGridPaneWindows::EnsurePanesLoaded(d);
     // Bootstrap/restored focus must land before the pane draw loop: catalog fetch,
@@ -259,6 +298,10 @@ void SmatchetUI::drawGridPaneWindows(AppController& app, UiDrawSession& d) {
         d.focusedPaneId = d.paneWindowFocusedThisFrame;
         SmatchetGridPaneWindows::MarkPanesDirty(d);
     }
+    for (GridPane& pane : d.gridPanes) {
+        pane.focused = pane.id == d.focusedPaneId; // a click can have moved the focus since the draw above
+    }
+    RunViewsOwedByPanesLeft(app, d, ViewState, focusSwitched);
     // Multi-grid Slice 3: AppController's focused-context delegators follow the UI's
     // focused pane (cheap early-out when unchanged). Must land BEFORE the focus-switch
     // sync below so SyncWithCurrentView targets the newly focused pane's OWN context.
@@ -618,6 +661,40 @@ static void SyncPaneBehindItsView(AppController& app, UiDrawSession& d, const Vi
     ::SyncWithCurrentView(app, d, store, /*pushHistory=*/false);
 }
 
+// Steady state: keep pane identity in lockstep with the active view + backend.
+static void KeepPaneOnActiveView(AppController& app, UiDrawSession& d, const Views& views, GridPane& pane,
+                                 bool focusSwitched) {
+    const ViewDefinition* nowActive = views.GetActiveView();
+    if (nowActive != nullptr && pane.viewId != nowActive->Id &&
+        SmatchetGridPaneWindows::detail::ViewIsForRequestedPane(d.paneAddRequest, nowActive->Id)) {
+        return; // the pane made at the end of this frame shows that view; this one keeps its own
+    }
+    if (nowActive != nullptr) {
+        if (pane.viewId == nowActive->Id) {
+            SyncPaneBehindItsView(app, d, views.GetStore(), pane, *nowActive, focusSwitched);
+        }
+        bool identityChanged = false;
+        if (pane.viewId != nowActive->Id) {
+            pane.viewId = nowActive->Id;
+            identityChanged = true;
+        }
+        // A `pane.rename`-pinned custom label stops following the active view name
+        // (multi-grid Slice 4). viewId/backendKey below still track the live context.
+        if (!pane.titleOverridden && pane.title != nowActive->Name) {
+            pane.title = nowActive->Name;
+            identityChanged = true;
+        }
+        const std::string cfgKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
+        if (pane.backendKey != cfgKey) {
+            pane.backendKey = cfgKey;
+            identityChanged = true;
+        }
+        if (identityChanged) {
+            SmatchetGridPaneWindows::MarkPanesDirty(d);
+        }
+    }
+}
+
 // Focused-pane <-> active-view reconciliation. Two directions:
 //   * focus SWITCH (pane drives): activate the pane's saved view; if the pane points
 //     at a different backend, update cfg and let the EXISTING sync chokepoint
@@ -629,6 +706,8 @@ static void SyncPaneBehindItsView(AppController& app, UiDrawSession& d, const Vi
 void SmatchetUI::syncFocusedPaneWithActiveView(AppController& app, UiDrawSession& d, GridPane& pane,
                                                bool focusSwitched) {
     if (focusSwitched) {
+        const PaneViewRun owed = pane.viewRunOwed;
+        pane.viewRunOwed = PaneViewRun::None;
         // Slice-3 follow-up: every VISIBLE pane already owns a live GridLiveContext whose
         // own sync ran (EnsurePaneContextLive / EnsurePaneLiveSyncStarted). When that holds,
         // a focus switch only ADOPTS the pane's view + backend identity — kicking another
@@ -670,7 +749,8 @@ void SmatchetUI::syncFocusedPaneWithActiveView(AppController& app, UiDrawSession
                 break;
             }
         }
-        const bool provenanceTrusted = paneSyncLive && app.GetPaneLastSyncedJql(pane.id) == adoptedViewJql;
+        const bool provenanceTrusted =
+            owed == PaneViewRun::None && paneSyncLive && app.GetPaneLastSyncedJql(pane.id) == adoptedViewJql;
         if (crossBackend && provenanceTrusted) {
             // The session reset must still run (catalog refetch targets this pane's
             // context), but its downstream initial SyncWithBackend kick would
@@ -685,46 +765,32 @@ void SmatchetUI::syncFocusedPaneWithActiveView(AppController& app, UiDrawSession
             // (which routes through SwapBackendIfTrackerChanged) only when the pane's
             // context data provenance can't be trusted.
             SmatchetViewsDashboardUiDetail::DropUnsavedQuery(app, d, ViewState);
-            viewsActivateView(app, d, pane.viewId, /*kickSync=*/!provenanceTrusted);
+            viewsActivateView(app, d, pane.viewId, /*kickSync=*/!provenanceTrusted && owed != PaneViewRun::Full);
+            if (owed == PaneViewRun::Full) {
+                // Another view became active after the full run was asked for (focus, refresh, activate, focus back).
+                SyncWithCurrentView(app, d, ViewState.GetStore(), /*pushHistory=*/false,
+                                    smatchet::sync::SyncMode::Full);
+            }
             if (!provenanceTrusted) {
                 // Stamp the kick so the NEXT focus switch onto this pane sees a matching
                 // JQL and adopts without another re-fetch (the deps session-end hook
                 // clears the stamp again if this kick fails).
                 app.RecordPaneSyncKick(pane.id, adoptedViewJql);
             }
-        } else if (active != nullptr && active->Id == pane.viewId && app.PaneRanAnotherQuery(pane.id, adoptedViewJql)) {
-            // Two panes on one view: its query was changed in the other pane, so the view needs no activation but this
-            // pane's rows still answer the old query (#3149). The editor buffers stay: they belong to the view.
+        } else if (active != nullptr && active->Id == pane.viewId &&
+                   (owed != PaneViewRun::None || app.PaneRanAnotherQuery(pane.id, adoptedViewJql))) {
+            // The view needs no activation, but this pane's rows do not answer its query: the query was changed in
+            // another pane on the same view (#3149), or a command activated the view for this pane before the pane had
+            // the focus (#3525). The editor buffers stay: they belong to the view.
             d.cfg.JqlQuery = active->Jql;
             d.cfg.SelectedFields = active->Fields;
-            SyncWithCurrentView(app, d, ViewState.GetStore(), crossBackend);
+            SyncWithCurrentView(app, d, ViewState.GetStore(), crossBackend || owed != PaneViewRun::None,
+                                SyncModeOf(owed));
+            if (owed != PaneViewRun::None) {
+                app.RecordPaneSyncKick(pane.id, adoptedViewJql); // as above: also for a pane with no finished sync yet
+            }
         }
     }
 
-    // Steady state: keep pane identity in lockstep with the active view + backend.
-    const ViewDefinition* nowActive = ViewState.GetActiveView();
-    if (nowActive != nullptr) {
-        if (pane.viewId == nowActive->Id) {
-            SyncPaneBehindItsView(app, d, ViewState.GetStore(), pane, *nowActive, focusSwitched);
-        }
-        bool identityChanged = false;
-        if (pane.viewId != nowActive->Id) {
-            pane.viewId = nowActive->Id;
-            identityChanged = true;
-        }
-        // A `pane.rename`-pinned custom label stops following the active view name
-        // (multi-grid Slice 4). viewId/backendKey below still track the live context.
-        if (!pane.titleOverridden && pane.title != nowActive->Name) {
-            pane.title = nowActive->Name;
-            identityChanged = true;
-        }
-        const std::string cfgKey = ConfigManager::NormalizeViewsBackendKey(d.cfg.TrackerType);
-        if (pane.backendKey != cfgKey) {
-            pane.backendKey = cfgKey;
-            identityChanged = true;
-        }
-        if (identityChanged) {
-            SmatchetGridPaneWindows::MarkPanesDirty(d);
-        }
-    }
+    KeepPaneOnActiveView(app, d, ViewState, pane, focusSwitched);
 }
