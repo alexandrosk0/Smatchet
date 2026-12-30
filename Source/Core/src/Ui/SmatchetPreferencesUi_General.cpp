@@ -393,7 +393,8 @@ void DrawOlderQueueRow(IAppSync& sync, const smatchet::persistence::LocalCacheSt
     if (!smatchet::persistence::HasOlderChanges(status)) {
         return;
     }
-    ImGui::BeginDisabled(sync.IsLocalCacheRecreating());
+    const bool takingOver = sync.IsTakingOverOlderQueues(); // read once: the click below raises it
+    ImGui::BeginDisabled(takingOver || sync.IsLocalCacheRecreating());
     if (ImGui::Button(SmatchetLocalization::T("prefs.local_db.take_over", "Take over unsent changes"))) {
         const VoidResult started = sync.StartTakeOverOlderQueues();
         if (!started.has_value()) {
@@ -406,6 +407,10 @@ void DrawOlderQueueRow(IAppSync& sync, const smatchet::persistence::LocalCacheSt
                                                         "Move them to this version's offline queue, which sends them. "
                                                         "The older version lists them as failed and does not send "
                                                         "them."));
+    if (takingOver) {
+        ImGui::SameLine();
+        ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.taking_over", "Taking over the changes..."));
+    }
 }
 
 // Shown only after a write reported corruption: the repair keeps the queued offline changes (Recreate does not).

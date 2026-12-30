@@ -17,10 +17,12 @@
 #include <ghc/filesystem.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <ctime>
 #include <exception>
+#include <functional>
 #include <memory>
 #include <stdexcept>
 #include <string>
@@ -46,6 +48,9 @@ using smatchet::persistence::SoleUse;
 constexpr std::uintmax_t kMaxSalvageBytes = std::uintmax_t(2) * 1024u * 1024u * 1024u;
 /// How long a rebuild waits for another process that is just taking over queues into the same database.
 constexpr int kLedgerWaitMs = 2000;
+/// How long an open waits for a process that keeps the file to itself: a repair, or a long checkpoint of a session that
+/// is closing. After it the session has no durable cache, so it is long; an abort ends it at once.
+constexpr int kFirstLockWaitMs = 25000;
 /// How long the start waits for an older cache another process holds. It stays owed, so the next start asks again.
 constexpr int kOwedLegacyBusyMs = 250;
 
@@ -70,12 +75,15 @@ bool MoveAside(const std::string& from, const std::string& to, std::string& erro
         return true;
     }
     if (state == FileState::Unknown || StateOf(to) != FileState::Missing) {
+        if (StateOf(from) == FileState::Missing) {
+            return true; // another process has moved it there meanwhile
+        }
         error = "'" + from + "' cannot be moved to '" + to + "'";
         return false;
     }
     std::error_code ec;
     fs::rename(fs::u8path(from), fs::u8path(to), ec);
-    if (ec) {
+    if (ec && StateOf(from) != FileState::Missing) { // else an open that came between has moved it to its place
         error = "'" + from + "': " + ec.message();
         return false;
     }
@@ -185,10 +193,12 @@ void StrikeDebt(const std::string& dbPath, const std::string& token) {
 namespace lcm_detail {
 
 void FinishInterruptedQuarantine(const std::string& dbPath) {
-    if (StateOf(dbPath) != FileState::Missing || StateOf(dbPath + "-wal") == FileState::Missing) {
+    // SQLite writes the first page of a new database before it makes a WAL, and nobody can write that page while the
+    // caller holds its lock: a WAL beside an empty database is an old one, and SQLite would delete it.
+    std::error_code ec;
+    if (StateOf(dbPath + "-wal") == FileState::Missing || fs::file_size(fs::u8path(dbPath), ec) != 0 || ec) {
         return;
     }
-    // SQLite would delete the WAL when it creates the new database.
     std::vector<OwedQueueSource> owed;
     if (!smatchet::persistence::ReadOwedQueues(dbPath, owed)) {
         throw std::runtime_error("a WAL without its database is there, and what it belongs to could not be read");
@@ -224,11 +234,74 @@ void PrepareDatabaseFile(const std::string& dbPath) {
 #endif
 }
 
+namespace {
+
+enum class FirstLock { Held, Moved, Busy, Unavailable };
+
+/// Takes the shared lock SQLite itself takes with the first statement, on the same file handle, without reading the
+/// database or its WAL. SQLite finds it held and goes on from there; closing the connection releases it.
+FirstLock TryFirstLock(SQLite::Database& db) {
+    sqlite3_file* file = nullptr;
+    if (sqlite3_file_control(db.getHandle(), "main", SQLITE_FCNTL_FILE_POINTER, &file) != SQLITE_OK ||
+        file == nullptr || file->pMethods == nullptr) {
+        return FirstLock::Unavailable;
+    }
+    const int rc = file->pMethods->xLock(file, SQLITE_LOCK_SHARED);
+    if (rc != SQLITE_OK) {
+        return (rc & 0xff) == SQLITE_BUSY ? FirstLock::Busy : FirstLock::Unavailable;
+    }
+    int moved = 0; // stays 0 on Windows, where an open file cannot be renamed
+    const bool asked = sqlite3_file_control(db.getHandle(), "main", SQLITE_FCNTL_HAS_MOVED, &moved) == SQLITE_OK;
+    return asked && moved != 0 ? FirstLock::Moved : FirstLock::Held;
+}
+
+} // namespace
+
+SQLite::Database OpenDatabaseFile(const std::string& dbPath, bool ownFile, const std::atomic<bool>* abort,
+                                  const std::function<void()>& beforeLock) {
+    const int flags = SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX;
+    if (dbPath == ":memory:") {
+        return SQLite::Database(dbPath, flags);
+    }
+    PrepareDatabaseFile(dbPath);
+    SQLite::Database db(dbPath, flags);
+    if (beforeLock) {
+        beforeLock();
+    }
+    const std::chrono::steady_clock::time_point deadline =
+        std::chrono::steady_clock::now() + std::chrono::milliseconds(kFirstLockWaitMs);
+    FirstLock lock = TryFirstLock(db);
+    while (lock == FirstLock::Busy || lock == FirstLock::Moved) {
+        if (abort != nullptr && abort->load(std::memory_order_acquire)) {
+            throw std::runtime_error("LocalCacheManager: the open was aborted");
+        }
+        if (std::chrono::steady_clock::now() >= deadline) {
+            throw SQLite::Exception("another process keeps the database locked", SQLITE_BUSY);
+        }
+        if (lock == FirstLock::Moved) {
+            LOG_INFO("LocalCacheManager: '%s' was moved aside while it was being opened; opening it again",
+                     dbPath.c_str());
+            PrepareDatabaseFile(dbPath);
+            db = SQLite::Database(dbPath, flags);
+        } else {
+            std::this_thread::sleep_for(std::chrono::milliseconds(10));
+        }
+        lock = TryFirstLock(db);
+    }
+    if (ownFile && lock == FirstLock::Held) {
+        FinishInterruptedQuarantine(dbPath);
+    } else if (ownFile && smatchet::persistence::WalBesideEmptyDatabase(dbPath)) {
+        // SQLite may get the lock that failed here, and would then delete the WAL.
+        throw std::runtime_error("the database cannot be locked, and a WAL that is not its own is beside it");
+    }
+    return db;
+}
+
 } // namespace lcm_detail
 
 void LocalCacheManager::OpenAt_(const ConnGuard& guard) {
-    lcm_detail::PrepareDatabaseFile(dbPath_);
-    conn(guard) = SQLite::Database(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX);
+    conn(guard) = lcm_detail::OpenDatabaseFile(dbPath_, true, openBusy_ != nullptr ? openBusy_->Abort : nullptr,
+                                               std::function<void()>());
     ApplyWalPragmas(guard);
 }
 
@@ -288,11 +361,17 @@ void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, cons
     alone.reset(); // an open file cannot be renamed there, and nobody else can rename it either
 #endif
     std::string error;
+    // The side files are looked at before the main file goes: after that another process can open the path, and then a
+    // -shm or a new -wal there is in use. The -shm is only an index of the WAL, and SQLite makes a new one.
+    if (!MoveAside(dbPath_ + "-shm", dbPath_ + "-shm" + suffix, error)) {
+        LOG_WARN("LocalCacheManager: %s", error.c_str());
+    }
+    const bool hadWal = StateOf(dbPath_ + "-wal") != FileState::Missing;
     const bool movedAside = MoveAside(dbPath_, source.Main, error);
     LOG_TRACE("cache.db: quarantine of '%s' -> '%s': %s (repair=%d)", dbPath_.c_str(), source.Main.c_str(),
               movedAside ? "moved" : "not moved", options.QuarantineExistingFile ? 1 : 0);
     if (!movedAside) {
-        // Going on would open the same damaged file again and call it rebuilt. Nothing moved, so say so.
+        // Going on would open the same damaged file again and call it rebuilt. The database has not moved, so say so.
         StrikeDebt(dbPath_, source.Token);
         throw std::runtime_error("the damaged database file could not be moved aside (is another Smatchet or a file "
                                  "scanner using it?): " +
@@ -301,12 +380,13 @@ void LocalCacheManager::RebuildFreshAfterCorruption(const ConnGuard& guard, cons
     if (options.QuarantinedTo != nullptr) {
         *options.QuarantinedTo = source.Main; // from here on the queues live only in that copy
     }
-    // A stale -wal against a fresh database is a corruption hazard, and this one holds the damaged file's newest rows.
-    if (!MoveAside(dbPath_ + "-wal", source.Wal, error)) {
-        throw std::runtime_error("the rest of the damaged database could not be moved aside: " + error);
+    if (options.BetweenMovesForTest) {
+        options.BetweenMovesForTest();
     }
-    if (!MoveAside(dbPath_ + "-shm", dbPath_ + "-shm" + suffix, error)) {
-        LOG_WARN("LocalCacheManager: %s", error.c_str()); // only an index of the WAL: SQLite makes a new one
+    // A stale -wal against a fresh database is a corruption hazard, and this one holds the damaged file's newest rows.
+    // When it is at its place already, another process that opened the path has moved it there.
+    if (hadWal && StateOf(source.Wal) == FileState::Missing && !MoveAside(dbPath_ + "-wal", source.Wal, error)) {
+        throw std::runtime_error("the rest of the damaged database could not be moved aside: " + error);
     }
     if (options.FailAfterQuarantineForTest) {
         throw std::runtime_error("injected failure after the damaged file was moved aside");

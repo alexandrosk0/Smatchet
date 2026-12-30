@@ -1,9 +1,10 @@
-# Release soak gate (R7): eight small points left for one follow-up
+# Release soak gate (R7): small points left for one follow-up
 
 - **Category**: test
 - **Priority**: P3
 - **Date**: 2026-12-28
 - **Status**: open
+- **Last-reviewed**: 2026-12-29 (point 8 is done; 1, 2, 4, 5, 7 and 9 wait for #3504 and #3506, which change the same files)
 
 ## What happened
 
@@ -16,10 +17,11 @@ Reviews of release gate R7 ([plan](../../../plans/shipped/release-gate-r7-soak.m
 5. `ui-monkey-soak.sh`: the minidump on a timed-out walk is tested for the timeout envelope only, not for exit codes 124 and 137.
 6. `ui-monkey-nightly.yml`: the issue body for kind `crash` does not carry the dump note, and some comments still say a dump comes only from an app that did not exit.
 7. `ui-monkey-soak.sh`: when the process list cannot be read after a timeout, nothing says why no dump was taken.
-8. `AppController::RequestAppQuit` (UI-test builds): the held-quit count is read and then incremented in two steps. A release between them turns the hold back on. Use one compare-exchange loop.
+8. Done: `AppController::RequestAppQuit` (UI-test builds) counts a held quit in one compare-exchange loop.
+9. `ui-monkey-soak.sh` waits for the app and matches sanitizer reports with its own code. Use `wait_started_from_gone` and `sanitizer_report_pattern` (`scripts/publish/lib/own-processes.sh`), as the other two UI runners do.
 
 Also: the review fingerprint (`RA_ENFORCEMENT_GLOBS`) does not cover `scripts/ci/` or `scripts/publish/`, where the runners and the gate live.
 
 ## Proposed change
 
-One pull request for points 1 to 8 with a bats case each; the fingerprint globs are a layer change of their own.
+One pull request for the open points with a bats case each; the fingerprint globs are a layer change of their own.

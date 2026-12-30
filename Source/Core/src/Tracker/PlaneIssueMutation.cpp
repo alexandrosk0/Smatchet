@@ -2,6 +2,7 @@
 #include "PlaneClient_Internal.h"
 #include "PlaneCommentMappingPure.h"
 #include "PlaneHistoryPure.h"
+#include "ParentHierarchyPure.h"
 #include "PlaneIssueMappingPure.h"
 
 #include "BackendAuditTrail.h"
@@ -745,7 +746,8 @@ TrackerError PlaneClient::AddDraftFields(const IssueDraft& draft, const std::vec
                  draft.IssueTypeName.empty() ? draft.IssueTypeId.c_str() : draft.IssueTypeName.c_str());
     }
     if (!draft.ParentKey.empty()) {
-        payload["parent"] = draft.ParentKey; // the sending call turns the key into the id
+        // The sending call turns the key into the id.
+        payload["parent"] = ParentHierarchyPure::ParentKeyFromFieldValue(draft.ParentKey);
     }
     const std::string* const assignee = DraftValue(draft, "assignee");
     const std::string* const names = DraftValue(draft, "labels");

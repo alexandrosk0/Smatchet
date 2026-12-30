@@ -716,6 +716,16 @@ TEST_CASE("Plane draft payloads — Plane's own names, and only the values the d
                                          {"labels", nlohmann::json::array({"l1", "l2"})}};
         CHECK(payload.value() == expected);
     }
+    SUBCASE("a parent copied from a row is sent as its key") {
+        draft.ParentKey = "SMT-3 - Some summary";
+        draft.FieldValues["summary"] = "t";
+        const auto created = client.BuildCreatePayload(draft, {});
+        const auto updated = client.BuildUpdatePayload(draft, {});
+        REQUIRE(created.has_value());
+        REQUIRE(updated.has_value());
+        CHECK(created.value()["parent"] == "SMT-3");
+        CHECK(updated.value()["parent"] == "SMT-3");
+    }
     SUBCASE("a type Plane has no id for is left out") {
         draft.IssueTypeName = "Task";
         draft.FieldValues["summary"] = "t";

@@ -14,6 +14,7 @@
 
 #include <atomic>
 #include <cerrno>
+#include <cstdarg>
 #include <chrono>
 #include <fstream>
 #include <memory>
@@ -21,6 +22,7 @@
 #include <vector>
 
 #if !defined(_WIN32)
+#include <fcntl.h>
 #include <sys/stat.h>
 #include <unistd.h>
 #endif
@@ -547,6 +549,123 @@ TEST_CASE("queue survival: a repair leaves a database alone that another session
     LocalCacheManager next(db);
     CHECK(Access::QueryInt(next, kLive) == 2);
 }
+
+#if !defined(_WIN32) // an open file cannot be renamed there
+TEST_CASE("queue survival: a database that is moved aside while it is being opened is not used any more") {
+    TempDir dir;
+    const std::string path = dir.File("cache.sqlite");
+    MakeCache(path, 2);
+    std::unique_ptr<LocalCacheManager> repairing;
+    LocalCacheManager::OpenOptions options;
+    options.BeforeFirstLockForTest = [&] { // another process repairs it, and goes on working
+        LocalCacheManager::OpenOptions repair;
+        repair.QuarantineExistingFile = true;
+        repairing = std::make_unique<LocalCacheManager>(path, repair);
+        repairing->DeletePendingCreate(1); // sent
+        repairing->EnqueuePendingCreate(kSite, "{\"summary\":\"later\"}");
+        Access::QueryInt(*repairing, "PRAGMA wal_checkpoint(TRUNCATE)"); // nothing is left in a WAL both would find
+    };
+    LocalCacheManager cache(path, options);
+    REQUIRE(repairing);
+    REQUIRE(dir.Matching(".corrupt-").size() >= 1);
+    CHECK(Access::QueryInt(cache, kLive) == 2);
+    CHECK(Access::QueryInt(cache, "SELECT COUNT(*) FROM pending_creates WHERE id = 1") == 0); // it would be sent again
+    CHECK(cache.EnqueuePendingCreate(kSite, "{\"summary\":\"from the second session\"}") > 0);
+    CHECK(Access::QueryInt(*repairing, kLive) == 3); // both sessions use the same file
+    repairing.reset();
+    CHECK(Access::QueryInt(cache, kLive) == 3);
+}
+#endif
+
+TEST_CASE("queue survival: a session that starts between the two moves of a repair keeps what it queues") {
+    TempDir dir;
+    const std::string path = dir.File("cache.sqlite");
+    bool walLeft = false;
+    SUBCASE("the damaged database had no WAL") { MakeCache(path, 2); }
+    SUBCASE("its newest row is only in the WAL") {
+        walLeft = true;
+        const std::string live = dir.File("live.sqlite");
+        MakeCache(live, 1);
+        LocalCacheManager writer(live);
+        REQUIRE(writer.EnqueuePendingCreate(kSite, "{\"summary\":\"only in the WAL\"}") > 0);
+        fs::copy_file(live, path);
+        fs::copy_file(live + "-wal", path + "-wal");
+    }
+    std::unique_ptr<LocalCacheManager> other;
+    LocalCacheManager::OpenOptions options = Repair();
+    options.BetweenMovesForTest = [&] {
+        other = std::make_unique<LocalCacheManager>(path);
+        REQUIRE(other->EnqueuePendingCreate(kSite, "{\"summary\":\"between\"}") > 0);
+    };
+    LocalCacheManager repaired(path, options);
+    REQUIRE(other);
+    CHECK(Access::QueryInt(repaired, "SELECT COUNT(*) FROM pending_creates WHERE payload LIKE '%between%'") == 1);
+    CHECK(Access::QueryInt(repaired, kLive) == 3);
+    CHECK(Access::QueryInt(*other, kLive) == 3);
+    CHECK(Access::QueryInt(repaired, "SELECT COUNT(*) FROM pending_creates WHERE payload LIKE '%only in the%'") ==
+          (walLeft ? 1 : 0));
+    CHECK(OwedCount(path) == 0);
+}
+
+TEST_CASE("queue survival: a WAL beside a database that is still empty belongs to another file and is kept") {
+    TempDir dir;
+    const std::string path = dir.File("cache.sqlite");
+    const std::string wal(4096, 'w');
+    Write(path, ""); // made by an open that came between the two moves of a repair
+    Write(path + "-wal", wal);
+    LocalCacheManager cache(path);
+    const std::vector<std::string> kept = dir.Matching("-wal.stale-");
+    REQUIRE(kept.size() == 1);
+    CHECK(fs::file_size(dir.Path / kept[0]) == wal.size()); // SQLite would have deleted it
+    CHECK(cache.EnqueuePendingCreate(kSite, "{\"summary\":\"new\"}") > 0);
+}
+
+TEST_CASE("queue survival: looking at an older cache keeps a WAL that lies beside an empty file") {
+    TempDir dir;
+    const std::string source = dir.File("old.sqlite");
+    Write(source, ""); // its repair was killed between the two moves, and the open after it as well
+    Write(source + "-wal", std::string(4096, 'w'));
+    ImportLegacyLocalCacheIfNeeded(dir.File("new.sqlite"), {source}, Quick());
+    REQUIRE(fs::exists(source + "-wal"));
+    CHECK(fs::file_size(source + "-wal") == 4096);
+}
+
+#if !defined(_WIN32)
+namespace {
+int g_failingLocks = 0;
+/// SQLite's fcntl(2) hook: the next `g_failingLocks` attempts to take a lock fail as on a broken drive.
+int FailingFcntl(int fd, int cmd, ...) {
+    va_list args;
+    va_start(args, cmd);
+    void* const arg = va_arg(args, void*);
+    va_end(args);
+    if (cmd == F_SETLK && g_failingLocks > 0) {
+        --g_failingLocks;
+        errno = EIO;
+        return -1;
+    }
+    return ::fcntl(fd, cmd, arg);
+}
+} // namespace
+
+TEST_CASE("queue survival: a lock error does not cost the WAL beside an empty database") {
+    TempDir dir;
+    const std::string path = dir.File("cache.sqlite");
+    Write(path, "");
+    Write(path + "-wal", std::string(4096, 'w'));
+    sqlite3_vfs* const vfs = sqlite3_vfs_find(nullptr);
+    REQUIRE(vfs != nullptr);
+    REQUIRE(vfs->xSetSystemCall(vfs, "fcntl", reinterpret_cast<sqlite3_syscall_ptr>(&FailingFcntl)) == SQLITE_OK);
+    g_failingLocks = 1;
+    CHECK_THROWS(LocalCacheManager(path));
+    g_failingLocks = 0;
+    CHECK(vfs->xSetSystemCall(vfs, "fcntl", nullptr) == SQLITE_OK);
+    CHECK(dir.Matching("-wal").size() == 1);
+    CHECK(fs::file_size(path + "-wal") == 4096);
+    LocalCacheManager cache(path); // the next open moves it aside
+    CHECK(dir.Matching("-wal.stale-").size() == 1);
+}
+#endif
 
 TEST_CASE("queue survival: damage limited to the markers' index does not lock the user out") {
     TempDir dir;

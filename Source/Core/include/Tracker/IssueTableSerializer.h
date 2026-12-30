@@ -58,6 +58,22 @@ std::string ResolveColumnKey(const std::string& header, const std::vector<Tracke
 /** Apply one resolved key/value to an IssueDraft (project, issuetype, parent, attachments, fields). */
 void ApplyKeyValueToDraft(IssueDraft& draft, const std::string& key, const std::string& rawValue);
 
+/** The issue type a script's create table names. */
+struct ScriptIssueType {
+    std::string Id;
+    std::string Name;
+    bool Given = false;
+};
+
+/** Apply one key of a script's create table to `draft`. The issue type goes to `type` instead: Lua visits the keys in
+ * no fixed order, so call ApplyIssueTypeToDraft once after the last key. */
+void ApplyScriptCreateKey(IssueDraft& draft, ScriptIssueType& type, const std::string& rawKey, const std::string& value,
+                          const std::vector<TrackerField>& catalog);
+
+/** Give `draft` the type the script named, by id, by name or by both. The one it left out is cleared, because the draft
+ * starts with another issue's type. A script that named none keeps that type. */
+void ApplyIssueTypeToDraft(IssueDraft& draft, const ScriptIssueType& type);
+
 /**
  * Serialize tickets to `fmt`. `fieldIds` = column order; if empty, uses union
  * of keys across all tickets (sorted for stability).
@@ -68,9 +84,3 @@ std::string SerializeTickets(const std::vector<CachedTicket>& tickets, const std
 } // namespace IssueTableSerializer
 
 #endif
-
-
-
-
-
-

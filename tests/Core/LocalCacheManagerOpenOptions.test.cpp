@@ -55,6 +55,26 @@ TEST_CASE("LocalCacheManager open: an abort ends a wait on a locked file promptl
     }
 }
 
+TEST_CASE("LocalCacheManager open: a file that is locked for longer than one busy timeout still opens") {
+    smatchet_tests::TempDbFile file("smatchet_open_longwait_");
+    SQLite::Database holder(file.Path(), SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE);
+    holder.exec("CREATE TABLE held (a INTEGER)");
+    holder.exec("BEGIN EXCLUSIVE");
+    std::atomic<bool> opened{false};
+    std::thread opener([&]() {
+        try {
+            LocalCacheManager mgr(file.Path());
+            opened.store(true);
+        } catch (const std::exception&) {
+            opened.store(false);
+        }
+    });
+    std::this_thread::sleep_for(std::chrono::milliseconds(5500)); // SQLite's own timeout is 5000 ms
+    holder.exec("ROLLBACK");
+    opener.join();
+    CHECK(opened.load()); // else the session would have no durable cache
+}
+
 TEST_CASE("LocalCacheManager open: with Abort unset the open succeeds and the busy timeout is restored") {
     smatchet_tests::TempDbFile file("smatchet_open_options_");
     std::atomic<bool> abort{false};

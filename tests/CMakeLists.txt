@@ -1346,6 +1346,9 @@ add_executable(SmatchetTests
     # cpr-linked SmatchetTests rig (not the cpr-free TSan / pure-sync rigs); the service has no mutex,
     # so there is no TSan race to cover. Production TU added to the prod-src block below.
     Core/AttachmentAppUpdateService.test.cpp
+    # The updater's update check and download guards (release gate R8); also in SmatchetCommandsTests.
+    Core/AppUpdateCheck.test.cpp
+    Core/AppUpdateListing.test.cpp
     # Issue #979 — ITrackerBackendFactory::Create(trackerType, cfg) must receive the
     # caller's LIVE cfg (never a disk re-read racing the debounced prefs save).
     # Exercises the TicketSyncService swap path with a recording factory; no extra
@@ -2340,6 +2343,12 @@ add_executable(SmatchetTests
     # with the loopback config saved (JiraIssueMutationHttp precedent); the pure
     # plan builder (GitHubMutationPure.cpp) is linked above.
     Core/GitHubIssueMutationHttp.test.cpp
+    # The same for Jira Cloud's bulk edit and its background task.
+    Core/JiraBulkEditPure.test.cpp
+    Core/JiraIssueBulkHttp.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraBulkEditPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraBulkTaskMemory.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraIssueBulkMutation.cpp"
     # The user search and what mention tokens look like on the wire (same rig).
     Core/GitHubPeople.test.cpp
     # Parents and sub-issues (same rig).
@@ -2383,6 +2392,7 @@ add_executable(SmatchetTests
     Core/LinearParents.test.cpp
     Core/LinearRefresh.test.cpp
     Core/LinearActivity.test.cpp
+    Core/ActivityLookupCancel.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     Core/TrackerWatch.test.cpp
@@ -2685,6 +2695,9 @@ target_link_libraries(SmatchetTests PRIVATE
 # AttachmentAppUpdateService.cpp uses WinVerifyTrust (installer Authenticode check) from wintrust.
 # Win32ClipboardAttachments.cpp PNG-encodes a clipboard bitmap with WIC (windowscodecs, ole32).
 if(WIN32)
+    # As the product targets have them: a header that includes windows.h must not turn std::min into a macro call here
+    # only.
+    target_compile_definitions(SmatchetTests PRIVATE NOMINMAX WIN32_LEAN_AND_MEAN)
     target_link_libraries(SmatchetTests PRIVATE crypt32 wintrust windowscodecs ole32)
 endif()
 
@@ -2987,6 +3000,9 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/AppControllerLinearAccount.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.
         Core/JiraClientSiteBinding.test.cpp
+        # The same file runs in SmatchetTests: the updater's update check and download guards (release gate R8).
+        Core/AppUpdateCheck.test.cpp
+        Core/AppUpdateListing.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.
         Core/AppControllerPaneBoundSearch.posix.test.cpp
         # An activity scan ended by its closing window is neither logged as a failure nor counted as a live answer.

@@ -304,7 +304,10 @@ void RegisterNarrowLayoutRenders(ImGuiTestEngine* engine) {
         // is on screen — so this test no longer depends on what the rest of the run raised.
         SmatchetToastManager::Instance().DismissAllLive();
         ctx->Yield(2);
-        // "//" absolute ref — the docked window name dangles under the current SetRef otherwise.
+        // Undocked first: a docked window has no resize grip of its own. "//" absolute ref — the window name
+        // dangles under the current SetRef otherwise.
+        const ImGuiID dock = win->DockId;
+        ctx->UndockWindow("//User Info");
         ctx->WindowResize("//User Info", ImVec2(360.0f, 480.0f));
         // Tick several frames so every always-on section renders under the narrow branch. The
         // window must remain Active (Begin/End balance) throughout — the render-without-assert
@@ -318,6 +321,10 @@ void RegisterNarrowLayoutRenders(ImGuiTestEngine* engine) {
             }
         }
         IM_CHECK_NO_RET(stayedLive);
+        IM_CHECK_LT_NO_RET(win->Size.x, smatchet::ui::kNarrowLayoutWidthPx); // the narrow branch did run
+        if (dock != 0 && ImGui::DockBuilderGetNode(dock) != nullptr) {       // the slot goes away with its last tab
+            ImGui::DockBuilderDockWindow(kWindowTitle, dock);                // where the later tests expect it
+        }
         IM_CHECK_NO_RET(smatchet::ui::kNarrowLayoutWidthPx == 600.0f); // guard against a silent breakpoint move
     };
 }

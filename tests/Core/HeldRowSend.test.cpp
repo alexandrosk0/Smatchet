@@ -9,6 +9,7 @@
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "IssueDraft.h"
+#include "LocalCacheManager.h"
 #include "PendingActionPolicyPure.h"
 #include "Sync/HeldRowSend.h"
 #include "Tracker/TrackerFieldSchema.h"
@@ -115,6 +116,30 @@ TEST_CASE("HeldRowSend: a confirmed row becomes the current account's and may be
     REQUIRE(IssueDraftHelpers::FromJson(Stored(cache, SyncQueue::Creates).Payload, draft, error));
     CHECK(draft.FieldValues["summary"] == "an issue");
     CHECK(draft.ProjectKey == "ENG");
+}
+
+TEST_CASE("HeldRowSend: what was queued before Linear had a team stays on offer after one is set") {
+    const TrackerConfig cfg = KnownUser("key", "org-1", "user-1");
+    TrackerConfig noTeam = cfg;
+    noTeam.LinearTeamKey.clear();
+    using smatchet::cache_keys::ClassifyQueuedWrite;
+    using smatchet::cache_keys::QueuedHold;
+    REQUIRE(smatchet::cache_keys::UnprovenLinearCacheKey(noTeam) == "Linear"); // the current key, not only an old one
+    for (const SyncQueue queue : kQueues) {
+        CAPTURE(static_cast<int>(queue));
+        LocalCacheManager cache(":memory:");
+        HeldRowSend send = OldRow(cache, noTeam, queue, smatchet::linear_account::KeyHashOf("key"));
+        REQUIRE(send.Row.BackendKey == "Linear");
+        cache.RunOneTimeCacheIdentityRekey(smatchet::cache_keys::LegacyCacheKeyRekeys(noTeam));
+        // That start noted the key. Which team the row was written for is not known, so no later one moves it ...
+        CHECK(cache.RunOneTimeCacheIdentityRekey(smatchet::cache_keys::LegacyCacheKeyRekeys(cfg)) == 0);
+        CHECK(Stored(cache, queue).BackendKey == "Linear");
+        // ... and the queue window lists it as held, with the button that sends it.
+        CHECK(ClassifyQueuedWrite(cfg, "Linear", AccountMarkOf(queue, send.Row)) == QueuedHold::UnknownAccount);
+        REQUIRE(OfferHeldRowSend(cfg, send));
+        CHECK(ApplyHeldRowSend(cache, cfg, send) == HeldRowSendResult::Queued);
+        CHECK(Stored(cache, queue).BackendKey == TrackerCacheBackendKey(cfg));
+    }
 }
 
 TEST_CASE("HeldRowSend: nothing is sent once the key, the user or the workspace is not the confirmed one" *

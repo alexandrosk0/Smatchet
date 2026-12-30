@@ -84,6 +84,8 @@ class IAppSync {
     /// (`GetLocalCacheStatus().OlderQueues`), on a worker. They are sent like any other queued change afterwards, and
     /// the older version does not send them any more. Non-pure: facet fakes report it unsupported.
     virtual VoidResult StartTakeOverOlderQueues() { return VoidResult::Err("unsupported"); }
+    /// UI thread: true from a successful StartTakeOverOlderQueues until its result has been published.
+    virtual bool IsTakingOverOlderQueues() const { return false; }
     /// UI thread: repairs a cache file that reported corruption (`GetLocalCacheStatus().RepairSuggested`). Runs the
     /// recreate's worker and gate, but moves the damaged file aside (`<db>.corrupt-<ts>`) instead of deleting it and
     /// carries the offline queues over from the moved copy; a full sync follows on success. Refused while the cache is

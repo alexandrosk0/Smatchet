@@ -885,6 +885,15 @@ TEST_CASE("LinkIsOnAnotherSite compares the host of a pasted link with the site 
 
     CHECK_FALSE(LinkIsOnAnotherSite("https://app.plane.so/acme/browse/A-1", "Plane@api.plane.so/acme"));
     CHECK(LinkIsOnAnotherSite("https://plane.example.com/acme/browse/A-1", "Plane@api.plane.so/acme"));
+    // All workspaces of a Plane server share its host.
+    CHECK(LinkIsOnAnotherSite("https://app.plane.so/other/browse/A-1", "Plane@api.plane.so/acme"));
+    CHECK(LinkIsOnAnotherSite("app.plane.so/other/browse/A-1/?x=/acme/browse/", "Plane@api.plane.so/acme"));
+    CHECK(LinkIsOnAnotherSite("https://plane.example.com/acme-2/browse/A-1", "Plane@plane.example.com/acme"));
+    CHECK_FALSE(LinkIsOnAnotherSite("https://app.plane.so/Acme/Browse/A-1/", "Plane@api.plane.so/acme"));
+    CHECK_FALSE(LinkIsOnAnotherSite("https://plane.example.com/plane/acme/browse/A-1", "Plane@plane.example.com/acme"));
+    // A link that names no workspace is not known to be of another one.
+    CHECK_FALSE(LinkIsOnAnotherSite("https://app.plane.so/browse/A-1", "Plane@api.plane.so/acme"));
+    CHECK_FALSE(LinkIsOnAnotherSite("https://app.plane.so/", "Plane@api.plane.so/acme"));
 
     CHECK_FALSE(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", "Jira")); // the key names no site
     CHECK_FALSE(LinkIsOnAnotherSite("https://other.atlassian.net/browse/PROJ-7", ""));

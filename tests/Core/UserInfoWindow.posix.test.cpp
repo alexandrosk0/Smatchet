@@ -33,8 +33,8 @@
 
 namespace {
 
-/// Its first activity scan runs until it is cancelled and then returns what it had: nothing, and no error, as the
-/// Jira scan does.
+/// Its first activity scan runs until it is cancelled and then returns what it had: nothing, and no error. The
+/// clients return a `Cancelled` error; the window must not take either for an answer.
 class ActivityBackend : public smatchet_tests::FakeTrackerClient {
   public:
     ActivityBackend() { EnableActivity(true); }
@@ -42,14 +42,15 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& cfg, const std::string& /*accountId*/, const std::string& /*dayFrom*/,
                       const std::string& /*dayTo*/, const std::string& /*projectScope*/,
-                      TrackerActivityProgress& /*progress*/) override {
+                      TrackerActivityProgress& /*progress*/, const std::function<bool()>& cancelled) override {
         NoteKind(cfg);
         const int call = ++ActivityCalls;
+        HoldUntilCallerEnds(cancelled);
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (HoldFirstScan && call == 1 && !Cancelled.load() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        std::vector<TrackerActivityEntry> entries;
+        std::vector<TrackerActivityEntry> entries = Feed;
         if (HasActivity) {
             entries.emplace_back(); // no timestamp, so the day filter keeps it, and no URL
             entries.back().IssueKey = "OPS-1";
@@ -58,22 +59,28 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
         return Result<std::vector<TrackerActivityEntry>, TrackerError>::Ok(std::move(entries));
     }
     std::string BuildBrowseUrl(const TrackerConfig& /*cfg*/, const std::string& issueKey) const override {
-        return "https://tracker.example/browse/" + issueKey;
+        return BrowseBase + issueKey;
     }
     void ClearUserActivity() override { Cancelled.store(true); }
 
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                       const std::string& /*accountId*/) override {
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& cfg, const std::string& /*accountId*/,
+                        const std::function<bool()>& cancelled) override {
         NoteKind(cfg);
         ++GroupCalls;
+        HoldUntilCallerEnds(cancelled);
         return Result<std::vector<std::string>, TrackerError>::Ok({"devs"});
     }
 
     /// The second read, the one a Reload starts, runs until the test lets it go.
     Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
-                                                                     const std::string& /*groupName*/) override {
+                                                                     const std::string& /*groupName*/,
+                                                                     const std::function<bool()>& cancelled) override {
         NoteKind(cfg);
         const int call = ++MemberCalls;
+        if (HoldMembers) {
+            HoldUntilCallerEnds(cancelled);
+        }
         const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
         while (call == 2 && !ReleaseMembers.load() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
@@ -88,6 +95,11 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
     }
 
     bool HoldFirstScan = false;
+    bool HoldLookups = false; ///< every lookup runs until its caller gives up; ClearUserActivity does not end it
+    std::atomic<bool> HoldMembers{false};
+    std::atomic<int> EndedByCaller{0};
+    std::vector<TrackerActivityEntry> Feed;
+    std::string BrowseBase = "https://tracker.example/browse/";
     bool HasActivity = false;
     int FailedMemberCall = 0;
     std::atomic<bool> Cancelled{false};
@@ -101,6 +113,19 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
     std::atomic<int> OtherKindCalls{0}; ///< lookups run with the settings of another tracker kind
 
   private:
+    void HoldUntilCallerEnds(const std::function<bool()>& cancelled) {
+        if (!HoldLookups && !HoldMembers.load()) {
+            return;
+        }
+        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(5);
+        while (std::chrono::steady_clock::now() < deadline) {
+            if (cancelled && cancelled()) {
+                ++EndedByCaller;
+                return;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(1));
+        }
+    }
     void NoteKind(const TrackerConfig& cfg) {
         if (cfg.TrackerType != ExpectedKind) {
             ++OtherKindCalls;
@@ -138,6 +163,7 @@ struct UserInfoFixture {
         cfg.Email = "a@example.com";
         cfg.ApiToken = "token";
         ConfigManager::Save(cfg);
+        session.cfg = cfg;
         GridLiveContext* const pane = app.EnsurePaneContextLive(id, "Jira");
         REQUIRE(pane != nullptr);
         (void)pane->InstallBackend(backend, smatchet::cache_keys::TrackerCacheBackendKey(cfg));
@@ -400,10 +426,7 @@ TEST_CASE("User Info: an issue of the user's site is not used on another site th
     f.app.SetOpenUrlHandler([&](const std::string&) { ++used; });
     const char* item = nullptr;
     SUBCASE("in the query") { item = "Add to view query"; }
-    SUBCASE("in an address built for it") {
-        item = "Open in browser";
-        f.app.SetFocusedPane("jira"); // the focused pane's client builds the address
-    }
+    SUBCASE("in an address built for it") { item = "Open in browser"; }
     REQUIRE(item != nullptr);
     SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
     REQUIRE(f.DrawUntil([&]() { return first->ActivityReturns.load() == 1; }));
@@ -494,6 +517,150 @@ TEST_CASE("User Info: a pane of another tracker than the settings name is looked
     CHECK(gitHub->OtherKindCalls.load() == 0);
 }
 
+TEST_CASE("User Info: closing the window ends each lookup through its own caller (#3418)") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    SUBCASE("activity and groups") {
+        backend->HoldLookups = true;
+        SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+        REQUIRE(f.DrawUntil([&]() { return backend->ActivityCalls.load() == 1 && backend->GroupCalls.load() == 1; }));
+        f.session.showUserInfo = false;
+        CHECK(f.DrawUntil([&]() { return backend->EndedByCaller.load() == 2; }));
+    }
+    SUBCASE("the members of a group") {
+        SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+        REQUIRE(f.DrawUntil([&]() { return backend->GroupCalls.load() == 1 && backend->ActivityReturns.load() == 1; }));
+        backend->HoldMembers.store(true);
+        ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+        REQUIRE(window != nullptr);
+        window->StateStorage.SetInt(GroupNode(*window), 1); // the group is expanded
+        REQUIRE(f.DrawUntil([&]() { return backend->MemberCalls.load() == 1; }));
+        f.session.showUserInfo = false;
+        CHECK(f.DrawUntil([&]() { return backend->EndedByCaller.load() == 1; }));
+    }
+}
+
+namespace {
+
+/// Whether the menu of activity row `row` is drawn when it is open. It is only while the row itself is.
+bool RowMenuDrawn(UserInfoFixture& f, const ImGuiWindow& window, int row) {
+    const ImGuiID menu = ImHashStr("act_row_menu", 0, ImHashData(&row, sizeof(row), window.ID));
+    char name[32];
+    std::snprintf(name, sizeof(name), "##Popup_%08x", menu);
+    for (int i = 0; i < 3; ++i) {
+        f.gui.Frame([&]() {
+            if (!ImGui::IsPopupOpen(menu, ImGuiPopupFlags_None)) {
+                ImGui::OpenPopupEx(menu);
+            }
+            f.window.DrawWindow(f.app, f.session, &f.session.showUserInfo);
+        });
+    }
+    const ImGuiWindow* const popup = ImGui::FindWindowByName(name);
+    const bool drawn = popup != nullptr && popup->Active;
+    f.gui.Frame([&]() {
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        f.window.DrawWindow(f.app, f.session, &f.session.showUserInfo);
+    });
+    return drawn;
+}
+
+} // namespace
+
+TEST_CASE("User Info: of a long activity list only the rows in view are drawn (#3418)") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    const int rows = 3000;
+    for (int i = 0; i < rows; ++i) {
+        TrackerActivityEntry entry; // no timestamp, so the day filter keeps it
+        entry.IssueKey = "OPS-" + std::to_string(i + 1);
+        entry.ActionLabel = "description";
+        entry.Details = i % 7 == 0 ? "one\ntwo\r\nthree" : "one";
+        backend->Feed.push_back(std::move(entry));
+    }
+    ImVec2 size(900.0f, 700.0f);
+    SUBCASE("in one line each") {}
+    SUBCASE("in two lines each, in a narrow window") { size.x = 400.0f; }
+    SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->ActivityReturns.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    ImGui::SetWindowSize(window, size);
+    f.DrawFor(50); // the answer is on screen by now
+
+    CHECK(RowMenuDrawn(f, *window, 0));
+    CHECK_FALSE(RowMenuDrawn(f, *window, 1500));
+    CHECK_FALSE(RowMenuDrawn(f, *window, rows - 1));
+    const float height = window->ContentSize.y;
+    CHECK(height > static_cast<float>(rows) * ImGui::GetFontSize());
+
+    // The rows have one height, so the end of the list is where the clipper expects it.
+    ImGui::SetScrollY(window, window->ScrollMax.y);
+    f.DrawFor(3);
+    CHECK(RowMenuDrawn(f, *window, rows - 1));
+    CHECK_FALSE(RowMenuDrawn(f, *window, 100)); // the first rows can be drawn: one is measured, one has the keyboard
+    CHECK(window->ContentSize.y == doctest::Approx(height));
+}
+
+TEST_CASE("User Info: a tooltip shows the text that an activity row cuts, and only then (#3418)") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    const std::string wide(400, 'w');
+    for (const std::string& details : {std::string("one\ntwo"), std::string("short"), wide}) {
+        TrackerActivityEntry entry;
+        entry.IssueKey = "OPS-1";
+        entry.ActionLabel = "edit";
+        entry.Details = details;
+        backend->Feed.push_back(std::move(entry));
+    }
+    SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->ActivityReturns.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    ImGui::SetWindowPos(window, ImVec2(0.0f, 0.0f));
+    ImGui::SetWindowSize(window, ImVec2(900.0f, 850.0f));
+    f.DrawFor(50);
+
+    const auto tooltipOver = [&](int row, const std::string& text) {
+        const ImGuiID rowId =
+            ImHashStr(("  OPS-1  edit  " + text).c_str(), 0, ImHashData(&row, sizeof(row), window->ID));
+        for (float y = 0.0f; y < 850.0f; y += 6.0f) {
+            ImGui::GetIO().AddMousePosEvent(200.0f, y);
+            f.gui.Frame([&]() { f.window.DrawWindow(f.app, f.session, &f.session.showUserInfo); });
+            if (ImGui::GetCurrentContext()->HoveredId == rowId) {
+                f.DrawFor(40); // past the delay of the tooltip
+                REQUIRE(ImGui::GetCurrentContext()->HoveredId == rowId);
+                const ImGuiWindow* const tooltip = ImGui::FindWindowByName("##Tooltip_00");
+                return tooltip != nullptr && tooltip->Active;
+            }
+        }
+        FAIL("the row is not on screen");
+        return false;
+    };
+    CHECK(tooltipOver(0, "one two"));
+    CHECK_FALSE(tooltipOver(1, "short"));
+    CHECK(tooltipOver(2, wide));
+}
+
+TEST_CASE("User Info: an issue opens on the user's own site while a pane of another tracker has the focus") {
+    UserInfoFixture f;
+    const auto own = std::make_shared<ActivityBackend>();
+    own->BrowseBase = "https://own.example/browse/";
+    f.ShowSite("jira", "own.atlassian.net", own);
+    GridLiveContext* const other = f.app.EnsurePaneContextLive("github", "GitHub");
+    REQUIRE(other != nullptr);
+    const auto focused = std::make_shared<ActivityBackend>();
+    focused->BrowseBase = "https://other.example/";
+    (void)other->InstallBackend(focused, "GitHub");
+    f.app.SetFocusedPane("github");
+    TrackerConfig cfg = f.session.cfg;
+    cfg.TrackerType = "GitHub"; // the settings follow the focused pane
+
+    CHECK(f.app.BuildPaneIssueBrowseUrl("jira", cfg, "OPS-1") == "https://own.example/browse/OPS-1");
+    CHECK(f.app.BuildPaneIssueBrowseUrl("closed", cfg, "OPS-1") == "https://other.example/OPS-1");
+    cfg.Domain = "moved.atlassian.net"; // settings that name another site have no address for this one
+    CHECK(f.app.BuildPaneIssueBrowseUrl("jira", cfg, "OPS-1").empty());
+}
+
 TEST_CASE("User Info: Reload while the tracker is offline sends nothing, and works again once it is back") {
     UserInfoFixture f;
     // The controller keeps the connectivity state once its services are wired, which opening the cache does.
@@ -523,4 +690,61 @@ TEST_CASE("User Info: Reload while the tracker is offline sends nothing, and wor
         ImGui::ActivateItemByID(ImHashStr("Retry", 0, group));
         return backend->MemberCalls.load() == 2;
     }));
+}
+
+namespace {
+
+/// The pixels of height over which the mouse meets activity row `row` under the name `label`; 0 when there is none.
+int RowSpan(UserInfoFixture& f, const ImGuiWindow& window, int row, const std::string& label) {
+    const ImGuiID id = ImHashStr(label.c_str(), 0, ImHashData(&row, sizeof(row), window.ID));
+    int span = 0;
+    for (int y = 0; y < 850; ++y) {
+        ImGui::GetIO().AddMousePosEvent(200.0f, static_cast<float>(y));
+        f.Draw();
+        span += ImGui::GetCurrentContext()->HoveredId == id ? 1 : 0;
+    }
+    return span;
+}
+
+} // namespace
+
+TEST_CASE("User Info: the activity list leaves out what is older than the day filter") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    for (const char* const timestamp : {"2001-01-01T10:00:00", "", "2999-01-01T10:00:00"}) {
+        TrackerActivityEntry entry;
+        entry.Timestamp = timestamp;
+        entry.IssueKey = "OPS-1";
+        backend->Feed.push_back(std::move(entry));
+    }
+    SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->ActivityReturns.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    ImGui::SetWindowSize(window, ImVec2(900.0f, 850.0f));
+    f.DrawFor(50);
+    CHECK_FALSE(RowMenuDrawn(f, *window, 0));
+    CHECK(RowMenuDrawn(f, *window, 1)); // no time of its own, so it stays
+    CHECK(RowMenuDrawn(f, *window, 2));
+}
+
+TEST_CASE("User Info: how an activity row shows a text with line breaks") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    TrackerActivityEntry entry;
+    entry.IssueKey = "OPS-1";
+    entry.ActionLabel = "edit";
+    entry.Details = "one\ntwo";
+    backend->Feed.push_back(std::move(entry));
+    SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->ActivityReturns.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    ImGui::SetWindowPos(window, ImVec2(0.0f, 0.0f));
+    ImGui::SetWindowSize(window, ImVec2(900.0f, 850.0f));
+    f.DrawFor(50);
+    const int twoLines = static_cast<int>(ImGui::GetFontSize() * 2.0f);
+    const int span = RowSpan(f, *window, 0, "  OPS-1  edit  one two"); // in one line; the tooltip has the whole text
+    CHECK(span > 0);
+    CHECK(span < twoLines);
 }
