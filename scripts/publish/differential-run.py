@@ -1074,7 +1074,7 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
     report = {
         "ok": ok, "old": old["meta"], "new": new["meta"], "coverage": coverage,
         "harness_failures": harness, "approved_changes_problems": changes,
-        "differences": len(differences), "unapproved": [dict(item, text=differential.describe(item)) for item in unapproved],
+        "differences": len(differences), "unapproved": [dict(item, text=differential.describe(item, entries)) for item in unapproved],
         "entries": [dict(entry, matched=count) for entry, count in zip(entries, counts)],
         "proposed_entries": [differential.proposed_entry(item) for item in unapproved],
         "limits": {"read_requests_counted_differently": notes.get("read_requests_counted_differently", 0),
@@ -1117,7 +1117,7 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
                                             item["uncovered"]))
     summarise(old["meta"]["tag"], new["meta"]["tag"], len(differences), len(unapproved), sometimes)
     for item in unapproved:
-        say("  NOT APPROVED  %s" % differential.describe(item))
+        say("  NOT APPROVED  %s" % differential.describe(item, entries))
     for text in changes:
         say("  APPROVED-CHANGES FILE  %s" % text)
     for text in harness:

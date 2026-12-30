@@ -1277,6 +1277,30 @@ _dot() {
     [ -s "$W/report/image-differences/dock-difference.png" ]
 }
 
+@test "images: an unapproved difference says where its pixels are, and which of them no entry expects" {
+    _records
+    # Two places: a pair at the top left, one pixel far below it.
+    _dot new 1 10,8,255,255,255 11,8,255,255,255 12,50,255,255,255
+    _dot new 2 10,8,255,255,255 11,8,255,255,255 12,50,255,255,255
+    _compare
+    _fails "3 pixel(s) differ, inside [10, 8, 12, 50]: 2 in [10, 8, 11, 8]; 1 in [12, 50, 12, 50]"
+    [[ "$output" != *"outside the approved region"* ]] || { echo "$output"; false; }
+    # The entry knows the pair only: the report names the pixel that is new, as in #3528.
+    _approve '[{"where": ["images", "dock", "pixels"], "region": [8, 6, 13, 10], "pixels": 2, "kind": "intended", "why": "the pair at the top left", "ref": "#77"}]'
+    _compare
+    _fails "2 in [10, 8, 11, 8]; 1 in [12, 50, 12, 50]; outside the approved region: 1 in [12, 50, 12, 50]"
+}
+
+@test "images: many places are listed largest first and the rest are counted" {
+    _records
+    local dots=() x
+    for x in 0 1 2 3 4 5; do dots+=("$((x % 3 * 32)),$((x / 3 * 40)),255,255,255"); done
+    _dot new 1 "${dots[@]}" 1,40,255,255,255
+    _dot new 2 "${dots[@]}" 1,40,255,255,255
+    _compare
+    _fails "7 pixel(s) differ, inside [0, 0, 64, 40]: 2 in [0, 40, 1, 40]; 1 in [0, 0, 0, 0]; 1 in [32, 0, 32, 0]; 1 in [64, 0, 64, 0]; 2 in 2 more places"
+}
+
 @test "images: a difference within the tolerance is none; one step over it is" {
     _records
     _dot new 1 5,5,94,90,90

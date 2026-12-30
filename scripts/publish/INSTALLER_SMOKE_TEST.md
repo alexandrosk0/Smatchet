@@ -112,6 +112,8 @@ one entry for each intended difference:
   entry has a `region` (left, top, right, bottom) and `pixels` in their place: the region must
   contain the changed pixels and be no more than 16 pixels wider on any side, and the number of
   changed pixels must be within a quarter of `pixels` (or within 8, and never by more than 200).
+  The report lists where the pixels of an unapproved difference are, the largest place first, and which
+  places lie outside the approved region. The entry itself checks the region and the number only.
   When the OLD build draws a scenario in more than one way from run to run (the report's notes
   say so), the entry may list the other measured differences in `other_draws`, each a `region`
   and `pixels`; any other difference is still unapproved.
