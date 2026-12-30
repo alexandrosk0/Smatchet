@@ -119,7 +119,7 @@ import re, sys
 text = open(sys.argv[1], encoding="utf-8-sig").read()
 code = text[text.index("[Code]"):]
 # A string is kept as it is: '{app}' is not a comment.
-print(re.sub(r"('(?:[^'\n]|'')*')|\{[^}]*\}|//[^\n]*", lambda found: found.group(1) or "", code))
+print(re.sub(r"('(?:[^'\n]|'')*')|\{[^}]*\}|\(\*.*?\*\)|//[^\n]*", lambda found: found.group(1) or "", code, flags=re.S))
 EOF
     grep -Fxq "  Dir := ExpandConstant('{app}\Scripts\');" "$iss"
     grep -Fxq "  if not FindFirst(Dir + '*.lua', Found) then" "$iss"

@@ -158,7 +158,12 @@ BATS_SETUP_SKIP_OK = re.compile(
     r"|\[ \$\(\( BATS_TEST_NUMBER % \$\{[A-Z_]+_SHARD#\*/\} \)\) -eq \"\$\{[A-Z_]+_SHARD%/\*\}\" \] \|\| skip \"runs in another shard\")\Z")
 # `skip` as a word of a line whose quoted text was taken out: any way of reaching the command.
 BATS_SKIP = re.compile(r"(?<![A-Za-z0-9_.$-])skip(?![A-Za-z0-9_.=-])")
-BATS_QUOTED = re.compile(r"\"(?:[^\"\\]|\\.)*\"|'[^']*'")
+# The same on a line as it is written, where the word stands as a command. It is the second
+# reading: should the first lose track of a quote, a skip is still seen here.
+BATS_SKIP_RAW = re.compile(r"(?:^|[;&|{()]\s*|\b(?:then|do|else)\s+)skip(?:\s|;|$)")
+# A word that ends the file for bats while it is read, when it stands outside every case.
+BATS_LEAVES = re.compile(r"(?<![A-Za-z0-9_.$-])(?:exit|return)(?![A-Za-z0-9_.=-])")
+SHELL_HEREDOC = re.compile(r"<<(-?)\s*(?:\"([^\"\n]+)\"|'([^'\n]+)'|\\?([A-Za-z_][A-Za-z0-9_]*))")
 # Where a unit of a bats file starts: a case, or a shell function. A unit runs to the next start,
 # so a `}` inside a here-document does not end it early.
 BATS_CASE = re.compile(r'^@test "(.*)" \{\s*$')
@@ -167,8 +172,12 @@ BATS_HOOKS = ("setup", "setup_file")
 # A wrapper that hands bats a filter runs some of the file's cases, and which is not read here.
 # Read with continued lines joined. The long options anywhere (they may sit in an array), `-f`
 # on a line that runs bats (every wrapper also has `[ -f "$BATS_FILE" ]`).
-BATS_FILTERED = re.compile(r"(?:^|[\s(\"'])(?:--filter|--filter-tags|--filter-status|--negative-filter)(?:[\s=\"')]|$)"
-                           r"|\b(?:bats|BATS)\b[^\n|;&]*\s-f(?:\s|$)", re.MULTILINE)
+BATS_FILTERED = re.compile(r"(?:^|[\s(\"'])(?:--filter|--filter-tags|--filter-status|--negative-filter)(?:[\s=\"')]|$)",
+                           re.MULTILINE)
+# `-f` is bats' short filter. A wrapper may hold it in an array or a variable, so every `-f` of
+# the wrapper counts unless the word before it is one of these, where it means "a file".
+BATS_SHORT_FILTER = re.compile(r"(\S*)[ \t]+-f(?=[\s\"']|$)|[(=\"']-f(?=[\s\"']|$)", re.MULTILINE)
+SHORT_F_IS_A_FILE = ("[", "[[", "!", "test", "rm", "cp", "mv", "ln", "readlink")
 DOCTEST_DECLARATION = re.compile(
     r"(?<![A-Za-z0-9_])(SMATCHET_QUARANTINED_TEST_CASE|TEST_CASE_FIXTURE|TEST_CASE_TEMPLATE|TEST_CASE)\s*\(")
 # A decorator that lets a failing case pass, with or without the namespace (`* skip()`).
@@ -561,14 +570,16 @@ def _cpp_reachable(masked, functions, entries):
     bodies = {}
     for name, start, end in functions:
         bodies[name] = bodies.get(name, "") + masked[start:end]
+    called = {}
+    for name, body in bodies.items():
+        called[name] = set(found.group(1) for found in re.finditer(r"(?<![A-Za-z0-9_])([A-Za-z_][A-Za-z0-9_]*)\s*\(", body)
+                           if found.group(1) in bodies)
     reached = set(entry for entry in entries if entry in bodies)
     queue = list(reached)
     while queue:
-        body = bodies[queue.pop()]
-        for name in bodies:
-            if name not in reached and re.search(r"(?<![A-Za-z0-9_])%s\s*\(" % re.escape(name), body):
-                reached.add(name)
-                queue.append(name)
+        for name in called[queue.pop()] - reached:
+            reached.add(name)
+            queue.append(name)
     return reached
 
 
@@ -776,58 +787,155 @@ class Tree:
 # --------------------------------------------------------------------------- the proof, per kind
 
 
-def _bats_units(lines):
-    """The file cut at every case and function start: [(kind, name, body lines)], where kind is
-    "case" or "function". What stands before the first start is left out; what follows a unit up
-    to the next start belongs to it, so nothing that can skip is between two units unseen."""
+def shell_code(text):
+    """Shell text with what is not a command taken out, line for line: comments, the inside of
+    every quoted string (also one that runs over several lines) and the body of every
+    here-document become blanks. A command substitution inside a string is code again, with
+    quotes of its own. Returns (code lines, plain): plain[n] says that line n begins outside
+    every string, substitution and here-document, so it can start a case or a function."""
+    code = []
+    plain = []
+    # Innermost last: '"' and "'" and "$'" are strings; an integer is a `$(` substitution and
+    # counts the round brackets open inside it.
+    stack = []
+    pending = []     # here-document end words announced on the line just read
+    for line in text.split("\n"):
+        if pending and not stack:
+            plain.append(False)
+            if line.strip() == pending[0]:
+                pending.pop(0)
+            code.append("")
+            continue
+        plain.append(not stack)
+        out = []
+        index = 0
+        length = len(line)
+        while index < length:
+            char = line[index]
+            top = stack[-1] if stack else None
+            if top == "'":
+                if char == "'":
+                    stack.pop()
+                out.append('"' if char == "'" else " ")
+            elif top in ('"', "$'"):
+                if char == "\\" and index + 1 < length:
+                    out.append("  ")
+                    index += 2
+                    continue
+                if top == '"' and line.startswith("$(", index):
+                    stack.append(1)
+                    out.append("$(")
+                    index += 2
+                    continue
+                if char == top[-1]:
+                    stack.pop()
+                    out.append('"')
+                else:
+                    out.append(" ")
+            elif char == "\\":
+                out.append("  " if index + 1 < length else " ")
+                index += 2
+                continue
+            elif line.startswith("$'", index):
+                stack.append("$'")
+                out.append(' "')
+                index += 2
+                continue
+            elif char in "\"'":
+                stack.append(char)
+                out.append('"')
+            elif char == "#" and (index == 0 or line[index - 1].isspace()):
+                break
+            elif line.startswith("$(", index):
+                stack.append(1)
+                out.append("$(")
+                index += 2
+                continue
+            elif char == "(" and top is not None:
+                stack[-1] += 1
+                out.append(char)
+            elif char == ")" and top is not None:
+                stack[-1] -= 1
+                if stack[-1] == 0:
+                    stack.pop()
+                out.append(char)
+            elif line.startswith("<<<", index):
+                out.append("   ")
+                index += 3
+                continue
+            elif line.startswith("<<", index):
+                word = SHELL_HEREDOC.match(line, index)
+                if word:
+                    pending.append(word.group(2) or word.group(3) or word.group(4))
+                    out.append(" " * (word.end() - index))
+                    index = word.end()
+                    continue
+                out.append(char)
+            else:
+                out.append(char)
+            index += 1
+        code.append("".join(out))
+    return code, plain
+
+
+def _bats_units(text):
+    """The file cut at every case and function start: [(kind, name, body)], where kind is "case"
+    or "function" and body is a list of (line as written, its code). What stands before the first
+    start is left out; what follows a unit up to the next start belongs to it, so nothing that
+    can skip is between two units unseen. Also returns the lines outside every unit's braces."""
+    lines = text.split("\n")
+    code, plain = shell_code(text)
     starts = []
     for index, line in enumerate(lines):
+        if not plain[index]:
+            continue
         case = BATS_CASE.match(line)
         if case:
             starts.append((index, "case", case.group(1)))
             continue
-        function = BATS_FUNCTION.match(line)
+        function = BATS_FUNCTION.match(code[index])
         if function:
             starts.append((index, "function", function.group(1) or function.group(2)))
     units = []
     for position, (index, kind, name) in enumerate(starts):
         end = starts[position + 1][0] if position + 1 < len(starts) else len(lines)
-        units.append((kind, name, strip_hash_comments("\n".join(lines[index:end])).split("\n")))
-    return units
+        units.append((kind, name, list(zip(lines[index:end], code[index:end]))))
+    # Outside: before the first start, and from a closing brace in the first column (as bats
+    # itself requires for a case) to the next start. A one-line function closes where it opens.
+    outside = []
+    inside = False
+    opened = set(index for index, _, _ in starts)
+    for index, line in enumerate(code):
+        if index in opened:
+            # A one-line function closes where it opens and leaves things as they were: inside
+            # a case it is the case's, at the top it is outside.
+            if not (BATS_FUNCTION.match(line) and line.rstrip().rstrip(";").rstrip().endswith("}")):
+                inside = True
+        elif inside and plain[index] and line.startswith("}"):
+            inside = False
+            outside.append((lines[index], line[1:]))
+        elif not inside:
+            outside.append((lines[index], line))
+    return units, outside
 
 
-def _bats_code(line):
-    """A line of shell without its quoted text, so a word in a message is not read as a command."""
-    return BATS_QUOTED.sub(" ", line)
+def _skips(raw, code):
+    if BATS_SKIP.search(code):
+        return True
+    return not raw.lstrip().startswith("#") and BATS_SKIP_RAW.search(raw) is not None
 
 
 def _bats_skips(body, hook):
     """The lines of a unit that skip. In setup() and setup_file() the known guards are allowed."""
     found = []
-    for line in body:
-        line = line.strip()
-        if BATS_SKIP.search(_bats_code(line)) and not (hook and BATS_SETUP_SKIP_OK.match(line)):
-            found.append(line)
-    return found
-
-
-def _bats_file_level_skips(lines):
-    """Lines that skip outside every case and function: before the first of them, and between a
-    function's closing `}` and the next start. bats runs such a line while it reads the file, and
-    a skip there leaves the file with no case at all."""
-    found = []
-    inside = False
-    for raw in strip_hash_comments("\n".join(lines)).split("\n"):
-        if BATS_CASE.match(raw) or BATS_FUNCTION.match(raw):
-            # A one-line function closes on its own line.
-            inside = not (BATS_FUNCTION.match(raw) and raw.rstrip().endswith("}"))
-            continue
-        if raw.rstrip() == "}":
-            inside = False
-            continue
-        if not inside and BATS_SKIP.search(_bats_code(raw)):
+    for raw, code in body:
+        if _skips(raw, code) and not (hook and BATS_SETUP_SKIP_OK.match(raw.strip())):
             found.append(raw.strip())
     return found
+
+
+def _code(body):
+    return "\n".join(code for _, code in body)
 
 
 def _bats_skipping_functions(units):
@@ -835,9 +943,10 @@ def _bats_skipping_functions(units):
     bodies = {}
     for kind, name, body in units:
         if kind == "function":
-            bodies.setdefault(name, []).extend(body[1:] if len(body) > 1 else [])
+            bodies.setdefault(name, []).extend(body[1:])
             # A one-line function keeps its body on the line of its name.
-            bodies[name].append(body[0].split("{", 1)[1] if "{" in body[0] else "")
+            raw, code = body[0]
+            bodies[name].append((raw.split("{", 1)[1] if "{" in raw else "", code.split("{", 1)[1] if "{" in code else ""))
     skipping = {}
     for name, body in bodies.items():
         direct = _bats_skips(body, name in BATS_HOOKS)
@@ -849,7 +958,7 @@ def _bats_skipping_functions(units):
         for name, body in bodies.items():
             if name in skipping:
                 continue
-            text = "\n".join(body)
+            text = _code(body)
             for other in sorted(skipping):
                 if other != name and _calls(text, other):
                     skipping[name] = "it calls %s, which can skip" % other
@@ -866,7 +975,7 @@ def prove_bats(tree, path, name):
     text = tree.text(path)
     if text is None:
         return ["%s does not exist" % path], None
-    units = _bats_units(text.split("\n"))
+    units, outside = _bats_units(text)
     # A case runs to the next case: a line inside it that looks like the start of a function (in
     # a here-document, say) does not end it, so a skip after such a line is still the case's.
     cases = []
@@ -882,10 +991,13 @@ def prove_bats(tree, path, name):
         return ["%s has %s case named \"%s\" (a line `@test \"%s\" {`)"
                 % (path, "no" if not cases else "%d" % len(cases), name, name)], None
     problems = []
-    for line in _bats_file_level_skips(text.split("\n")):
-        problems.append("%s skips outside every case (`%s`): the whole file can pass without running"
-                        % (path, line[:120]))
     skipping = _bats_skipping_functions(units)
+    for raw, code in outside:
+        # bats runs such a line while it reads the file: the file then has no case at all.
+        called = [function for function in sorted(skipping) if _calls(code, function)]
+        if _skips(raw, code) or called or BATS_LEAVES.search(code):
+            problems.append("%s skips or leaves outside every case (`%s`): the whole file can pass without running"
+                            % (path, raw.strip()[:120]))
     body = cases[0][1:]
     for line in _bats_skips(body, False):
         problems.append("%s: the case \"%s\" can skip itself (`%s`); a skipped case passes without testing"
@@ -894,7 +1006,7 @@ def prove_bats(tree, path, name):
         if function in BATS_HOOKS:
             problems.append("%s: %s can skip every case (%s), and it is not one of the known guards "
                             "(a missing tool, the shard filter)" % (path, function, skipping[function]))
-        elif _calls("\n".join(body), function):
+        elif _calls(_code(body), function):
             problems.append("%s: the case \"%s\" can skip itself: it calls %s (%s)"
                             % (path, name, function, skipping[function]))
     test_all = tree.text(TEST_ALL)
@@ -918,7 +1030,9 @@ def prove_bats(tree, path, name):
         content = tree.text("%s/%s" % (WRAPPER_DIR, wrapper))
         content = strip_hash_comments(content.replace("\\\n", " ")) if content is not None else ""
         if needle.search(content):
-            (filtered if BATS_FILTERED.search(content) else wrappers).append(wrapper)
+            short = any(found.group(1) is None or found.group(1).lstrip("\"'(") not in SHORT_F_IS_A_FILE
+                        for found in BATS_SHORT_FILTER.finditer(content))
+            (filtered if short or BATS_FILTERED.search(content) else wrappers).append(wrapper)
     running = [wrapper for wrapper in wrappers if not denied.fullmatch(wrapper[:-len(".sh")])]
     if not wrappers and filtered:
         problems.append("%s is run only by %s, which hands bats a filter: which cases it runs is not read here"
@@ -1063,7 +1177,7 @@ def prove_ui(tree, path, name):
         problems.append("%s: the test \"%s\" is registered in %s, which no register function that %s calls reaches "
                         "(%s), so it is never registered"
                         % (path, name, holder[0], UI_REGISTRY, ", ".join(sorted(entries)) or "it calls none of the file"))
-    not_run = tree.text(UI_NOT_RUN) or ""
+    not_run = (tree.text(UI_NOT_RUN) or "").lstrip("\ufeff")
     for line in not_run.split("\n"):
         # As scripts/ci/ui-test-coverage.py reads the list: a name ends at the first `#`.
         if line.partition("#")[0].strip() == name:

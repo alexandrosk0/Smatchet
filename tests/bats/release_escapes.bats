@@ -208,6 +208,41 @@ _only() { _record 7 ".tests |= map(select(.kind == \"$1\"))"; }
     [[ "$output" == *"release-escapes: OK"* ]]
 }
 
+@test "the bats proof reads the bats files of this repository as bats does" {
+    # Calibration: every case bats finds is found here (none lost in a string or here-document),
+    # no file is said to skip outside its cases, and the proof holds for most of a sample.
+    run python3 - "$ESCAPES" "$REPO_ROOT" <<'EOF'
+import importlib.util, os, re, sys
+spec = importlib.util.spec_from_file_location("release_escapes", sys.argv[1])
+module = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(module)
+tree = module.Tree(sys.argv[2])
+cases = tried = proven = 0
+wrong = []
+for file_name in sorted(os.listdir(os.path.join(sys.argv[2], "tests", "bats"))):
+    if not file_name.endswith(".bats"):
+        continue
+    path = "tests/bats/" + file_name
+    text = tree.text(path)
+    units, _ = module._bats_units(text)
+    names = [name for kind, name, _ in units if kind == "case"]
+    code, plain = module.shell_code(text)
+    written = sum(1 for index, line in enumerate(text.split("\n")) if plain[index] and module.BATS_CASE.match(line))
+    if written != len(names):
+        wrong.append("%s: %d cases written, %d read" % (path, written, len(names)))
+    cases += len(names)
+    for name in names[::11]:
+        tried += 1
+        problems, _ = module.prove_bats(tree, path, name)
+        proven += not problems
+        wrong.extend(problem for problem in problems if "outside every case" in problem)
+print("%d cases, %d tried, %d proven" % (cases, tried, proven))
+if wrong or cases < 1000 or proven < 0.6 * tried:
+    sys.exit("\n".join(wrong[:20]) or "too few are proven")
+EOF
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+}
+
 @test "the UI proof holds for the UI tests as they are written in this repository" {
     # Calibration: a rule that refuses the shapes the real tests have would make every UI
     # escape impossible to close, and no record would show it until the first one.
@@ -369,13 +404,41 @@ EOF
         _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' "    $line"
         _refused 'can skip itself'
     done
+    # A string that runs over lines hides nothing: the skip after it is still a command.
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    python3 -c "\nimport yaml\n" || skip "no yaml"'
+    _refused 'can skip itself'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    python3 -c \'\nimport yaml\n\' 2>/dev/null || skip \'no yaml\''
+    _refused 'can skip itself'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    x="$(sed \'s/"//\' f)" || skip'
+    _refused 'can skip itself'
+    # The word in a message, in a here-document or behind a brace in a string is no command, and
+    # a brace in the first column of a string does not end the case.
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    echo "we skip nothing"\n    cat > f <<EOF\nfiles to skip: none\n}\nexit 0\nEOF\n    x="\n}\n"\n    [ -f Scripts/a.lua ]'
+    _ok
+    # A line of a string that looks like the start of a case is not a second case of that name.
+    local at='@test'
+    _tree
+    _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    x="\n'"$at"$' \\"a package holds the scripts\\" {\n"\n    [ -f Scripts/a.lua ]'
+    _sub tests/bats/pkg.bats $'    x="\n'"$at"$' \\"a package' $'    x="\n'"$at"' "a package'
+    _sub tests/bats/pkg.bats 'the scripts\" {' 'the scripts" {'
+    _ok
     # A skip outside every case and function: bats then finds no case in the file at all.
     _tree
     _sub tests/bats/pkg.bats 'setup() {' $'[ -n "$X" ] || skip "no X"\nsetup() {'
-    _refused 'tests/bats/pkg.bats skips outside every case'
+    _refused 'tests/bats/pkg.bats skips or leaves outside every case'
     _tree
     printf '%s\n' '_helper() {' '    true' '}' 'command -v tool >/dev/null || skip "no tool"' >> "$T/tests/bats/pkg.bats"
-    _refused 'skips outside every case (`command -v tool >/dev/null || skip "no tool"`)'
+    _refused 'skips or leaves outside every case (`command -v tool >/dev/null || skip "no tool"`)'
+    _tree
+    printf '%s\n' '_need() { command -v tool >/dev/null || skip "no tool"; }' '_need' >> "$T/tests/bats/pkg.bats"
+    _refused 'skips or leaves outside every case (`_need`)'
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'[ -n "$X" ] || return 0\nsetup() {'
+    _refused 'skips or leaves outside every case (`[ -n "$X" ] || return 0`)'
 }
 
 @test "bats: a wrapper that hands bats a filter does not show the case runs" {
@@ -385,7 +448,7 @@ EOF
     _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' 'bats -f another "$BATS_FILE"'
     _refused 'hands bats a filter'
     local spelling
-    for spelling in $'bats --tap \\\n    --filter another "$BATS_FILE"' $'bats --tap \\\n    -f another "$BATS_FILE"' $'args=(--filter another)\nbats "${args[@]}" "$BATS_FILE"' 'bats --negative-filter scripts "$BATS_FILE"' '"$BATS" -f another "$BATS_FILE"'; do
+    for spelling in $'bats --tap \\\n    --filter another "$BATS_FILE"' $'bats --tap \\\n    -f another "$BATS_FILE"' $'args=(--tap -f another)\nbats "${args[@]}" "$BATS_FILE"' $'ARGS="-f another"\nbats $ARGS "$BATS_FILE"' '"$BATS_BIN" --tap -f another "$BATS_FILE"' $'args=(--filter another)\nbats "${args[@]}" "$BATS_FILE"' 'bats --negative-filter scripts "$BATS_FILE"' '"$BATS" -f another "$BATS_FILE"'; do
         _tree
         _sub scripts/dev/test-pkg-bats.sh 'bats "$BATS_FILE"' "$spelling"
         _refused 'hands bats a filter'

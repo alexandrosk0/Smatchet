@@ -861,7 +861,7 @@ def read_ledger(tree):
         test_problems, _ = module.check_tests(tree, records)
     except module.LedgerError as error:
         raise GateError("the ledger of release escapes cannot be read: %s" % error)
-    except (TypeError, ValueError, KeyError, IndexError, RecursionError) as error:
+    except (TypeError, ValueError, KeyError, IndexError, AttributeError, RecursionError) as error:
         # A record in a shape the reader did not expect must end as "could not decide", in every
         # mode, and not as a traceback.
         raise GateError("the ledger of release escapes cannot be read: %s" % type(error).__name__)
@@ -874,7 +874,7 @@ def _plain_cell(text, limit=600):
     a key, which the record's author chose: control characters go, and so does what would end the
     cell, start markup or make a link."""
     text = "".join(char for char in str(text) if not unicodedata.category(char).startswith("C"))
-    for old, new in (("|", "/"), ("<", "("), (">", ")"), ("](", "] ("), ("![", "! ["), ("://", ": //")):
+    for old, new in (("|", "/"), ("<", "("), (">", ")"), ("](", "] ("), ("![", "! ["), ("://", ": //"), ("www.", "www ."), ("@", " @ ")):
         text = text.replace(old, new)
     return text[:limit] + ("..." if len(text) > limit else "")
 
