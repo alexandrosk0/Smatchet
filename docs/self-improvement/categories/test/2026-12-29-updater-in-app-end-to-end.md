@@ -22,6 +22,10 @@ Lines of `AttachmentAppUpdateService.cpp` that no test reaches for these reasons
 
 A Windows lane that runs a UI-test build with a throwaway root certificate in the runner's store and an HTTPS interception proxy (`HTTPS_PROXY`) answering for the two GitHub hosts with a stand-in feed and a test-signed installer; the ImGui Test Engine opens the dialog and presses the button; the test waits for the installer process and drives or pre-answers its wizard. It needs a certificate revocation answer the build accepts, and a decision on whether a test build may pass the installer a silent switch. Smaller first step: a signed test executable in the unit rig, so the publisher pin and the success path of the verify step run.
 
+## Before the first promotion
+
+The promotion counts an open Issue that names the version as a regression report (`release-gate.json` § `staged_exposure.regression_issues`). Many of the owner's own open Issues name 0.8.0 as the version they were found in or planned for. Read the list the promotion's dry run prints before the first real promotion: each such Issue is closed, reworded, or named as `#N` in `allow_open_regressions`.
+
 ## Evidence
 
 - `Source/Core/src/AttachmentAppUpdateService.cpp` (`DownloadAndLaunchInstallerUpdate`, `DownloadInstallerFileImpl`, `VerifyAndLaunchInstallerImpl`)

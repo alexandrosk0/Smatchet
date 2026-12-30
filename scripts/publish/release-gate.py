@@ -60,6 +60,7 @@ import subprocess
 import sys
 import tempfile
 import time
+import unicodedata
 import urllib.parse
 
 EXIT_PROVEN = 0
@@ -822,6 +823,10 @@ def render_report(result, mode, tag, note=None):
 
 
 def emit(text, summary_file):
+    # The runner takes `##[command]...` as a workflow command wherever it stands in a line of the
+    # log, and an issue's title or a run's name can carry one. No report of this script needs the
+    # sequence, so it is broken up in every report: what is printed here and written to the summary.
+    text = text.replace("##[", "## [")
     print(text)
     if summary_file:
         try:
@@ -1360,6 +1365,37 @@ def _waiver_line(name, reason, actor, what):
             % (what, name, actor or "an unnamed actor", reason))
 
 
+# Characters that draw nothing and are not of a control or format category: fillers, the blank
+# Braille pattern, the combining grapheme joiner, the Khmer inherent vowels, and the variation
+# selectors (Mongolian, the basic sixteen and the supplement).
+_INVISIBLE = frozenset(
+    "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
+    + "".join(chr(code) for span in ((0x180B, 0x1810), (0xFE00, 0xFE10), (0xE0100, 0xE01F0))
+              for code in range(*span)))
+
+
+def _inert_title(title, limit=80):
+    """An issue's title as text that does nothing where it is shown. Anyone can write a title, and
+    it is shown in the summary the promotion is decided from and in the job log. One line, no
+    control or formatting characters, at most `limit` characters, inside a Markdown code span whose
+    fence is longer than any run of backticks in it: no link, tag, mention or emphasis is rendered.
+    The runner reads a workflow command from a line of the log that starts with `::`, and from
+    `##[` anywhere in a line. Callers put a title only after fixed text, so it never starts a line,
+    and hand the line to emit(), which breaks up `##[`; the invisible characters that could hide
+    that sequence from emit() are removed here."""
+    text = " ".join(str(title).split())
+    text = "".join(char for char in text
+                   if not unicodedata.category(char).startswith("C") and char not in _INVISIBLE)
+    text = " ".join(text.split())[:limit].strip()
+    if not text:
+        return "(no title)"
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    if longest == 0:
+        return "`%s`" % text
+    fence = "`" * (longest + 1)
+    return "%s %s %s" % (fence, text, fence)
+
+
 def cmd_promote(options):
     manifest = load_manifest(options.manifest)
     repo, tag = options.repo, options.tag
@@ -1431,8 +1467,7 @@ def cmd_promote(options):
     regressions, since = _regression_issues(manifest, repo, version, published)
 
     def titles(issues):
-        return ", ".join("#%d \"%s\"" % (issue["number"], " ".join(str(issue.get("title")).split())[:80])
-                         for issue in issues)
+        return ", ".join("#%d %s" % (issue["number"], _inert_title(issue.get("title"))) for issue in issues)
 
     named = titles(regressions)
     if since:

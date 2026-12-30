@@ -91,8 +91,75 @@ _issue() { _edit --argjson n "$1" --arg t "$2" --arg b "${3:-}" --argjson l "${4
                        {number: 78, title: "An old report", body: "", labels: [], user: {login: "u"}, created_at: "2001-01-01T00:00:00Z"}]'
     _promote
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"the rule does not count (1; read them before promoting): #77 \"Window is blank after the update\""* ]]
+    [[ "$output" == *"the rule does not count (1; read them before promoting): #77 \`Window is blank after the update\`"* ]]
     [[ "$output" != *"#78"* ]]
+}
+
+@test "promote: an issue title is shown as inert text and never starts a line of the log" {
+    # Anyone can write a title. One names the version and blocks; one does not and is only listed.
+    _issue 61 '::error::0.8.0 [click](https://example.invalid) <b>x</b> ``code`` @owner' ''
+    _edit --arg t "$(printf '::warning::second line\n::error::third\033[31m <b>bold</b> %0120d' 7)" \
+        '.issues += [{number: 62, title: $t, body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"}]'
+    export GITHUB_STEP_SUMMARY="$W/summary.md"
+    run python3 "$GATE" promote --manifest "$MANIFEST" --repo o/r --tag v0.8.0 --actor owner --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ] || { echo "status $status: $output"; false; }
+    # The runner reads a command from a line that starts with `::`, and from `##[` anywhere in a line.
+    if grep -nE '^[[:space:]]*::' <<<"$output"; then false; fi
+    if grep -nE '^[[:space:]]*::' "$W/summary.md"; then false; fi
+    if grep -nF '##[' <<<"$output"; then false; fi
+    if grep -nF '##[' "$W/summary.md"; then false; fi
+    # Each title sits in a code span whose fence is longer than any backtick run inside it.
+    local shown='#61 ``` ::error::0.8.0 [click](https://example.invalid) <b>x</b> ``code`` @owner ```'
+    [[ "$output" == *"$shown"* ]] || { echo "$output"; false; }
+    grep -qF -- "$shown" "$W/summary.md"
+    # One line, no control character, at most 80 characters of the title.
+    local second; second="$(grep -oE '#62 `[^`]*`' "$W/summary.md")"
+    [[ "$second" == '#62 `::warning::second line ::error::third[31m <b>bold</b> 0000'* ]] || { echo "$second"; false; }
+    [ "${#second}" -eq 86 ]
+    if grep -q $'\033' "$W/summary.md"; then false; fi
+    [ -z "$(_patches)" ]
+}
+
+@test "promote: a title cannot give the runner a command from the middle of a line" {
+    # `##[...]` is a command wherever it stands; a zero-width space must not hide it, and a title
+    # that names the version (a blocker) is printed on another line than one that does not.
+    _issue 65 'Crash in 0.8.0 ##[error]Promotion aborted' ''
+    _edit '.issues += [{number: 66, title: "x ##\u200b[add-mask]", body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"},
+                       {number: 67, title: "y ###[stop-commands]t ##[set-env name=A]b", body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"},
+                       {number: 68, title: "\u3164\u2800\ufe0f", body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"}]'
+    run python3 "$GATE" promote --manifest "$MANIFEST" --repo o/r --tag v0.8.0 --actor owner --summary-file "$W/summary.md"
+    [ "$status" -eq 1 ] || { echo "status $status: $output"; false; }
+    if grep -nF '##[' <<<"$output"; then false; fi
+    if grep -nF '##[' "$W/summary.md"; then false; fi
+    [[ "$output" == *'#65 `Crash in 0.8.0 ## [error]Promotion aborted`'* ]] || { echo "$output"; false; }
+    [[ "$output" == *'#66 `x ## [add-mask]`, #67 `y ### [stop-commands]t ## [set-env name=A]b`, #68 (no title)'* ]] || { echo "$output"; false; }
+    [ -z "$(_patches)" ]
+    # A variation selector from the supplement draws nothing either, and hides nothing.
+    _world 8 > "$W/world.json"
+    _edit '.issues += [{number: 69, title: "z ##\udb40\udd00[add-path]/tmp", body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"}]'
+    _promote
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    if grep -nF '##[' <<<"$output"; then false; fi
+    [[ "$output" == *'#69 `z ## [add-path]/tmp`'* ]] || { echo "$output"; false; }
+}
+
+@test "promote: text that is not a title cannot give the runner a command either" {
+    # A waiver's reason is written by whoever starts the run and goes into the report as it is.
+    _world 1 > "$W/world.json"
+    run python3 "$GATE" promote --manifest "$MANIFEST" --repo o/r --tag v0.8.0 --actor owner --summary-file "$W/summary.md" \
+        --allow-early-promotion 'The fix cannot wait ##[error]x for the seven days.'
+    [ "$status" -eq 0 ] || { echo "status $status: $output"; false; }
+    [[ "$output" == *'The fix cannot wait ## [error]x for the seven days.'* ]] || { echo "$output"; false; }
+    if grep -nF '##[' <<<"$output"; then false; fi
+    if grep -nF '##[' "$W/summary.md"; then false; fi
+}
+
+@test "promote: a title that is empty or only control characters is still listed" {
+    _edit '.issues += [{number: 63, title: "\u0007\u200b", body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"},
+                       {number: 64, title: null, body: "", labels: [], user: {login: "u"}, created_at: "2099-01-01T00:00:00Z"}]'
+    _promote
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [[ "$output" == *"#63 (no title), #64 \`None\`"* ]] || { echo "$output"; false; }
 }
 
 # ---------------------------------------------------------------- promote: the way through
