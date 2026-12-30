@@ -7,9 +7,11 @@
 #include "AppController.h"
 #include "ClipboardAttachmentSource.h"
 #include "Commands/Scenarios/UiTestScenario.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "DraftStore.h"
 #include "FakeNetworkSwitch.h"
 #include "FakeTrackerClient.h"
+#include "GridContextDepsAdapter.h"
 #include "ITrackerCollaboration.h"
 #include "MainThreadDispatcher.h"
 #include "PendingActionTypes.h"
@@ -801,6 +803,75 @@ void RegisterDropWhilePosting(ImGuiTestEngine* engine) {
         fx.Fake().HoldAddComment(std::shared_future<void>());
         SmatchetToastManager::Instance().DismissAllLive();
         CloseComments(ctx);
+    };
+}
+
+std::string KeptComment(const std::string& scope) {
+    smatchet::drafts::DraftEntry entry;
+    return smatchet::drafts::Get("comments", scope, entry) ? entry.Text : std::string();
+}
+
+// The pane's site key becomes more precise while a comment from an earlier open is being posted: its result still finds
+// the kept text it was sent from, so nothing invites posting it twice. The draft follows the key afterwards, but never
+// over another one that waits there.
+void RegisterKeyChangeWhilePosting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "AttachmentComments", "SiteKeyChange_WhilePostingKeepsTheDraftWithIt");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        CommentsFixture fx(ctx);
+        if (!fx.Ready()) {
+            return;
+        }
+        GridContextDepsAdapter deps(fx.App());
+        const std::string before = deps.CacheBackendKey();
+        const std::string known = smatchet::cache_keys::CacheBackendKeyKind(before) + "@known.example.com";
+        const std::string early = smatchet::cache_keys::CacheBackendKeyKind(before);
+        const std::string earlyScope = early + "|" + kIssue;
+        const std::string knownScope = known + "|" + kIssue;
+        deps.SetCacheBackendKey(early);
+        ctx->Yield(2);
+        std::promise<void> gate;
+        fx.Fake().HoldAddComment(gate.get_future().share());
+        OpenGate open{gate};
+        const std::size_t postsBefore = fx.Fake().AddCommentCallCount();
+        if (OpenAndType(ctx, fx.App(), "held post")) {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return fx.Fake().AddCommentCallCount() == postsBefore + 1; }, 600));
+            OpenCommentsModal(fx.App(), "OFF-2"); // closes it while the post runs
+            ctx->Yield(3);
+            OpenCommentsModal(fx.App(), kIssue);
+            ctx->Yield(3);
+            deps.SetCacheBackendKey(known);
+            ctx->Yield(3);
+            IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PaneKey.c_str(), known.c_str());
+            IM_CHECK_STR_EQ_NO_RET(KeptComment(earlyScope).c_str(), "held post");
+            IM_CHECK_STR_EQ_NO_RET(KeptComment(knownScope).c_str(), "");
+        }
+        open.Open();
+        IM_CHECK_NO_RET(YieldUntil(ctx, [&] { return KeptComment(earlyScope).empty(); }, 600));
+        fx.Fake().HoldAddComment(std::shared_future<void>());
+        ctx->Yield(3);
+        IM_CHECK_STR_EQ_NO_RET(KeptComment(knownScope).c_str(), "");
+        SmatchetToastManager::Instance().DismissAllLive();
+        CloseComments(ctx);
+
+        // No post runs any more: the text typed next moves along.
+        for (const bool otherWaits : {false, true}) {
+            deps.SetCacheBackendKey(early);
+            ctx->Yield(2);
+            if (OpenAndType(ctx, fx.App(), "next one")) {
+                const std::string other = otherWaits ? "another draft" : "";
+                smatchet::drafts::Put("comments", knownScope, other);
+                deps.SetCacheBackendKey(known);
+                ctx->Yield(3);
+                IM_CHECK_STR_EQ_NO_RET(KeptComment(knownScope).c_str(), otherWaits ? other.c_str() : "next one");
+                IM_CHECK_STR_EQ_NO_RET(KeptComment(earlyScope).c_str(), otherWaits ? "next one" : "");
+            }
+            CloseComments(ctx);
+            smatchet::drafts::Erase("comments", knownScope);
+            smatchet::drafts::Erase("comments", earlyScope);
+        }
+        deps.SetCacheBackendKey(before);
+        ctx->Yield(2);
     };
 }
 
@@ -1710,6 +1781,7 @@ extern "C" void SmatchetRegisterAttachmentCommentsTests(ImGuiTestEngine* engine)
     RegisterPasteShiftInsert(engine);
     RegisterPreparingWaits(engine);
     RegisterDropWhilePosting(engine);
+    RegisterKeyChangeWhilePosting(engine);
     RegisterReopenWhilePosting(engine);
     RegisterDiscardWhilePosting(engine);
     RegisterOfflinePostQueues(engine);

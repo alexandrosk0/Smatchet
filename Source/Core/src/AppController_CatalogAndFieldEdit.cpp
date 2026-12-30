@@ -1952,9 +1952,15 @@ template <typename T>
 Result<T, TrackerError>
 AppController::callCollaborationOn_(const GridLiveContext& ctx, const char* what, const std::string& subject,
                                     const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const {
-    using CallResult = Result<T, TrackerError>;
     // Latch: a live tracker swap (SetBackend) must not free the backend mid-call (ADR 0012).
-    const std::shared_ptr<ITrackerBackend> backend = std::atomic_load(&ctx.Backend);
+    return callCollaborationOnBackend_<T>(std::atomic_load(&ctx.Backend), what, subject, call);
+}
+
+template <typename T>
+Result<T, TrackerError> AppController::callCollaborationOnBackend_(
+    const std::shared_ptr<ITrackerBackend>& backend, const char* what, const std::string& subject,
+    const std::function<Result<T, TrackerError>(ITrackerCollaboration&)>& call) const {
+    using CallResult = Result<T, TrackerError>;
     if (!backend) {
         // Backend-agnostic wording (issue #2065): these calls are reached on Linear / GitHub / Plane too.
         return CallResult::Err(TrackerErrorInvalidRequest("Tracker backend is not initialized."));
@@ -2081,7 +2087,27 @@ AppController::FetchIssueCommentsTyped(const std::string& issueKey) {
         [&issueKey](ITrackerCollaboration& collab) { return collab.FetchIssueComments(issueKey); });
 }
 
+Result<std::vector<TrackerIssueComment>, TrackerError>
+AppController::FetchIssueCommentsTyped(const PendingActionTarget& target, const std::string& issueKey) {
+    return callCollaborationOnBackend_<std::vector<TrackerIssueComment>>(
+        target.Backend, "FetchIssueComments", issueKey,
+        [&issueKey](ITrackerCollaboration& collab) { return collab.FetchIssueComments(issueKey); });
+}
+
 void AppController::UpdateCachedCommentsFromThread(const std::string& paneKey, const std::string& issueId,
+                                                   const std::vector<TrackerIssueComment>& comments,
+                                                   bool afterOwnPost) {
+    const PendingActionTarget shown = LatchPendingActionTarget(); // a later swap is refused by its generation
+    if (shown.BackendKey != paneKey && // the same user may have become known since the thread was asked for
+        !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), paneKey, shown.BackendKey)) {
+        LOG_INFO("Comments of '%s' arrived after the pane switched tracker, site or account; not stored",
+                 issueId.c_str());
+        return;
+    }
+    UpdateCachedCommentsFromThread(shown, issueId, comments, afterOwnPost);
+}
+
+void AppController::UpdateCachedCommentsFromThread(const PendingActionTarget& target, const std::string& issueId,
                                                    const std::vector<TrackerIssueComment>& comments,
                                                    bool afterOwnPost) {
     // issue-comments fix (#1291, extended) — after a comment-thread fetch (comments modal open,
@@ -2092,15 +2118,11 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& paneKey, c
     // uses), never per frame. Called on the UI thread from a main-thread post-back (mirrors the
     // optimistic-update pattern: mutate a ticket copy → UpdateTicket → SaveTicket + grid refresh).
     // Skips when both values are unchanged, so a routine modal-open fetch causes no grid churn.
-    GridLiveContext& ctx = focusedContext();
-    const LatchedBackend shown = ctx.LatchBackend(); // before the rows: a later swap is refused by its generation
-    if (shown.CacheKey != paneKey && // the same user may have become known since the thread was asked for
-        !smatchet::cache_keys::IsSameLinearSiteIdentified(ConfigManager::Load(), paneKey, shown.CacheKey)) {
-        LOG_INFO("Comments of '%s' arrived after the pane switched tracker, site or account; not stored",
-                 issueId.c_str());
+    if (!ShowsRowsOf_(target.BackendKey)) {
+        LOG_INFO("Comments of '%s' are not stored: the settings name another Linear user by now", issueId.c_str());
         return;
     }
-    std::shared_ptr<const std::vector<CachedTicket>> snapshot = GetActiveTicketsSnapshot();
+    const std::shared_ptr<const std::vector<CachedTicket>> snapshot = TicketsSnapshotForTarget_(target);
     if (!snapshot) {
         return;
     }
@@ -2130,7 +2152,9 @@ void AppController::UpdateCachedCommentsFromThread(const std::string& paneKey, c
         } else {
             updated.fieldRichValues[kCommentThreadRichKey] = newThread;
         }
-        UpdateTicketInContext_(ctx, shown.Generation, updated, /*userEdit=*/afterOwnPost);
+        if (GridLiveContext* const ctx = liveContextForTarget_(target)) {
+            UpdateTicketInContext_(*ctx, target.BackendGeneration, updated, /*userEdit=*/afterOwnPost);
+        }
         return;
     }
 }

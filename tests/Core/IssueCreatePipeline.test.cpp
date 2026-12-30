@@ -155,3 +155,24 @@ TEST_CASE("AttachmentFailureSummary names the first file by name only and caps t
     const std::string capped = AttachmentFailureSummary(longReason);
     CHECK(capped == "1 attachment(s) not uploaded: a.png: " + std::string(199, 'x') + "...");
 }
+
+TEST_CASE("PartialFailureSummary names the first field, then the files") {
+    IssueCreateResult r;
+    CHECK_FALSE(HasPartialFailure(r));
+    CHECK(PartialFailureSummary(r).empty());
+
+    FieldStepFailure status;
+    status.FieldId = "status";
+    status.FieldName = "Status";
+    status.Value = "10001";
+    status.ShownValue = "Done";
+    status.Error = TrackerErrorInvalidRequest("no such transition");
+    r.FieldFailures.push_back(status);
+    CHECK(HasPartialFailure(r));
+    CHECK(PartialFailureSummary(r) == "1 field(s) not set: Status (Done): no such transition");
+
+    r.FieldsQueued = 1;
+    r.AttachmentFailures.emplace_back("a.png", "HTTP 413");
+    CHECK(PartialFailureSummary(r) == "1 field(s) not set: Status (Done): no such transition Waiting in the offline "
+                                      "queue to be sent: 1. 1 attachment(s) not uploaded: a.png: HTTP 413");
+}

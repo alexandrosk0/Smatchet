@@ -1,6 +1,7 @@
 #include "IssueTableSerializer.h"
 
 #include "Json/BoundedJsonParse.h"
+#include "ParentHierarchyPure.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -72,7 +73,8 @@ void ApplyKeyValueToDraft(IssueDraft& draft, const std::string& key, const std::
         // pipeline falls back to name.
         draft.IssueTypeId.clear();
     } else if (key == "parent") {
-        draft.ParentKey = value;
+        // An exported cell reads "KEY - Summary"; the tracker is sent the key.
+        draft.ParentKey = ParentHierarchyPure::ParentKeyFromFieldValue(value);
     } else if (key == "attachments") {
         if (value.empty())
             return;

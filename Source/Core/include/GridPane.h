@@ -29,6 +29,10 @@
 #include <vector>
 #include <unordered_set>
 
+/// A run of its view's query that a pane owes: a command gave it the view, or asked for a refresh, before the pane had
+/// the focus. `Full` downloads every ticket again.
+enum class PaneViewRun { None, Changed, Full };
+
 /// Deferred pane-creation request (pane-backend-picker Slice 1, ADR-0018 extension).
 /// Latched by the "+" UI / pane commands and applied AFTER the pane loop by
 /// ApplyPaneAddAndCloseRequestsCore — never mid-frame. sourceId.empty() is the
@@ -46,6 +50,12 @@ struct PaneAddRequest {
     /// Tab label for the new pane; empty = derive it from the view as usual. Set by `pane.reopen` so a
     /// tab the user renamed keeps its label. Applied with `titleOverridden`, like `pane.rename`.
     std::string targetTitle;
+    /// Not None: a command picked `targetViewId` after the pane was requested, and the new pane runs its query this
+    /// way.
+    PaneViewRun targetViewRun = PaneViewRun::None;
+    /// The pane is opened for one view (dropped issue links), so a view command does not change which. A posted
+    /// command can run after the request is made and before the panes are drawn, in one frame.
+    bool viewIsFixed = false;
 };
 
 /// What a closed pane leaves behind so `pane.reopen` can bring it back: its identity (backend and view)
@@ -100,6 +110,9 @@ struct GridPane {
     /// but is reset to the view-derived name on the next launch's first focus sync.
     /// viewId/backendKey still track the live context — only the label is pinned.
     bool titleOverridden = false;
+
+    /// Session-scoped. The pane-window host runs it on its next frame, whichever pane has the focus by then.
+    PaneViewRun viewRunOwed = PaneViewRun::None;
 
     /// False while the loaded views bucket belongs to another tracker than this pane. View ids are unique only within
     /// one tracker's bucket, so an id match says nothing then. Set by SmatchetUI::resolvePaneView on every draw.
@@ -204,6 +217,7 @@ struct GridPane {
     /// part of it (moving a column keeps the draft).
     std::string draftContextViewId;
     std::string draftContextQuery;
+    std::string draftContextBackendKey; ///< `backendKey` when the two were taken
     bool draftContextKnown = false;
     std::chrono::steady_clock::time_point lastGridSortAt{};
 

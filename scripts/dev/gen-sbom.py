@@ -7,8 +7,8 @@
 #
 # Why hand-author instead of run Syft/Trivy over build/_deps?
 #   Smatchet has NO package-manager lockfile: every third-party dependency is a
-#   CMake `FetchContent_Declare` pinned by an immutable `GIT_TAG <sha>` (plus one
-#   plain-HTTP Lua tarball pinned by sha256). A source-tree scanner would have to
+#   CMake `FetchContent_Declare` pinned by an immutable `GIT_TAG <sha>` (plus the
+#   json, libcurl and Lua archives, pinned by sha256). A source-tree scanner would have to
 #   first `configure` the project — which clones ~13 repos over the network and
 #   is slow/flaky in CI — and would still only recover versions from whatever
 #   metadata each upstream happens to ship. The pin set in the CMake files IS the
@@ -118,13 +118,15 @@ def parse_git_deps(root: Path):
     return deps
 
 
-# libcurl is pinned as a release archive, not a git ref (cpr 1.9.2 would otherwise bundle its own
-# 2021 copy). Its three pin values live in one CMake file and are read from there, so the bill of
-# materials cannot drift from what is built.
-CURL_PIN_FILE = "cmake/SmatchetThirdParty.cmake"
-_RE_CURL_VERSION = re.compile(r'^set\(SMATCHET_CURL_VERSION\s+"(\d+\.\d+\.\d+)"\)', re.M)
-_RE_CURL_SHA256 = re.compile(r'^set\(SMATCHET_CURL_SHA256\s+"([0-9a-f]{64})"\)', re.M)
-_RE_CURL_COMMIT = re.compile(r'^set\(SMATCHET_CURL_GIT_COMMIT\s+"([0-9a-f]{40})"\)', re.M)
+# Pinned as release archives, not git refs: libcurl (cpr 1.9.2 would otherwise bundle its own 2021
+# copy) and nlohmann/json (a clone is 331 MB for a header-only library). The three pin values of each
+# live in one CMake file and are read from there, so the bill of materials cannot drift from what is
+# built. Component name, CMake variable prefix, owner, repo, and what the version starts with.
+ARCHIVE_PIN_FILE = "cmake/SmatchetThirdParty.cmake"
+ARCHIVE_PINS = [
+    ("json", "SMATCHET_JSON", "nlohmann", "json", "v"),
+    ("curl", "SMATCHET_CURL", "curl", "curl", ""),
+]
 
 # SQLite ships inside SQLiteCpp as the amalgamation, with no pin of its own. The version is read
 # from the fetched header when the tree has been configured and must match the table below, so a
@@ -140,28 +142,31 @@ class PinError(Exception):
     """A pin the bill of materials must carry could not be read, or disagrees with the tree."""
 
 
-def parse_curl_pin(root: Path):
-    """The libcurl pin from CURL_PIN_FILE. Raises PinError when any of the three values is missing:
-    a bill of materials that silently omitted the HTTP stack would be worse than none."""
-    path = root / CURL_PIN_FILE
+def parse_archive_pins(root: Path):
+    """The dependencies of ARCHIVE_PINS. Raises PinError when any of a pin's three values is missing:
+    a bill of materials that silently omitted the HTTP stack or the JSON parser would be worse than none."""
+    path = root / ARCHIVE_PIN_FILE
     if not path.exists():
-        raise PinError(f"{CURL_PIN_FILE} not found")
+        raise PinError(f"{ARCHIVE_PIN_FILE} not found")
     text = path.read_text(encoding="utf-8", errors="replace")
-    version = _RE_CURL_VERSION.search(text)
-    sha256 = _RE_CURL_SHA256.search(text)
-    commit = _RE_CURL_COMMIT.search(text)
-    if not (version and sha256 and commit):
-        raise PinError(f"{CURL_PIN_FILE}: SMATCHET_CURL_VERSION / _SHA256 / _GIT_COMMIT not all present")
-    return {
-        "name": "curl",
-        "version": version.group(1),
-        "repo_url": "https://github.com/curl/curl",
-        "owner": "curl",
-        "repo": "curl",
-        "commit": commit.group(1),
-        "sha256": sha256.group(1),
-        "source_file": CURL_PIN_FILE,
-    }
+    deps = []
+    for name, prefix, owner, repo, version_prefix in ARCHIVE_PINS:
+        version = re.search(rf'^set\({prefix}_VERSION\s+"(\d+\.\d+\.\d+)"\)', text, re.M)
+        sha256 = re.search(rf'^set\({prefix}_SHA256\s+"([0-9a-f]{{64}})"\)', text, re.M)
+        commit = re.search(rf'^set\({prefix}_GIT_COMMIT\s+"([0-9a-f]{{40}})"\)', text, re.M)
+        if not (version and sha256 and commit):
+            raise PinError(f"{ARCHIVE_PIN_FILE}: {prefix}_VERSION / _SHA256 / _GIT_COMMIT not all present")
+        deps.append({
+            "name": name,
+            "version": version_prefix + version.group(1),
+            "repo_url": f"https://github.com/{owner}/{repo}",
+            "owner": owner,
+            "repo": repo,
+            "commit": commit.group(1),
+            "sha256": sha256.group(1),
+            "source_file": ARCHIVE_PIN_FILE,
+        })
+    return deps
 
 
 def sqlite_dep(root: Path):
@@ -308,7 +313,7 @@ def main():
 
     root = Path(args.repo_root) if args.repo_root else Path(__file__).resolve().parents[2]
     try:
-        deps = parse_git_deps(root) + [parse_curl_pin(root), sqlite_dep(root)] + supplemental_deps()
+        deps = parse_git_deps(root) + parse_archive_pins(root) + [sqlite_dep(root)] + supplemental_deps()
     except PinError as e:
         print(f"gen-sbom: ERROR — {e}", file=sys.stderr)
         return 2

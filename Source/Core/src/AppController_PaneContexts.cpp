@@ -916,11 +916,11 @@ std::shared_ptr<const ViewDefinition> AppController::GetPaneResolvedView(const s
 }
 
 void AppController::SyncPaneWithBackend(const std::string& paneId, const TrackerConfig* configOverride,
-                                        const ViewsStore* viewsOverride) {
+                                        const ViewsStore* viewsOverride, smatchet::sync::SyncMode mode) {
     std::map<std::string, std::unique_ptr<GridLiveContext>>::iterator it = gridContexts_.find(paneId);
     if (it != gridContexts_.end() && it->second->ticketSync_) {
         noteRequestedSyncSite_(*it->second, configOverride);
-        it->second->ticketSync_->SyncWithBackend(configOverride, viewsOverride);
+        it->second->ticketSync_->SyncWithBackend(configOverride, viewsOverride, mode);
     }
 }
 

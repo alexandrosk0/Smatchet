@@ -379,6 +379,25 @@ TEST_CASE("DraftStore: the new issue of a window that has ended comes up in the 
     CHECK(TextOf(saved, kDescription, "popup") == "its text");
 }
 
+TEST_CASE("DraftStore: a new issue whose window ended while it was being created still says so in the next one") {
+    StoreFile file;
+    DraftMap before;
+    before.Put(kSummary, "popup.2", "left behind", "", 100);
+    before.Put("quickcreate.maybe_created", "popup.2", "1", "", 100); // set as the create starts (#3255)
+    before.Put("quickcreate.mention_site", "popup.2", "their-site", "", 100);
+    file.Write(before);
+    StartAndWait(file.Path);
+    REQUIRE(WaitAndTake(std::chrono::seconds(10)));
+    CHECK(KeptHere(kSummary) == "left behind");
+    CHECK(KeptHere("quickcreate.maybe_created") == "1"); // or the user would create it again, unwarned
+    CHECK(KeptHere("quickcreate.mention_site") == "their-site");
+    Stop();
+
+    const DraftMap saved = file.Read();
+    CHECK(saved.Size() == 3);
+    CHECK(TextOf(saved, "quickcreate.maybe_created", "popup") == "1");
+}
+
 TEST_CASE("DraftStore: a window's own new issue is not replaced by one that was left behind") {
     StoreFile file;
     DraftMap before;
@@ -421,11 +440,14 @@ TEST_CASE("DraftStore: an ended window's number is free again once nobody waits 
     const auto takes = [&file, &other] {
         return FileLease::TryAcquire(file.Path + ".window1.lock", other) == FileLease::Result::Held;
     };
+    // Each look takes the number itself for a moment. The store looks at once, and only once more two seconds later
+    // when it finds it taken: let it go first, then look rarely, until that second time is over too.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
     bool heldForTheOffer = false;
-    for (int i = 0; i < 400 && !heldForTheOffer; ++i) {
+    for (int i = 0; i < 60 && !heldForTheOffer; ++i) {
         heldForTheOffer = !takes();
         other.reset();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     CHECK(heldForTheOffer);
     bool free = false;

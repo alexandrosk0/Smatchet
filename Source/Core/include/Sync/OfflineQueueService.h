@@ -121,9 +121,9 @@ class OfflineQueueService {
 
     /// Move selected dead-letter rows back to the active offline queue (attempts reset to 0).
     /// Each row keeps its ORIGINAL `backend_key` (multi-grid Slice 1c) — never the focused
-    /// context's key — and is re-queued as a fresh create (`ExistingIssueKey` + issuekey/key
-    /// field values scrubbed, the dead-letter restore UI contract; the scrub itself runs
-    /// inside `LocalCacheManager::RestoreDeadPendingCreate`'s transaction, CR-959).
+    /// context's key. A new issue is re-queued without stray issuekey/key field values; an
+    /// update keeps the key of the issue it is for (#2938). The scrub runs inside
+    /// `LocalCacheManager::RestoreDeadPendingCreate`'s transaction, CR-959.
     ::DeadLetterRestoreSummary RestoreDeadPendingCreates(const std::vector<std::int64_t>& originalIds);
 
     /// Field-edit twin of `RestoreDeadPendingCreates`: move selected dead-letter field-edit
@@ -450,6 +450,13 @@ class OfflineQueueService {
     void ReplayOneCreate(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                          const std::vector<TrackerField>& catalog, const std::string& backendKey,
                          IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
+    /// The issue exists without some of its fields (its status, a sprint): each one that failed for a moment is queued
+    /// as a field edit. A refused one goes to the failed list of `failedList`, or stays with the caller when that is
+    /// null (a live create, whose window says so). Counts both in `result` and marks what has a row now
+    /// (FieldStepFailure::Kept), so a second call stores only the rest. `account` is the create's
+    /// (IssueDraft::QueuedAccount); throws nothing, as the issue exists.
+    void KeepFieldFailures(const std::string& backendKey, const std::string& account, ISyncCache* failedList,
+                           IssueCreateResult& result);
     /// ReplayOneCreate, unless a draft holds the row: then false, and the row stays queued.
     bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                                 const std::vector<TrackerField>& catalog, const std::string& backendKey,
@@ -458,7 +465,8 @@ class OfflineQueueService {
     void FinishReplayedCreate(const PendingCreate& pc, ISyncCache& cache, const std::string& backendKey,
                               const IssueCreateResult& result, IOfflineQueueDeps& depsRef, CreateReplayTally& tally);
     /// Settle the row of a create that is on the tracker: deleted, unless a file in `unsaved` (positions in
-    /// `result.AttachmentLeftovers`) still needs it as the only record that names its copy.
+    /// `result.AttachmentLeftovers`) still needs it as the only record that names its copy, or a failed field has no
+    /// row of its own yet.
     bool SettleSentCreate(const PendingCreate& pc, ISyncCache& cache, const IssueCreateResult& result,
                           const std::vector<std::size_t>& unsaved, IOfflineQueueDeps& depsRef,
                           CreateReplayTally& tally);

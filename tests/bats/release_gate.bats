@@ -813,6 +813,9 @@ _with_issue() { # <title> [author]
 }
 
 @test "findings: an issue list the gate cannot read is an error, never a pass" {
+    jq 'del(.open_issues)' "$W/green.json" > "$W/case.json" # not the same as "none open"
+    _eval "$W/case.json"
+    [ "$status" -eq 3 ]
     jq '.open_issues = "none"' "$W/green.json" > "$W/case.json"
     _eval "$W/case.json"
     [ "$status" -eq 3 ]
@@ -857,18 +860,36 @@ _with_issue() { # <title> [author]
     _with_issue "TSan Linux nightly failed (race, test or build break on develop)" > "$W/p1.json"
     export FAKE_GH_PHASES="$W/p1.json"
     _gate_run --dispatch --wait-minutes 5 --actor some-owner --summary-file "$W/summary.md" \
-        --allow-open-findings 'fixed in #3500; the issue is kept open to watch one more `nightly`'
+        --allow-open-findings 'fixed in #3500; #3400 is kept open to watch one more `nightly`'
     [ "$status" -eq 0 ] || { echo "$output"; false; }
     grep -q 'allow_open_findings' "$W/summary.md"
     grep -q 'some-owner' "$W/summary.md"
     grep -q '#3400' "$W/summary.md"
-    grep -qF "the issue is kept open to watch one more 'nightly'" "$W/summary.md"
+    grep -qF "#3400 is kept open to watch one more 'nightly'" "$W/summary.md"
     # Everything else is still enforced.
     jq '(.runs[] | select(.path | endswith("/perf-full.yml")) | .conclusion) = "failure"' "$W/p1.json" > "$W/p2.json"
     export FAKE_GH_PHASES="$W/p2.json"
-    _gate_run --dispatch --wait-minutes 5 --allow-open-findings 'fixed in #3500, the issue stays open for a week'
+    _gate_run --dispatch --wait-minutes 5 --allow-open-findings 'fixed in #3500, #3400 stays open for a week'
     [ "$status" -eq 1 ]
     [[ "$output" == *"perf-full.yml"* ]]
+}
+
+@test "run: allow_open_findings waives only the issues its reason names" {
+    _with_issue "Monkey nightly found a defect" | jq '.open_issues += [.open_issues[0] + {number: 34000}]' > "$W/p1.json"
+    export FAKE_GH_PHASES="$W/p1.json"
+    # Neither: `#340` and `#34000` are other issues than #3400.
+    _gate_run --allow-open-findings 'the crash is in the test harness, see #340'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" != *"WAIVED"* ]]
+    [[ "$output" == *"names the issue as #3400"* ]] || { echo "$output"; false; }
+    # One of the two: the other still refuses.
+    _gate_run --allow-open-findings 'the crash of #3400 is in the test harness'
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"WAIVED"* ]]
+    [[ "$output" == *"names the issue as #34000"* ]]
+    [[ "$output" != *"names the issue as #3400"[!0]* ]]
+    _gate_run --allow-open-findings 'the crash of #3400 and #34000 is in the test harness'
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
 }
 
 @test "run: allow_open_findings needs a sentence, like the other override" {

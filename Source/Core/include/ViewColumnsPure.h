@@ -61,9 +61,9 @@ inline float EffectiveColumnWidth(const ViewDefinition& view, const std::string&
 
 /// True when a captured width differs from what we asked ImGui to render meaningfully enough
 /// to persist. `requested` is the width the grid setup pushed via TableSetupColumn this frame;
-/// `given` is ImGui's WidthGiven read back after layout. On an untouched column these are
-/// equal (or within layout-clamp noise), so this returns false on every frame with no user
-/// interaction — the direct fix for the phantom "unsaved changes" strip on launch.
+/// `given` is the column's own width read back after layout, before ImGui caps it to the visible room. On an untouched
+/// column these are equal (or within layout-clamp noise), so this returns false on every frame with no user interaction
+/// — the direct fix for the phantom "unsaved changes" strip on launch.
 inline bool ShouldCaptureColumnWidth(float requested, float given, float tolPx) {
     return std::fabs(requested - given) > tolPx;
 }

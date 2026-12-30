@@ -53,15 +53,18 @@ echo "[test-ui-data-dependent-windows] launching ephemeral Smatchet (port $TEST_
 # child that outlives the CLI cannot hold a `$(...)` pipe open forever (infra
 # 2026-12-11-bucket-e-timeout-520-does-not-bound-spawn-child). A killed run prints no envelope and
 # fails below like any other. Override the bound via UI_TEST_TIMEOUT.
-RUN_TIMEOUT="${UI_TEST_TIMEOUT:-240}"
+# Wall-clock budget of the --spawn run. Without --timeout the CLI derives 40 s from the frame count, which this
+# group outgrows under llvmpipe on CI. The outer bound adds 180 s for the spawn's ready / dispatch / quit steps.
+SPAWN_TIMEOUT_MS="${UI_TEST_SPAWN_TIMEOUT_MS:-240000}"
+RUN_TIMEOUT="${UI_TEST_TIMEOUT:-$((SPAWN_TIMEOUT_MS / 1000 + 180))}"
 if [ -f "$FIXTURE" ]; then
     echo "  fixture: $FIXTURE (New Issue Draft row test enabled)"
     SMATCHET_TEST_JIRA_BACKEND_FIXTURE="$FIXTURE" ui_test_capture "$RUN_TIMEOUT" \
-        "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+        "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
         --mcp-port="$TEST_PORT"
 else
     echo "  fixture: NONE at $FIXTURE — New Issue Draft row test will SKIP"
-    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes \
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd ui_test.run --name="$FILTER" --spawn --yes --timeout="$SPAWN_TIMEOUT_MS" \
         --mcp-port="$TEST_PORT"
 fi
 RAW_OUTPUT="$UI_TEST_OUTPUT"

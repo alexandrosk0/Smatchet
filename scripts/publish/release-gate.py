@@ -305,10 +305,11 @@ def _dispatch_hint(workflow, entry, ref):
     return "run it against the commit: gh workflow run %s --ref %s%s" % (workflow, ref or "<tag>", inputs)
 
 
-def evaluate(manifest, snapshot, ref=None, waive_findings=False):
+def evaluate(manifest, snapshot, ref=None, waive_reason=""):
     """Pure decision. Returns {"proven": bool, "blockers": [...], "passed": [...], "waived": [...]}.
 
-    `waive_findings`: open issues filed by the lanes are listed under "waived" and do not block."""
+    `waive_reason`: open issues filed by the lanes that it names as `#N` are listed under "waived" and do
+    not block. The others do."""
     sha = snapshot.get("sha")
     runs = snapshot.get("runs")
     jobs_by_run = snapshot.get("jobs")
@@ -412,9 +413,10 @@ def evaluate(manifest, snapshot, ref=None, waive_findings=False):
 
     blockers.extend(_judge_other_checks(snapshot))
     findings = _judge_open_issues(manifest, snapshot)
-    waived = findings if waive_findings else []
-    if not waive_findings:
-        blockers.extend(findings)
+    waived = []
+    for finding in findings:
+        named = waive_reason and not _unnamed(waive_reason, [_finding_number(finding)])
+        (waived if named else blockers).append(finding)
     return {"sha": sha, "proven": not blockers, "blockers": blockers, "passed": passed, "waived": waived}
 
 
@@ -524,8 +526,8 @@ def _judge_open_issues(manifest, snapshot):
     when the lane passes again. A pass after the last recurrence is also what an intermittent
     finding looks like, so the gate does not guess: an open issue blocks, and closing it is
     the statement that it is fixed."""
-    issues = snapshot.get("open_issues", [])
-    if not isinstance(issues, list):
+    issues = snapshot.get("open_issues")
+    if not isinstance(issues, list):  # one that is missing must not read as "none open"
         raise GateError("snapshot \"open_issues\" must be a list")
     author = manifest["finding_issues"]["author"]
     prefixes = tuple(manifest["finding_issues"]["title_prefixes"])
@@ -545,8 +547,13 @@ def _judge_open_issues(manifest, snapshot):
             % (title, issue.get("updated_at") or "unknown", issue.get("html_url") or "no url"),
             "fix it and close the issue. If it is already fixed, closing it is the statement that it is: "
             "gh issue close %d. To release with it open, start the release by hand with the "
-            "allow_open_findings input set to the reason" % number))
+            "allow_open_findings input set to the reason, which names the issue as #%d" % (number, number)))
     return blockers
+
+
+def _finding_number(finding):
+    """The issue number of a blocker made by _judge_open_issues."""
+    return int(finding["workflow"].split("#")[1])
 
 
 def _judge_other_checks(snapshot):
@@ -866,7 +873,7 @@ def cmd_run(options):
     while True:
         snapshot = collect(manifest, options.repo, options.sha)
         _save_snapshot(snapshot, options.snapshot_out)
-        result = evaluate(manifest, snapshot, options.ref, waive_findings=waiver is not None)
+        result = evaluate(manifest, snapshot, options.ref, waive_reason=options.allow_open_findings)
         if result["proven"]:
             emit(render_report(result, options.mode, options.ref, waiver if result["waived"] else None),
                  options.summary_file)
@@ -983,7 +990,7 @@ def _run_once_without_refusing(options, manifest):
     try:
         snapshot = collect(manifest, options.repo, options.sha)
         _save_snapshot(snapshot, options.snapshot_out)
-        result = evaluate(manifest, snapshot, options.ref, waive_findings=bool(options.allow_open_findings))
+        result = evaluate(manifest, snapshot, options.ref, waive_reason=options.allow_open_findings)
     except GateError as error:
         emit("## Release gate R1: could not decide\n\n%s\n\n%s\n" % (heading, error), options.summary_file)
         return EXIT_PROVEN
@@ -1491,7 +1498,7 @@ def cmd_promote(options):
 
     finding_issues = _list_open_issues(manifest, repo)
     findings = _judge_open_issues(manifest, {"open_issues": finding_issues})
-    finding_numbers = [int(item["workflow"].split("#")[1]) for item in findings]
+    finding_numbers = [_finding_number(item) for item in findings]
     if not findings:
         lines.append("- No open issue filed by a scheduled lane.")
     elif options.allow_open_findings and _unnamed(options.allow_open_findings, finding_numbers):

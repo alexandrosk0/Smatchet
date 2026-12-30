@@ -114,5 +114,12 @@ void SyncGridTableColumnWidths(ImGuiTable* table, const std::vector<float>& widt
     }
 }
 
+float GridColumnWidthBeforeCap(const ImGuiTable& table, int index) {
+    if (index < 0 || index >= table.ColumnsCount) {
+        return 0.0f;
+    }
+    return ImTrunc(ImMax(table.Columns[index].WidthRequest, table.MinColumnWidth));
+}
+
 } // namespace ui
 } // namespace smatchet

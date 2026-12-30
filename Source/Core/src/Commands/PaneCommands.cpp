@@ -221,12 +221,14 @@ void RegisterPaneAddCommand(IMainThreadPoster& poster, UiDrawSession& d, Command
             // ONLY on the success path. A failure return must not leave the latch armed, or the
             // host's ApplyPaneAddAndCloseRequestsCore (keys on !sourceId.empty()) spawns a
             // spurious duplicate pane next frame (issue #1458).
-            const detail::PaneAddDecision decision =
+            detail::PaneAddDecision decision =
                 detail::DecidePaneAddRequest(d.focusedPane().id, acceptBackend, args.value("backend", std::string()),
                                              args.value("view", std::string()), d.cfg);
             if (!decision.Ok) {
                 return CommandResult::Failure(ErrorCode::HandlerError, decision.FailureMessage);
             }
+            SmatchetGridPaneWindows::detail::CarryPickedView(d.gridPanes, d.focusedPaneId, d.paneAddRequest,
+                                                             decision.Request);
             d.paneAddRequest = decision.Request;
             nlohmann::json out;
             out["requested"] = true;

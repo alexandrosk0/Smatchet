@@ -223,7 +223,7 @@ int SpawnAndRunDispatch(httplib::Client& cli, const std::string& commandName, co
         EmitErrorToStderr(MakeErrorEnvelope(commandName, "timeout",
                                             "--spawn: no answer within " + std::to_string(readTimeoutSec) + " s.",
                                             "Raise --timeout if the command needs longer."));
-        QuitSpawnedChild(cli, child);
+        QuitTimedOutChild(cli, child);
         return kExitTimeout;
     }
     if (!res || res->status < 200 || res->status >= 300) {
@@ -344,7 +344,7 @@ static int AwaitSpawnResultFile(httplib::Client& cli, const std::string& command
                        {"hint", "Try --timeout=<larger-ms> or --frames=<smaller-n>"}};
     EmitErrorToStderr(errEnv);
     // Still try to quit the spawned app.
-    QuitSpawnedChild(cli, child);
+    QuitTimedOutChild(cli, child);
     return kExitTimeout;
 }
 
