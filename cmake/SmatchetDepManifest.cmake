@@ -28,7 +28,8 @@ function(smatchet_collect_dep_manifest OUT_VAR)
 
     # --- always linked -------------------------------------------------------
     list(APPEND _deps "Dear ImGui|v1.92.7-docking|MIT|https://github.com/ocornut/imgui|v1.92.7-docking")
-    list(APPEND _deps "nlohmann/json|v3.11.3|MIT|https://github.com/nlohmann/json|json v3.11.3")
+    # json's version comes from its pin (cmake/SmatchetThirdParty.cmake), so no drift probe.
+    list(APPEND _deps "nlohmann/json|v${SMATCHET_JSON_VERSION}|MIT|https://github.com/nlohmann/json|-")
     list(APPEND _deps "SQLiteCpp|3.4.0|MIT|https://github.com/SRombauts/SQLiteCpp|SQLiteCpp 3.4.0")
     list(APPEND _deps "SQLite|3.53.4 (bundled with SQLiteCpp)|Public Domain|https://www.sqlite.org|-")
     list(APPEND _deps "cpp-httplib|v0.61.0|MIT|https://github.com/yhirose/cpp-httplib|cpp-httplib v0.61.0")

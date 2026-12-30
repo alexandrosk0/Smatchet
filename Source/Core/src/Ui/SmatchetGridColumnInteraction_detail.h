@@ -31,5 +31,10 @@ void SyncGridTableColumnWidths(ImGuiTable* table, const std::vector<float>& widt
 /// this frame, which the next BeginTable applies; -1 when none. Read after the table's layout.
 int PendingSingleColumnAutoFit(const ImGuiTable* table);
 
+/// The width column `index` was asked to have, in whole pixels like ImGui's WidthGiven, before ImGui caps it to the
+/// room there is: a frozen column never gets wider than the visible part of the table. A drag, an auto-fit and
+/// SyncGridTableColumnWidths change it; a squeezed window does not. 0 when there is no such column.
+float GridColumnWidthBeforeCap(const ImGuiTable& table, int index);
+
 } // namespace ui
 } // namespace smatchet
