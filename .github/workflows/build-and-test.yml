@@ -258,7 +258,9 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 45
+    # With about 400 cache misses the test build takes 22 minutes, ctest 8 and the app build,
+    # which is never cached, 15: 45 cancelled three such runs in the app build.
+    timeout-minutes: 60
 
     steps:
       - name: Checkout
@@ -486,7 +488,8 @@ jobs:
     # develop breakage per the strict-off backstop contract.
     if: ${{ vars.ENABLE_WIN_ARM64_RUNNER == 'true' && needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' && github.event_name != 'pull_request' }}
     runs-on: windows-11-arm
-    timeout-minutes: 60
+    # The slowest good run took 49 minutes.
+    timeout-minutes: 75
 
     env:
       SCCACHE_CACHE_SIZE: 1100M
@@ -1026,7 +1029,8 @@ jobs:
     needs: changes
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
-    timeout-minutes: 30
+    # The slowest good run took 25 minutes. Three quarters of the compiles cannot be cached.
+    timeout-minutes: 40
     permissions:
       contents: read
 
@@ -2691,8 +2695,9 @@ jobs:
     needs: [changes, windows-msvc]
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
-    # An uncached build alone takes about 37 minutes, then ctest runs: 45 cancelled the job in the middle of its tests.
-    timeout-minutes: 70
+    # The build alone took up to 47 minutes and ctest 14; on a slow runner 70 cancelled a
+    # build that was still compiling after 65 minutes, with an eighth of its steps left.
+    timeout-minutes: 100
 
     steps:
       - name: Checkout
