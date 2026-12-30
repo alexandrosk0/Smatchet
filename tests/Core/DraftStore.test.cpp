@@ -440,11 +440,14 @@ TEST_CASE("DraftStore: an ended window's number is free again once nobody waits 
     const auto takes = [&file, &other] {
         return FileLease::TryAcquire(file.Path + ".window1.lock", other) == FileLease::Result::Held;
     };
+    // Each look takes the number itself for a moment. The store looks at once, and only once more two seconds later
+    // when it finds it taken: let it go first, then look rarely, until that second time is over too.
+    std::this_thread::sleep_for(std::chrono::milliseconds(500));
     bool heldForTheOffer = false;
-    for (int i = 0; i < 400 && !heldForTheOffer; ++i) {
+    for (int i = 0; i < 60 && !heldForTheOffer; ++i) {
         heldForTheOffer = !takes();
         other.reset();
-        std::this_thread::sleep_for(std::chrono::milliseconds(5));
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
     }
     CHECK(heldForTheOffer);
     bool free = false;
