@@ -650,6 +650,20 @@ bool queue_detail::MayBeSideFile(fs::file_type type, bool onWindows) {
            (onWindows && type == fs::file_type::none);
 }
 
+bool WalBesideEmptyDatabase(const std::string& dbPath) {
+    std::error_code ec;
+    const std::uintmax_t bytes = fs::file_size(fs::u8path(dbPath), ec);
+    if (!ec && bytes > 0) {
+        return false;
+    }
+    const fs::path wal = fs::u8path(dbPath + "-wal");
+    if (fs::symlink_status(wal, ec).type() == fs::file_type::not_found) {
+        return false;
+    }
+    const std::uintmax_t walBytes = fs::file_size(wal, ec);
+    return ec || walBytes > 0;
+}
+
 bool JournalNamesAnotherFile(const std::string& dbPath) {
     static const unsigned char kJournalMagic[8] = {0xd9, 0xd5, 0x05, 0xf9, 0x20, 0xa1, 0x63, 0xd7};
     std::error_code ec;

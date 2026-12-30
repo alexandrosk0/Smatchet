@@ -215,18 +215,12 @@ namespace {
 /// The cache needs `INSERT ... RETURNING` (SQLite 3.35). The compile-time check covers the SQLite we build against;
 /// this covers the library the process actually loaded, so an older one fails the open (a session-only cache) instead
 /// of failing the first enqueue.
-const std::string& PrepareOpen(const std::string& dbPath, bool ownFile) {
+const std::string& RequireUsableSqlite(const std::string& dbPath) {
     // The memory-only session cache is the fallback for exactly this failure, and its writers fail safely without
     // RETURNING.
     if (dbPath != ":memory:" && sqlite3_libversion_number() < lcm_detail::kMinSqliteVersionNumber) {
         throw std::runtime_error(std::string("SQLite ") + sqlite3_libversion() +
                                  " is too old for the local cache (3.35 or newer is required)");
-    }
-    if (ownFile && dbPath != ":memory:") {
-        lcm_detail::FinishInterruptedQuarantine(dbPath);
-    }
-    if (dbPath != ":memory:") {
-        lcm_detail::PrepareDatabaseFile(dbPath);
     }
     return dbPath;
 }
@@ -234,8 +228,9 @@ const std::string& PrepareOpen(const std::string& dbPath, bool ownFile) {
 } // namespace
 
 LocalCacheManager::LocalCacheManager(const std::string& dbPath, const OpenOptions& options)
-    : keepAlive_(options.KeepAlive), dbPath_(PrepareOpen(dbPath, options.RebuildCorruptFile)),
-      db_(dbPath_, SQLite::OPEN_READWRITE | SQLite::OPEN_CREATE | SQLite::OPEN_FULLMUTEX) {
+    : keepAlive_(options.KeepAlive), dbPath_(RequireUsableSqlite(dbPath)),
+      db_(lcm_detail::OpenDatabaseFile(dbPath_, options.RebuildCorruptFile, options.Abort,
+                                       options.BeforeFirstLockForTest)) {
     LOG_INFO("LocalCacheManager: opening db path=%s", dbPath_.c_str());
     lcm_detail::OpenBusyState busyState;
     busyState.Abort = options.Abort;

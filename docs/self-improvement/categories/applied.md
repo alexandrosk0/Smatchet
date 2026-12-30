@@ -2733,6 +2733,69 @@ Last-reviewed: 2026-12-26
 
   Applied 2026-12-26. Fixed in this pull request (22 suites) and in the-unwilling-agentic-bunch#74 (51 suites), where rule 11 of `test-shell-lint.sh` now accepts a value from `setup` only when nothing before it can fail. With a failing `git` and every such variable pointing at a marker folder, the old suites deleted 77 of 85 folders and the new ones none.
 
+# Opening the cache while another process repairs it
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+A review with random overlapping runs (Linux) found a window that is older than #3487: one process repairs the local cache while another one has just opened the same file and holds no lock yet. `RebuildFreshAfterCorruption` moves the file aside, and the second process goes on in the renamed file (`LocalCacheManager::OpenAt_`), but SQLite looks for the `-wal` by the old name, which now belongs to the fresh file. Queued changes were then sent twice in some runs. Windows was not tested; an open file cannot be renamed there.
+
+## Proposed change
+
+After the first lock of an open, check that the path still names the file that was opened (device and inode), and open again if not. Test it with a second process that is stopped between its open and its first lock.
+
+## Resolution
+
+`lcm_detail::OpenDatabaseFile` takes the shared lock on the file handle before SQLite looks for a WAL, asks whether the file has moved, and opens the path again if so. The check comes before the first statement, not after it as proposed, because the first statement already reads the WAL. A related window in the repair is closed too: it no longer moves a `-wal` or `-shm` that a process made between its renames. Tests: "a database that is moved aside while it is being opened is not used any more" and "a session that starts between the two moves of a repair keeps what it queues" in `tests/Core/LocalCacheQueueSurvival.test.cpp`.
+
+# The test target does not define NOMINMAX
+
+- **Category**: debt
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+The product targets define `NOMINMAX` (`Source/Core/CMakeLists.txt`), `SmatchetTests` does not (`tests/CMakeLists.txt`). `std::min(` in two cache files therefore compiled in the product and failed in the Windows test build of #3487. The define inside such a file does not help when a header above it has included `windows.h` already. Linux builds cannot show it.
+
+## Proposed change
+
+Define `NOMINMAX` and `WIN32_LEAN_AND_MEAN` for `SmatchetTests` on Windows, as the product targets do.
+
+## Resolution
+
+`tests/CMakeLists.txt` defines both for `SmatchetTests` on Windows.
+
+# The "Take over unsent changes" row: no drawn test, no busy cue
+
+- **Category**: debt
+- **Priority**: P2
+- **Date**: 2026-12-28
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-28
+
+## What happened
+
+The review of the fix for #3454 and #3460 left two small points:
+
+1. **No test draws the row.** `DrawOlderQueueRow` (`Source/Core/src/Ui/SmatchetPreferencesUi_General.cpp`) offers the changes an older version queued. `AppControllerStartupCacheOpen.posix.test.cpp` covers the status and the function the click calls, but a change that stops the row from being drawn would pass every test, and the user would not be told of the changes.
+2. **The button stays enabled while a take-over runs.** A second click only gives the toast "The local cache is busy" (`takingOverOlderQueues_` refuses it, tested), and nothing on the row says that the first one is at work.
+
+## Proposed change
+
+A UI-engine (bucket-E) test that opens Preferences > General with an older file holding two queued changes, sees the row, clicks it and sees the row go. With it, disable the button and show a short text (English and French) while the take-over runs.
+
+## Resolution
+
+The button is off and "Taking over the changes..." stands beside it while `IAppSync::IsTakingOverOlderQueues()` holds. The UI test `LocalCacheNotice / OlderChangesRowTakesOverAndGoesAway` draws the row, clicks it with the older file in use and again when it is free, and sees it go. Its older file is empty, so that nothing gets into the test app's own queue; taking over real changes is covered by `AppControllerStartupCacheOpen.posix.test.cpp`.
+
 # Nothing fails when the text table holds the same key twice
 
 - **Category**: test
