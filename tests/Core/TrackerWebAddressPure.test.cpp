@@ -50,3 +50,17 @@ TEST_CASE("Web address: a Plane workspace as a place") {
     CHECK(PlanePlaceId("https://plane.acme.com", "a.b").empty());
     CHECK(PlanePlaceId("", "acme").empty());
 }
+
+TEST_CASE("Web address: a Linear team as a place") {
+    CHECK(LinearPlaceId("https://linear.app/Acme/", "ENG") == "linear.app/acme/eng");
+    CHECK(LinearPlaceId("https://linear.app/acme", "eng") == "linear.app/acme/eng");
+    for (const char* address : {"", "https://linear.app/", "https://linear.app/acme/team/ENG", "https://evil.app/acme/",
+                                "https://api.linear.app/acme/", "linear.app/acme"}) {
+        CAPTURE(address);
+        CHECK(LinearPlaceId(address, "ENG").empty());
+    }
+    for (const char* team : {"", "E/G", "E G", "ENG-1", "E.G"}) {
+        CAPTURE(team);
+        CHECK(LinearPlaceId("https://linear.app/acme/", team).empty());
+    }
+}

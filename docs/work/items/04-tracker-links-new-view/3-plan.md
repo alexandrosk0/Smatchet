@@ -247,6 +247,10 @@ More bucket A cases: 301 beside 200, then a monitor cycle; all keys 404; 20 and 
 - **S3 and S4 are one commit:** both need the same helpers for the monitor's two questions (`RowsForMonitor`, `FixedListError`).
 - **S3, the read that is not streamed:** `GitHubClient::FetchIssues` sends a named view through its own stream. The body that does so moved out of `StreamedIssueReader` into `FetchThroughStream`, so Plane and GitHub share it.
 - **S4, the view's project:** it is chosen after the read, as the project of the first issue that came back. The field list still asks for the project in the query, the first key's. When the account may not read that one, the list shows its usual warning.
+- **S2, the workspace:** it is the one Linear named for the API key (#3441), never the address typed in Preferences, so `LinearWorkspaceSlug` is not needed. While the workspace is not known the view is not read, and the error can pass, so the sync tries again. The check of each row's `url` is left out: a known API key belongs to one workspace, and saved rows are kept under a key that names it.
+- **S2, one reader for GitHub's and Linear's query:** `JqlHasConditionOn` decides for both whether a query has a `place`. Linear's own translator splits at " and " and would miss a damaged condition.
+- **S2, the query that counts:** Linear prefers the text the view was saved with. For a view that names its issues, the query of the settings counts, as on the other trackers.
+- **`JqlHasConditionOn` is on the safe side:** an old hand-written view that has both a `key in (…)` list and an unquoted value `place`, or a text such as `"place: foo"`, is refused as changed.
 
 ## Verification (actual)
 

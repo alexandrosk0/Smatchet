@@ -19,6 +19,13 @@
 #include <unordered_map>
 #include <vector>
 
+namespace smatchet {
+namespace named_view {
+struct NamedIssueRead;
+struct NamedView;
+} // namespace named_view
+} // namespace smatchet
+
 // LinearClient — fourth tracker backend (docs/plans/linear-tracker-backend.md).
 // Linear's API is GraphQL at https://api.linear.app/graphql (POST only); personal
 // API keys authenticate via a raw Authorization header (no "Bearer").
@@ -161,6 +168,12 @@ class LinearClient : public ITrackerBackend,
     /// ResolveAuth for a request that belongs to this client's team: refused (RequestNotSent) when `cfg` names another
     /// one, and an Auth error without an API key.
     Result<smatchet::linear::LinearRequestAuth, TrackerError> SiteAuth(const TrackerConfig& cfg) const;
+
+    /// The issues of a view that names them, or the refusal of a view of another place. `view` is not NotNamed;
+    /// `auth` is the SiteAuth of `cfg`.
+    static Result<smatchet::named_view::NamedIssueRead, TrackerError>
+    ReadNamedIssues(const smatchet::linear::LinearRequestAuth& auth, const TrackerConfig& cfg,
+                    const smatchet::named_view::NamedView& view, const CancelCallback& shouldCancel);
 
     /// The UUID of the team named by `teamKeyOrId`: the configured team for its own key, its id or an empty name,
     /// without a request when its UUID is configured; any other team is looked up. Worker threads only.

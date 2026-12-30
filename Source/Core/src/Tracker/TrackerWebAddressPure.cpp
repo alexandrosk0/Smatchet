@@ -117,5 +117,15 @@ std::string PlanePlaceId(const std::string& planeUrl, const std::string& workspa
     return base.empty() || !plainSlug ? std::string() : base + "/" + ToLowerAsciiCopy(workspaceSlug);
 }
 
+std::string LinearPlaceId(const std::string& workspaceUrl, const std::string& teamKey) {
+    static const std::string kHost = "linear.app/";
+    const std::string base = ToLowerAsciiCopy(PlaceBase(workspaceUrl));
+    const bool oneWorkspace = base.compare(0, kHost.size(), kHost) == 0 && base.size() > kHost.size() &&
+                              base.find('/', kHost.size()) == std::string::npos;
+    const bool plainTeam =
+        !teamKey.empty() && std::all_of(teamKey.begin(), teamKey.end(), [](char c) { return IsAlnum(c) || c == '_'; });
+    return oneWorkspace && plainTeam ? base + "/" + ToLowerAsciiCopy(teamKey) : std::string();
+}
+
 } // namespace web_address
 } // namespace smatchet

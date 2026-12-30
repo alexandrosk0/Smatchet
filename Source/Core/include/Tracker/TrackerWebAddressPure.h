@@ -24,5 +24,9 @@ std::string GitHubPlaceId(const std::string& apiBaseUrl, const std::string& owne
 /// The workspace as a place, "app.plane.so/acme". Empty as for GitHubPlaceId.
 std::string PlanePlaceId(const std::string& planeUrl, const std::string& workspaceSlug);
 
+/// The team as a place, "linear.app/acme/eng": two workspaces can have the same team key. `workspaceUrl` is the
+/// address the issues of the workspace start with, "https://linear.app/acme/". Empty as for GitHubPlaceId.
+std::string LinearPlaceId(const std::string& workspaceUrl, const std::string& teamKey);
+
 } // namespace web_address
 } // namespace smatchet

@@ -23,11 +23,14 @@ namespace {
 constexpr std::size_t kMaxNumberDigits = 10;
 constexpr std::size_t kMaxProjectBytes = 64;
 
-enum class Kind : unsigned char { None, GitHub, Plane };
+enum class Kind : unsigned char { None, GitHub, Linear, Plane };
 
 Kind KindOf(const std::string& trackerType) {
     const std::string type = ToLowerAsciiCopy(TrimCopyAsciiWhitespace(trackerType));
-    return type == "github" ? Kind::GitHub : (type == "plane" ? Kind::Plane : Kind::None);
+    if (type == "github") {
+        return Kind::GitHub;
+    }
+    return type == "linear" ? Kind::Linear : (type == "plane" ? Kind::Plane : Kind::None);
 }
 
 bool IsDigit(char c) { return c >= '0' && c <= '9'; }
@@ -49,13 +52,22 @@ bool IsGitHubKeyIn(const std::string& key, const std::string& place) {
     return EndsWithAscii(place, repository);
 }
 
-/// `key` is "PROJ-n", in upper case. Its project is not part of the place.
-bool IsPlaneKey(const std::string& key) {
+/// `key` is "PROJ-n", in upper case, as Plane and Linear write it.
+bool IsProjectKey(const std::string& key) {
     const std::size_t dash = key.rfind('-');
     const std::string project = plane::PlaneProjectIdentifierOfKey(key);
     return !project.empty() && project.size() <= kMaxProjectBytes && IsIssueNumber(key.substr(dash + 1)) &&
            std::all_of(project.begin(), project.end(),
                        [](char c) { return IsDigit(c) || (c >= 'A' && c <= 'Z') || c == '_'; });
+}
+
+bool KeyFits(Kind kind, const std::string& key, const std::string& place) {
+    if (kind == Kind::GitHub) {
+        return IsGitHubKeyIn(key, place);
+    }
+    // The team of a Linear key is part of the place; the project of a Plane key is not.
+    return IsProjectKey(key) &&
+           (kind != Kind::Linear || EndsWithAscii(place, "/" + ToLowerAsciiCopy(key.substr(0, key.rfind('-')))));
 }
 
 bool KeysFit(Kind kind, const std::vector<std::string>& keys, const std::string& place) {
@@ -64,7 +76,7 @@ bool KeysFit(Kind kind, const std::vector<std::string>& keys, const std::string&
     }
     std::vector<std::string> seen;
     for (const std::string& key : keys) {
-        if (!(kind == Kind::GitHub ? IsGitHubKeyIn(key, place) : IsPlaneKey(key)) || HasKey(seen, key)) {
+        if (!KeyFits(kind, key, place) || HasKey(seen, key)) {
             return false;
         }
         seen.push_back(key);
@@ -171,7 +183,8 @@ NamedView ReadNamedView(const std::string& trackerType, const std::string& query
     NamedView view;
     bool hasPlace = false;
     bool read = false;
-    if (kind == Kind::GitHub) {
+    if (kind == Kind::GitHub || kind == Kind::Linear) {
+        // One reader for both: Linear's own translator splits at " and " and would miss a damaged condition.
         hasPlace = github::JqlHasConditionOn(query, "place");
         read = hasPlace && ReadTextForm(query, view);
     } else if (kind == Kind::Plane) {
@@ -192,7 +205,7 @@ std::string BuildNamedQuery(const std::string& trackerType, const std::vector<st
     if (kind == Kind::None || keys.empty()) {
         return std::string();
     }
-    if (kind == Kind::GitHub) {
+    if (kind != Kind::Plane) {
         return "key in (\"" + JoinStrings(keys, "\",\"") + "\") AND place = \"" + place + "\"";
     }
     return BuildPlaneQuery(keys, place, true);
@@ -214,8 +227,8 @@ TrackerError CheckNamedView(const NamedView& view, const std::string& currentPla
         error = TrackerErrorInvalidRequest("This view lists fixed issues, but its query was changed. Open the links "
                                            "again to get a new view. Nothing was sent.");
     } else if (view.Kind == NamedViewKind::Named && view.Place != currentPlace) {
-        error = TrackerErrorInvalidRequest("This view belongs to another server, repository or workspace than the one "
-                                           "in Preferences > Tracker. Nothing was sent.");
+        error = TrackerErrorInvalidRequest("This view belongs to another server, repository, workspace or team than "
+                                           "the one in Preferences > Tracker. Nothing was sent.");
     } else {
         return error;
     }

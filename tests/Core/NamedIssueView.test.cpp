@@ -20,6 +20,8 @@ std::string GitHubQuery(const std::string& keys, const std::string& place = kPla
 }
 
 NamedViewKind GitHub(const std::string& query) { return ReadNamedView("GitHub", query).Kind; }
+const std::string kLinearPlace = "linear.app/acme/eng";
+NamedViewKind Linear(const std::string& query) { return ReadNamedView("Linear", query).Kind; }
 NamedViewKind Plane(const std::string& query) { return ReadNamedView("Plane", query).Kind; }
 
 CachedTicket Row(const std::string& id) {
@@ -65,6 +67,10 @@ TEST_CASE("Named view: what is written is read back") {
     CHECK(view.Keys == keys);
     CHECK(Plane(R"({"key":["WEB-7"],"place":"app.plane.so/acme"})") == NamedViewKind::Named);
 
+    const NamedView linear = ReadNamedView("Linear", BuildNamedQuery("Linear", {"ENG-7", "ENG-12"}, kLinearPlace));
+    CHECK(linear.Kind == NamedViewKind::Named);
+    CHECK(linear.Keys == std::vector<std::string>{"ENG-7", "ENG-12"});
+
     CHECK(GitHub("  " + GitHubQuery("\"acme/app#7\"") + "\n") == NamedViewKind::Named);
     CHECK(BuildNamedQuery("GitHub", {}, kPlace).empty());
     CHECK(BuildNamedQuery("Jira", {"AB-1"}, "x").empty());
@@ -87,7 +93,6 @@ TEST_CASE("Named view: an ordinary query stays one") {
     }
     // Trackers without named views keep their queries as they are.
     CHECK(ReadNamedView("Jira", GitHubQuery("\"acme/app#7\"")).Kind == NamedViewKind::NotNamed);
-    CHECK(ReadNamedView("Linear", GitHubQuery("\"ENG-7\"", "linear.app/acme/eng")).Kind == NamedViewKind::NotNamed);
     CHECK(ReadNamedView("", GitHubQuery("\"acme/app#7\"")).Kind == NamedViewKind::NotNamed);
 }
 
@@ -154,6 +159,31 @@ TEST_CASE("Named view: a changed GitHub query is refused, never an ordinary one"
     }
 }
 
+TEST_CASE("Named view: Linear queries") {
+    for (const char* query : {"", "status = Todo", "key = \"ENG-7\"", "key in (\"ENG-7\")", "summary ~ \"place = x\"",
+                              "labels in (\"place\")", "status = \"In place\" AND team = ENG", "project = \"place\""}) {
+        CAPTURE(query);
+        CHECK(Linear(query) == NamedViewKind::NotNamed);
+    }
+    const std::string good = GitHubQuery("\"ENG-7\"", kLinearPlace);
+    CHECK(Linear(good) == NamedViewKind::Named);
+    for (const std::string& query : std::vector<std::string>{
+             good + " AND status = Todo",
+             "status = Todo AND " + good,
+             "place = \"" + kLinearPlace + "\"",
+             GitHubQuery("\"eng-7\"", kLinearPlace),
+             GitHubQuery("\"ENG-07\"", kLinearPlace),
+             GitHubQuery("\"OPS-7\"", kLinearPlace), // another team
+             GitHubQuery("\"NG-7\"", kLinearPlace),
+             GitHubQuery("\"acme/app#7\"", kLinearPlace),
+             GitHubQuery("\"99999999-aaaa-bbbb-cccc-000000000001\"", kLinearPlace),
+             GitHubQuery("\"ENG-7\"", ""),
+         }) {
+        CAPTURE(query);
+        CHECK(Linear(query) == NamedViewKind::Malformed);
+    }
+}
+
 TEST_CASE("Named view: a changed Plane query is refused, never an ordinary one") {
     for (const char* query :
          {R"({"place":"app.plane.so/acme"})",
@@ -196,10 +226,12 @@ TEST_CASE("Named view: no change of one character makes an ordinary query, as lo
     const std::string inserted = " \"'\\()[]{},:=~!<>;.-_@#/x9\t\n\x01\x7F";
     const std::string plane = BuildNamedQuery("Plane", {"WEB-7", "OPS-2"}, "app.plane.so/acme");
     const std::string gitHub = GitHubQuery("\"acme/app#7\",\"acme/app#12\"");
-    for (const std::string& query : {gitHub, plane}) {
+    const std::string linear = BuildNamedQuery("Linear", {"ENG-7", "ENG-12"}, kLinearPlace);
+    for (const std::string& query : {gitHub, linear, plane}) {
         const auto check = [&](const std::string& changed) {
             if (hasWord(changed) &&
-                ReadNamedView(query == plane ? "Plane" : "GitHub", changed).Kind == NamedViewKind::NotNamed) {
+                ReadNamedView(query == plane ? "Plane" : (query == linear ? "Linear" : "GitHub"), changed).Kind ==
+                    NamedViewKind::NotNamed) {
                 CAPTURE(changed);
                 CHECK(false);
             }

@@ -13,6 +13,7 @@
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <atomic>
 #include <chrono>
 #include <cstddef>
 #include <cstdio>
@@ -850,23 +851,33 @@ TEST_CASE("Plane named view: a write goes to the issue that was just read (#3518
     CHECK(plane.Fixture.RequestCount(comments) == 1);
 }
 
-TEST_CASE("Plane named view: only a sync changes the project of the view (#3518)") {
+TEST_CASE("Plane named view: only a sync that is still wanted changes the project of the view (#3518)") {
     NamedPlane plane;
     TrackerIssueFetchSummary summary;
-    plane.Name({"SMT-1", "SMT-2"});
-    CHECK(plane.Sync(summary).size() == 2);
+    plane.Name({"OPS-7"});
+    CHECK(plane.Sync(summary).size() == 1);
     const TrackerConfig shown = plane.Config;
-    plane.Name({"OPS-7", "SMT-1"});
+    plane.Name({"SMT-1"});
     SUBCASE("not the ticket monitor") { CHECK(plane.Changed().has_value()); }
-    SUBCASE("not a sync that was cancelled when its issues had arrived") {
-        bool cancelled = false;
-        plane.Tamper = [&cancelled](nlohmann::json&) { cancelled = true; };
-        (void)plane.Client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {}, [&cancelled]() { return cancelled; },
-                                               &plane.Config, &plane.Views);
+    SUBCASE("not a sync that was cancelled when its issue had arrived") {
+        std::atomic<bool> cancelled{false}; // set on the thread of the server
+        nlohmann::json item = Item(1, 100, 100);
+        item["project"] = kProject;
+        plane.Fixture.ScriptJson(kByKey + "SMT-1/", item);
+        nlohmann::json projects = nlohmann::json::object();
+        projects["results"] = {{{"id", kProject}, {"identifier", "SMT"}, {"name", "Smatchet"}}};
+        plane.Fixture.ScriptHandler(kProjects, [&cancelled, projects](const httplib::Request&) {
+            cancelled = true;
+            return projects;
+        });
+        (void)plane.Client.FetchIssuesStreamed([](std::vector<CachedTicket>&&) {},
+                                               [&cancelled]() { return cancelled.load(); }, &plane.Config,
+                                               &plane.Views);
+        CHECK(cancelled.load());
     }
     CHECK(plane.Client.SearchUsersByQuery(shown, "x").has_value());
-    CHECK(plane.Fixture.RequestCount(kProjects + kProject + "/members/") == 1);
-    CHECK(plane.Fixture.RequestCount(kProjects + "22222222-aaaa-bbbb-cccc-000000000002/members/") == 0);
+    CHECK(plane.Fixture.RequestCount(kProjects + "22222222-aaaa-bbbb-cccc-000000000002/members/") == 1);
+    CHECK(plane.Fixture.RequestCount(kProjects + kProject + "/members/") == 0);
 }
 
 TEST_CASE("Plane named view: an issue that is gone is an answer (#3518)") {

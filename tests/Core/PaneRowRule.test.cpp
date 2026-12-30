@@ -1,5 +1,7 @@
 #include "Sync/PaneRowRule.h"
 
+#include "../support/LinearTestAccounts.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "Tracker/NamedIssueView.h"
 
@@ -110,4 +112,29 @@ TEST_CASE("Pane row rule: which rules are for the same view") {
     respelled.GitHubBaseUrl = "https://github.com";
     CHECK(PaneRowRule(respelled).Admits("o/r#7", "GitHub@github.com/o/r"));
     CHECK_FALSE(rule.SameView(PaneRowRule(respelled)));
+}
+
+TEST_CASE("Pane row rule: a Linear view belongs to the workspace of the API key") {
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearApiKey = "lin_api_first_user";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearWorkspaceUrl = "https://linear.app/acme"; // typed by hand: proves nothing
+    cfg.JqlQuery = smatchet::named_view::BuildNamedQuery("Linear", {"ENG-7", "ENG-8"}, "linear.app/acme/eng");
+    CHECK(smatchet::sync::ConfiguredPlace(cfg).empty());
+    const PaneRowRule unknown(cfg);
+    CHECK(unknown.Restricts());
+    CHECK(unknown.IdsToRead(smatchet::cache_keys::TrackerCacheBackendKey(cfg)).empty());
+
+    smatchet::linear_account::LinearAccount account =
+        smatchet_tests::KnownLinearAccount("lin_api_first_user", "org-1", "user-1");
+    account.WorkspaceUrlName = "Acme";
+    cfg.LinearAccounts.push_back(account);
+    CHECK(smatchet::sync::ConfiguredPlace(cfg) == "linear.app/acme/eng");
+    const PaneRowRule rule(cfg);
+    CHECK(rule.IdsToRead(smatchet::cache_keys::TrackerCacheBackendKey(cfg)) == Ids({"ENG-7", "ENG-8"}));
+    CHECK(rule.IdsToRead("Linear@api.linear.app/eng").empty()); // rows that name no workspace
+
+    cfg.LinearAccounts.back().WorkspaceUrlName = "other";
+    CHECK(PaneRowRule(cfg).IdsToRead(smatchet::cache_keys::TrackerCacheBackendKey(cfg)).empty());
 }

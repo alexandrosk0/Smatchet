@@ -23,6 +23,10 @@ std::string ConfiguredPlace(const TrackerConfig& cfg) {
             github::ResolveGitHubRequestAuth(cfg.GitHubBaseUrl, std::string(), std::string()).BaseUrl;
         return web_address::GitHubPlaceId(api, cfg.GitHubOwner, cfg.GitHubRepo);
     }
+    if (tracker == "linear") {
+        // The workspace Linear named for the API key, not the address typed in the settings.
+        return web_address::LinearPlaceId(cache_keys::LinearIssueUrlPrefix(cfg), cfg.LinearTeamKey);
+    }
     if (tracker == "plane") {
         return web_address::PlanePlaceId(cfg.PlaneUrl, cfg.PlaneWorkspaceSlug);
     }

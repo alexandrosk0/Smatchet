@@ -1,13 +1,14 @@
 #pragma once
 
-// A named view: a saved view whose query is a fixed list of issues at one place, as a `Links: …` view is on GitHub and
-// Plane. The clients read such issues by key instead of searching for them.
+// A named view: a saved view whose query is a fixed list of issues at one place, as a `Links: …` view is on GitHub,
+// Linear and Plane. The clients read such issues by key instead of searching for them.
 //
-// The GitHub form is `key in ("acme/app#7","acme/app#12") AND place = "github.com/acme/app"`. The Plane form is a JSON
-// object with the list "key", the text "place" and the project of the first key as "project_id".
+// The GitHub form is `key in ("acme/app#7","acme/app#12") AND place = "github.com/acme/app"`, and Linear's is the same
+// with `"ENG-7"` and "linear.app/acme/eng". The Plane form is a JSON object with the list "key", the text "place" and
+// the project of the first key as "project_id".
 //
-// The place says which server, repository or workspace the keys belong to. A client serves the view only while it is
-// set up for that place (web_address::GitHubPlaceId and its siblings), since a key alone could name another issue
+// The place says which server, repository, workspace or team the keys belong to. A client serves the view only while it
+// is set up for that place (web_address::GitHubPlaceId and its siblings), since a key alone could name another issue
 // after a change of the settings. Pure: no I/O, no configuration type.
 
 #include "CachedTicketTypes.h"
@@ -27,9 +28,9 @@ namespace named_view {
 /// request at every refresh.
 constexpr std::size_t kMaxNamedKeys = 20;
 
-/// What `query` is for the tracker `trackerType` (any case). Jira and Linear have no named views: always NotNamed.
-/// On GitHub a `place` counts where the query translator reads a condition (JqlHasConditionOn), so a search for the
-/// text "place = x" and a label `place` stay ordinary queries. On Plane it is a member of the object, or the word in a
+/// What `query` is for the tracker `trackerType` (any case). Jira has no named views: always NotNamed.
+/// On GitHub and Linear a `place` counts where a condition can start (JqlHasConditionOn), so a search for the text
+/// "place = x" and a label `place` stay ordinary queries. On Plane it is a member of the object, or the word in a
 /// text that is no JSON.
 NamedView ReadNamedView(const std::string& trackerType, const std::string& query);
 
