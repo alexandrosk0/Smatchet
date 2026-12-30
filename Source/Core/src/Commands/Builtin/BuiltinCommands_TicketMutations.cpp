@@ -676,7 +676,7 @@ std::vector<BulkCommandRow> PlanBulkRows(IAppTicketMutations& app, const Pending
                                          const TrackerField& field, const BulkCommandArgs& a) {
     const bulk::BulkFieldKind kind = bulk::ClassifyBulkField(field);
     // SMATCHET_DEVIATION(rule=duplication; reason=command plans via IAppTicketMutations while the grid plans via AppController and the pane target; owner=grid-engine; revisit=2027-05-15)
-    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForTarget(target);
+    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForScript(target);
     std::unordered_map<std::string, const CachedTicket*> byId;
     if (snap) {
         byId.reserve(snap->size());
@@ -1175,7 +1175,7 @@ BulkCommandRow PlanRevertRow(const TrackerField& field, const BulkJobRow& writte
 
 std::vector<BulkCommandRow> PlanRevertRows(const IAppTicketMutations& app, const PendingActionTarget& target,
                                            const TrackerField& field, const BulkJobRecord& job) {
-    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForTarget(target);
+    const std::shared_ptr<const std::vector<CachedTicket>> snap = app.TicketsSnapshotForScript(target);
     std::unordered_map<std::string, const CachedTicket*> byId;
     if (snap) {
         for (const CachedTicket& t : *snap) {

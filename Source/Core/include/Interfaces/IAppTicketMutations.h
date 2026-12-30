@@ -198,6 +198,12 @@ class IAppTicketMutations {
         (void)target;
         return GetActiveTicketsSnapshot();
     }
+    /// The same for what a command shows its caller or plans with: no rows of a Linear user the settings no longer
+    /// name (ADR-0028). A write already latched to its account reads TicketsSnapshotForTarget.
+    virtual std::shared_ptr<const std::vector<CachedTicket>>
+    TicketsSnapshotForScript(const PendingActionTarget& target) const {
+        return TicketsSnapshotForTarget(target);
+    }
     /// Puts into `ticket`, a copy from that snapshot, the edits already saved or queued whose grid update waits for the
     /// next frame. A write that merges with the current value calls it, or it would undo the edit before it.
     virtual void AddUnappliedFieldEdits(const PendingActionTarget& target, CachedTicket& ticket) const {
