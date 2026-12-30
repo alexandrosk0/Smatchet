@@ -173,7 +173,8 @@ function(smatchet_limit_stalled_git_transfers)
 endfunction()
 
 # Time limits of an archive download, in seconds: without data, and for one try as a whole. The second
-# also covers the TLS handshake, which the first does not. CMake makes up to six tries after a timeout.
+# also covers the TLS handshake, which the first does not. After a timeout CMake 3.27 and later tries
+# again, up to six times in all; an older one stops.
 set(SMATCHET_ARCHIVE_TIME_LIMITS INACTIVITY_TIMEOUT 60 TIMEOUT 120)
 
 # nlohmann/json pin: the release archive (111 KB: headers, CMake files, natvis, licence), because a

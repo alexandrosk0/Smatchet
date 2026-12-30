@@ -13,7 +13,7 @@
 #   2. apt-get install xorg-dev libgl1-mesa-dev
 #   3. cmake --preset posix-core-check -DFETCHCONTENT_SOURCE_DIR_CURL=<clone> -DFETCHCONTENT_SOURCE_DIR_JSON=<clone>
 #
-# Another preset needs the json clone too: pass -DFETCHCONTENT_SOURCE_DIR_JSON to its configure.
+# Another preset needs the json clone too, and with the app on the curl clone: pass the same options.
 #
 # Idempotent: a clone is skipped when present, apt is skipped when both
 # packages are installed. --no-configure runs steps 1+2 only.

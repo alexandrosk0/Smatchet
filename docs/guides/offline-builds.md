@@ -129,7 +129,7 @@ The dep's *clone* succeeds; only its *submodule* step dies. Cause: the populate 
 
 **`Failed to ... json-populate-gitupdate` after switching to an older branch.** Older branches fetch json with git, and the directory now holds the release archive, which is no git checkout. Delete `.fetchcontent-src/json-src` and `.fetchcontent-src/json-subbuild`, then configure again. The way forward needs nothing: the archive replaces an old checkout by itself. If the switch to the archive is ever reverted, delete the `.fetchcontent-src` caches in GitHub Actions too, or CI fails the same way.
 
-**A download stalls.** Git gives up after 60 seconds without data and tries twice more. A server that goes silent during the TLS handshake takes 300 seconds a try instead; git has no setting for that. The json and libcurl archives give up after 60 seconds without data and after 120 seconds in all, and CMake tries up to six times. On a link that is silent for longer, set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` in the environment: a value you set there is kept, one from `git config` is not.
+**A download stalls.** Git gives up after 60 seconds without data and tries twice more. A server that goes silent during the TLS handshake takes 300 seconds a try instead; git has no setting for that. The json and libcurl archives give up after 60 seconds without data and after 120 seconds in all, and CMake 3.27 or later tries up to six times (an older one stops at the first timeout). On a link that is silent for longer, set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` in the environment: a value you set there is kept, one from `git config` is not.
 
 **`.fetchcontent-src` cross-worktree cache poisoning.** Configure aborts at the generate step:
 
