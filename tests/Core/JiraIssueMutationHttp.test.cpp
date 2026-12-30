@@ -151,10 +151,21 @@ TEST_CASE("JiraClient: a status whose lookups gave no usable answer was not sent
     JiraClient client;
     const nlohmann::json noTransition = {{"transitions", nlohmann::json::array()}};
     const std::string signInPage = "<html>Sign in</html>";
+    smatchet_tests::HttpRequestCapture posted;
+    fx.ScriptHandler(
+        kTransitionsPath,
+        [&posted](const httplib::Request& req) {
+            posted.Push(req.body);
+            return nlohmann::json::object();
+        },
+        "POST");
     TrackerErrorKind expected = TrackerErrorKind::Parse;
 
     SUBCASE("the transitions are a sign-in page") { fx.ScriptRaw(kTransitionsPath, 200, signInPage, "text/html"); }
     SUBCASE("the transitions have another shape") { fx.ScriptJson(kTransitionsPath, {{"transitions", 1}}); }
+    SUBCASE("a transition's name is not text") {
+        fx.ScriptJson(kTransitionsPath, {{"transitions", nlohmann::json::array({{{"id", "1"}, {"name", 5}}})}});
+    }
     SUBCASE("the current status is a sign-in page") {
         fx.ScriptJson(kTransitionsPath, noTransition);
         fx.ScriptRaw(kIssuePath, 200, signInPage, "text/html");
@@ -167,6 +178,7 @@ TEST_CASE("JiraClient: a status whose lookups gave no usable answer was not sent
     const TrackerError error = client.UpdateIssueFields("SMT-1", {{"status", {{"id", "4"}, {"name", "Done"}}}});
     CHECK(error.Kind == expected);
     CHECK(error.CanRepeatQueuedWrite());
+    CHECK(posted.Snapshot().empty());
 }
 
 TEST_CASE("Jira create through the pipeline: the draft's status is reached by a transition") {

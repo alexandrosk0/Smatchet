@@ -281,7 +281,7 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
         std::string parseErr;
         auto transitionsJson = smatchet::json_safe::ParseBounded(transitionsResp.text, parseErr);
         if (!parseErr.empty()) {
-            outError = "The Tracker returned an unreadable transitions response — try again.";
+            outError = "The Tracker returned an unreadable transitions response.";
             // nlohmann parse errors quote an excerpt of the input body — redact before log/audit.
             const std::string redactedParseErr = RedactHttpBodyForLog(parseErr);
             LOG_ERROR("JiraClient: transitions parse failed: %s", redactedParseErr.c_str());
@@ -302,7 +302,7 @@ bool JiraClient::UpdateIssueFieldsViaTransition(const std::string& issueId, cons
         }
         transitionId = FindTransitionIdInArray(transitionsJson["transitions"], targetStatusId, targetStatusName);
     } catch (const std::exception& ex) {
-        outError = "The Tracker returned an unreadable transitions response — try again.";
+        outError = "The Tracker returned an unreadable transitions response.";
         const std::string redactedWhat = RedactHttpBodyForLog(ex.what());
         LOG_ERROR("JiraClient: transitions parse failed: %s", redactedWhat.c_str());
         AppendTransitionFailure(issueId, auditOp, outError + " | parse: " + redactedWhat, targetStatusId,
