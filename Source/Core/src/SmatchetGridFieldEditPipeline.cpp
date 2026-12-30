@@ -16,6 +16,7 @@
 #include "SmatchetUiSession.h"
 #include "OfflineFieldConflictPolicy.h" // SameFieldValue
 #include "TicketFieldEditor.h"
+#include "TicketFieldEditorLongTextPure.h" // ValuesToSend
 #include "TrackerHttpUtils.h"
 #include "Ui/BulkFieldEditPure.h"
 #include "Ui/GridPastePure.h"            // IsFreeValueField
@@ -819,7 +820,7 @@ FieldEditCommitRequest BuildGridCommitRequest(AppController& app, const PendingF
     FieldEditCommitRequest req;
     smatchet::grid::commit::FillRowRequest(edit, req);
     req.Field = *edit.Field;
-    req.Values = edit.Values;
+    req.Values = TicketFieldEditorLongTextPure::ValuesToSend(edit.Values, edit.Preformatted);
     req.Target = edit.Target;
     const std::shared_ptr<const std::vector<CachedTicket>> paneTickets = app.TicketsSnapshotForTarget(edit.Target);
     if (paneTickets) {

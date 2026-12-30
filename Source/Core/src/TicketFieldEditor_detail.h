@@ -82,6 +82,7 @@ struct LongTextEditorTestSnapshot {
     bool DraftRestored = false;
     /// That kept edit started from text other than this open's seed.
     bool DraftBaseChanged = false;
+    bool RawMode = false;
     std::string Buffer;
     /// The draft-store scope of this open (empty: nothing is kept).
     std::string DraftScope;

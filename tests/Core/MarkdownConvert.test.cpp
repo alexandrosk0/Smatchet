@@ -3,6 +3,7 @@
 #include "MarkdownConvert.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cstddef>
 #include <string>
 
@@ -137,7 +138,7 @@ TEST_CASE("HtmlToMarkdown: <blockquote>") { CHECK(Md("<blockquote>q</blockquote>
 TEST_CASE("HtmlToMarkdown: <pre> code fence") { CHECK(Md("<pre>code</pre>") == "\n```\ncode\n```\n\n"); }
 
 TEST_CASE("HtmlToMarkdown: <pre><code> code block") {
-    CHECK(Md("<pre><code>x=1</code></pre>") == "\n```\n`x=1`\n```\n\n");
+    CHECK(Md("<pre><code>x=1</code></pre>") == "\n```\nx=1\n```\n\n");
 }
 
 TEST_CASE("HtmlToMarkdown: <span> passthrough") { CHECK(Md("<span>text</span>") == "text"); }
@@ -388,4 +389,141 @@ TEST_CASE("HtmlSubsetToMarkdown: a cell made of pipes is escaped in one pass") {
     const std::string md = HtmlSubsetToMarkdown("<table><tr><td>" + cell + "</td></tr></table>", nullptr);
     CHECK(md.size() >= cell.size() * 2);
     CHECK(md.size() < cell.size() * 2 + 64);
+}
+
+namespace {
+// What Plane would store after the description is opened and saved.
+std::string SavedHtml(const std::string& html) {
+    bool fellBack = false;
+    const std::string md = HtmlSubsetToMarkdown(html, &fellBack);
+    CHECK_FALSE(fellBack);
+    return MarkdownConvert::MarkdownToHtml(md);
+}
+
+// Markdown wraps the text of a list item in <p> or not depending on the blank lines around it.
+std::string WithoutParagraphTags(std::string html) {
+    for (const char* tag : {"<p>", "</p>"}) {
+        const std::string text = tag;
+        for (std::size_t pos = html.find(text); pos != std::string::npos; pos = html.find(text, pos)) {
+            html.erase(pos, text.size());
+        }
+    }
+    return html;
+}
+
+bool FallsBack(const std::string& html) {
+    bool fellBack = false;
+    HtmlSubsetToMarkdown(html, &fellBack);
+    return fellBack;
+}
+} // namespace
+
+TEST_CASE("HTML round trip: a code block is saved as it was, however often (#3292)") {
+    const std::string code = "<pre><code class=\"language-cpp\">int a;\n\n\n\n  int b; // `x` &amp;amp;\n</code></pre>";
+    CHECK(SavedHtml(code) == code);
+    CHECK(SavedHtml(SavedHtml(code)) == code);
+    // The last line gets its newline once.
+    CHECK(SavedHtml("<pre><code>x</code></pre>") == "<pre><code>x\n</code></pre>");
+    CHECK(SavedHtml("<pre><code>x\n</code></pre>") == "<pre><code>x\n</code></pre>");
+    CHECK(SavedHtml("<pre><code></code></pre>") == "<pre><code></code></pre>");
+    // Code that holds a fence of its own, and text after the block, whose blank lines still collapse.
+    CHECK(SavedHtml("<pre><code>```\n````\n\n\n\n```\n</code></pre><p>a</p><p></p><p></p><p>b</p>") ==
+          "<pre><code>```\n````\n\n\n\n```\n</code></pre><p>a</p><p>b</p>");
+}
+
+TEST_CASE("HtmlToMarkdown: marks inside a code block add no characters to the code") {
+    CHECK(Md("<pre><code>a<b>b</b><span>c</span><br>d</code></pre>") == "\n```\nabc\nd\n```\n\n");
+    CHECK(Md("<pre class=\"x language-py\">a</pre>") == "\n```py\na\n```\n\n");
+    // A language that would break the fence is left out.
+    CHECK(Md("<pre><code class=\"language-a`b\">a</code></pre>") == "\n```\na\n```\n\n");
+    CHECK(FallsBack("<pre><code>a<img src=\"u\"></code></pre>"));
+    CHECK(FallsBack("<pre>never closed"));
+    CHECK(Md("a</pre>b").find("ab") != std::string::npos);
+}
+
+TEST_CASE("HTML round trip: the blocks of a list item stay in the item") {
+    CHECK(SavedHtml("<ol><li><p>a</p><pre><code>x\n\ny\n</code></pre></li><li><p>b</p></li></ol>") ==
+          "<ol><li><p>a</p><pre><code>x\n\ny\n</code></pre></li><li><p>b</p></li></ol>");
+    CHECK(SavedHtml("<ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>") ==
+          "<ul><li><p>a</p><p>b</p></li><li><p>c</p></li></ul>");
+    const std::string nested = "<ol><li><p>a</p><ul><li><p>b</p><ol><li><p>c</p></li></ol></li></ul></li>"
+                               "<li><p>d</p></li></ol>";
+    CHECK(WithoutParagraphTags(SavedHtml(nested)) == WithoutParagraphTags(nested));
+    // The marker gets wider at 10.
+    const std::string wide = "<ol start=\"9\"><li><p>a</p><ul><li><p>b</p></li></ul></li>"
+                             "<li><p>c</p><ul><li><p>d</p></li></ul></li></ol>";
+    CHECK(WithoutParagraphTags(SavedHtml(wide)) == WithoutParagraphTags(wide));
+    // The number of a list right after text.
+    CHECK(WithoutParagraphTags(SavedHtml("<ul><li>a<ol start=\"9\"><li>b</li></ol></li></ul>")) ==
+          "<ul><li>a<ol start=\"9\"><li>b</li></ol></li></ul>");
+    for (const std::string item : {"<li>", "<li> ", "<li>5"}) {
+        const std::string html = "<ul>" + item + "<ol start=\"9\"><li>b</li></ol></li><li>c</li></ul>";
+        const std::string kept = item == "<li> " ? "<li>" : item;
+        CHECK(WithoutParagraphTags(SavedHtml(html)) ==
+              "<ul>" + kept + "<ol start=\"9\"><li>b</li></ol></li><li>c</li></ul>");
+    }
+    CHECK(WithoutParagraphTags(SavedHtml("<div>intro<ol start=\"4\"><li>b</li></ol></div>")) ==
+          "intro<ol start=\"4\"><li>b</li></ol>");
+    // Text after a list is not an item's marker, however long it is.
+    for (const std::string text : {"abc", "abcd"}) {
+        CHECK(WithoutParagraphTags(SavedHtml("<ul><li>q</li></ul>" + text + "<ol start=\"4\"><li>b</li></ol>")) ==
+              "<ul><li>q</li></ul>" + text + "<ol start=\"4\"><li>b</li></ol>");
+    }
+    // A list right inside another list, which browsers show inside the item before it.
+    CHECK(WithoutParagraphTags(SavedHtml("<ul><li>a</li><ul><li>b</li></ul></ul>")) ==
+          "<ul><li>a<ul><li>b</li></ul></li></ul>");
+    CHECK(WithoutParagraphTags(SavedHtml("<ol start=\"10\"><li>a</li><ol><li>b</li></ol></ol>")) ==
+          "<ol start=\"10\"><li>a<ol><li>b</li></ol></li></ol>");
+    // Not a number Markdown can write.
+    CHECK(Md("<ol start=\"-3\"><li>a</li></ol>") == "\n1. a\n\n");
+    CHECK(Md("<ol start=\"99999999999\"><li>a</li></ol>") == "\n1. a\n\n");
+}
+
+TEST_CASE("HTML round trip: a table whose cells hold paragraphs stays a table") {
+    // Plane wraps the text of every cell in <p>.
+    CHECK(SavedHtml("<table><tbody><tr><th><p>A</p></th><th><p>B</p></th></tr>"
+                    "<tr><td>\n<p>1</p>\n</td><td><p>2</p>\n<p>3<br>4</p></td></tr></tbody></table>") ==
+          "<table><thead><tr><th>A</th><th>B</th></tr></thead>"
+          "<tbody><tr><td>1</td><td>2<br/>3<br/>4</td></tr></tbody></table>");
+    CHECK(Md("<table><tr><td><p>a</p><p></p>b</td></tr></table>") == "\n\n| a<br>b |\n| --- |\n\n");
+    // Text that looks like a break stays text, also after a backslash.
+    const std::string literal = "<table><thead><tr><th>a&lt;br&gt;b\\&lt;br/&gt;c</th></tr></thead></table>";
+    CHECK(SavedHtml(literal) == literal);
+    CHECK(SavedHtml("<table><tr><th><p>a\\</p><p>b</p></th></tr></table>") ==
+          "<table><thead><tr><th>a\\<br/>b</th></tr></thead></table>");
+}
+
+TEST_CASE("HtmlToMarkdown: a table cell with a block that needs its own lines falls back to the HTML") {
+    for (const char* block : {"<ul><li>a</li></ul>", "<ol><li>a</li></ol>", "<pre>a</pre>", "<h2>a</h2>",
+                              "<blockquote>a</blockquote>", "a<hr>"}) {
+        CAPTURE(block);
+        CHECK(FallsBack(std::string("<table><tr><td>") + block + "</td></tr></table>"));
+    }
+    CHECK_FALSE(FallsBack("<table><tr><td>a</td></tr></table><ul><li>a</li></ul>"));
+}
+
+TEST_CASE("HtmlToMarkdown: closing tags after many backslashes in a cell take linear time") {
+    const std::size_t count = 100000;
+    std::string html = "<table><tr><td>" + std::string(count, '\\');
+    for (std::size_t i = 0; i < count; ++i)
+        html += "</p>";
+    html += "</td></tr></table>";
+    const auto start = std::chrono::steady_clock::now();
+    const std::string markdown = Md(html);
+    const auto elapsed = std::chrono::steady_clock::now() - start;
+    CHECK(markdown.size() < 5 * count);
+    // Milliseconds when linear; reading the backslashes again at every tag took over ten seconds.
+    CHECK(std::chrono::duration_cast<std::chrono::seconds>(elapsed).count() < 5);
+}
+
+TEST_CASE("HtmlToMarkdown: a huge code block in a deep list is written without the list indent") {
+    std::string html;
+    for (int i = 0; i < 40; ++i)
+        html += "<ul><li>";
+    const std::size_t lines = 100000;
+    html += "<pre>";
+    for (std::size_t i = 0; i < lines; ++i)
+        html += "a\n";
+    html += "</pre>";
+    CHECK(Md(html).size() < 4 * lines);
 }

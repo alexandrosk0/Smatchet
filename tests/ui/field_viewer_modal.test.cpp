@@ -156,14 +156,15 @@ std::vector<std::string> BothLongTextSites() { return {kLongTextSiteA, kLongText
 // fails at the send ("No tracker backend initialized.") instead of reaching any tracker.
 void OpenLongTextForTest(AppController& app, const char* seed, const char* siteKey = kLongTextSiteA,
                          const char* paneId = kLongTextOpenerPane,
-                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
+                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites(),
+                         const std::string& richValue = std::string()) {
     TrackerField field;
     field.Id = "description";
     field.Name = "Description";
     PendingActionTarget owner;
     owner.BackendKey = siteKey;
     owner.PaneId = paneId;
-    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, std::string());
+    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, richValue);
 }
 
 // The draft-store scope the editor keeps OFF-1's description under on `siteKey`.
@@ -1249,6 +1250,65 @@ static void RegisterLongTextDraftStaysOnItsTrackerSite(ImGuiTestEngine* engine) 
     };
 }
 
+// OfflineFirst/LongText_DraftKeepsItsMode (#3314): a kept edit comes back in the mode it was typed in, whichever mode
+// the field opens in now. HTML text switches the editor to raw mode until "Use saved text"; Markdown text in a raw
+// editor becomes the HTML it stands for. Closing and opening again changes nothing.
+static void RegisterLongTextDraftKeepsItsMode(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DraftKeepsItsMode");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::string scope = LongTextScopeForTest(kLongTextSiteA);
+        const auto openWith = [&](const char* html) {
+            OpenLongTextForTest(*app, "seed", kLongTextSiteA, kLongTextOpenerPane, BothLongTextSites(), html);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+            ctx->Yield(3);
+            return SmatchetTest_GetLongTextEditorSnapshot();
+        };
+
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext_html", scope, "Note: <b>a</b>", "<video></video>"));
+        LongTextEditorTestSnapshot snap = openWith("<p>new</p>");
+        IM_CHECK_NO_RET(snap.DraftRestored);
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_STR_EQ_NO_RET(snap.Buffer.c_str(), "Note: <b>a</b>");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "xyz")); // the edit is kept again
+        CloseLongTextEditor();
+        ctx->Yield(3);
+        snap = openWith("<p>new</p>");
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_NO_RET(snap.Buffer.find("xyz") != std::string::npos);
+        CloseLongTextForTest(ctx); // discards the edit
+        IM_CHECK_NO_RET(!openWith("<p>new</p>").RawMode);
+        CloseLongTextForTest(ctx);
+
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, "a\n\n**b**", "old"));
+        snap = openWith("<video></video>");
+        IM_CHECK_NO_RET(snap.DraftRestored);
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_STR_EQ_NO_RET(snap.Buffer.c_str(), "<p>a</p><p><strong>b</strong></p>");
+        smatchet::drafts::DraftEntry stored; // moved to the raw drafts, as the text that a save would send
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", scope, stored));
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext_html", scope, stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), snap.Buffer.c_str());
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext_html", scope, stored));
+
+        // Markdown that shows markup as text looks like HTML. It stays Markdown.
+        const char* literal = "<img src=x> see </b>";
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, (std::string("Hello ") + literal).c_str(), literal));
+        snap = openWith("<p>new</p>");
+        IM_CHECK_NO_RET(snap.DraftRestored);
+        IM_CHECK_NO_RET(!snap.RawMode);
+        CloseLongTextForTest(ctx);
+
+        // A raw edit kept before raw edits had a surface of their own, over an unchanged field.
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, "x <b>a</b>", "<video></video>"));
+        snap = openWith("<video></video>");
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_STR_EQ_NO_RET(snap.Buffer.c_str(), "x <b>a</b>");
+        CloseLongTextForTest(ctx);
+    };
+}
+
 // OfflineFirst/LongText_LegacyDraftComesBackOnlyWhenOneSiteIsOpen (#2504): a draft kept before drafts named
 // their tracker site could belong to any site. With two sites open it is offered on neither and stays in the
 // store. With only one site open it comes back there (still saying the saved text changed when it did), and
@@ -1555,6 +1615,7 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
     RegisterCommentsDiscardErasesDraft(engine);
     RegisterLongTextDraftComesBack(engine);
     RegisterLongTextDraftStaysOnItsTrackerSite(engine);
+    RegisterLongTextDraftKeepsItsMode(engine);
     RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
     RegisterLongTextSaveBindsToTheOpeningPane(engine);
     RegisterLongTextWindowsLineEndings(engine);

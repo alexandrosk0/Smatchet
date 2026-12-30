@@ -381,6 +381,8 @@ struct MdMentionCapture {
 /// State both md4c engines keep for the part of the text pipeline they share.
 struct MdEngineState {
     int codeBlockDepth = 0;
+    /// Inside a table cell, where `<br>` and `<br/>` in the text are line breaks (MarkdownTableCell).
+    bool inTableCell = false;
     MdImageSpan img;
     /// One entry per open `MD_SPAN_A` (md4c nests one for an autolink inside link text).
     std::vector<MdLinkKind> linkKinds;
@@ -451,6 +453,27 @@ inline bool CaptureMentionText(MdEngineState& st, MD_TEXTTYPE type, const MD_CHA
 }
 
 // ---- Markdown -> ADF (Atlassian Document Format JSON) ----
+/// The marker that starts a list item in a table cell: "- ", or up to nine digits and ". ".
+struct CellListMarker {
+    std::size_t Length = 0; ///< 0: no marker; else it ends with one marker character and one space
+    int Number = 0;         ///< ordered items only
+    bool Ordered = false;
+};
+
+inline CellListMarker MatchCellListMarker(const char* text, std::size_t size) {
+    CellListMarker marker;
+    std::size_t digits = 0;
+    while (digits < size && digits < 9 && text[digits] >= '0' && text[digits] <= '9') {
+        marker.Number = marker.Number * 10 + (text[digits] - '0');
+        ++digits;
+    }
+    marker.Ordered = digits != 0;
+    if (size - digits >= 2 && text[digits] == (marker.Ordered ? '.' : '-') && text[digits + 1] == ' ') {
+        marker.Length = digits + 2;
+    }
+    return marker;
+}
+
 struct AdfBuilder : MdEngineState {
     json doc;
     /// Stack of pointers into `doc` — each entry is the `content` array of the currently-open
@@ -462,6 +485,11 @@ struct AdfBuilder : MdEngineState {
     /// orderedList — nested blockquote is a schema violation. Flatten nested quotes into the outer
     /// blockquote by suppressing inner wrappers; depth tracks pairing so leave-block pops correctly.
     int blockquoteDepth = 0;
+    /// The open table cell: how many finished blocks its content starts with (the inline nodes after them belong to
+    /// the paragraph or list item being read), and the list marker that one started with.
+    std::size_t cellBlocks = 0;
+    CellListMarker cellMarker;
+    int cellNextNumber = 0; ///< the number that continues the ordered list the cell's last block is
 
     AdfBuilder() : doc({{"type", "doc"}, {"version", 1}, {"content", json::array()}}) {
         contentStack.push_back(&doc["content"]);

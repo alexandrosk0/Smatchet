@@ -16,7 +16,10 @@
 #include <doctest/doctest.h>
 
 #include <cstdint>
+#include <numeric>
 #include <string>
+#include <utility>
+#include <vector>
 
 // Test-only stubs — MarkdownPreviewRender.cpp's RenderPlan path references
 // these production symbols, but the pure-logic tests never invoke RenderPlan
@@ -115,6 +118,22 @@ TEST_CASE("BuildPlan — fenced code block captured as kCode with lang tag") {
     }
     CHECK(codeCount == 1);
     CHECK(firstCodeKind == PreviewPlan::Block::kCode);
+}
+
+TEST_CASE("BuildPlan — a break in a table cell shows as a new line, not as its tag (#3293)") {
+    PreviewPlanPtr planPtr = MakePlan();
+    BuildPlan("| a<br>b<br/>c | \\<br> `<br>` |\n| --- | --- |\n\nout<br>side", *planPtr);
+    REQUIRE(planPtr->blocks.size() == 2);
+    const PreviewPlan::Block& table = planPtr->blocks[0];
+    REQUIRE(table.tableRows.size() == 1);
+    REQUIRE(table.tableRows[0].cells.size() == 2);
+    const auto textOf = [](const std::vector<StyledRun>& runs) {
+        return std::accumulate(runs.begin(), runs.end(), std::string(),
+                               [](std::string text, const StyledRun& run) { return std::move(text) + run.text; });
+    };
+    CHECK(textOf(table.tableRows[0].cells[0].runs) == "a\nb\nc");
+    CHECK(textOf(table.tableRows[0].cells[1].runs) == "<br> <br>");
+    CHECK(textOf(planPtr->blocks[1].runs) == "out<br>side");
 }
 
 TEST_CASE("BuildPlan — idempotent on repeat calls (cache-rebuild contract)") {

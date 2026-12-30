@@ -4,6 +4,7 @@
 
 #include "MarkdownConvert.h"
 #include "MarkdownConvert_Internal.h"
+#include "MarkdownTableCellPure.h"
 
 #include "Logger.h"
 
@@ -16,6 +17,7 @@ extern "C" {
 #include <algorithm>
 #include <cctype>
 #include <cstring>
+#include <iterator>
 #include <numeric>
 #include <sstream>
 #include <unordered_map>
@@ -119,6 +121,47 @@ void AdfPushContainerWithChildren(AdfBuilder& b, json node) {
     b.contentStack.push_back(&parent->back()["content"]);
 }
 
+void AdfEnterTableCell(AdfBuilder& b, const char* type) {
+    AdfPushContainerWithChildren(b, {{"type", type}, {"content", json::array()}});
+    b.inTableCell = true;
+    b.cellBlocks = 0;
+    b.cellMarker = CellListMarker{};
+}
+
+// Turns the inline nodes read since the last paragraph break of the cell into a paragraph, or into an item of the
+// list right before them when they started with its marker.
+void AdfFinishCellSegment(AdfBuilder& b) {
+    json& cell = *b.topContent();
+    const auto firstInline = cell.begin() + static_cast<json::difference_type>(b.cellBlocks);
+    json inlines = json::array();
+    std::move(firstInline, cell.end(), std::back_inserter(inlines));
+    cell.erase(firstInline, cell.end());
+
+    const CellListMarker marker = b.cellMarker;
+    b.cellMarker = CellListMarker{};
+    json paragraph = {{"type", "paragraph"}, {"content", std::move(inlines)}};
+    if (marker.Length == 0) {
+        cell.push_back(std::move(paragraph));
+        b.cellBlocks = cell.size();
+        return;
+    }
+    const char* const listType = marker.Ordered ? "orderedList" : "bulletList";
+    const bool continues =
+        !cell.empty() && cell.back()["type"] == listType && (!marker.Ordered || marker.Number == b.cellNextNumber);
+    if (!continues) {
+        json list = {{"type", listType}, {"content", json::array()}};
+        if (marker.Ordered && marker.Number != 1) {
+            list["attrs"] = {{"order", marker.Number}};
+        }
+        cell.push_back(std::move(list));
+    }
+    json item = {{"type", "listItem"}, {"content", json::array()}};
+    item["content"].push_back(std::move(paragraph));
+    cell.back()["content"].push_back(std::move(item));
+    b.cellNextNumber = marker.Number + 1;
+    b.cellBlocks = cell.size();
+}
+
 // Table block group (table, header/body wrappers, rows, header/data cells). Each pushes its own
 // container (header/body wrappers are transparent) and returns true to signal the type is handled,
 // so the main switch in AdfEnterBlock can early-return. Returns false for non-table block types.
@@ -136,10 +179,10 @@ bool AdfTryEnterTableBlock(AdfBuilder& b, MD_BLOCKTYPE type) {
         AdfPushContainerWithChildren(b, {{"type", "tableRow"}, {"content", json::array()}});
         return true;
     case MD_BLOCK_TH:
-        AdfPushContainerWithChildren(b, {{"type", "tableHeader"}, {"content", json::array()}});
+        AdfEnterTableCell(b, "tableHeader");
         return true;
     case MD_BLOCK_TD:
-        AdfPushContainerWithChildren(b, {{"type", "tableCell"}, {"content", json::array()}});
+        AdfEnterTableCell(b, "tableCell");
         return true;
     default:
         return false;
@@ -242,9 +285,11 @@ int AdfLeaveBlock(MD_BLOCKTYPE type, void* /*detail*/, void* userdata) {
     case MD_BLOCK_TH:
     case MD_BLOCK_TD:
         if (b.contentStack.size() > 1) {
-            AdfWrapTopLevelInlineInParagraph(b.contentStack.back());
+            if (b.topContent()->size() > b.cellBlocks)
+                AdfFinishCellSegment(b);
             b.contentStack.pop_back();
         }
+        b.inTableCell = false;
         return 0;
     case MD_BLOCK_TR:
         if (b.contentStack.size() > 1)
@@ -386,6 +431,28 @@ int AdfLeaveSpan(MD_SPANTYPE type, void* /*detail*/, void* userdata) {
     return 0;
 }
 
+// Plain text in a table cell: `<br>` ends the paragraph or list item and `<br/>` breaks its line. A list marker counts
+// only at the very start of one, unescaped and outside any mark.
+static void AdfEmitCellText(AdfBuilder& b, const MD_CHAR* text, MD_SIZE size) {
+    MarkdownTableCell::SplitAtBreaks(
+        text, size,
+        [&b](const char* piece, std::size_t length) {
+            std::size_t skip = 0;
+            if (b.cellMarker.Length == 0 && b.topContent()->size() == b.cellBlocks && b.markStack.empty()) {
+                b.cellMarker = MatchCellListMarker(piece, length);
+                skip = b.cellMarker.Length;
+            }
+            AdfEmitText(b, std::string(piece + skip, length - skip));
+        },
+        [&b](bool inParagraph) {
+            if (inParagraph) {
+                b.topContent()->push_back({{"type", "hardBreak"}});
+            } else {
+                AdfFinishCellSegment(b);
+            }
+        });
+}
+
 int AdfTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* userdata) {
     auto& b = *static_cast<AdfBuilder*>(userdata);
     if (ConsumeNonEmittedMdText(b, "ADF", type, text, size) || CaptureMentionText(b, type, text, size)) {
@@ -403,6 +470,11 @@ int AdfTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* u
         // Emit hardBreak so single-Enter behaves like a line break in the rendered ticket.
         // Double-Enter still produces a paragraph break (md4c emits MD_BLOCK_P open/close).
         b.topContent()->push_back({{"type", "hardBreak"}});
+        return 0;
+    }
+
+    if (b.inTableCell && type == MD_TEXT_NORMAL) {
+        AdfEmitCellText(b, text, size);
         return 0;
     }
 
