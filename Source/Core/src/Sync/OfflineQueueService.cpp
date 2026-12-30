@@ -2108,7 +2108,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
 void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, const std::string& account,
                                             ISyncCache* failedList, IssueCreateResult& result) {
     for (FieldStepFailure& failure : result.FieldFailures) {
-        const bool retryable = failure.Error.IsRetryable();
+        // As for an edit queued by itself: also what the client held back until it can tell where the request belongs.
+        const bool retryable = failure.Error.CanRepeatQueuedWrite() || failure.Error.WaitsForSetup;
         if (failure.Kept || failure.FieldsPayloadJson.empty() || (!retryable && failedList == nullptr)) {
             continue; // nothing to send again, or the caller is here to be told
         }

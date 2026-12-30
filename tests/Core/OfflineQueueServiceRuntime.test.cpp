@@ -3742,6 +3742,15 @@ TEST_CASE("OfflineQueueServiceRuntime: a status lost with the connection is queu
     SUBCASE("replayed") { CheckLostStatus(TrackerErrorTransport("timeout"), true, 1); }
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a field step the client held back waits in the queue") {
+    // Nothing was sent: the client cannot tell the issue's project before a view or a sync names it.
+    TrackerError held = TrackerErrorInvalidRequest("the project is not known yet");
+    held.RequestNotSent = true;
+    held.WaitsForSetup = true;
+    SUBCASE("live") { CheckLostStatus(held, false, 1); }
+    SUBCASE("replayed") { CheckLostStatus(held, true, 1); }
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a status the tracker refused is reported, never queued") {
     SUBCASE("live") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), false, 0); }
     SUBCASE("replayed") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), true, 0); }
