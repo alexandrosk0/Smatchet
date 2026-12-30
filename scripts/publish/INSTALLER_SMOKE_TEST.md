@@ -81,7 +81,11 @@ the commit, build time and branch that the build's own `app.version` reports (th
 stamped with its branch and the release build of the same commit with its tag), and a process
 id, a clock time or a memory address inside a name (`Smatchet-<pid>.log`,
 `perf-snapshot-<time>.json`, `sol.gc@<address>`; how many there were stays in the name, except
-for the logs, whose number is printed: Windows may give two processes one id). The
+for the logs, whose number is printed: Windows may give two processes one id). The three
+ports a run picked (the tracker stand-in's, the build's endpoint's, the command-line client's) read
+`127.0.0.1:<tracker port>`, `<endpoint port>` and `<cli port>`, in a value, a key and a row's identity
+(each run picks free ports, so the number would make an approved entry of one run match nothing in the
+next); any other port stays, so a build that uses a wrong one differs. The
 compiler and CMake versions a build reports are compared by major and minor only (the runner
 image moves by a patch between a draft run and the tag build; the report prints both). The
 pretty-printed version answer is compared by its layout (indentation, line breaks, names); its
