@@ -67,6 +67,14 @@ if [ "${#SUITES[@]}" -eq 0 ]; then
     echo "run-selftests-parallel: no suites found" >&2
     exit 2
 fi
+# The suites that split themselves (they set SHARDS=) are the longest: first in the line, or one of
+# them runs alone at the end while the other workers have nothing left to take.
+FIRST=()
+REST=()
+for suite in "${SUITES[@]}"; do
+    if grep -q '^SHARDS=' "$suite"; then FIRST+=("$suite"); else REST+=("$suite"); fi
+done
+SUITES=(${FIRST[@]+"${FIRST[@]}"} ${REST[@]+"${REST[@]}"})
 [ "$JOBS" -le "${#SUITES[@]}" ] || JOBS="${#SUITES[@]}"
 
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/selftests.XXXXXX")"

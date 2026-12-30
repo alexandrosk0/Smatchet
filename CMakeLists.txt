@@ -630,7 +630,13 @@ configure_file("${CMAKE_CURRENT_SOURCE_DIR}/cmake/SmatchetIconBytes.h.in" "${SMA
 # every target (incl. SmatchetTests). No-op unless real MSVC cl + SMATCHET_SANITIZER=asan.
 smatchet_strip_msvc_rtc_for_asan()
 
-option(SMATCHET_FETCHCONTENT_VERBOSE "Log each third-party dependency during configure" OFF)
+# On in CI, so that a download that hangs or fails is named in the log.
+if(DEFINED ENV{CI})
+    set(_smatchet_fetch_verbose_default ON)
+else()
+    set(_smatchet_fetch_verbose_default OFF)
+endif()
+option(SMATCHET_FETCHCONTENT_VERBOSE "Log each third-party dependency during configure" ${_smatchet_fetch_verbose_default})
 function(smatchet_fetch_status _msg)
     if(SMATCHET_FETCHCONTENT_VERBOSE)
         message(STATUS "${_msg}")
@@ -1009,6 +1015,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     # fresh-worktree/CI cold-cache failure as cpr/sqlitecpp above:
     # FetchContent's unconditional `git submodule update --init` dies on
     # `git-sh-setup: file not found` under the vcvars64-stripped PATH.
+    smatchet_fetch_status("Fetching sol2...")
     FetchContent_Declare(sol2 GIT_REPOSITORY https://github.com/ThePhD/sol2.git GIT_TAG 902ceaf8a1d53ea1b70cf9f3f0302da87f5a7f8c  # sol2 v2.20.6
         GIT_SUBMODULES "")
 

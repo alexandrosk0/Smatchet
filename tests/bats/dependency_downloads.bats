@@ -97,6 +97,28 @@ CMAKE
     [ "$limit" -lt "$first" ] || { echo "limit on line $limit, first fetch on line $first"; false; }
 }
 
+@test "each dependency is announced before it is fetched, and CI shows it" {
+    # The announcement stands between two declarations, so a log that stops names the right one.
+    run python3 - "$REPO_ROOT" <<'PY'
+import re, sys
+bad = []
+for rel in ("CMakeLists.txt", "cmake/ImGuiTestEngine.cmake", "tests/CMakeLists.txt"):
+    announced = False
+    for n, line in enumerate(open(f"{sys.argv[1]}/{rel}", encoding="utf-8"), 1):
+        if re.match(r"\s*smatchet_fetch_status\(", line):
+            announced = True
+        # curl is announced with cpr, which it is fetched for.
+        elif re.match(r"\s*(FetchContent_Declare\(|smatchet_declare_json)", line):
+            if not announced:
+                bad.append(f"{rel}:{n}: {line.strip()[:80]}")
+            announced = False
+print("\n".join(bad))
+sys.exit(bool(bad))
+PY
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    grep -A1 -E '^if\(DEFINED ENV\{CI\}\)' "$REPO_ROOT/CMakeLists.txt" | grep -q 'set(_smatchet_fetch_verbose_default ON)'
+}
+
 # _sbom_of <root> — the json and curl entries as "name version commit sha256".
 _sbom_of() {
     python3 "$REPO_ROOT/scripts/dev/gen-sbom.py" --repo-root "$1" --output "$W/sbom.json" || return

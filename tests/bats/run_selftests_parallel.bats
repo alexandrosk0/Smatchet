@@ -56,6 +56,19 @@ _headings() {
     [ "$(grep -c 'must not run' <<<"$output")" -eq 0 ]
 }
 
+@test "suites that split themselves start first, the others keep their order" {
+    _suite "$DEV/test-zzz-split.sh" 'SHARDS=4
+echo "Passed: 1  Failed: 0"'
+    _parallel --jobs 1
+    [ "$status" -eq 0 ]
+    started="$(sed -n 's/^\[worker 1\] \(.*\): start$/\1/p' <<<"$output" | xargs -n 1 basename | tr '\n' ' ')"
+    [ "$started" = "test-zzz-split.sh test-two-bats.sh test-three.sh test-one.sh " ]
+    # The two long suites of the real tree are recognised.
+    for real in test-release-upgrade-matrix-bats.sh test-release-differential-bats.sh; do
+        grep -q '^SHARDS=' "$REPO_ROOT/scripts/dev/$real"
+    done
+}
+
 @test "a suite with a failed assertion reds the run, is named, and does not stop the others" {
     _suite "$CORE/test-aaa-bad.sh" 'echo "not ok 1 stub"; echo "Passed: 1  Failed: 1"; exit 1'
     _parallel --jobs=1
