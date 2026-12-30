@@ -11,7 +11,7 @@
 
 #include <cpr/cpr.h>
 
-#include <atomic>
+#include <functional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,16 +43,16 @@ bool EndsActivityScan(const TrackerError& error) { return error.IsRetryable() ||
 
 /// Paginated per-issue /activities/ scan appending the actor's in-window entries. Returns an EndsActivityScan
 /// error, of which the caller tolerates single server errors; a problem of this issue alone is logged and the issue is
-/// skipped, which is Ok. A cancel is Ok too: the caller checks the flag itself.
+/// skipped, which is Ok. A cancel is Ok too: the caller checks `cancelled` itself.
 TrackerError ScanIssueActivities(const std::string& listBase, const std::string& issueId, const cpr::Header& headers,
                                  const std::string& accountId, const std::string& dayFrom, const std::string& dayTo,
                                  const std::string& issueKey, const std::string& issueSummary,
-                                 const std::string& issueUrl, const std::atomic<bool>& cancel,
+                                 const std::string& issueUrl, const ActivityCancelled& cancelled,
                                  std::vector<TrackerActivityEntry>& outEntries) {
     const int kMaxActivityPages = smatchet::limits::Get().PlaneActivityMaxPages; // per-issue activity pagination bound
     std::string activityCursor;
     for (int activityPage = 1; activityPage <= kMaxActivityPages; ++activityPage) {
-        if (cancel.load()) {
+        if (cancelled()) {
             return TrackerError::Ok();
         }
         cpr::Parameters activityParams{{"per_page", "100"}};
@@ -60,9 +60,9 @@ TrackerError ScanIssueActivities(const std::string& listBase, const std::string&
             activityParams.Add({"cursor", activityCursor});
         }
         const auto fetched = TrackerGetJson("PlaneClient", listBase + issueId + "/activities/", headers,
-                                            "activity scan", activityParams, [&cancel]() { return cancel.load(); });
+                                            "activity scan", activityParams, cancelled);
         if (!fetched) {
-            if (cancel.load()) {
+            if (cancelled()) {
                 return TrackerError::Ok();
             }
             LOG_WARN("PlaneClient: %s issue=%s", fetched.error().Detail.c_str(), TruncateForLog(issueKey, 40).c_str());
@@ -116,9 +116,10 @@ struct IssueScanErrors {
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                                const std::string& dayTo, const std::string& projectScope,
-                               TrackerActivityProgress& progress) {
+                               TrackerActivityProgress& progress, const ActivityCancelled& cancelled) {
     using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
     using smatchet::plane_detail::JsonFieldToString;
+    const std::function<bool()> stopped = activityCancels_.Probe(cancelled);
     std::vector<TrackerActivityEntry> outEntries;
     if (cfg.PlaneUrl.empty() || cfg.PlaneApiKey.empty() || cfg.PlaneWorkspaceSlug.empty()) {
         return FeedResult::Err(TrackerErrorAuth("Missing Plane URL, API key, or workspace slug."));
@@ -126,7 +127,6 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
     if (accountId.empty()) {
         return FeedResult::Ok(std::move(outEntries));
     }
-    activityCancel_.store(false);
 
     const std::string planeApi = smatchet::plane_detail::NormalizePlaneApiBase(cfg.PlaneUrl);
     const cpr::Header headers = ToCprHeader(BuildPlaneHeaders(cfg));
@@ -146,9 +146,8 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
     std::string resolveError;
     TrackerError resolveClassified;
     if (!smatchet::plane_detail::ResolvePlaneProject(planeApi, cfg, projectKey, headers, projectId, projectIdentifier,
-                                                     &resolveError, &resolveClassified,
-                                                     [this]() { return activityCancel_.load(); })) {
-        if (activityCancel_.load()) {
+                                                     &resolveError, &resolveClassified, stopped)) {
+        if (stopped()) {
             return FeedResult::Err(TrackerErrorCancelled());
         }
         LOG_ERROR("PlaneClient: activity project resolve failed: %s", resolveError.c_str());
@@ -165,7 +164,7 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
     IssueScanErrors scanErrors;
     std::string cursor;
     for (int page = 1; page <= kMaxDiscoveryPages; ++page) {
-        if (activityCancel_.load()) {
+        if (stopped()) {
             break;
         }
         cpr::Parameters params{{"per_page", "100"}};
@@ -173,10 +172,9 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
             params.Add({"cursor", cursor});
         }
         const auto fetched = TrackerGetJsonOrLogError("PlaneClient", listBase, headers, "activity discovery",
-                                                      "account=" + TruncateForLog(accountId, 40), params,
-                                                      [this]() { return activityCancel_.load(); });
+                                                      "account=" + TruncateForLog(accountId, 40), params, stopped);
         if (!fetched) {
-            return FeedResult::Err(activityCancel_.load() ? TrackerErrorCancelled() : fetched.error());
+            return FeedResult::Err(stopped() ? TrackerErrorCancelled() : fetched.error());
         }
         const nlohmann::json& listPayload = fetched.value();
         // json::value(key, default) throws type_error on a non-object; guard the
@@ -190,7 +188,7 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
         if (results.is_array()) {
             progress.Total.fetch_add(static_cast<int>(results.size()));
             for (const auto& item : results) {
-                if (activityCancel_.load()) {
+                if (stopped()) {
                     break;
                 }
                 if (!item.is_object()) {
@@ -206,9 +204,8 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
                 const std::string issueKey = IssueKeyForWorkItem(item, projectIdentifier, issueId);
                 const std::string issueSummary = JsonFieldToString(item, "name");
                 const std::string issueUrl = BuildBrowseUrl(cfg, issueKey);
-                TrackerError scanError =
-                    ScanIssueActivities(listBase, issueId, headers, accountId, dayFrom, dayTo, issueKey, issueSummary,
-                                        issueUrl, activityCancel_, outEntries);
+                TrackerError scanError = ScanIssueActivities(listBase, issueId, headers, accountId, dayFrom, dayTo,
+                                                             issueKey, issueSummary, issueUrl, stopped, outEntries);
                 if (scanErrors.EndsFeed(scanError)) {
                     return FeedResult::Err(std::move(scanError));
                 }
@@ -221,22 +218,24 @@ PlaneClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acco
         }
     }
 
-    if (scanErrors.ServedNone() && !activityCancel_.load()) {
+    if (scanErrors.ServedNone() && !stopped()) {
         return FeedResult::Err(scanErrors.Last); // an empty feed would say that the user did nothing
     }
-    return smatchet::activityfeed::Finish(std::move(outEntries), activityCancel_.load());
+    return smatchet::activityfeed::Finish(std::move(outEntries), stopped());
 }
 
-Result<std::vector<std::string>, TrackerError> PlaneClient::FetchUserGroupNames(const TrackerConfig& /*cfg*/,
-                                                                                const std::string& /*accountId*/) {
+Result<std::vector<std::string>, TrackerError>
+PlaneClient::FetchUserGroupNames(const TrackerConfig& /*cfg*/, const std::string& /*accountId*/,
+                                 const ActivityCancelled& /*cancelled*/) {
     // Plane has no group concept — Ok-empty (supported, nothing to show), not the
     // default-deny Err (plan user-info-window.md item 17).
     return Result<std::vector<std::string>, TrackerError>::Ok(std::vector<std::string>());
 }
 
 Result<std::vector<TrackerUser>, TrackerError> PlaneClient::FetchGroupMembers(const TrackerConfig& /*cfg*/,
-                                                                              const std::string& /*groupName*/) {
+                                                                              const std::string& /*groupName*/,
+                                                                              const ActivityCancelled& /*cancelled*/) {
     return Result<std::vector<TrackerUser>, TrackerError>::Ok(std::vector<TrackerUser>());
 }
 
-void PlaneClient::ClearUserActivity() { activityCancel_.store(true); }
+void PlaneClient::ClearUserActivity() { activityCancels_.CancelRunning(); }

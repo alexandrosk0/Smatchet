@@ -22,6 +22,7 @@
 #include <ghc/filesystem.hpp>
 #include <nlohmann/json.hpp>
 
+#include <functional>
 #include <memory>
 #include <mutex>
 #include <string>
@@ -31,6 +32,9 @@ namespace {
 
 const std::string kIssue = "/rest/api/3/issue/SMT-1";
 const std::string kSearch = "/rest/api/3/search/jql";
+const std::string kBulkFetch = "/rest/api/3/issue/bulkfetch";
+const std::string kBulkWrite = "/rest/api/3/bulk/issues/fields";
+const std::string kBulkTask = "/rest/api/3/bulk/queue/77";
 
 /// One loopback Jira site: answers every request the writes under test make, and keeps the last credentials it saw.
 class Site {
@@ -43,6 +47,19 @@ class Site {
         ScriptPost(kIssue + "/transitions", nlohmann::json::object());
         ScriptPost("/rest/agile/1.0/sprint/7/issue", nlohmann::json::object());
         ScriptPost(kIssue + "/attachments", nlohmann::json::array({nlohmann::json{{"id", "5"}, {"filename", "a"}}}));
+        Http.ScriptHandler(
+            kBulkFetch,
+            [this](const httplib::Request&) {
+                if (OnBulkFetch) {
+                    OnBulkFetch();
+                }
+                const nlohmann::json issue = {{"id", "10001"}, {"key", "SMT-1"}, {"fields", nlohmann::json::object()}};
+                return nlohmann::json{{"issues", nlohmann::json::array({issue})}};
+            },
+            "POST");
+        ScriptPost(kBulkWrite, nlohmann::json{{"taskId", "77"}});
+        Http.ScriptJson(kBulkTask, nlohmann::json{{"status", "COMPLETE"},
+                                                  {"processedAccessibleIssues", nlohmann::json::array({10001})}});
         Http.ScriptStatus(kIssue, 204, "PUT");
         Http.ScriptJson("/rest/api/3/myself", nlohmann::json{{"accountId", "me"}});
         Http.ScriptJson("/rest/api/3/attachment/meta", nlohmann::json{{"enabled", true}, {"uploadLimit", 1000000}});
@@ -65,6 +82,7 @@ class Site {
         return lastAuthorization_;
     }
 
+    std::function<void()> OnBulkFetch; ///< runs while the ids for a bulk edit are read
     JiraCatalogHttpFixture Http;
 
   private:
@@ -120,6 +138,17 @@ struct TwoSites {
         return live;
     }
 };
+
+/// One value for many issues, sent as one request.
+std::vector<TrackerBulkRowResult> BulkAssign(ITrackerBackend& client) {
+    TrackerField field;
+    field.Id = "assignee";
+    field.Type = "user";
+    field.IsUserType = true;
+    field.Family = TrackerFieldFamily::UserSingle;
+    return client.Mutations()->BulkUpdateField(field, {"alice"}, {{"assignee", {{"accountId", "alice"}}}}, {"SMT-1"},
+                                               nullptr);
+}
 
 std::string WriteUploadFile(const smatchet_tests::TestEnvGuard& env) {
     const std::string path = env.DirWithSep() + "a.txt";
@@ -180,8 +209,31 @@ TEST_CASE("#2734: a write sent after the active Jira site switched reaches the s
         CHECK(collab->AddIssueWatcher(live, "SMT-1").IsOk());
         CHECK(sites.New.Count("/rest/api/3/myself") == 0);
     }
+    SUBCASE("bulk edit") {
+        path = kBulkWrite;
+        const std::vector<TrackerBulkRowResult> rows = BulkAssign(*sites.Client);
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].State == TrackerBulkRowState::Applied);
+        CHECK(sites.New.Count(kBulkFetch) == 0);
+        CHECK(sites.New.Count(kBulkTask) == 0);
+    }
     CHECK(sites.Old.Count(path) > 0);
     CHECK(sites.New.Count(path) == 0);
+}
+
+TEST_CASE("#2734: a bulk edit keeps one site and account when the active site switches between its requests" *
+          doctest::test_suite("[high-risk]")) {
+    TwoSites sites;
+    sites.Old.OnBulkFetch = [&sites]() { sites.Switch(); };
+    const std::vector<TrackerBulkRowResult> rows = BulkAssign(*sites.Client);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == TrackerBulkRowState::Applied);
+    CHECK(sites.Old.Count(kBulkWrite) == 1);
+    CHECK(sites.Old.Count(kBulkTask) == 1);
+    CHECK(sites.New.Count(kBulkFetch) + sites.New.Count(kBulkWrite) + sites.New.Count(kBulkTask) == 0);
+    const std::string used = sites.Old.LastAuthorization();
+    REQUIRE(sites.Client->Collaboration()->AddIssueCommentPlain(ConfigManager::Load(), "SMT-1", "text").IsOk());
+    CHECK(used == sites.Old.LastAuthorization()); // the account of the client's own site
 }
 
 TEST_CASE("#2734: a write kept on its site uses that site's credentials, never the active site's") {
@@ -244,6 +296,14 @@ TEST_CASE("#2734: a write whose site was removed from the configuration is not s
         path = kIssue;
         err = sites.Client->Mutations()->UpdateIssueFields("SMT-1", nlohmann::json{{"summary", "s"}});
     }
+    SUBCASE("bulk edit") {
+        path = kBulkWrite;
+        const std::vector<TrackerBulkRowResult> rows = BulkAssign(*sites.Client);
+        REQUIRE(rows.size() == 1);
+        CHECK(rows[0].State == TrackerBulkRowState::NotApplied);
+        err = rows[0].Error;
+        CHECK(sites.Old.Count(kBulkFetch) + sites.New.Count(kBulkFetch) == 0);
+    }
     SUBCASE("sprint keeps its error kind") {
         path = "/rest/agile/1.0/sprint/7/issue";
         err = sites.Client->Mutations()->AddIssueToSprint("SMT-1", "7");
@@ -284,6 +344,13 @@ TEST_CASE("#2922: a client does not act for another account of its site") {
     CHECK(err.Kind == TrackerErrorKind::Transport);
     CHECK(err.RequestNotSent);
     CHECK_FALSE(sites.Client->Reader().FetchIssuesForKeys(live, {"SMT-1"}, ViewsStore()).has_value());
+    const std::vector<TrackerBulkRowResult> rows = BulkAssign(*sites.Client);
+    REQUIRE(rows.size() == 1);
+    CHECK(rows[0].State == TrackerBulkRowState::NotApplied);
+    CHECK(rows[0].Error.Kind == TrackerErrorKind::Transport); // the row waits for its own account
+    CHECK(rows[0].Error.RequestNotSent);
+    CHECK(sites.Old.Count(kBulkFetch) == 0);
+    CHECK(sites.Old.Count(kBulkWrite) == 0);
     CHECK(sites.Old.Count(kIssue) == 0);
     CHECK(sites.Old.Count(kSearch) == 0);
 }

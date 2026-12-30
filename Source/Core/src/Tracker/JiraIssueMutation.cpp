@@ -1,4 +1,5 @@
 #include "JiraClient.h"
+#include "JiraIssueBulkMutation.h"
 
 #include "AttachmentCachePure.h"
 #include "BackendAuditTrail.h"
@@ -360,14 +361,27 @@ TrackerError JiraClient::UpdateIssueFields(const std::string& issueId, const nlo
         }
     }
 
-    BackendAuditTrail::AppendBegin(
-        auditAction, "jira_client", issueId, auditOp,
-        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fieldsAudited)}});
-
     const TrackerConfig loaded = ConfigManager::Load();
     TrackerConfig siteCfg;
     TrackerError siteError;
     const TrackerConfig& cfg = AuthedSiteConfig(loaded, siteCfg, siteError);
+    TrackerError bulkRunning;
+    if (siteError.IsOk() && fields.is_object()) {
+        std::vector<std::string> fieldIds;
+        for (auto it = fields.begin(); it != fields.end(); ++it) {
+            fieldIds.push_back(it.key());
+        }
+        bulkRunning =
+            smatchet::jira::CheckNoBulkEditRunning(smatchet::jira::MakeJiraBulkSite(cfg), fieldIds, issueId, cancelled);
+        if (bulkRunning.WaitsForSetup) {
+            return bulkRunning; // no audit entry: nothing was sent, and the queue asks again on every pass
+        }
+    }
+
+    BackendAuditTrail::AppendBegin(
+        auditAction, "jira_client", issueId, auditOp,
+        nlohmann::json{{"diff", BackendAuditTrail::MakeFieldDiffUnknownBefore(fieldsAudited)}});
+
     if (!siteError.IsOk()) {
         BackendAuditTrail::AppendResult(auditAction, "jira_client", issueId, auditOp, false, siteError.Detail);
         return siteError;
@@ -387,6 +401,11 @@ TrackerError JiraClient::UpdateIssueFields(const std::string& issueId, const nlo
 
     const std::string base = NormalizeBaseUrl(cfg.Domain);
     const cpr::Header headers = BuildTrackerHeaders(cfg, true);
+
+    if (!bulkRunning.IsOk()) {
+        BackendAuditTrail::AppendResult(auditAction, "jira_client", issueId, auditOp, false, bulkRunning.Detail);
+        return bulkRunning;
+    }
 
     // Jira requires status updates via transitions endpoint, not field PUT. The private Via* helpers
     // keep their string-out signatures (out of the ITrackerIssueMutations virtual scope — plan

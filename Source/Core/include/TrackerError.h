@@ -49,8 +49,9 @@ struct TrackerError {
     /// connect failure, or a precondition that failed before the send. An operation timeout or a
     /// lost response keeps the default (false): the tracker may already have applied the request.
     bool RequestNotSent = false;
-    /// True when the client cannot tell yet where the request belongs, and a later sync or a change of the view can
-    /// settle it. A queued write then stays queued and spends no attempt.
+    /// True when the client cannot send the request yet for a reason that settles by itself or in the app: it cannot
+    /// tell where the request belongs until a later sync or a change of the view, or an earlier bulk edit of the same
+    /// field may still be running at the tracker. A queued write then stays queued and spends no attempt.
     bool WaitsForSetup = false;
 
     bool IsOk() const noexcept { return Kind == TrackerErrorKind::None; }

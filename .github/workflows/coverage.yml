@@ -71,7 +71,8 @@ jobs:
     # On 2026-12-26/27 38 finished runs took 15 to 38 minutes with develop's objects.
     # Without them (evicted) three needed 38, 40 and about 46: tests and capture alone take
     # 12 to 17. The limit is for a hang, not for a slow runner.
-    timeout-minutes: 60
+    # By 2026-12-30 the slowest good run took 53.
+    timeout-minutes: 75
     continue-on-error: false  # BLOCKING — graduated 2026-06-04 (coverage-threshold-graduation)
 
     steps:

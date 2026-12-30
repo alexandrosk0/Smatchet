@@ -2342,6 +2342,12 @@ add_executable(SmatchetTests
     # with the loopback config saved (JiraIssueMutationHttp precedent); the pure
     # plan builder (GitHubMutationPure.cpp) is linked above.
     Core/GitHubIssueMutationHttp.test.cpp
+    # The same for Jira Cloud's bulk edit and its background task.
+    Core/JiraBulkEditPure.test.cpp
+    Core/JiraIssueBulkHttp.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraBulkEditPure.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraBulkTaskMemory.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraIssueBulkMutation.cpp"
     # The user search and what mention tokens look like on the wire (same rig).
     Core/GitHubPeople.test.cpp
     # Parents and sub-issues (same rig).
@@ -2385,6 +2391,7 @@ add_executable(SmatchetTests
     Core/LinearParents.test.cpp
     Core/LinearRefresh.test.cpp
     Core/LinearActivity.test.cpp
+    Core/ActivityLookupCancel.test.cpp
     # The user search and what mention tokens look like on the wire (same rig).
     Core/LinearPeople.test.cpp
     Core/TrackerWatch.test.cpp
