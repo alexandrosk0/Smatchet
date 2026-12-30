@@ -1,8 +1,9 @@
 # Plan — Release gate R9: every release escape becomes a permanent test
+<!-- plan-date: 2026-12-30 -->
 
 > **Slug**: `release-gate-r9-escape-ledger`
 >
-> **Status**: `active`
+> **Status**: `shipped`
 
 - **Branch:** `claude/release-gate-r9-escape-ledger`
 - **Source:** `docs/audits/TESTING_INFRA_AUDIT.md` § 6.3 row R9. Gates R1 to R8 are on `develop` (R8: #3521).
@@ -100,14 +101,14 @@ The ledger is read from the tagged commit, like every other input of `prove-comm
 
 | File | Change |
 |---|---|
-| `scripts/publish/release-escapes.py` | new: ledger loader, checker, report, selftest |
+| `scripts/publish/release-escapes.py` | new: ledger loader, checker, report |
 | `scripts/publish/release-gate.py`, `release-gate.json` | escape reads, blocker, waiver, `escapes` command |
 | `scripts/publish/release-workflow-lint.py` | `PINNED_ENV`, `PINNED_LINES`, `WHOLE_PINS["prove-commit"]` |
 | `.github/workflows/release.yml` | input, env and argument in `prove-commit`, header comment |
 | `tests/release-escapes/*.json`, `README.md` | the ledger and its seeds |
 | `tests/bats/release_escapes.bats`, `scripts/dev/test-release-escapes-bats.sh` | new |
 | `tests/bats/release_gate.bats`, `release_workflow_shape.bats` | escape cases; the shape case for the new argument |
-| `tests/fixtures/release-gate/fake-gh.py`, `tests/fixtures/release-escapes/` | releases and closed Issues in the stand-in; stand-in trees |
+| `tests/fixtures/release-gate/fake-gh.py` | releases and closed Issues in the stand-in |
 | `scripts/publish/SIGNING.md`, `docs/audits/TESTING_INFRA_AUDIT.md`, `docs/guides/testing-surface.md` | docs |
 
 ## Existing utilities reused
@@ -143,7 +144,7 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 ## Verification
 
 - **Test-first (keep this bullet)**: no product code changes (`product_globs` is `Source/`). The tooling that changes behaviour is `release-gate.py run`; the first commit adds cases to `tests/bats/release_gate.bats` that pin what must not change: a snapshot without the new keys still decides as before, and an open finding still refuses before any lane is started.
-- **Bucket A**: `tests/bats/release_escapes.bats` (each refusal of the checker, each proven by removing the safeguard once), `release_gate.bats` (no record, open record, closed Issue in and out of the window, `not_planned`, excluded label, pull request, waiver naming and not naming, hostile title, API error), `release_workflow_shape.bats`, `release-escapes.py --selftest`.
+- **Bucket A**: `tests/bats/release_escapes.bats` (each refusal of the checker, each proven by removing the safeguard once), `release_gate.bats` (no record, open record, closed Issue in and out of the window, `not_planned`, excluded label, pull request, waiver naming and not naming, hostile title, API error), `release_workflow_shape.bats`.
 - **Bucket E**: N/A — no UI.
 - `python3 scripts/publish/release-workflow-lint.py`; every `tests/bats/release_*.bats`; `scripts/dev/pre-ship.sh`; shellcheck; `tests/bats/no_new_ps1.bats`; `check-test-first.sh`.
 - A read-only `escapes` run against the real repository, to seed and to confirm the result.
@@ -155,9 +156,10 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 
 ## Open questions
 
-1. Owner: is `not-an-escape` acceptable without a named human owner (a reviewed reason only)?
-2. Owner: should closed Issues be read at all (default: yes, since the newest release)?
-3. Owner: a reminder step in an existing scheduled workflow (no new run), if the two carriers above prove too quiet.
+1. Owner: #3454 and #3482 are `open` and wait for a person: `not-an-escape` for #3454 (no published build moves the cache), a test or a decision for #3482.
+2. Owner: a tag-push release is refused while #3168 and #3525 have no fix, since a tag push cannot waive. Release by hand with `allow_owed_escapes`, or fix them first.
+3. Owner: should closed Issues be read at all (as built: yes, from `closed_since` on)?
+4. Owner: `agentic-selftests.yml` is `checked`, not `required`, in `release-gate.json`. `prove-commit` runs the ledger proof itself, so the release does not depend on it; making the workflow required would be a separate change.
 
 ## Out of scope (flagged, not designed)
 
@@ -167,13 +169,35 @@ N/A — single slice, this session. Order: characterization commit (tests only),
 - The layer's `postmortem-owed.sh` nudge for release escapes: the layer is the owner's.
 
 ## Implementation log
-*(populated post-ship)*
+
+- `eb541c2` · characterization: four cases in `tests/bats/release_gate.bats` that pin what the commit proof does before it reads escapes.
+- Ledger and checker: `scripts/publish/release-escapes.py`, `tests/release-escapes/` (README and ten seeds), `tests/bats/release_escapes.bats` (23 cases), wrapper `scripts/dev/test-release-escapes-bats.sh`.
+- Gate: `release-gate.py` (`collect_escapes`, `_judge_escapes`, `--allow-owed-escapes`, command `escapes`), `release-gate.json` § `release_escapes`, the stand-in `fake-gh.py` (closed issues, releases, a call log), 13 `escapes:` cases in `release_gate.bats`.
+- Workflow: input `allow_owed_escapes`, its env and argument in `prove-commit`; lint pins and the shape case in the same commit.
+- Docs: `SIGNING.md` "Release escapes", the audit's R9 row, `testing-surface.md`.
+- Seeds, from a read-only `escapes` run against the repository and a trace of each issue: closed #3024, #3288, #3304 (R2, package contents), #3449 (R3), #3169, #3511 (gate `none`); open #3168, #3525 (no fix), #3482, #3454 (a person's decision). No release gate existed when 0.7.0 was published, so every record has `gate_existed: false`.
 
 ## Deviations from plan
-*(populated post-ship)*
+
+Changes after the plan review on Opus (each was a finding of that review or of the implementation):
+
+- **Closed issues are read from a fixed date**, `release_escapes.closed_since` in the manifest (the day v0.6.9 was published), not "since the newest release": a window relative to the release forgets a debt at the next one.
+- **A version counts when it has a public release or a fixture set**, so a withdrawn release still counts.
+- **`not-an-escape` and `no-test-possible` need `owner` and `decided`**; the seeding session set neither state. #3454, which the plan expected as `not-an-escape`, is seeded `open` with the reading in its reason.
+- **The private form holds `schema`, `visibility`, `reference` only.**
+- **Proof of a test is stricter than "listed"**: doctest by the target's own source list (the lane follows the target), UI by the registry call and the literal name, snapshot by a fixed reader table.
+- **`--base` also refuses** closed to `not-an-escape` and fewer tests on a closed record.
+- **No `--selftest`**: the bats suite is the test, and the orphan-bats gate keeps it in the lane.
+- **No `tests/fixtures/release-escapes/`**: the stand-in trees are built by the suite's `_tree()`.
+- **The escape reads happen once before the lanes are started and once before a waited-for commit is called proven**, not at every look.
+- **The reminder is a job-summary block** (`check --summary-file`, issue numbers only) written by the pull-request case in CI; no scheduled workflow and no new job.
+- **#2282** was expected as a seed; the rule does not find it (it names no version in title or body), and it is already accepted for the two published builds in `KNOWN_EXIT_DEFECTS`.
+- **The lint gained a manifest check** (`release_escapes.closed_since`), beyond the pins the plan listed.
+- The plan-lock push to `refs/locks` was refused (403), as the brief expected.
 
 ## Verification (actual)
-*(populated post-ship)*
+
+Run locally before the one push; the pull request body has the results for its head. `release.yml` itself cannot run in pull-request CI: the new input is proven against the stand-in `gh` and held by the lint. The first real release run is the owner's.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 1. *flip the § Status header to `shipped`,*
