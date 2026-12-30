@@ -84,6 +84,8 @@ struct DraftInfo {
 /// Fills `out` with every kept draft, ordered by surface and scope. False, with `out` empty, in the states in which
 /// PutIfNone answers NotReady: an empty list would then say that nothing is kept.
 bool List(std::vector<DraftInfo>& out);
+/// Fills `texts` with the text of every draft kept for `surface`. False, with `texts` empty, when List is.
+bool ListTexts(const std::string& surface, std::vector<std::string>& texts);
 
 /// The unsent new issue (kQuickCreateScope) belongs to one running window: another window's is never this one's. Asks
 /// for one whose window has ended, and makes it this window's own once the worker found it: true in that call. Call it

@@ -35,6 +35,21 @@ TEST_CASE("BulkImportStatusPure: a re-run resends only failed, stopped and never
     CHECK_FALSE(IsStatusHandedOff(""));
 }
 
+TEST_CASE("BulkImportStatusPure: a done row names the field its issue is without") {
+    IssueCreateResult result;
+    result.Ok = true;
+    result.IssueKey = "PROJ-1";
+    CHECK(DoneStatus(result) == "ok PROJ-1");
+
+    FieldStepFailure status;
+    status.FieldName = "Status";
+    status.ShownValue = "Done";
+    status.Error = TrackerErrorInvalidRequest("no such transition");
+    result.FieldFailures.push_back(status);
+    CHECK(DoneStatus(result) == "ok PROJ-1 (1 field(s) not set: Status (Done): no such transition)");
+    CHECK(IsStatusHandedOff(DoneStatus(result)));
+}
+
 TEST_CASE("BulkImportStatusPure: reparse preserves offline handoffs and retries changed drafts") {
     const std::vector<std::string> previousDrafts = {"draft A", "draft B", "draft C"};
     const std::vector<std::string> previousStatuses = {QueuedOfflineStatus(12), "ok PROJ-1", "network failure"};

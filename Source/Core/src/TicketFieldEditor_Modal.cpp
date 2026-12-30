@@ -143,6 +143,10 @@ struct ActiveLongTextEditorState {
     /// That kept edit started from text that is not what the editor was seeded with this time: the saved
     /// value changed in between.
     bool DraftBaseChanged = false;
+    /// RawMode as the seed needs it. A restored draft can switch RawMode; "Use saved text" puts this back.
+    bool SeedRawMode = false;
+    /// The restored draft did not fit the buffer (as HTML it is longer than the Markdown that was typed).
+    bool DraftTruncated = false;
     /// The pane this open acts for, latched once at the open (OpenLongTextEditor's `owner`). The draft scope
     /// names its tracker site and Save is bound to it, whichever pane hosts the modal (#2504). Reset by
     /// CloseLongTextEditor, so its backend handle never outlives the open.
@@ -254,6 +258,28 @@ void DrawLongTextSourcePane() {
 // ---- Kept edit (docs/plans/input-ux-w2-drafts-undo.md): an unsaved edit survives a close, a restart and
 // a crash, per tracker site, issue and field (#2504). The draft is the buffer plus the seed it started from.
 constexpr const char* kLongTextDraftSurface = "longtext";
+// Edits typed in raw mode. The surface is what says that the text is HTML: guessing it from the text would turn
+// Markdown that shows markup into live markup. A scope has a draft on one of the two surfaces at most.
+constexpr const char* kLongTextRawDraftSurface = "longtext_html";
+
+const char* LongTextDraftSurface(bool rawMode) { return rawMode ? kLongTextRawDraftSurface : kLongTextDraftSurface; }
+
+// Stores a draft on the surface of its mode, in place of one on the other. False: over a bound, nothing changed.
+bool PutLongTextDraft(bool rawMode, const std::string& scope, const std::string& text, const std::string& base) {
+    if (!smatchet::drafts::Put(LongTextDraftSurface(rawMode), scope, text, base)) {
+        return false;
+    }
+    smatchet::drafts::Erase(LongTextDraftSurface(!rawMode), scope);
+    return true;
+}
+
+void EraseLongTextDraft() {
+    const std::string& scope = s_ActiveLongTextState.DraftScope;
+    if (!scope.empty()) {
+        smatchet::drafts::Erase(kLongTextDraftSurface, scope);
+        smatchet::drafts::Erase(kLongTextRawDraftSurface, scope);
+    }
+}
 
 // Keeps the buffer as the draft while it differs from the seed; erases the draft when it does not (a
 // value typed back to the original is no edit). Never while the value is still loading, and never for an
@@ -265,15 +291,9 @@ void SaveLongTextDraft() {
     }
     const std::string text(st.Buffer.data());
     if (text == st.BufferSeedShown) {
-        smatchet::drafts::Erase(kLongTextDraftSurface, st.DraftScope);
+        EraseLongTextDraft();
     } else {
-        smatchet::drafts::Put(kLongTextDraftSurface, st.DraftScope, text, st.BufferSeedShown);
-    }
-}
-
-void EraseLongTextDraft() {
-    if (!s_ActiveLongTextState.DraftScope.empty()) {
-        smatchet::drafts::Erase(kLongTextDraftSurface, s_ActiveLongTextState.DraftScope);
+        PutLongTextDraft(st.RawMode, st.DraftScope, text, st.BufferSeedShown);
     }
 }
 
@@ -326,35 +346,51 @@ void RestoreLongTextDraft() {
     ActiveLongTextEditorState& st = s_ActiveLongTextState;
     st.DraftRestored = false;
     st.DraftBaseChanged = false;
+    st.DraftTruncated = false;
+    st.SeedRawMode = st.RawMode;
     if (st.Buffer.empty() || st.DraftScope.empty()) {
         return;
     }
     smatchet::drafts::DraftEntry draft;
-    const bool found =
-        smatchet::drafts::Get(kLongTextDraftSurface, st.DraftScope, draft) || AdoptLegacyLongTextDraft(draft);
+    bool rawDraft = smatchet::drafts::Get(kLongTextRawDraftSurface, st.DraftScope, draft);
+    const bool found = rawDraft || smatchet::drafts::Get(kLongTextDraftSurface, st.DraftScope, draft) ||
+                       AdoptLegacyLongTextDraft(draft);
     draft.Text = TicketFieldEditorLongTextPure::NormalizeLineEndings(std::move(draft.Text));
+    draft.Base = TicketFieldEditorLongTextPure::NormalizeLineEndings(std::move(draft.Base));
     if (!found || draft.Text.empty()) {
         return;
     }
-    if (draft.Text == st.BufferSeedShown) {
+    // Drafts of raw edits had no surface of their own at first: one that started from this very HTML is one.
+    rawDraft = rawDraft || (st.RawMode && draft.Base == st.BufferSeedShown);
+    if (draft.Text == st.BufferSeedShown && rawDraft == st.RawMode) {
         // The save of this text went through but its result was not seen (the app closed first): nothing to bring
         // back, now or over a later change of the field.
         EraseLongTextDraft();
         return;
     }
-    const std::string shown =
-        TicketFieldEditorLongTextPure::PlanSeedCopy(draft.Text, ActiveLongTextEditorState::kBufferSize).Shown;
-    std::memcpy(st.Buffer.data(), shown.data(), shown.size());
-    st.Buffer[shown.size()] = '\0';
+    const TicketFieldEditorLongTextPure::LongTextDraftFit fit =
+        TicketFieldEditorLongTextPure::FitDraftToEditor(std::move(draft.Text), rawDraft, st.RawMode);
+    st.RawMode = fit.RawMode;
+    const TicketFieldEditorLongTextPure::LongTextSeedPlan plan =
+        TicketFieldEditorLongTextPure::PlanSeedCopy(fit.Text, ActiveLongTextEditorState::kBufferSize);
+    std::memcpy(st.Buffer.data(), plan.Shown.data(), plan.Shown.size());
+    st.Buffer[plan.Shown.size()] = '\0';
+    st.DraftTruncated = plan.Truncated;
+    if (st.RawMode && !plan.Truncated) {
+        // Kept as shown, on the raw surface, so that a save of it finds and erases it. A cut text does not replace
+        // the whole one until it is edited.
+        PutLongTextDraft(true, st.DraftScope, plan.Shown, draft.Base);
+    }
     st.DraftRestored = true;
-    st.DraftBaseChanged =
-        TicketFieldEditorLongTextPure::NormalizeLineEndings(std::move(draft.Base)) != st.BufferSeedShown;
+    st.DraftBaseChanged = draft.Base != st.BufferSeedShown;
 }
 
 // "Use saved text": the buffer goes back to the seed and the kept edit is dropped.
 void DropRestoredLongTextDraft() {
     ActiveLongTextEditorState& st = s_ActiveLongTextState;
     EraseLongTextDraft();
+    st.RawMode = st.SeedRawMode;
+    st.DraftTruncated = false;
     st.DraftRestored = false;
     st.DraftBaseChanged = false;
     if (st.Buffer.empty()) {
@@ -397,7 +433,7 @@ void DrawLongTextBanners() {
     // Content exceeds the editor's fixed buffer — anything past kBufferSize - 1 bytes is not
     // loaded and is NOT part of the Save diff baseline (BufferSeedShown), so editing and saving
     // here will drop the untruncated tail. See CPP_CODE_AUDIT.md #1.
-    if (s_ActiveLongTextState.SeedTruncated) {
+    if (s_ActiveLongTextState.SeedTruncated || s_ActiveLongTextState.DraftTruncated) {
         ImGui::PushStyleColor(ImGuiCol_Text, ImVec4(1.0f, 0.35f, 0.35f, 1.0f));
         ImGui::TextWrapped("This description is too large for the editor (over 64 KB) — only the "
                            "first 64 KB is shown. Saving will overwrite the tracker field with just "
@@ -694,7 +730,7 @@ void RefreshRoundTrip(bool now) {
     st.LastRoundTripInput = buf;
     RoundTripPreview rt = ComputeRoundTripPreview(st.RichKind, st.LastRoundTripInput);
     TicketFieldEditorLongTextPure::LongTextSaveFidelity f = TicketFieldEditorLongTextPure::AssessLongTextSaveFidelity(
-        st.RawMode, st.DroppedAdfNodeTypes, rt.Lossy, st.SeedTruncated, rt.ConversionFailed);
+        st.RawMode, st.DroppedAdfNodeTypes, rt.Lossy, st.SeedTruncated || st.DraftTruncated, rt.ConversionFailed);
     st.LastRoundTripOutput = std::move(rt.Rendered);
     st.LastRoundTripLossy = rt.Lossy;
     st.LastFidelityRequireAck = f.RequireAck;
@@ -1048,6 +1084,7 @@ void OpenLongTextEditor(IAppThreading& app, const PendingActionTarget& owner,
     s_ActiveLongTextState.OriginalRichValue = currentRichValue;
     s_ActiveLongTextState.RichKind = ClassifyRichValue(currentRichValue);
     s_ActiveLongTextState.RawMode = false;
+    s_ActiveLongTextState.DraftTruncated = false;
     // Seed the default view mode from the persisted preference. Preview opens the
     // rendered pane; Edit (default) opens the text editor. Ctrl+P still cycles
     // Edit/Split/Preview at runtime. RawMode (set later for non-round-trippable
@@ -1139,7 +1176,8 @@ void CloseLongTextEditor() {
 
 void EraseSavedLongTextDraft(const PendingFieldEdit& edit) {
     if (!edit.LongTextDraftScope.empty() && !edit.Values.empty()) {
-        smatchet::drafts::EraseIfText(kLongTextDraftSurface, edit.LongTextDraftScope, edit.Values.front());
+        smatchet::drafts::EraseIfText(LongTextDraftSurface(edit.Preformatted), edit.LongTextDraftScope,
+                                      edit.Values.front());
     }
 }
 
@@ -1148,7 +1186,8 @@ void KeepUnsavedLongTextEdit(const PendingFieldEdit& edit) {
         return;
     }
     smatchet::drafts::DraftEntry newer;
-    if (smatchet::drafts::Get(kLongTextDraftSurface, edit.LongTextDraftScope, newer)) {
+    if (smatchet::drafts::Get(kLongTextDraftSurface, edit.LongTextDraftScope, newer) ||
+        smatchet::drafts::Get(kLongTextRawDraftSurface, edit.LongTextDraftScope, newer)) {
         if (newer.Text != edit.Values.front()) {
             // Typed or saved after this edit: the newer text stays, and it started from this one.
             LOG_INFO("LongTextDraft: the edit of %s field '%s' was not saved; a newer unsaved text of it is kept",
@@ -1156,8 +1195,7 @@ void KeepUnsavedLongTextEdit(const PendingFieldEdit& edit) {
         }
         return;
     }
-    if (!smatchet::drafts::Put(kLongTextDraftSurface, edit.LongTextDraftScope, edit.Values.front(),
-                               edit.LongTextDraftBase)) {
+    if (!PutLongTextDraft(edit.Preformatted, edit.LongTextDraftScope, edit.Values.front(), edit.LongTextDraftBase)) {
         LOG_WARN("LongTextDraft: the edit of %s field '%s' was not saved and is too large to keep (%zu bytes)",
                  edit.IssueId.c_str(), edit.Field->Id.c_str(), edit.Values.front().size());
     }
@@ -1171,6 +1209,7 @@ LongTextEditorTestSnapshot SmatchetTest_GetLongTextEditorSnapshot() {
     snap.DiscardConfirmOpen = snap.Active && s_LongTextDiscardConfirmOpenForTests;
     snap.DraftRestored = s_ActiveLongTextState.DraftRestored;
     snap.DraftBaseChanged = s_ActiveLongTextState.DraftBaseChanged;
+    snap.RawMode = s_ActiveLongTextState.RawMode;
     if (!s_ActiveLongTextState.Buffer.empty()) {
         snap.Buffer = s_ActiveLongTextState.Buffer.data();
     }

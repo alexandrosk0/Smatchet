@@ -285,11 +285,12 @@ OlderFile::~OlderFile() = default;
 std::unique_ptr<OlderFile> OlderFile::Open(const std::string& path, int waitMs, const std::atomic<bool>* abort,
                                            int budgetMs) {
     std::error_code ec;
-    if (!IsOwnRegularFile(path) || fs::file_size(fs::u8path(path), ec) > kMaxOlderBytes || ec) {
-        throw std::runtime_error("it is not a regular file of this user, or too large");
+    const char* const refused = WhyNotOpened(path);
+    if (refused != nullptr) {
+        throw std::runtime_error(refused);
     }
-    if (JournalNamesAnotherFile(path)) {
-        throw std::runtime_error("a side file of it (-journal, -wal or -shm) is not one that SQLite wrote");
+    if (fs::file_size(fs::u8path(path), ec) > kMaxOlderBytes || ec) {
+        throw std::runtime_error("it is too large, or its size cannot be read");
     }
     std::unique_ptr<OlderFile> file = std::make_unique<OlderFile>(
         Key(), path, std::make_unique<SQLite::Database>(path, SQLite::OPEN_READWRITE, waitMs), abort, budgetMs);
@@ -353,8 +354,8 @@ std::int64_t CountUntakenRows(const std::string& dbPath, const std::string& path
     }
     std::error_code ec;
     std::vector<QueueCopyRecord> copies;
-    if (!IsOwnRegularFile(path) || JournalNamesAnotherFile(path) ||
-        fs::file_size(fs::u8path(path), ec) > kMaxOlderBytes || ec || !ReadQueueCopies(path, copies)) {
+    if (WhyNotOpened(path) != nullptr || fs::file_size(fs::u8path(path), ec) > kMaxOlderBytes || ec ||
+        !ReadQueueCopies(path, copies)) {
         return kUnknownRows;
     }
     AddMissingCopies(noted, copies);

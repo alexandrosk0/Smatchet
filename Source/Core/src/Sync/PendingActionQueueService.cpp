@@ -3,9 +3,11 @@
 #include "AttachmentCachePure.h"
 #include "AttachmentStagingPure.h"
 #include "BackendAuditTrail.h"
+#include "CommentDraftKeys.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "Config/TunableLimits.h"
 #include "ConfigManager.h"
+#include "DraftStore.h"
 #include "IOfflineQueueDeps.h"
 #include "ISyncCache.h"
 #include "Sync/QueuedRowDiscards.h"
@@ -208,11 +210,12 @@ void CollectFromAction(const PendingActionRecord& row, std::set<std::string>& ou
     }
 }
 
+/// The files of a queued create, or of a comment draft, which is written the same way.
 void CollectFromCreate(const std::string& payload, std::set<std::string>& out) {
     IssueDraft draft;
     std::string error;
     if (!IssueDraftHelpers::FromJson(payload, draft, error)) {
-        return; // such a row is archived, never sent
+        return; // such a row is archived, never sent; the comments window shows no files for such a draft
     }
     for (const StagedAttachment& file : draft.StagedAttachments) {
         if (smatchet::staging::IsStagedId(file.StagedId)) {
@@ -256,6 +259,17 @@ bool CollectStagedReferences(ISyncCache& cache, std::set<std::string>& out) {
         LOG_ERROR("CollectStagedReferences: reading the queues failed: %s", ex.what());
         return false;
     }
+}
+
+bool CollectStagedReferencesInDrafts(std::set<std::string>& out) {
+    std::vector<std::string> kept;
+    if (!drafts::ListTexts(drafts::kCommentsAttachmentsSurface, kept)) {
+        return false;
+    }
+    for (const std::string& files : kept) {
+        CollectFromCreate(files, out);
+    }
+    return true;
 }
 
 void RemoveStagedCopiesNoLongerNamed(ISyncCache* cache, IOfflineQueueDeps& deps,

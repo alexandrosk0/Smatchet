@@ -204,6 +204,7 @@ struct GridPane {
     /// part of it (moving a column keeps the draft).
     std::string draftContextViewId;
     std::string draftContextQuery;
+    std::string draftContextBackendKey; ///< `backendKey` when the two were taken
     bool draftContextKnown = false;
     std::chrono::steady_clock::time_point lastGridSortAt{};
 

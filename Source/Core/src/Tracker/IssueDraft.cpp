@@ -360,6 +360,9 @@ std::string ScrubFreshCreatePayload(const std::string& payload, std::string& out
     if (!FromJson(payload, draft, outParseError)) {
         return payload; // verbatim — replay tick terminally dead-letters real garbage
     }
+    if (!UpdatedIssueKey(draft).empty()) {
+        return payload; // an update stays one: without its key the replay would file a second issue (#2938)
+    }
     std::string account = std::move(draft.QueuedAccount);
     MakeFreshCreate(draft);
     draft.QueuedAccount = std::move(account); // without it the replay would hold the row for good

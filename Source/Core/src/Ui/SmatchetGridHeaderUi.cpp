@@ -9,6 +9,7 @@
 #include "ConfigManager.h"
 #include "FilterDropdown.h"
 #include "RecentSelections.h"
+#include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "SmatchetTheme.h"
 #include "SmatchetViewsDashboardUi_detail.h"
@@ -1082,6 +1083,10 @@ void UpdateMcpChip(AppController& app, UiDrawSession& d, const TrackerConnectivi
 // not-yet-focused pane after the focus/view switch lands (multi-grid Slice 3, plan item 19).
 void StartNewIssueDraft(AppController& app, UiDrawSession& d, ViewDefinition* activeViewForGrid,
                         const std::vector<CachedTicket>& tickets) {
+    FollowNewIssueRowPane(app, d); // the row may not have been drawn since its pane closed
+    if (TellNewIssueRowIsBusy(app, d)) {
+        return;
+    }
     if (!d.newIssueDraftActive) {
         const CachedTicket* lastVisibleTicket = nullptr;
         if (!tickets.empty()) {

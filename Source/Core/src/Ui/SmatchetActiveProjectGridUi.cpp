@@ -689,26 +689,32 @@ void SmatchetUI::applyActiveProjectViewChange(ActiveProjectDrawCtx& ctx) {
     // Signature keyed on the pane's OWN identity (review HIGH-2 second part): using the
     // session JQL (d.cfg.JqlQuery) for every pane meant each focus switch rewrote every
     // pane's signature → cachedSortValid invalidated across all panes (resort cascade).
-    // Focused pane: session JQL (tracks ad-hoc JQL edits, the original behaviour).
+    // Focused pane: session JQL (tracks ad-hoc JQL edits, the original behaviour), once the pane's view is the active
+    // one. On the first frame after a pane is closed or `pane.next` moves the focus, it still is the other pane's.
     // Unfocused owned pane: the view's saved JQL (its query of record — stable across
     // focus switches). Non-owned (fallback) resolution: freeze on the pane's stored
     // identity so the signature can't follow the other backend's active view.
     std::string gridContextSignature;
     if (viewIsPanesOwn) {
+        const ViewDefinition* sessionView = pane.focused ? ViewState.GetActiveView() : nullptr;
+        const bool sessionQueryIsPanes = sessionView != nullptr && sessionView->Id == pane.viewId;
         gridContextSignature =
-            BuildGridContextSignature(activeViewForGrid, pane.focused ? d.cfg.JqlQuery : activeViewForGrid->Jql);
+            BuildGridContextSignature(activeViewForGrid, sessionQueryIsPanes ? d.cfg.JqlQuery : activeViewForGrid->Jql);
     } else {
         gridContextSignature = std::string("frozen\x1e") + pane.viewId;
     }
     const bool gridContextChanged =
         !pane.lastGridContextSignature.empty() && gridContextSignature != pane.lastGridContextSignature;
-    // The draft belongs to the view and its query. A column moved, added or removed changes the signature too (the
-    // sort cache needs that) but leaves the draft open.
-    static const std::string kNoQuery;
-    const std::string& draftQuery =
-        !viewIsPanesOwn ? kNoQuery : (pane.focused ? d.cfg.JqlQuery : activeViewForGrid->Jql);
-    if (UpdateDraftContext(pane, draftQuery) && pane.focused) {
-        CancelUnfinishedNewIssueForGridChange(d);
+    if (viewIsPanesOwn && pane.focused && ViewState.GetActiveView() != nullptr &&
+        ViewState.GetActiveView()->Id == pane.viewId) {
+        // The new-issue row belongs to the pane's own view and its query. A column moved, added or removed changes the
+        // signature too (the sort cache needs that) but leaves the row open. Another tracker in the pane, or the focus
+        // moving away and back, is no change either: the row waits for its own tracker (FollowNewIssueRowPane).
+        const bool sameTracker = pane.draftContextBackendKey == pane.backendKey;
+        pane.draftContextBackendKey = pane.backendKey;
+        if (UpdateDraftContext(pane, d.cfg.JqlQuery) && sameTracker && NewIssueRowClosesWithView(ctx.app, d, pane.id)) {
+            CancelUnfinishedNewIssueForGridChange(d);
+        }
     }
     pane.lastGridContextSignature = gridContextSignature;
 

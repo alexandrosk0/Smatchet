@@ -26,6 +26,7 @@
 #include "Ui/SmatchetGridUiSupport.h" // CellWriteKey
 #include "Ui/SmatchetSubmitKeys.h"
 #include "Ui/SmatchetUiSession.h" // g_ui: the grid edit pipeline a long-text Save goes through
+#include "two_tracker_panes.h"    // a second pane on another tracker
 #include "UiTestWriteScope.h"     // the fresh profile is read-only, which disables the inputs under test
 
 #include "imgui.h"
@@ -156,14 +157,15 @@ std::vector<std::string> BothLongTextSites() { return {kLongTextSiteA, kLongText
 // fails at the send ("No tracker backend initialized.") instead of reaching any tracker.
 void OpenLongTextForTest(AppController& app, const char* seed, const char* siteKey = kLongTextSiteA,
                          const char* paneId = kLongTextOpenerPane,
-                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites()) {
+                         const std::vector<std::string>& liveSiteKeys = BothLongTextSites(),
+                         const std::string& richValue = std::string()) {
     TrackerField field;
     field.Id = "description";
     field.Name = "Description";
     PendingActionTarget owner;
     owner.BackendKey = siteKey;
     owner.PaneId = paneId;
-    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, std::string());
+    OpenLongTextEditor(app, owner, liveSiteKeys, "OFF-1", field, "Description", seed, richValue);
 }
 
 // The draft-store scope the editor keeps OFF-1's description under on `siteKey`.
@@ -1249,6 +1251,65 @@ static void RegisterLongTextDraftStaysOnItsTrackerSite(ImGuiTestEngine* engine) 
     };
 }
 
+// OfflineFirst/LongText_DraftKeepsItsMode (#3314): a kept edit comes back in the mode it was typed in, whichever mode
+// the field opens in now. HTML text switches the editor to raw mode until "Use saved text"; Markdown text in a raw
+// editor becomes the HTML it stands for. Closing and opening again changes nothing.
+static void RegisterLongTextDraftKeepsItsMode(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "LongText_DraftKeepsItsMode");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::string scope = LongTextScopeForTest(kLongTextSiteA);
+        const auto openWith = [&](const char* html) {
+            OpenLongTextForTest(*app, "seed", kLongTextSiteA, kLongTextOpenerPane, BothLongTextSites(), html);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 30, []() { return SmatchetTest_GetLongTextEditorSnapshot().Active; }));
+            ctx->Yield(3);
+            return SmatchetTest_GetLongTextEditorSnapshot();
+        };
+
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext_html", scope, "Note: <b>a</b>", "<video></video>"));
+        LongTextEditorTestSnapshot snap = openWith("<p>new</p>");
+        IM_CHECK_NO_RET(snap.DraftRestored);
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_STR_EQ_NO_RET(snap.Buffer.c_str(), "Note: <b>a</b>");
+        IM_CHECK_NO_RET(TypeIntoLongText(ctx, "xyz")); // the edit is kept again
+        CloseLongTextEditor();
+        ctx->Yield(3);
+        snap = openWith("<p>new</p>");
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_NO_RET(snap.Buffer.find("xyz") != std::string::npos);
+        CloseLongTextForTest(ctx); // discards the edit
+        IM_CHECK_NO_RET(!openWith("<p>new</p>").RawMode);
+        CloseLongTextForTest(ctx);
+
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, "a\n\n**b**", "old"));
+        snap = openWith("<video></video>");
+        IM_CHECK_NO_RET(snap.DraftRestored);
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_STR_EQ_NO_RET(snap.Buffer.c_str(), "<p>a</p><p><strong>b</strong></p>");
+        smatchet::drafts::DraftEntry stored; // moved to the raw drafts, as the text that a save would send
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext", scope, stored));
+        IM_CHECK_NO_RET(smatchet::drafts::Get("longtext_html", scope, stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), snap.Buffer.c_str());
+        CloseLongTextForTest(ctx);
+        IM_CHECK_NO_RET(!smatchet::drafts::Get("longtext_html", scope, stored));
+
+        // Markdown that shows markup as text looks like HTML. It stays Markdown.
+        const char* literal = "<img src=x> see </b>";
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, (std::string("Hello ") + literal).c_str(), literal));
+        snap = openWith("<p>new</p>");
+        IM_CHECK_NO_RET(snap.DraftRestored);
+        IM_CHECK_NO_RET(!snap.RawMode);
+        CloseLongTextForTest(ctx);
+
+        // A raw edit kept before raw edits had a surface of their own, over an unchanged field.
+        IM_CHECK_NO_RET(smatchet::drafts::Put("longtext", scope, "x <b>a</b>", "<video></video>"));
+        snap = openWith("<video></video>");
+        IM_CHECK_NO_RET(snap.RawMode);
+        IM_CHECK_STR_EQ_NO_RET(snap.Buffer.c_str(), "x <b>a</b>");
+        CloseLongTextForTest(ctx);
+    };
+}
+
 // OfflineFirst/LongText_LegacyDraftComesBackOnlyWhenOneSiteIsOpen (#2504): a draft kept before drafts named
 // their tracker site could belong to any site. With two sites open it is offered on neither and stays in the
 // store. With only one site open it comes back there (still saying the saved text changed when it did), and
@@ -1519,6 +1580,169 @@ static void RegisterDraftStorePersistsAndReloads(ImGuiTestEngine* engine) {
     };
 }
 
+// What a script's pane.focus does (Commands/PaneCommands.cpp).
+static void FocusPaneAsScriptDoes(const std::string& paneId) {
+    g_ui.focusedPaneId = paneId;
+    g_ui.gridPaneFocusReassigned = true;
+    g_ui.requestActiveProjectFocus = true;
+}
+
+// OfflineFirst/Comments_PostBindsToTheOpeningPane (#3176): a comment typed in the Jira pane, then another tracker's
+// pane takes the focus. The window comes back in that pane with the text; Post still goes to Jira.
+static void RegisterCommentsPostBindsToTheOpeningPane(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_PostBindsToTheOpeningPane");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::shared_ptr<ITrackerBackend> keepJira = app->BackendShared(); // `jira` points into it
+        auto* jira = dynamic_cast<smatchet_tests::FakeTrackerClient*>(keepJira.get());
+        IM_CHECK_NO_RET(jira != nullptr);
+        if (!jira) {
+            return;
+        }
+        const std::string home = g_ui.focusedPaneId;
+        two_tracker::GitHubPane gitHub;
+        const bool opened = gitHub.Open(ctx, *app) && gitHub.LoadCatalog(ctx, *app);
+        IM_CHECK_NO_RET(opened);
+        const GridPane* homePane = FindGridPaneById(g_ui.gridPanes, home);
+        IM_CHECK_NO_RET(homePane != nullptr);
+        if (opened && homePane != nullptr) {
+            ctx->WindowFocus((std::string("//") + homePane->cachedWindowName).c_str());
+            const bool front = YieldUntil(ctx, 600, [&]() {
+                return g_ui.focusedPaneId == home && g_ui.cfg.TrackerType == "Jira" && !app->IsSyncPendingOrActive();
+            });
+            const auto rows = app->GetActiveTicketsSnapshot();
+            IM_CHECK_NO_RET(rows != nullptr && !rows->empty());
+            const std::string issue = rows && !rows->empty() ? rows->front().id : std::string("OFF-1");
+            TrackerIssueComment answer;
+            answer.Id = "c-3176";
+            answer.Body = "from the jira thread";
+            jira->SetIssueComments(issue, {answer});
+            IM_CHECK_NO_RET(front && WaitForOnline(ctx, *app));
+            ctx->Yield(5);
+            IM_CHECK_NO_RET(OpenFieldViewerForField(*app, MakeTicketWithHistory(issue.c_str(), "x"), "comments"));
+            IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+            ctx->KeyChars("for the jira issue");
+            ctx->Yield(2);
+            const std::size_t jiraBefore = jira->AddCommentCallCount();
+            const std::size_t jiraLoadsBefore = jira->FetchIssueCommentsCalls();
+
+            gitHub.Client()->EnableCollaboration(true); // it would take the comment
+            FocusPaneAsScriptDoes(gitHub.Id());
+            answer.Body = "after the focus change"; // the load at open saved the first body already
+            jira->SetIssueComments(issue, {answer});
+            gitHub.Client()->SetSupportsAttachments(false);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 120, [&]() { return ctx->ItemExists("//$FOCUSED/Keep editing"); }));
+            IM_CHECK_NO_RET(g_ui.focusedPaneId == gitHub.Id());
+            IM_CHECK_NO_RET(ClickInTopModal(ctx, "Keep editing"));
+            ctx->Yield(3);
+            const CommentsModalSnapshot kept = GetCommentsModalSnapshotForTests();
+            IM_CHECK_STR_EQ_NO_RET(kept.PostDraft.c_str(), "for the jira issue");
+            IM_CHECK_NO_RET(kept.PostEnabled);
+            IM_CHECK_NO_RET(kept.TakesFiles); // asked of the opening pane's tracker
+            const ImGuiWindow* viewer = TopModal();
+            IM_CHECK_NO_RET(viewer != nullptr);
+            if (viewer != nullptr) {
+                ctx->SetRef(viewer->ID);
+                ctx->ItemClick("**/##CommentsPostBox");
+            }
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 600, []() {
+                const CommentsModalSnapshot snap = GetCommentsModalSnapshotForTests();
+                return !snap.PostInFlight && snap.PostDraft.empty();
+            }));
+            IM_CHECK_NO_RET(jira->AddCommentCallCount() == jiraBefore + 1);
+            IM_CHECK_NO_RET(gitHub.Client()->AddCommentCallCount() == 0);
+            // The reload that follows the post asks the opening pane's tracker too.
+            IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&]() {
+                return jira->FetchIssueCommentsCalls() > jiraLoadsBefore &&
+                       !GetCommentsModalSnapshotForTests().FetchInFlight;
+            }));
+            IM_CHECK_NO_RET(gitHub.Client()->FetchIssueCommentsCalls() == 0);
+            // ...and saves the thread with the opening pane's ticket.
+            const PendingActionTarget homeTarget = app->LatchPendingActionTargetForPane(home);
+            IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&]() {
+                const auto saved = app->TicketsSnapshotForTarget(homeTarget);
+                return saved && std::any_of(saved->begin(), saved->end(), [&issue](const CachedTicket& ticket) {
+                           return ticket.id == issue &&
+                                  ticket.GetFieldRichValue(kCommentThreadRichKey).find("after the focus change") !=
+                                      std::string::npos;
+                       });
+            }));
+            if (jira->AddCommentCallCount() == jiraBefore + 1) {
+                IM_CHECK_STR_EQ_NO_RET(jira->AddCommentCalls().back().IssueKey.c_str(), issue.c_str());
+                IM_CHECK_STR_EQ_NO_RET(jira->AddCommentCalls().back().Body.c_str(), "for the jira issue");
+            }
+            CloseCommentsViewer(ctx);
+        }
+        IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
+    };
+}
+
+// OfflineFirst/Comments_DiscardedTemplateLeavesTheKeptDraft (#3242): a comment opened from a template does not show the
+// kept draft, so discarding the template's text must not throw that draft away.
+static void RegisterCommentsDiscardedTemplateLeavesDraft(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_DiscardedTemplateLeavesTheKeptDraft");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::string scope = CommentsDraftScopeForTest(*app, "OFF-1");
+        smatchet::drafts::Put("comments", scope, "typed yesterday");
+        OpenCommentsModal(*app, "OFF-1", "template text", CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
+        CloseCommentsViewer(ctx); // discards
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("comments", scope, stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "typed yesterday");
+        smatchet::drafts::Erase("comments", scope);
+    };
+}
+
+// OfflineFirst/Comments_ClosingWhilePostingKeepsTheText (#3241): while a post runs, Esc closes the window without
+// asking to discard a comment that is already on its way. The post then fails: the text is there at the next open.
+static void RegisterCommentsCloseWhilePosting(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "OfflineFirst", "Comments_ClosingWhilePostingKeepsTheText");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        SMATCHET_INPUT_CASE_PREAMBLE(ctx, app);
+        const std::shared_ptr<ITrackerBackend> keep = app->BackendShared();
+        auto* fake = dynamic_cast<smatchet_tests::FakeTrackerClient*>(keep.get());
+        IM_CHECK_NO_RET(fake != nullptr);
+        if (!fake) {
+            return;
+        }
+        const std::string scope = CommentsDraftScopeForTest(*app, "OFF-1");
+        smatchet::drafts::Erase("comments", scope);
+        std::promise<void> release;
+        fake->EnqueueAddCommentResult(TrackerErrorInvalidRequest("comment refused"));
+        fake->HoldAddComment(release.get_future().share());
+        const std::size_t before = fake->AddCommentCallCount();
+        // A template sent as it is: nothing typed, so nothing was kept yet.
+        OpenCommentsModal(*app, "OFF-1", "template text", CommentsOpenFocus::Composer);
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        ctx->Yield(2);
+        IM_CHECK_NO_RET(GetCommentsModalSnapshotForTests().PostEnabled);
+        ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_Enter);
+        const bool posting = YieldUntil(ctx, 600, [&]() { return fake->AddCommentCallCount() == before + 1; });
+        IM_CHECK_NO_RET(posting);
+        ctx->KeyPress(ImGuiKey_Escape); // leaves the box, if it still has the caret
+        ctx->Yield(2);
+        if (GetFieldViewerSnapshotForTests().Active) {
+            ctx->KeyPress(ImGuiKey_Escape);
+            ctx->Yield(2);
+        }
+        IM_CHECK_NO_RET(!GetFieldViewerSnapshotForTests().Active);
+        fake->HoldAddComment(std::shared_future<void>());
+        release.set_value();
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(YieldUntil(ctx, 600, [&]() { return smatchet::drafts::Get("comments", scope, stored); }));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "template text");
+        IM_CHECK_NO_RET(OpenFieldViewerForField(*app, MakeTicketWithHistory("OFF-1", "x"), "comments"));
+        IM_CHECK_NO_RET(WaitForComposerCaret(ctx));
+        IM_CHECK_STR_EQ_NO_RET(GetCommentsModalSnapshotForTests().PostDraft.c_str(), "template text");
+        CloseCommentsViewer(ctx);
+        smatchet::drafts::Erase("comments", scope);
+    };
+}
+
 #undef SMATCHET_INPUT_CASE_PREAMBLE
 
 extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
@@ -1553,8 +1777,12 @@ extern "C" void SmatchetRegisterFieldViewerModalTests(ImGuiTestEngine* engine) {
 #endif
     RegisterCommentsReopenWhilePostingClears(engine);
     RegisterCommentsDiscardErasesDraft(engine);
+    RegisterCommentsPostBindsToTheOpeningPane(engine);
+    RegisterCommentsDiscardedTemplateLeavesDraft(engine);
+    RegisterCommentsCloseWhilePosting(engine);
     RegisterLongTextDraftComesBack(engine);
     RegisterLongTextDraftStaysOnItsTrackerSite(engine);
+    RegisterLongTextDraftKeepsItsMode(engine);
     RegisterLongTextLegacyDraftOnlyWhenOneSiteIsOpen(engine);
     RegisterLongTextSaveBindsToTheOpeningPane(engine);
     RegisterLongTextWindowsLineEndings(engine);

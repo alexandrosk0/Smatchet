@@ -10,6 +10,7 @@
 #include <cstddef>
 #include <exception>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace TicketFieldEditorLongTextPure {
@@ -149,6 +150,20 @@ std::string FitInsertion(const std::string& text, std::size_t keptBytes, std::si
         --end; // inside a character: back to its first byte
     }
     return text.substr(0, end);
+}
+
+LongTextDraftFit FitDraftToEditor(std::string text, bool rawDraft, bool rawEditor) {
+    if (rawEditor && !rawDraft) {
+        return LongTextDraftFit{MarkdownConvert::MarkdownToHtml(text), true};
+    }
+    return LongTextDraftFit{std::move(text), rawDraft};
+}
+
+std::vector<std::string> ValuesToSend(std::vector<std::string> values, bool preformatted) {
+    if (preformatted) {
+        std::transform(values.begin(), values.end(), values.begin(), MarkdownConvert::AsRawHtml);
+    }
+    return values;
 }
 
 bool ShouldQueueLongTextEdit(const std::string& newValue, const std::string& shownSeed) {

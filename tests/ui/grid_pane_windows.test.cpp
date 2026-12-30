@@ -33,6 +33,7 @@
 #include "Config/JiraBackendInstancesPure.h"
 #include "FakeNetworkSwitch.h"       // the offline two-site case
 #include "SmatchetGridPaneWindows.h" // MarkPanesDirty, FlushPanesSave
+#include "SmatchetGridUiSupport.h"   // CancelUnfinishedNewIssueForGridChange
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
@@ -1424,8 +1425,10 @@ struct OwnViewsGuard {
     }
 };
 
-// Opens a second pane beside the main one, on `view` of its own when a name is given. Empty id on a failure.
-std::string OpenPaneBeside(ImGuiTestContext* ctx, AppController* app, OwnViewsGuard& guard, const char* viewName) {
+// Opens a second pane beside the main one (or as its tab), on `view` of its own when a name is given. Empty id on a
+// failure.
+std::string OpenPaneBeside(ImGuiTestContext* ctx, AppController* app, OwnViewsGuard& guard, const char* viewName,
+                           bool asTab = false) {
     ctx->SetRef(kPrimary);
     ctx->ItemClick("+##PaneAdd");
     IM_CHECK_RETV(YieldUntil(ctx, [] { return g_ui.gridPanes.size() == 2; }), std::string());
@@ -1437,8 +1440,10 @@ std::string OpenPaneBeside(ImGuiTestContext* ctx, AppController* app, OwnViewsGu
         guard.created.push_back(CreateView(ctx, app, viewName, "summary ~ zqxright"));
         IM_CHECK_RETV(YieldUntil(ctx, [&] { return g_ui.gridPanes[1].viewId == guard.created.back(); }), std::string());
     }
-    ctx->DockInto(("//" + g_ui.gridPanes[1].cachedWindowName).c_str(), (std::string("//") + kPrimary).c_str(),
-                  ImGuiDir_Right);
+    if (!asTab) {
+        ctx->DockInto(("//" + g_ui.gridPanes[1].cachedWindowName).c_str(), (std::string("//") + kPrimary).c_str(),
+                      ImGuiDir_Right);
+    }
     return id;
 }
 
@@ -1469,6 +1474,11 @@ static void RegisterUnsavedQueryPaneSwitch(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
 
         const PaneSyncMark typed = RunUnsavedQuery(ctx, app, "summary ~ zqxdropped");
+        // A new-issue row opened over the unsaved query waits in its pane, also when that query is gone.
+        const BucketE::UiTestWriteScope writable;
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
         IM_CHECK(FocusPane(ctx, app, second));
         IM_CHECK_NO_RET(!g_ui.viewsDirty);
         IM_CHECK_NO_RET(WindowIsLive(kPrimary));
@@ -1480,6 +1490,38 @@ static void RegisterUnsavedQueryPaneSwitch(ImGuiTestEngine* engine) {
         IM_CHECK_STR_EQ_NO_RET(g_ui.cfg.JqlQuery.c_str(), saved.c_str());
         ctx->Yield(10);
         IM_CHECK_NO_RET(MarkOf(app, "main").request == settled.request);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        CancelUnfinishedNewIssueForGridChange(g_ui);
+    };
+}
+
+// The same with the two panes as tabs: the one left is hidden at once, and a key brings it back already focused.
+static void RegisterUnsavedQueryHiddenPaneKeepsRow(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GridPanes", "UnsavedQuery_HiddenPaneKeepsItsNewIssueRow");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = BootSyncPrimaryLive(ctx);
+        if (app == nullptr) {
+            return;
+        }
+        OwnViewsGuard guard{ctx, app, g_ui.focusedPane().viewId, {}};
+        guard.created.push_back(CreateView(ctx, app, "zz tab left", "summary ~ zqxsaved"));
+        const std::string second = OpenPaneBeside(ctx, app, guard, "zz tab right", /*asTab=*/true);
+        IM_CHECK(!second.empty());
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        IM_CHECK(ApplyUnsavedQuery(ctx, "summary ~ zqxdropped"));
+        const BucketE::UiTestWriteScope writable;
+        g_ui.newIssueDraftActive = true;
+        ctx->Yield(5);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        ctx->WindowFocus(("//" + g_ui.gridPanes[1].cachedWindowName).c_str());
+        IM_CHECK(YieldUntilHeld(ctx, [&] { return g_ui.focusedPaneId == second; }));
+        IM_CHECK_NO_RET(!g_ui.viewsDirty);
+        const ImGuiWindow* left = ImGui::FindWindowByName(kPrimary);
+        IM_CHECK_NO_RET(left != nullptr && !left->DockTabIsVisible);
+        IM_CHECK(FocusPane(ctx, app, "main"));
+        ctx->Yield(10);
+        IM_CHECK_NO_RET(g_ui.newIssueDraftActive);
+        CancelUnfinishedNewIssueForGridChange(g_ui);
     };
 }
 
@@ -1968,6 +2010,7 @@ extern "C" void SmatchetRegisterGridPaneWindowsTests(ImGuiTestEngine* engine) {
     RegisterCatalogCue(engine);
     RegisterSecondTrackerCreate(engine);
     RegisterUnsavedQueryPaneSwitch(engine);
+    RegisterUnsavedQueryHiddenPaneKeepsRow(engine);
     RegisterUnsavedQueryEarlySearch(engine);
     RegisterUnsavedQuerySameView(engine);
     RegisterUnsavedQueryNewPane(engine);
