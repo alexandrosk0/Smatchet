@@ -3751,6 +3751,22 @@ TEST_CASE("OfflineQueueServiceRuntime: a field step the client held back waits i
     SUBCASE("replayed") { CheckLostStatus(held, true, 1); }
 }
 
+TEST_CASE("OfflineQueueServiceRuntime: a field step answered by a sign-in page, or never sent, is queued") {
+    const TrackerError signIn = TrackerErrorFromHttpStatus(302, "moved to a sign-in page");
+    TrackerError unsent = TrackerErrorParse("the lookup before the write could not be read");
+    unsent.RequestNotSent = true;
+    SUBCASE("sign-in page, live") { CheckLostStatus(signIn, false, 1); }
+    SUBCASE("sign-in page, replayed") { CheckLostStatus(signIn, true, 1); }
+    SUBCASE("not sent, live") { CheckLostStatus(unsent, false, 1); }
+    SUBCASE("not sent, replayed") { CheckLostStatus(unsent, true, 1); }
+}
+
+TEST_CASE("OfflineQueueServiceRuntime: a field step whose own answer cannot be read is never sent again") {
+    const TrackerError unreadable = TrackerErrorParse("the answer to the write could not be read");
+    SUBCASE("live") { CheckLostStatus(unreadable, false, 0); }
+    SUBCASE("replayed") { CheckLostStatus(unreadable, true, 0); }
+}
+
 TEST_CASE("OfflineQueueServiceRuntime: a status the tracker refused is reported, never queued") {
     SUBCASE("live") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), false, 0); }
     SUBCASE("replayed") { CheckLostStatus(TrackerErrorInvalidRequest("no such transition"), true, 0); }
