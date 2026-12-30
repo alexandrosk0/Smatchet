@@ -20,6 +20,7 @@
 #include "PendingActionTypes.h"
 #include "ScopeExit.h"
 #include "SmatchetLocalization.h"
+#include "SmatchetUiSession.h"
 #include "TicketFieldEditor_detail.h" // LatchDrawingPaneTarget
 #include "Tracker/CommentBlobFormatPure.h"
 #include "Tracker/IssueDraft.h"
@@ -125,6 +126,8 @@ struct CommentsModalState {
     bool PostEnabled = false;
     /// The draft store scope of this open: tracker site and issue. Empty = no draft is kept.
     std::string DraftScope;
+    /// The pane's site key changed, so the kept draft has to follow (FollowDraftScope).
+    bool DraftScopeMoves = false;
     /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.
     bool DraftRestored = false;
     /// The post box text as of the last draft hand-over (or as filled at open / cleared by a post).
@@ -155,6 +158,10 @@ constexpr const char* kCommentsDraftSurface = "comments";
 /// The draft store surface of the post box's staged files (ChipsDraftText), under the same scope as the text,
 /// following the text draft's lifecycle.
 constexpr const char* kCommentsAttachmentsDraftSurface = "comments_attachments";
+
+/// The draft scopes of the posts still running, one entry per post: a window closed and opened again meanwhile shares
+/// the scope of a post it did not start. UI thread only.
+std::vector<std::string> s_postingScopes;
 
 /// Tracker site and issue: two sites never share a draft for the same key.
 std::string CommentsDraftScope(const std::string& backendKey, const std::string& issueId) {
@@ -203,21 +210,55 @@ void ResetCommentsState() {
 void CloseCommentsModal() { ResetCommentsState(); }
 
 /// The opening pane's tracker as it is now: a client rebuilt for the same site (a new token) and the last probe are
-/// taken over, another site never is. A pane that had no tracker yet at open takes the one it gets. UI thread.
+/// taken over, another site never is. A pane that had no tracker yet at open takes the one it gets. The account of a
+/// write is not read here, since this is asked on every frame: see KickCommentPost. UI thread.
 const PendingActionTarget& CommentsTarget(const AppController& app) {
     PendingActionTarget& target = s_CommentsState.Target;
-    PendingActionTarget now = app.LatchPendingActionTargetForPane(target.PaneId);
-    if (now.Backend && smatchet::cache_keys::StartedKeyCoversKey(target.BackendKey, now.BackendKey)) {
-        if (now.BackendKey != target.BackendKey) { // set up since the window opened
-            const ITrackerCollaboration* people = now.Backend->Collaboration();
-            smatchet::ui::composer::RelatchPane(s_commentsComposer, now.BackendKey,
-                                                people != nullptr && people->SupportsMentions());
-        }
-        target = std::move(now);
-    } else {
-        target.Connectivity = now.Connectivity;
+    target.Connectivity = app.GetLastTrackerConnectivityState();
+    LatchedBackend now = app.LatchPaneBackend(target.PaneId);
+    const bool unchanged = now.Backend == target.Backend && now.Generation == target.BackendGeneration &&
+                           now.CacheKey == target.BackendKey;
+    if (unchanged || !now.Backend ||
+        !smatchet::cache_keys::StartedKeyCoversKey(g_ui.cfg, target.BackendKey, now.CacheKey)) {
+        return target;
     }
+    if (now.CacheKey != target.BackendKey) { // set up, or its Linear user known, since the window opened
+        const ITrackerCollaboration* people = now.Backend->Collaboration();
+        smatchet::ui::composer::RelatchPane(s_commentsComposer, now.CacheKey,
+                                            people != nullptr && people->SupportsMentions());
+        s_CommentsState.DraftScopeMoves = true;
+    }
+    target.Backend = std::move(now.Backend);
+    target.BackendKey = std::move(now.CacheKey);
+    target.BackendGeneration = now.Generation;
     return target;
+}
+
+/// The opening pane's site has another key now: its kept text and files go along, or the next open would not find them.
+/// Not while a post from there runs, also one of an earlier open: its result settles the entries it was sent from. A
+/// draft that already waits under the new key is left alone, and this window keeps its own where it is.
+void FollowDraftScope() {
+    CommentsModalState& st = s_CommentsState;
+    if (!st.DraftScopeMoves || st.PostInFlight ||
+        std::find(s_postingScopes.begin(), s_postingScopes.end(), st.DraftScope) != s_postingScopes.end()) {
+        return;
+    }
+    st.DraftScopeMoves = false;
+    const std::string scope = CommentsDraftScope(st.Target.BackendKey, st.IssueId);
+    const std::vector<std::string> surfaces = {kCommentsDraftSurface, kCommentsAttachmentsDraftSurface};
+    if (!smatchet::drafts::GetAll(scope, surfaces).empty()) {
+        return;
+    }
+    bool stored = true;
+    for (const auto& entry : smatchet::drafts::GetAll(st.DraftScope, surfaces)) {
+        stored = smatchet::drafts::Put(entry.first, scope, entry.second) && stored;
+    }
+    if (!stored) {
+        smatchet::drafts::EraseAll(scope, surfaces); // over a bound: all of it stays where it was
+        return;
+    }
+    smatchet::drafts::EraseAll(st.DraftScope, surfaces);
+    st.DraftScope = scope;
 }
 
 /// Whether the opening pane's tracker takes attachments.
@@ -442,10 +483,17 @@ void SyncPendingComments(AppController& app) {
     const bool firstSync = !st.PendingSource;
     const std::string commentKind = PendingActionKindWire(PendingActionKind::CommentAdd);
     std::vector<PendingCommentView> views;
+    // The same issue key can be another issue on another site, and another user's comment is theirs to see.
+    const std::string& paneKey = CommentsTarget(app).BackendKey;
+    const auto isOfThisPane = [&paneKey](const std::string& key) {
+        return key == paneKey || // or the same Linear user, known since either was written
+               smatchet::cache_keys::IsSameLinearSiteIdentified(g_ui.cfg, paneKey, key) ||
+               smatchet::cache_keys::IsSameLinearSiteIdentified(g_ui.cfg, key, paneKey);
+    };
     const auto addIfThisIssue = [&](const PendingActionRecord& row, bool failed) {
         PendingCommentView view;
         std::int64_t queuedAt = 0;
-        if (row.Kind == commentKind && row.IssueKey == st.IssueId &&
+        if (row.Kind == commentKind && row.IssueKey == st.IssueId && isOfThisPane(row.BackendKey) &&
             smatchet::pendingaction::ParseCommentActionPayload(row.PayloadJson, view.Body, queuedAt)) {
             view.QueueId = row.Id;
             view.Failed = failed;
@@ -754,6 +802,10 @@ struct PostedComment {
 /// and the other files stay, and the toast names the file that was refused.
 void ApplyCommentPostResult(AppController& app, const std::string& issueId, int openGen, const std::string& draftScope,
                             const PostedComment& posted, const PendingActionSubmitResult& result) {
+    const auto posting = std::find(s_postingScopes.begin(), s_postingScopes.end(), draftScope);
+    if (posting != s_postingScopes.end()) {
+        s_postingScopes.erase(posting);
+    }
     const std::string& postedBody = posted.Body;
     const std::vector<std::string> handedOff = HandedOffIds(posted.PerFile);
     for (const StagedAttachment& file : posted.Files) {
@@ -862,7 +914,11 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
                      const std::vector<StagedAttachment>& files, int openGen, const std::string& draftScope) {
     AppController* appPtr = &app;
     // The opening pane's tracker, never the focused one's: a script can move focus while the comment is typed (#3176).
-    const PendingActionTarget target = CommentsTarget(app);
+    PendingActionTarget target = CommentsTarget(app);
+    const PendingActionTarget now = app.LatchPendingActionTargetForPane(target.PaneId);
+    if (now.BackendKey == target.BackendKey) {
+        target.QueuedAccount = now.QueuedAccount; // whose comment this is, read as the user posts it
+    }
     // Mentions go out as mentions only to the site whose people were listed (checked on the worker: right before
     // the send). `body` stays what the box held: the kept draft is compared against it.
     const bool mentionsSupported = s_commentsComposer.mention.Supported;
@@ -894,6 +950,7 @@ void KickCommentPost(AppController& app, const std::string& issueId, const std::
                 ApplyCommentPostResult(*appPtr, issueId, openGen, draftScope, *posted, result);
             });
         s_CommentsState.PostInFlight = true;
+        s_postingScopes.push_back(draftScope); // released by the result, as the files are
         for (const StagedAttachment& file : files) {
             s_postOwnedFiles.insert(file.StagedId); // released by the result, which always comes
         }
@@ -1099,6 +1156,7 @@ class CommentsViewerContent final : public IFieldViewerContent {
 
     void DrawBody(AppController& app, bool readOnlyMode) override {
         CommentsTarget(app); // this frame's client of the opening pane, and the app's last probe
+        FollowDraftScope();
         SyncPendingComments(app);
         TickCommentChips(app);
         const smatchet::offline::DataFreshness freshness = CurrentCommentsFreshness();
@@ -1271,6 +1329,7 @@ CommentsModalSnapshot GetCommentsModalSnapshotForTests() {
     snap.PostEnabled = s_CommentsState.PostEnabled;
     snap.PostInFlight = s_CommentsState.PostInFlight;
     snap.TakesFiles = CommentsTargetTakesFiles();
+    snap.PaneKey = s_CommentsState.Target.BackendKey;
     snap.DraftRestored = s_CommentsState.DraftRestored;
     if (!s_CommentsState.PostBuf.empty()) {
         snap.PostDraft = s_CommentsState.PostBuf.data();

@@ -13,12 +13,15 @@
 #include "JiraCatalogHttpFixture.h"
 #include "LinearClient.h"
 #include "LinearIssueSearch.h"
+#include "ScopedLimits.h"
 
 #include <doctest/doctest.h>
 
 #include <nlohmann/json.hpp>
 
+#include <chrono>
 #include <string>
+#include <thread>
 #include <utility>
 #include <vector>
 
@@ -418,4 +421,144 @@ TEST_CASE("LinearClient: the query for one issue asks for that team and number o
     CHECK(client.BuildIssueKeyQuery("o/r#7").empty());
     CHECK(client.BuildIssueKeyQuery("").empty());
     CHECK(client.BuildQueryBrowseUrl(cfg, cfg.JqlQuery).empty());
+}
+
+TEST_CASE("Linear reachability — the answer names the key's account, and the log text names nobody") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::HttpRequestCapture capture;
+    TrackerConfig cfg;
+    cfg.LinearApiKey = "api-key";
+    cfg.LinearBaseUrl = LoopbackUrl(fx);
+    LinearClient client(cfg.LinearBaseUrl, cfg.LinearApiKey);
+    const nlohmann::json viewer = {{"id", "user-1"}, {"name", "Someone"}};
+    const nlohmann::json errors = nlohmann::json::array({{{"message", "organization cannot be read"}}});
+    nlohmann::json whole;
+    whole["data"]["viewer"] = viewer;
+    whole["data"]["organization"] = {{"id", "org-1"}, {"name", "Acme"}, {"urlKey", "acme"}};
+
+    SUBCASE("viewer and workspace") {
+        fx.ScriptJson(kGraphQlPath, whole, "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+        CHECK(r.Diagnostic == "HTTP 200");
+        CHECK(r.Account.IsKnown());
+        CHECK(r.Account.UserId == "user-1");
+        CHECK(r.Account.WorkspaceId == "org-1");
+        CHECK(r.Account.WorkspaceName == "Acme");
+        CHECK(r.Account.WorkspaceUrlName == "acme");
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("the workspace is missing: the key works, the account is not known") {
+        nlohmann::json part;
+        part["data"]["viewer"] = viewer;
+        part["data"]["organization"] = nullptr;
+        part["errors"] = errors;
+        fx.ScriptJson(kGraphQlPath, part, "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+        CHECK_FALSE(r.Account.IsKnown());
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("the whole answer is lost over the workspace: the viewer is asked for alone") {
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [&capture, viewer, errors](const httplib::Request& req) {
+                capture.Push(req.body);
+                nlohmann::json answer;
+                if (req.body.find("organization") != std::string::npos) {
+                    answer["data"] = nullptr;
+                    answer["errors"] = errors;
+                } else {
+                    answer["data"]["viewer"] = viewer;
+                }
+                return answer;
+            },
+            "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::AuthenticatedReachable);
+        CHECK_FALSE(r.Account.IsKnown());
+        CHECK(fx.RequestCount(kGraphQlPath) == 2);
+    }
+    SUBCASE("a spent allowance is not spent further") {
+        fx.ScriptRaw(kGraphQlPath, 400,
+                     R"({"errors":[{"message":"Rate limit exceeded","extensions":{"code":"RATELIMITED"}}]})",
+                     "application/json", "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("a key refused in the errors is asked once, and the log text holds no key") {
+        fx.ScriptRaw(
+            kGraphQlPath, 400,
+            R"({"errors":[{"message":"No access with Bearer abc123def456","extensions":{"code":"AUTHENTICATION_ERROR"}}]})",
+            "application/json", "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK(r.Diagnostic.find("No access") != std::string::npos);
+        CHECK(r.Diagnostic.find("abc123def456") == std::string::npos);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("Linear is down: one request") {
+        fx.ScriptStatus(kGraphQlPath, 503, "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ServiceUnavailable);
+        CHECK_FALSE(r.Account.IsKnown());
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("Linear goes down between the two requests") {
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [&fx, errors](const httplib::Request&) {
+                fx.ScriptRaw(kGraphQlPath, 503, "", "text/plain", "POST");
+                nlohmann::json answer;
+                answer["data"] = nullptr;
+                answer["errors"] = errors;
+                return answer;
+            },
+            "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ServiceUnavailable);
+        CHECK_FALSE(r.Account.IsKnown());
+        CHECK(fx.RequestCount(kGraphQlPath) == 2);
+    }
+    SUBCASE("no connection") {
+        cfg.LinearBaseUrl = "http://127.0.0.1:1/graphql"; // nothing listens there
+        LinearClient offline(cfg.LinearBaseUrl, cfg.LinearApiKey);
+        const TrackerReachabilityProbeResult r = offline.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::TransportDown);
+        CHECK_FALSE(r.Account.IsKnown());
+    }
+    SUBCASE("a silent Linear is given the short limit of a check, once") {
+        const smatchet_tests::ScopedLimits limits([](smatchet::limits::LimitsConfig& l) {
+            l.TrackerProbeOverallTimeoutMs = 500; // a sync's own limit stays far longer
+        });
+        fx.ScriptHandler(
+            kGraphQlPath,
+            [](const httplib::Request&) {
+                std::this_thread::sleep_for(std::chrono::seconds(3));
+                return nlohmann::json::object();
+            },
+            "POST");
+        const auto start = std::chrono::steady_clock::now();
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(std::chrono::steady_clock::now() - start < std::chrono::milliseconds(2500));
+        CHECK(r.Kind == TrackerReachabilityProbeKind::TransportDown);
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("a refused key is asked once and names no account") {
+        fx.ScriptStatus(kGraphQlPath, 401, "POST");
+        const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+        CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+        CHECK_FALSE(r.Account.IsKnown());
+        CHECK(fx.RequestCount(kGraphQlPath) == 1);
+    }
+    SUBCASE("answers of another shape") {
+        for (const char* text : {"[]", "{\"data\":[]}", "{\"data\":{\"viewer\":\"x\",\"organization\":5}}"}) {
+            CAPTURE(text);
+            fx.ScriptRaw(kGraphQlPath, 200, text, "application/json", "POST");
+            const TrackerReachabilityProbeResult r = client.ProbeReachability(cfg);
+            CHECK(r.Kind == TrackerReachabilityProbeKind::ReachableAuthOrConfigError);
+            CHECK_FALSE(r.Account.IsKnown());
+        }
+    }
 }

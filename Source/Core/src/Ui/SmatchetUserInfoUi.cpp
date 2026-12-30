@@ -83,7 +83,7 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     if (d.userInfoRequestPending) {
         adoptPendingRequest(app, d);
     } else {
-        onSite_ = app.PaneCacheBackendKey(paneId_) == siteKey_;
+        followSite(app, d);
         resumeInterruptedFetches(app, d);
     }
     wasOpen_ = true;
@@ -116,25 +116,41 @@ void SmatchetUserInfoUi::DrawWindow(AppController& app, UiDrawSession& d, bool* 
     }
 }
 
-void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& d) {
+void SmatchetUserInfoUi::CloseForAnotherLinearUser(AppController& app, UiDrawSession& d, bool& open) {
+    if (isForAnotherLinearUser(app, d)) {
+        forgetTarget(app, d);
+        open = false;
+    }
+}
+
+bool SmatchetUserInfoUi::isForAnotherLinearUser(const AppController& app, const UiDrawSession& d) const {
+    const auto isOther = [&d](const std::string& key) {
+        return !key.empty() && !smatchet::cache_keys::ShowsRowsOf(d.shownLinearRows, key);
+    };
+    return isOther(siteKey_) || (d.userInfoRequestPending && isOther(app.PaneCacheBackendKey(d.userInfoSourcePaneId)));
+}
+
+void SmatchetUserInfoUi::forgetTarget(AppController& app, UiDrawSession& d) {
+    if (wasOpen_) {
+        closeCleanup(app);
+        wasOpen_ = false;
+    }
+    clearLists();
+    siteKey_.clear();
+    paneId_.clear();
+    displayName_.clear();
+    email_.clear();
+    accountId_.clear();
+    gitAuthor_.clear();
+    supportsActivity_ = false;
     d.userInfoRequestPending = false;
-    appForShutdownCancel_ = &app;
-    LatchShutdownCancelHook();
-    // WS-A: signal any abandoned workers from the previous target (cooperative flag
-    // + the backend's in-scan IO cancel for the OLD pane), then hand the new workers
-    // a fresh (un-cancelled) flag. Workers still holding the OLD token copy keep
-    // observing the cancelled flag and stop; the relaunched ones run against the new
-    // flag.
-    cancelGate_.SignalAndReset();
-    paneId_ = d.userInfoSourcePaneId;
-    displayName_ = d.userInfoDisplayName;
-    email_ = d.userInfoEmail;
-    accountId_ = d.userInfoAccountId;
-    siteKey_ = app.PaneCacheBackendKey(paneId_);
-    onSite_ = true;
-    gitAuthor_ =
-        smatchet::ui::GitAuthorOf(email_, accountId_, smatchet::cache_keys::CacheBackendKeyKind(siteKey_) == "GitHub");
-    ++generation_;
+    d.userInfoSourcePaneId.clear();
+    d.userInfoDisplayName.clear();
+    d.userInfoEmail.clear();
+    d.userInfoAccountId.clear();
+}
+
+void SmatchetUserInfoUi::clearLists() {
     vcsInterrupted_ = false;
     activityInterrupted_ = false;
     groupsInterrupted_ = false;
@@ -147,6 +163,28 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
     membersCache_.clear();
     membersErrors_.clear();
     membersReload_.Clear();
+}
+
+void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& d) {
+    d.userInfoRequestPending = false;
+    appForShutdownCancel_ = &app;
+    LatchShutdownCancelHook();
+    // WS-A: signal any abandoned workers from the previous target (cooperative flag
+    // + the backend's in-scan IO cancel for the OLD pane), then hand the new workers
+    // a fresh (un-cancelled) flag. Workers still holding the OLD token copy keep
+    // observing the cancelled flag and stop; the relaunched ones run against the new
+    // flag.
+    cancelGate_.SignalAndReset();
+    paneId_ = d.userInfoSourcePaneId;
+    siteKey_ = app.PaneCacheBackendKey(paneId_);
+    onSite_ = true;
+    displayName_ = d.userInfoDisplayName;
+    email_ = d.userInfoEmail;
+    accountId_ = d.userInfoAccountId;
+    gitAuthor_ =
+        smatchet::ui::GitAuthorOf(email_, accountId_, smatchet::cache_keys::CacheBackendKeyKind(siteKey_) == "GitHub");
+    ++generation_;
+    clearLists();
     annotateCfg_ = ConfigManager::LoadAnnotateAnalysis();
     supportsActivity_ = app.PaneSupportsActivity(paneId_);
     activityDayFilter_ = d.cfg.UserActivityDayWindow > 0 ? d.cfg.UserActivityDayWindow : 30;
@@ -155,6 +193,14 @@ void SmatchetUserInfoUi::adoptPendingRequest(AppController& app, UiDrawSession& 
         startActivityFetch(app);
         startGroupsFetch(app);
     }
+}
+
+void SmatchetUserInfoUi::followSite(const AppController& app, const UiDrawSession& d) {
+    const std::string shown = app.PaneCacheBackendKey(paneId_);
+    if (shown != siteKey_ && smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, siteKey_, shown)) {
+        siteKey_ = shown; // the same Linear user, known by now
+    }
+    onSite_ = shown == siteKey_;
 }
 
 void SmatchetUserInfoUi::startVcsFetch(UiDrawSession& d) {

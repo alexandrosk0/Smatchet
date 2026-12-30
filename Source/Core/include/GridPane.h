@@ -227,6 +227,8 @@ struct GridPane {
     /// on THIS (not the live revision) so a non-focused pane's frozen snapshot doesn't
     /// re-sort on every background sync tick.
     std::uint64_t snapshotRevision = 0;
+    /// The cache key (site and account) ticketsSnapshot is from. Set with it, by smatchet::ui::TakePaneRows.
+    std::string snapshotCacheKey;
 
     /// Comments-cell lazy-tooltip fetch dedup (UI-thread-only). Issue ids whose one-shot
     /// FetchIssueComments was kicked for THIS pane's current snapshot — in-flight, done, or

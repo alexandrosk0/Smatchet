@@ -8,12 +8,14 @@
 // they pin CURRENT behaviour of the shipped shell.
 
 #include "AuditEventWindow.h"
+#include "Config/CacheBackendKeyPure.h"
 #include "DefaultTrackerBackendFactory.h"
 #include "HttpRequestCapture.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
 #include "ITrackerBackend.h"
 #include "JiraCatalogHttpFixture.h"
+#include "LinearAccount.h"
 #include "LinearClient.h"
 #include "TestEnvGuard.h"
 #include "TrackerFieldPayloadPure.h"
@@ -1057,6 +1059,20 @@ TEST_CASE("Linear create — an imported row's Project column may name a project
         REQUIRE(payload.has_value());
         CHECK(payload.value() == nlohmann::json{{"__teamKey", "OPS"}, {"title", "imported"}});
     }
+    SUBCASE("a project the row sets itself wins") {
+        draft.ProjectKey = "Apollo";
+        draft.FieldValues["project"] = "OPS";
+        const auto payload = client.BuildCreatePayload(draft, {projects});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() ==
+              nlohmann::json{{"teamId", "team-eng"}, {"title", "imported"}, {"projectId", "uuid-OPS"}});
+    }
+    SUBCASE("a team id is sent as one") {
+        draft.ProjectKey = "7c9e6679-7425-40de-944b-e07fc1f90ae7";
+        const auto payload = client.BuildCreatePayload(draft, {projects});
+        REQUIRE(payload.has_value());
+        CHECK(payload.value() == nlohmann::json{{"teamId", draft.ProjectKey}, {"title", "imported"}});
+    }
 }
 
 TEST_CASE("Linear writes — a client never sends to a team configured after it was made (#2922)") {
@@ -1155,4 +1171,27 @@ TEST_CASE("Linear update by key — a draft that names an existing issue changes
         CHECK(result.Error.find("'estimate'") != std::string::npos);
         CHECK(fx.RequestCount(kGraphQlPath) == 0);
     }
+}
+
+TEST_CASE("Linear update (#3421): a client without a team does not send with another API key nobody identified") {
+    JiraCatalogHttpFixture fx;
+    smatchet_tests::TestEnvGuard env;
+    TrackerConfig cfg = SaveLinearConfig(LoopbackGraphQlUrl(fx));
+    smatchet::linear_account::LinearAccount older; // the entry an older version's settings give: no workspace
+    older.KeyHash = smatchet::linear_account::KeyHashOf(cfg.LinearApiKey);
+    older.Host = smatchet::cache_keys::LinearApiHost(cfg);
+    cfg.LinearAccounts = {older};
+    REQUIRE(smatchet::cache_keys::TrackerCacheBackendKey(cfg) == "Linear");
+    LinearClient client(cfg);
+    LinearGraphQlScript script;
+    script.MutationResponse = MutationOk("issueUpdate");
+    script.Install(fx);
+    CHECK(client.UpdateIssueFields("ENG-123", nlohmann::json{{"title", "x"}}).IsOk());
+    const int sent = static_cast<int>(fx.RequestCount(kGraphQlPath));
+
+    cfg.LinearApiKey = "key-of-another-workspace";
+    ConfigManager::Save(cfg);
+    const TrackerError err = client.UpdateIssueFields("ENG-123", nlohmann::json{{"title", "x"}});
+    CHECK(err.RequestNotSent);
+    CHECK(static_cast<int>(fx.RequestCount(kGraphQlPath)) == sent);
 }

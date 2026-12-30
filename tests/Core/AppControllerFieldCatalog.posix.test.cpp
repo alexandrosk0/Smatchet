@@ -2251,7 +2251,7 @@ TEST_CASE("Startup restore: a Plane catalog is installed as saved, with no fixup
 
 // ---------------------------------------------------------------------------------------------------------------
 // A global Jira site switch (#2446) re-syncs every pane off the active site
-// (AppController::ResyncPanesOffActiveJiraSite) so its rows and writes name the same site. These cases pin the
+// (AppController::ResyncPanesOffActiveSite) so its rows and writes name the same site. These cases pin the
 // races around that re-arm.
 
 namespace {
@@ -2275,7 +2275,7 @@ TEST_CASE("Jira site switch: the old site's catalog result in flight neither lan
     const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(SiteBConfig());
     REQUIRE(rig.Pane->CacheBackendKeyCopy() != siteBKey);
 
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(SiteBConfig(), /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(SiteBConfig(), /*skipFocused=*/true) == 1u);
     rig.Script->Release.store(true); // site A's result lands after the reset
     REQUIRE(PumpUntil(rig.App, [&]() { return !rig.App.GetPaneCatalogFetchStatus(kPaneId).InFlight; }));
 
@@ -2306,7 +2306,7 @@ TEST_CASE("Jira site switch: a first kick in flight for a pane with no site key 
     rig.App.EnsurePaneLiveSyncStarted(freshPane, PaneConfig(), std::string()); // prepared with site A
     REQUIRE(rig.App.IsPaneSyncLive(freshPane));
 
-    rig.App.ResyncPanesOffActiveJiraSite(SiteBConfig(), /*skipFocused=*/true);
+    rig.App.ResyncPanesOffActiveSite(SiteBConfig(), /*skipFocused=*/true);
     CHECK_FALSE(rig.App.IsPaneSyncLive(freshPane)); // re-armed with no key yet: its kick named site A
 
     // The site-A kick's main-thread apply lands now and must be dropped: no site-A backend swap stamps its key, and the
@@ -2324,7 +2324,7 @@ TEST_CASE("Jira site switch: a catalog fetch for the new site waits until that s
     REQUIRE(PumpUntil(rig.App, [&]() { return rig.App.IsPaneFieldCatalogPopulated(kPaneId); }));
     const TrackerConfig siteB = SiteBConfig();
     const std::string siteBKey = smatchet::cache_keys::TrackerCacheBackendKey(siteB);
-    rig.App.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true);
+    rig.App.ResyncPanesOffActiveSite(siteB, /*skipFocused=*/true);
     const int fetchesBefore = rig.Script->Fetches.load();
 
     // Site B's kick runs while the pane still runs site A (its B sync is queued behind a running one): the catalog
@@ -2362,11 +2362,11 @@ TEST_CASE("Jira site switch: A -> B -> A drops a site-B catalog request parked w
     REQUIRE(siteAKey == smatchet::cache_keys::TrackerCacheBackendKey(PaneConfig()));
     const int fetchesBefore = rig.Script->Fetches.load();
 
-    rig.App.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true);  // A -> B
+    rig.App.ResyncPanesOffActiveSite(siteB, /*skipFocused=*/true);      // A -> B
     rig.App.KickPaneCatalogFetchForTest(kPaneId, siteB, std::string()); // B's kick: the pane still runs A, so it parks
     REQUIRE(rig.App.GetPaneCatalogFetchStatus(kPaneId).AwaitingBackend);
     // B -> A before B's backend is installed; the stamp still reads A.
-    rig.App.ResyncPanesOffActiveJiraSite(PaneConfig(), /*skipFocused=*/true);
+    rig.App.ResyncPanesOffActiveSite(PaneConfig(), /*skipFocused=*/true);
 
     // The parked site-B request is gone, so installing B's backend (the deferred B sync starting) resumes nothing.
     AppController::PaneCatalogFetchStatus status = rig.App.GetPaneCatalogFetchStatus(kPaneId);
@@ -2396,13 +2396,13 @@ TEST_CASE("Jira site switch: A -> B -> A re-arms a pane still stamped A whose si
         }
     });
 
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(SiteBConfig(), /*skipFocused=*/true) == 1u); // A -> B
-    rig.App.EnsurePaneLiveSyncStarted(kPaneId, SiteBConfig(), std::string());               // B's kick starts
+    CHECK(rig.App.ResyncPanesOffActiveSite(SiteBConfig(), /*skipFocused=*/true) == 1u); // A -> B
+    rig.App.EnsurePaneLiveSyncStarted(kPaneId, SiteBConfig(), std::string());           // B's kick starts
     REQUIRE(rig.App.IsPaneSyncLive(kPaneId));
 
     // B -> A while the pane is still stamped A: the stamp alone would leave the pane alone, and B's kick (or its sync
     // queued behind A's session) would later move it to B while writes go to A.
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(PaneConfig(), /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(PaneConfig(), /*skipFocused=*/true) == 1u);
     CHECK_FALSE(rig.App.IsPaneSyncLive(kPaneId));
     REQUIRE(PumpUntil(rig.App, [&]() { return applies == 1; })); // B's kick applies now and is dropped
     CHECK(rig.Pane->CacheBackendKeyCopy() == siteAKey);
@@ -2424,7 +2424,7 @@ TEST_CASE("Jira site switch: a pane whose direct site-B sync is queued behind si
     REQUIRE(rig.Pane->CacheBackendKeyCopy() == siteAKey);
 
     // B -> A: the queued B sync would later move the pane to B while its writes go to A, so the pane is re-armed.
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(PaneConfig(), /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(PaneConfig(), /*skipFocused=*/true) == 1u);
     CHECK_FALSE(rig.App.IsPaneSyncLive(kPaneId));
 }
 
@@ -2447,7 +2447,7 @@ TEST_CASE("Jira site switch offline: the cleared catalog comes back from the act
     REQUIRE(HasField(*rig.App.GetPaneAvailableFields(kPaneId), "customfield_pane"));
 
     smatchet_tests::GlobalFakeNetwork().Set(smatchet_tests::FakeNetworkMode::TransportDown);
-    CHECK(rig.App.ResyncPanesOffActiveJiraSite(siteB, /*skipFocused=*/true) == 1u);
+    CHECK(rig.App.ResyncPanesOffActiveSite(siteB, /*skipFocused=*/true) == 1u);
     CHECK_FALSE(rig.App.IsPaneFieldCatalogPopulated(kPaneId)); // site A's catalog no longer answers for site B
 
     // Site B's kick parks until B's backend is installed; then its fetch fails offline and the saved copy answers.

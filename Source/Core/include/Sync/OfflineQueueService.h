@@ -450,8 +450,10 @@ class OfflineQueueService {
     /// The issue exists without some of its fields (its status, a sprint): each one that failed for a moment is queued
     /// as a field edit. A refused one goes to the failed list of `failedList`, or stays with the caller when that is
     /// null (a live create, whose window says so). Counts both in `result` and marks what has a row now
-    /// (FieldStepFailure::Kept), so a second call stores only the rest; throws nothing, as the issue exists.
-    void KeepFieldFailures(const std::string& backendKey, ISyncCache* failedList, IssueCreateResult& result);
+    /// (FieldStepFailure::Kept), so a second call stores only the rest. `account` is the create's
+    /// (IssueDraft::QueuedAccount); throws nothing, as the issue exists.
+    void KeepFieldFailures(const std::string& backendKey, const std::string& account, ISyncCache* failedList,
+                           IssueCreateResult& result);
     /// ReplayOneCreate, unless a draft holds the row: then false, and the row stays queued.
     bool ReplayCreateUnlessHeld(const PendingCreate& pc, ISyncCache* cache, ITrackerIssueMutations* mutations,
                                 const std::vector<TrackerField>& catalog, const std::string& backendKey,

@@ -22,6 +22,7 @@
 
 #include "AiTypes.h"
 #include "KeybindingsConfig.h"
+#include "LinearAccount.h"
 #include "TunableLimits.h"
 #include "LuaScriptConsent.h" // LuaScriptApproval — pure, nlohmann-free (keeps this header light)
 #include "SmatchetDefaults.h"
@@ -139,6 +140,9 @@ struct TrackerConfig {
     std::string LinearTeamId;                                     // Linear team UUID
     std::string LinearTeamKey;                                    // Linear team key, e.g. "ENG"
     std::string LinearWorkspaceUrl;                               // optional workspace URL / display hint
+    // Whose Linear keys are whose, the one used last at the end. Only ConfigManager::RememberLinearAccount changes the
+    // saved list; a whole save leaves it alone.
+    std::vector<smatchet::linear_account::LinearAccount> LinearAccounts;
 
     // "Log a Bug" reporter (docs/plans/shipped/log-a-bug-github.md). Bug + (phase-2)
     // crash reports go to ONE fixed dev GitHub repo, independent of the active
@@ -1014,6 +1018,16 @@ class ConfigManager {
     /// is unsequenced against the other writers and can revert a snapshot that lands in between.
     /// Returns false when this call's own write failed (#2641).
     static bool UpdateConfigJson(const std::function<void(nlohmann::json&)>& mutate);
+    /// Add an identified Linear key to the settings (TrackerConfig::LinearAccounts), in place of an older entry of the
+    /// same key. Later loads give it even when the write failed; then it is written with the next one, and this returns
+    /// false. Blocking: never call it on the UI thread.
+    static bool RememberLinearAccount(const smatchet::linear_account::LinearAccount& account);
+    /// Linear works with this key but does not name its account: drop the entry an older version's settings gave it, so
+    /// that the key gets a cache key of its own and its writes can be sent. An identified entry stays. Blocking.
+    static void ForgetUnnamedLinearKey(const std::string& keyHash, const std::string& host);
+    /// UI thread, every frame: give the live config the accounts identified since the start. No file access. Returns
+    /// true when that changed `live`.
+    static bool AdoptLinearAccounts(TrackerConfig& live);
     /// When a key written by `SetConfigKey` takes effect in the running application.
     enum class KeyEffect {
         Live,     ///< The caller also updates the UI's live config, through `ApplyKeyWrite`.

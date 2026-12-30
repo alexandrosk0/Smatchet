@@ -62,6 +62,19 @@ Result<nlohmann::json, TrackerError> BuildIssueUpdateInput(const TrackerField& f
 /// configured. LinearClient::CreateIssue swaps it for `teamId`; it never reaches Linear.
 extern const char* const kCreateTeamKeyField;
 
+/// Capitals and digits only: such a scope is a team, never the name of a project.
+bool IsTeamKeyShaped(const std::string& scope);
+
+/// Where a draft's new issue goes. Its scope (`ProjectKey`) can name a team, or a project (the Project column of an
+/// imported row); a project's issue goes to the own team, and `Draft` then has the project as a field.
+struct CreateTarget {
+    std::string TeamId;
+    std::string TeamKey;
+    IssueDraft Draft;
+};
+CreateTarget ResolveCreateTarget(const IssueDraft& draft, const std::vector<TrackerField>& catalog,
+                                 const std::string& ownTeamId, const std::string& ownTeamKey);
+
 /// Build an IssueCreateInput from a draft + catalog. The team is REQUIRED (the Linear
 /// create scope): `teamId` wins, else `teamKey` travels under kCreateTeamKeyField. Err
 /// when both, or the title (summary), are empty, or the parent is not a Linear key. Select-like values resolve

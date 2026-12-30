@@ -356,6 +356,7 @@ TEST_CASE("FieldEditPipelineService: a GitHub edit while the settings name anoth
         CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(held.HeldForSite);
         CHECK_FALSE(held.HeldForAccount);
+        CHECK(held.Apply.Queued);
         CHECK_FALSE(held.QueuedAfterTransportFailure); // the tracker is not down: no probe
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == sends);
         REQUIRE(rig.fieldDeps.Enqueued.size() == 1);
@@ -459,6 +460,7 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
         const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(request);
         CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(held.HeldForAccount);
+        CHECK(held.Apply.Queued); // the tracker does not have it (#3497)
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 0);
         // A field the queue cannot hold is refused with the reason.
         request.Field.Family = TrackerFieldFamily::Unknown;
@@ -479,6 +481,7 @@ TEST_CASE("FieldEditPipelineService: a queued Linear edit names the account it w
         const FieldEditCommitOutcome held = rig.svc.CommitOrQueue(MakeCommit(MakeTextField("summary"), {"x"}, kOnline));
         CHECK(held.Kind == FieldEditCommitKind::QueuedOffline);
         CHECK(held.HeldForAccount);
+        CHECK(held.Apply.Queued); // the tracker does not have it (#3497)
         CHECK(rig.fieldDeps.Fake()->UpdateIssueFieldsCallCount() == 1);
     }
     SUBCASE("the API key changed and the app quits before the edit is sent") {

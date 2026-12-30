@@ -558,8 +558,7 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
     IssueDraft queued = draft;
     if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
-        queued.QueuedAccount =
-            smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey, draft.ProjectKey);
+        queued.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), stampKey);
     }
     const std::string payload = IssueDraftHelpers::ToJson(queued);
     // The live queue payload above is the FULL, unredacted draft — replay must reconstruct the
@@ -1908,12 +1907,17 @@ bool OfflineQueueService::HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cach
     if (!hold || cache == nullptr) {
         return false;
     }
+    // The row may date from before Linear said whose the API key is, under another key and mark of the same user.
+    const TrackerConfig cfg = ConfigManager::Load();
     const auto isHeldRow = [&](const PendingCreate& row) {
-        if (!hold->IsRow(row) || (!backendKey.empty() && row.BackendKey != backendKey)) {
+        namespace keys = smatchet::cache_keys;
+        if (!hold->IsRow(row) || !(backendKey.empty() || row.BackendKey == backendKey ||
+                                   keys::IsSameLinearSiteIdentified(cfg, row.BackendKey, backendKey) ||
+                                   keys::IsSameLinearSiteIdentified(cfg, backendKey, row.BackendKey))) {
             return false;
         }
         const std::string rowAccount = smatchet::pendingaction::QueuedAccountOf(row.Payload);
-        return account.empty() || rowAccount.empty() || rowAccount == account; // two accounts can share a cache key
+        return account.empty() || rowAccount.empty() || keys::SameQueuedAccount(cfg, rowAccount, account);
     };
     const auto isQueued = [&]() {
         const std::vector<PendingCreate> rows = cache->LoadPendingCreates();
@@ -2085,7 +2089,7 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
         result.StagedLease = std::move(lease); // the draft, or the row it is queued as, still owns its files
         return result;
     }
-    KeepFieldFailures(backendKey, nullptr, result);
+    KeepFieldFailures(backendKey, draft.QueuedAccount, nullptr, result);
     if (!result.AttachmentLeftovers.empty()) {
         const CreateLeftoverOutcome leftovers = QueueLeftoversNoThrow(deps_, backendKey, result);
         result.AttachmentsQueued = leftovers.Queued;
@@ -2101,8 +2105,8 @@ IssueCreateResult OfflineQueueService::RunLiveCreate(ITrackerIssueMutations& mut
     return result;
 }
 
-void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISyncCache* failedList,
-                                            IssueCreateResult& result) {
+void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, const std::string& account,
+                                            ISyncCache* failedList, IssueCreateResult& result) {
     for (FieldStepFailure& failure : result.FieldFailures) {
         const bool retryable = failure.Error.IsRetryable();
         if (failure.Kept || failure.FieldsPayloadJson.empty() || (!retryable && failedList == nullptr)) {
@@ -2112,8 +2116,8 @@ void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISync
             if (retryable) {
                 std::string error;
                 if (QueueFieldEditOffline(result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, error,
-                                          std::string(), failure.OriginalValue, failure.HasOriginalValue,
-                                          backendKey) > 0) {
+                                          std::string(), failure.OriginalValue, failure.HasOriginalValue, backendKey,
+                                          account) > 0) {
                     failure.Kept = true;
                     ++result.FieldsQueued;
                 } else {
@@ -2125,7 +2129,7 @@ void OfflineQueueService::KeepFieldFailures(const std::string& backendKey, ISync
             // Both writes on one handle: after a cache recreate the id would name another row of the new file.
             const std::int64_t id = failedList->EnqueuePendingFieldEdit(
                 backendKey, result.IssueKey, failure.FieldId, failure.FieldsPayloadJson, std::string(),
-                failure.OriginalValue, failure.HasOriginalValue);
+                failure.OriginalValue, failure.HasOriginalValue, account);
             failure.Kept = true; // also when it cannot be archived: the queue sends it, and archives it when refused
             failedList->ArchivePendingFieldEdit(
                 id, "replay_rejected",
@@ -2226,7 +2230,7 @@ bool OfflineQueueService::SettleClaimedCreate(const PendingCreate& pc, ISyncCach
         LOG_INFO("OfflineQueueService: create id=%lld was already sent (%s); storing its outcome again",
                  static_cast<long long>(pc.Id), result.Ok ? result.IssueKey.c_str() : "not created");
         if (result.Ok) {
-            KeepFieldFailures(backendKey, &cache, result);
+            KeepFieldFailures(backendKey, smatchet::pendingaction::QueuedAccountOf(pc.Payload), &cache, result);
             const CreateLeftoverOutcome leftovers = result.AttachmentLeftovers.empty()
                                                         ? CreateLeftoverOutcome()
                                                         : QueueLeftoversNoThrow(depsRef, backendKey, result);
@@ -2313,8 +2317,8 @@ void OfflineQueueService::RecordFailedCreate(const PendingCreate& pc, ISyncCache
 
 bool OfflineQueueService::HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache,
                                      const std::string& backendKey, bool claimed, CreateReplayTally& tally) {
-    const std::string hold = smatchet::cache_keys::QueuedCreateHoldReason(ConfigManager::Load(), backendKey,
-                                                                          draft.QueuedAccount, draft.ProjectKey);
+    const std::string hold =
+        smatchet::cache_keys::QueuedWriteHoldReason(ConfigManager::Load(), backendKey, draft.QueuedAccount);
     if (hold.empty()) {
         return false;
     }
@@ -2454,7 +2458,7 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         std::make_shared<const IssueCreateResult>(result); // until the write below has stored it
     if (result.Ok) {
         result.AttachmentFailures.insert(result.AttachmentFailures.end(), files.Refused.begin(), files.Refused.end());
-        KeepFieldFailures(backendKey, cache, result);
+        KeepFieldFailures(backendKey, draft.QueuedAccount, cache, result);
         FinishReplayedCreate(pc, *cache, backendKey, result, depsRef, tally);
         return;
     }

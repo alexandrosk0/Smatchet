@@ -25,6 +25,7 @@
 #include "Ui/DialogKeysPure.h"
 #include "Ui/SmatchetConflictPanesUi.h"
 #include "Ui/SmatchetSubmitKeys.h"
+#include "Ui/SmatchetOfflineQueueAccountUi.h"
 #include "Ui/SmatchetOfflineQueueActionsUi.h"
 #include "Ui/SmatchetQueuedRowDiscardUi.h"
 #include "CacheBackendKeyPure.h"
@@ -805,7 +806,17 @@ enum OfflineCol {
     Col_COUNT
 };
 
+// The queue a waiting row is in. False for a failed one.
+static bool PendingQueueOf(const UnifiedOfflineRow& row, SyncQueue& out) {
+    out = row.kind == UnifiedOfflineKind::PendingCreate ? SyncQueue::Creates : SyncQueue::FieldEdits;
+    return row.kind == UnifiedOfflineKind::PendingCreate || row.kind == UnifiedOfflineKind::PendingFieldEdit;
+}
+
 static void DrawOfflineRowActionCell(const UnifiedOfflineRow& row) {
+    SyncQueue queue = SyncQueue::Creates;
+    if (PendingQueueOf(row, queue) && SmatchetOfflineQueueAccountUi::DrawSendButton(queue, row.dbId)) {
+        return;
+    }
     if (row.kind == UnifiedOfflineKind::PendingCreate) {
         ImGui::TextDisabled("Queued create");
     } else if (row.kind == UnifiedOfflineKind::DeadCreate) {
@@ -1013,6 +1024,11 @@ static void DrawOfflineRowContextMenu(OfflineDrawCtx& ctx, const UnifiedOfflineR
         RequestConflictResolve(d, picks[0]);
     }
 
+    SyncQueue queue = SyncQueue::Creates;
+    if (picks.size() == 1 && PendingQueueOf(picks[0], queue)) {
+        SmatchetOfflineQueueAccountUi::DrawSendMenuItem(queue, picks[0].dbId);
+    }
+
     if (ImGui::MenuItem("Discard selected row(s)")) {
         OnContextDiscard(ctx, picks);
     }
@@ -1043,11 +1059,18 @@ static void DrawOfflineRowContextMenu(OfflineDrawCtx& ctx, const UnifiedOfflineR
 static void DrawOfflineRowStateCell(OfflineDrawCtx& ctx, const UnifiedOfflineRow& row) {
     UiDrawSession& d = ctx.d;
     // A queued (not failed) row written for a site no live pane uses is held: replay keeps it (#2268).
-    const bool queued =
-        row.kind == UnifiedOfflineKind::PendingCreate || row.kind == UnifiedOfflineKind::PendingFieldEdit;
-    const bool held = queued && smatchet::cache_keys::IsHeldCacheKey(row.backendKey, ctx.liveCacheKeys);
-    ImGui::Selectable(held ? SmatchetOfflineQueueActionsUi::HeldStateLabel() : row.state.c_str(), false,
-                      ImGuiSelectableFlags_SpanAllColumns);
+    SyncQueue queue = SyncQueue::Creates;
+    const bool queued = PendingQueueOf(row, queue);
+    // One that waits for its account says so: opening a grid of its site would not send it.
+    const smatchet::cache_keys::QueuedHold hold =
+        queued ? SmatchetOfflineQueueAccountUi::HoldOf(queue, row.dbId) : smatchet::cache_keys::QueuedHold::None;
+    const bool waitsForAccount = hold != smatchet::cache_keys::QueuedHold::None;
+    const bool held =
+        queued && !waitsForAccount && smatchet::cache_keys::IsHeldCacheKey(row.backendKey, ctx.liveCacheKeys);
+    const char* const label = waitsForAccount ? SmatchetOfflineQueueAccountUi::StateLabel(hold)
+                              : held          ? SmatchetOfflineQueueActionsUi::HeldStateLabel()
+                                              : row.state.c_str();
+    ImGui::Selectable(label, false, ImGuiSelectableFlags_SpanAllColumns);
     // Enter on the row under the keyboard cursor opens the resolver. Space and a single click keep only
     // placing the cursor on the row. The table must hold the keyboard itself: with the row menu or the
     // resolver open above it, or the keyboard in another pane, Enter is not this row's key.
@@ -1060,6 +1083,8 @@ static void DrawOfflineRowStateCell(OfflineDrawCtx& ctx, const UnifiedOfflineRow
     if (ImGui::IsItemHovered()) {
         if (held) {
             SmatchetOfflineQueueActionsUi::ShowHeldTooltip(row.backendKey);
+        } else if (waitsForAccount) {
+            SmatchetOfflineQueueAccountUi::ShowTooltip(hold);
         }
         ctx.hoveredKey = row.key;
         if (ImGui::IsMouseDoubleClicked(0) && IsResolvableConflictRow(row)) {
@@ -1244,7 +1269,7 @@ static ConflictModalCtx ParseConflictModalCtx(const std::string& json) {
             struct TextMember {
                 const char* Key;
                 const char* Fallback;
-                std::string ConflictModalCtx::* Member;
+                std::string ConflictModalCtx::*Member;
             };
             static const TextMember kMembers[] = {
                 {"kind", "text", &ConflictModalCtx::Kind},        {"mine", "", &ConflictModalCtx::Mine},
@@ -2144,7 +2169,14 @@ bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d) {
                              queues->PendingEdits.empty() && queues->DeadEdits.empty();
     std::vector<UnifiedOfflineRow> rows =
         BuildUnifiedOfflineRows(queues->PendingCreates, queues->DeadCreates, queues->PendingEdits, queues->DeadEdits);
+    if (SmatchetOfflineQueueAccountUi::IsNeeded(app, queues)) {
+        // The catalog in view names the options of the current workspace only.
+        const bool catalogFits =
+            app.FocusedCacheBackendKey() == smatchet::cache_keys::ResolvePaneCacheKey(d.cfg, "Linear");
+        SmatchetOfflineQueueAccountUi::Refresh(app, queues, d.cfg, catalogFits ? app.GetAvailableFields() : nullptr);
+    }
     if (queuesEmpty && !SmatchetOfflineQueueActionsUi::HasRows(app)) {
+        SmatchetOfflineQueueAccountUi::DrawConfirmation(app, d.cfg); // one that is open says that its row is gone
         return false;
     }
     PruneOfflineSelectionToLiveRows(rows);
@@ -2161,6 +2193,7 @@ bool DrawUnifiedOfflineQueuesPanel(AppController& app, UiDrawSession& d) {
     SmatchetOfflineQueueActionsUi::Draw(app); // comments and other queued actions (pending_actions)
     HandleOfflineCopyShortcut(ctx);
     ImGui::PopID();
+    SmatchetOfflineQueueAccountUi::DrawConfirmation(app, d.cfg);
 
     DrawOfflineConflictModal(ctx);
     return true;

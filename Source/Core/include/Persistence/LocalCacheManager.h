@@ -205,6 +205,21 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
      * next start retries). @return rows moved. */
     size_t RunOneTimeCacheIdentityRekey(const std::vector<std::pair<std::string, std::string>>& fromTo);
 
+    /// Moves every queued write under `from`, archived ones and the left-view history included, to `to`. For a key
+    /// that only the account behind `to` can have written under. Can run at any time and again; nothing is dropped.
+    /// @return rows moved.
+    std::size_t MoveQueuedRows(const std::string& from, const std::string& to);
+
+    /// Moves the queued field edits under `from`, archived ones included, whose issue is proven to belong to `to`: the
+    /// issue's cached ticket under `from` has a `url` that starts with `urlPrefix` (the whole address of the
+    /// workspace, closing slash included), and the edit recorded the value it was changing, so that the send still
+    /// checks for a conflict. Every other row stays. An empty prefix, or one without its closing slash, proves
+    /// nothing. The address proves where the issue is, not who wrote the edit, so its account mark must be one of
+    /// `accountMarks`: the edits of anybody else are not shown among the rows of `to`. Can run at any time and again.
+    /// @return rows moved.
+    std::size_t AdoptProvenFieldEdits(const std::string& from, const std::string& to, const std::string& urlPrefix,
+                                      const std::vector<std::string>& accountMarks);
+
     /// True when a table of `other` that the cache also has is not made as this app makes it, so that a write there
     /// could fail, be lost or get no id. Works on `other` alone; the caller owns that connection.
     static bool HasOtherTableShapes(SQLite::Database& other);
@@ -326,6 +341,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     bool UndoDiscardedRow(SyncQueue queue, std::int64_t id) override;
     bool DeleteDiscardedRow(SyncQueue queue, std::int64_t id) override;
     bool HasPendingRow(SyncQueue queue, std::int64_t id) override;
+    bool ReassignPendingRow(SyncQueue queue, std::int64_t id, const PendingRowAccount& from,
+                            const PendingRowAccount& to) override;
     std::vector<DeadPendingCreate> LoadDeadPendingCreates() override;
     size_t GetDeadPendingCreateCount() override;
 
@@ -399,7 +416,8 @@ class LocalCacheManager : public ISyncCache, public ILookupCache {
     /// Writes the reason columns plus kind, browse URL and summary of the row with `row.id`.
     bool UpdateLeftViewReason(const smatchet::LeftViewRecord& row);
     bool DeleteLeftViewRow(std::int64_t id);
-    bool ClearLeftViewRows();
+    /// Deletes the rows `isCleared` accepts, given their backend key and web address.
+    bool ClearLeftViewRows(const std::function<bool(const std::string&, const std::string&)>& isCleared);
 
 #if defined(SMATCHET_WITH_AI)
     // ---------------- AI chat persistence (Phase 3 of ai-chat-claude-desktop-parity) ----------------

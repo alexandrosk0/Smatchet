@@ -2257,7 +2257,9 @@ void RegisterQuickCreateWaitsForItsTracker(ImGuiTestEngine* engine) {
 
         // Open and empty for Jira while GitHub has the focus: a draft that turns up now is read for Jira, so the
         // people of GitHub in it are plain text.
-        IM_CHECK_NO_RET(OpenQuickCreateWithCaret(ctx));
+        g_ui.showQuickCreateIssue = true;
+        g_ui.quickCreateOpenLatch = true;
+        IM_CHECK_NO_RET(YieldUntil(ctx, [] { return !g_ui.quickCreateOpenLatch; }, 30));
         DeactivateFieldForTest(ctx);
         two_tracker::GitHubPane again;
         if (again.Open(ctx, *app)) {

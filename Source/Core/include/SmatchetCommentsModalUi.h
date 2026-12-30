@@ -60,6 +60,7 @@ struct CommentsModalSnapshot {
     bool PostEnabled = false;
     bool PostInFlight = false;
     bool TakesFiles = false; ///< the opening pane's tracker takes attachments
+    std::string PaneKey;     ///< the cache key of the opening pane's tracker as it is now
     /// The text in the post box.
     std::string PostDraft;
     /// The post box was filled from a draft kept by an earlier open, and nothing was typed since.

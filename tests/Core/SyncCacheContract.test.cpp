@@ -844,3 +844,116 @@ TEST_CASE_TEMPLATE("ISyncCache: a conflicted edit is not discarded, so its confl
     REQUIRE(cache->LoadPendingFieldEdits().size() == 1);
     CHECK(cache->LoadPendingFieldEdits()[0].HasMergeConflict);
 }
+
+namespace {
+
+/// The parts of a live row that a change of its account may touch, and those it must leave.
+struct LiveRow {
+    PendingRowAccount Holds;
+    int Attempts = 0;
+    std::string LastError;
+    std::string Kept; ///< the state of an action, the open conflict of an edit
+};
+
+LiveRow OnlyRow(ISyncCache& cache, SyncQueue queue) {
+    LiveRow row;
+    if (queue == SyncQueue::Creates) {
+        const std::vector<PendingCreate> rows = cache.LoadPendingCreates();
+        REQUIRE(rows.size() == 1u);
+        row.Holds = {rows[0].BackendKey, "", rows[0].Payload};
+        row.Attempts = rows[0].Attempts;
+        row.LastError = rows[0].LastError;
+    } else if (queue == SyncQueue::FieldEdits) {
+        const std::vector<PendingFieldEditRecord> rows = cache.LoadPendingFieldEdits();
+        REQUIRE(rows.size() == 1u);
+        row.Holds = {rows[0].BackendKey, rows[0].QueuedAccount, rows[0].FieldsPayloadJson};
+        row.Attempts = rows[0].Attempts;
+        row.LastError = rows[0].LastError;
+        row.Kept = rows[0].HasMergeConflict ? rows[0].ConflictContextJson : "";
+    } else {
+        const std::vector<PendingActionRecord> rows = cache.LoadPendingActions();
+        REQUIRE(rows.size() == 1u);
+        row.Holds = {rows[0].BackendKey, "", rows[0].PayloadJson};
+        row.Attempts = rows[0].Attempts;
+        row.LastError = rows[0].LastError;
+        row.Kept = rows[0].State;
+    }
+    return row;
+}
+
+bool SameHolds(const PendingRowAccount& a, const PendingRowAccount& b) {
+    return a.BackendKey == b.BackendKey && a.Account == b.Account && a.Payload == b.Payload;
+}
+
+} // namespace
+
+TEST_CASE_TEMPLATE("ISyncCache: a row changes its account only while it still is the row that was read", M,
+                   RealCacheMaker, FakeCacheMaker) {
+    for (const SyncQueue queue : {SyncQueue::Creates, SyncQueue::FieldEdits, SyncQueue::Actions}) {
+        CAPTURE(static_cast<int>(queue));
+        const bool edit = queue == SyncQueue::FieldEdits;
+        std::unique_ptr<ISyncCache> cache = M::Make();
+        const PendingRowAccount from{"old", edit ? "mark-1" : "", "{\"v\":1}"};
+        const PendingRowAccount to{"new", edit ? "mark-2" : "", "{\"v\":1,\"a\":2}"};
+        std::int64_t id = 0;
+        std::string kept;
+        if (queue == SyncQueue::Creates) {
+            id = cache->EnqueuePendingCreate(from.BackendKey, from.Payload);
+            cache->UpdatePendingCreate(id, 3, "held");
+        } else if (edit) {
+            id = cache->EnqueuePendingFieldEdit(from.BackendKey, "ENG-1", "summary", from.Payload, "", "base", true,
+                                                from.Account);
+            kept = "{\"kind\":\"text\"}";
+            cache->MarkFieldEditConflict(id, kept);
+            cache->UpdatePendingFieldEdit(id, 3, "held");
+        } else {
+            id = cache->EnqueuePendingAction(from.BackendKey, "comment_add", "ENG-1", from.Payload, "pending");
+            kept = PendingActionState::kNeedsReview;
+            cache->UpdatePendingAction(id, kept, 3, "held");
+        }
+
+        PendingRowAccount other = from;
+        other.BackendKey = "elsewhere";
+        CHECK_FALSE(cache->ReassignPendingRow(queue, id, other, to));
+        other = from;
+        other.Payload = "{\"v\":2}";
+        CHECK_FALSE(cache->ReassignPendingRow(queue, id, other, to));
+        if (edit) {
+            other = from;
+            other.Account = "mark-3";
+            CHECK_FALSE(cache->ReassignPendingRow(queue, id, other, to));
+        }
+        CHECK_FALSE(cache->ReassignPendingRow(queue, id + 1, from, to));
+        CHECK(SameHolds(OnlyRow(*cache, queue).Holds, from));
+        CHECK(OnlyRow(*cache, queue).Attempts == 3);
+
+        CHECK(cache->ReassignPendingRow(queue, id, from, to));
+        const LiveRow after = OnlyRow(*cache, queue);
+        CHECK(SameHolds(after.Holds, to));
+        CHECK(after.Attempts == 0);
+        CHECK(after.LastError.empty());
+        CHECK(after.Kept == kept);
+        CHECK_FALSE(cache->ReassignPendingRow(queue, id, from, to)); // a second click finds another row
+    }
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: a claimed create keeps its account until it is released", M, RealCacheMaker,
+                   FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::int64_t id = cache->EnqueuePendingCreate("old", "{}");
+    REQUIRE(cache->ClaimPendingCreate(id));
+    CHECK_FALSE(cache->ReassignPendingRow(SyncQueue::Creates, id, {"old", "", "{}"}, {"new", "", "{}"}));
+    CHECK(cache->LoadPendingCreates().at(0).BackendKey == "old");
+    CHECK(cache->LoadPendingCreates().at(0).ClaimedAtEpochSec != 0);
+    cache->ReleasePendingCreate(id, 0, "");
+    CHECK(cache->ReassignPendingRow(SyncQueue::Creates, id, {"old", "", "{}"}, {"new", "", "{}"}));
+    CHECK(cache->LoadPendingCreates().at(0).BackendKey == "new");
+}
+
+TEST_CASE_TEMPLATE("ISyncCache: an action being sent keeps its account", M, RealCacheMaker, FakeCacheMaker) {
+    std::unique_ptr<ISyncCache> cache = M::Make();
+    const std::int64_t id = cache->EnqueuePendingAction("old", "comment_add", "ENG-1", "{}", "pending");
+    REQUIRE(cache->TransitionPendingAction(id, "pending", "sending", 0, ""));
+    CHECK_FALSE(cache->ReassignPendingRow(SyncQueue::Actions, id, {"old", "", "{}"}, {"new", "", "{}"}));
+    CHECK(cache->LoadPendingActions()[0].BackendKey == "old");
+}

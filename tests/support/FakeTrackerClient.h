@@ -1352,6 +1352,8 @@ class FakeTrackerClient : public ITrackerBackend,
         reachabilityResult_.Kind = kind;
         reachabilityResult_.Diagnostic = diagnostic;
     }
+    /// The account a reachability check names (a Linear key's workspace and user).
+    void SetReachabilityAccount(TrackerAccountIdentity account) { reachabilityResult_.Account = std::move(account); }
 
     // Collaboration scripting (new methods for S3)
     std::size_t FetchFieldCatalogCalls() const { return fetchFieldCatalogCalls_; }
