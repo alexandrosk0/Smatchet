@@ -5,6 +5,7 @@
 #include "AppController.h"
 #include "AttachmentStagingPure.h"
 #include "CachedTicketTypes.h"
+#include "CommentDraftKeys.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
 #include "DataFreshnessCue.h"
@@ -150,7 +151,7 @@ constexpr const char* kCommentsDraftSurface = "comments";
 
 /// The draft store surface of the post box's staged files (ChipsDraftText), under the same scope as the text,
 /// following the text draft's lifecycle.
-constexpr const char* kCommentsAttachmentsDraftSurface = "comments_attachments";
+constexpr const char* kCommentsAttachmentsDraftSurface = smatchet::drafts::kCommentsAttachmentsSurface;
 
 /// Tracker site and issue: two sites never share a draft for the same key.
 std::string CommentsDraftScope(const std::string& backendKey, const std::string& issueId) {

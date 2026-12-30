@@ -146,6 +146,19 @@ bool IsOwnRegularFile(const std::string& path) {
     return true;
 }
 
+const char* WhyNotOpened(const std::string& path) {
+    if (!IsOwnRegularFile(path)) {
+        return "it is not a regular file of this user";
+    }
+    if (JournalNamesAnotherFile(path)) {
+        return "a side file of it (-journal, -wal or -shm) is not one that SQLite wrote";
+    }
+    if (WalBesideEmptyDatabase(path)) {
+        return "it is empty, and the write-ahead log beside it belongs to a database that was moved away";
+    }
+    return nullptr;
+}
+
 const CopiedQueueRows* RowsOf(const QueueCopyRecord& record, const char* table) {
     const std::map<std::string, CopiedQueueRows>::const_iterator rows = record.Tables.find(table);
     return rows == record.Tables.end() ? nullptr : &rows->second;
@@ -278,12 +291,15 @@ OtherDatabase OpenOtherDatabase(const QueueCopyRecord& record, const std::string
         return other;
     }
     std::vector<QueueCopyRecord> onward;
-    if (time.LeftMs() == 0 || !IsOwnRegularFile(record.Target) || !ReadQueueCopies(record.Target, onward)) {
+    if (time.LeftMs() == 0) {
         return other;
     }
-    if (JournalNamesAnotherFile(record.Target)) {
-        LOG_WARN("LocalCacheQueueCopy: '%s' is not opened: a side file of it is not one that SQLite wrote",
-                 record.Target.c_str());
+    const char* const refused = WhyNotOpened(record.Target);
+    if (refused != nullptr) {
+        LOG_WARN("LocalCacheQueueCopy: '%s' is not opened: %s", record.Target.c_str(), refused);
+        return other;
+    }
+    if (!ReadQueueCopies(record.Target, onward)) {
         return other;
     }
     bool inUse = false;
@@ -827,7 +843,7 @@ void DropCopiesNeverMade(std::vector<QueueCopyRecord>& copies, const std::atomic
             LOG_WARN("LocalCacheQueueCopy: a queue copy names no database that can be asked");
         } else if (IsMissing(record.Target)) {
             made = false;
-        } else if (time.LeftMs() > 0 && IsOwnRegularFile(record.Target) && !JournalNamesAnotherFile(record.Target)) {
+        } else if (time.LeftMs() > 0 && WhyNotOpened(record.Target) == nullptr) {
             try {
                 SQLite::Database target(record.Target, SQLite::OPEN_READONLY, kOtherDatabaseBusyMs);
                 const StatementLimit limit(target, time.LeftMs(), abort);
@@ -958,8 +974,8 @@ enum class Lender { TookThem, LeftThem, Unknown };
 /// Asks the database that began to take rows back whether it has them.
 Lender AskTaker(const std::string& taker, const std::string& token, const std::string& dbPath, const AskingTime& time) {
     std::vector<QueueCopyRecord> copies;
-    if (time.LeftMs() == 0 || !IsFollowableTarget(taker, dbPath) || !IsOwnRegularFile(taker) ||
-        JournalNamesAnotherFile(taker) || !ReadQueueCopies(taker, copies)) {
+    if (time.LeftMs() == 0 || !IsFollowableTarget(taker, dbPath) || WhyNotOpened(taker) != nullptr ||
+        !ReadQueueCopies(taker, copies)) {
         return Lender::Unknown;
     }
     std::error_code ec;

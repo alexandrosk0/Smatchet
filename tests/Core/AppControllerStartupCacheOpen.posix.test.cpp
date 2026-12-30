@@ -11,15 +11,19 @@
 #include "../support/OfflineQueueTestEnv.h"
 
 #include "AppController.h"
+#include "AttachmentStagingStore.h"
+#include "CommentDraftKeys.h"
 #include "Commands/BuiltinCommands.h"
 #include "Commands/CommandRegistry.h"
 #include "Config/CacheBackendKeyPure.h"
 #include "ConfigManager.h"
+#include "DraftStore.h"
 #include "GridContextDepsAdapter.h"
 #include "GridLiveContext.h"
 #include "LeftViewHistoryService.h"
 #include "LocalCacheManager.h"
 #include "LookupPayloadsPure.h"
+#include "Persistence/LocalCacheDbPathPure.h"
 #include "Persistence/LocalCacheStatusPure.h"
 #include "Tracker/IssueDraft.h"
 
@@ -32,6 +36,7 @@
 #include <cstdio>
 #include <fstream>
 #include <future>
+#include <iterator>
 #include <limits>
 #include <memory>
 #include <string>
@@ -590,4 +595,55 @@ TEST_CASE("startup cache open: the one-time Plane view check is not used up by a
     ghc::filesystem::resize_file(viewsPath, 2u);
     openOnce();
     CHECK(checkUsedUp());
+}
+
+TEST_CASE("startup cache open: the clean-up of old staged files keeps those a kept comment names") {
+    namespace drafts = smatchet::drafts;
+    namespace staging = smatchet::staging;
+    smatchet_tests::OfflineQueueTestEnvGuard env;
+    TempDb db("startup_open_staged.sqlite");
+    drafts::Stop();
+    drafts::ResetForTests();
+    const std::string dataDir = ConfigManager::GetUserDataDirectory();
+    staging::AttachmentStagingStore store(dataDir, 1000);
+    store.SetOwner(smatchet::persistence::CacheFileOwnerId(db.Path, dataDir));
+    const auto stageLongAgo = [&store]() {
+        const staging::StageResult staged = store.StageFromBytes({1, 2, 3}, "a.png", staging::StageOrigin::Paste);
+        REQUIRE(staged.Ok);
+        const std::string metaPath =
+            (ghc::filesystem::path(store.RootDir()) / staged.StagedId / "staged.json").string();
+        staging::StagedMeta meta;
+        {
+            std::ifstream in(metaPath, std::ios::binary);
+            REQUIRE(staging::ParseStagedMeta(std::string(std::istreambuf_iterator<char>(in), {}), meta));
+        }
+        meta.CreatedAtSec = 1000;
+        std::ofstream(metaPath, std::ios::binary | std::ios::trunc) << staging::SerializeStagedMeta(meta);
+        return staged.StagedId;
+    };
+    const auto isThere = [&store](const std::string& id) {
+        std::string path;
+        std::uint64_t bytes = 0;
+        return store.Resolve(id, path, bytes);
+    };
+    const std::string inDraft = stageLongAgo();
+    const std::string unused = stageLongAgo();
+    IssueDraft files;
+    files.StagedAttachments.resize(1);
+    files.StagedAttachments[0].StagedId = inDraft;
+    REQUIRE(drafts::Put(drafts::kCommentsAttachmentsSurface, "Jira@test#1|ABC-1", IssueDraftHelpers::ToJson(files)));
+    {
+        AppController app;
+        app.StartStartupCacheOpenForTest(db.Path, kKey);
+        REQUIRE(app.WaitForLocalCacheOpen(std::chrono::seconds(20)));
+        std::this_thread::sleep_for(std::chrono::milliseconds(150));
+        CHECK(isThere(unused)); // nobody knows yet what the kept comments name
+        drafts::Start(dataDir + "staged_drafts.json");
+        CHECK(PumpUntil(app, [&]() { return !isThere(unused); }));
+        CHECK(isThere(inDraft));
+    }
+    drafts::Stop();
+    drafts::ResetForTests();
+    store.Remove(inDraft);
+    std::remove((dataDir + "staged_drafts.json").c_str());
 }
