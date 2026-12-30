@@ -2864,6 +2864,27 @@ In `agent-layer/agents/scripts/core/develop-tip-required-green.sh`: apply the ti
   Applied: `scripts/ci/stale-contract-snapshots.py`, started by `.github/workflows/stale-contract-snapshots.yml` when a push to `develop` touches a surface path or a snapshot. It publishes the status `Contract snapshots are current`, red on a stale head, which the merge gates block on like any other check. Two changes to the proposal. The tested `develop` commit is read from the creation time of the newest "Build and test" run, because GitHub does not keep the merge commit. The rule is narrower: a changed snapshot goes stale only when the same surface's snapshot changed on `develop`, and code only when `develop` got a NEW snapshot, since a pull request that changes a recorded surface is red in its own tests until it updates the file. A merge made before the workflow has run is still not stopped.
   Last-reviewed: 2026-12-28
 
+# The release UI suite kills an app that is still shutting down, and its report with it
+
+- **Category**: test
+- **Priority**: P3
+- **Date**: 2026-12-29
+- **Status**: applied (2026-12-29)
+- **Last-reviewed**: 2026-12-29
+
+## What happened
+
+`cmd ui_test.run --spawn` waits 10 s for the app to exit, then prints "still shutting down" and answers ok. `scripts/publish/run-release-ui-suite.sh` ends the app right after that and reads its log. A sanitizer report late in the shutdown, or an app that never exits, is then a pass. `sanitizer-nightly.yml` runs this script on both sanitizer builds.
+
+`scripts/ci/ui-monkey-soak.sh` and `ui_test_capture` (with `UI_TEST_CAPTURE_DIR`) already wait, and count an app that stays as a failure.
+
+## Proposed change
+
+Wait for the app's exit in `run-release-ui-suite.sh` too, and move the wait and the sanitizer pattern into one shared file, so the three runners cannot differ. The rule for which CLI results may be tried again belongs there too. Cover it in `tests/bats/release_ui_suite.bats`.
+
+## Resolution
+
+`run-release-ui-suite.sh` waits up to 120 s for the app after the CLI returns (`wait_started_from_gone`, `scripts/publish/lib/own-processes.sh`). A report written meanwhile and an app that never exits are failures, and neither is tried again. The sanitizer pattern is one shared function there, used by this script and by `ui-fixture-suite.sh`. The rules for what is tried again were left apart on purpose: this script repeats an attempt that ran no test, the fixture suite a driver that failed. `ui-monkey-soak.sh` keeps its own copies until #3504, which changes the same lines, has landed; that is point 9 of `2026-12-28-release-soak-gate-follow-ups.md`.
 # The upgrade matrix cannot put a draft in the data it upgrades
 
 - **Category**: test

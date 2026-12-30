@@ -164,6 +164,62 @@ TEST_CASE("Saved issue: an offline create sent later shows in the pane that repl
     CHECK(rig.Client->CreateIssueCallCount() == 1u);
 }
 
+TEST_CASE("Saved issue: an offline create sent later gets the tracker's own fields without a sync (#3511)") {
+    Rig rig;
+    CachedTicket onTracker = Row("PROJ-9", "X");
+    onTracker.fieldValues["status"] = "To Do";
+    rig.Client->SetFetchIssuesForKeysResult(true, {onTracker});
+    rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+    REQUIRE(rig.App.QueueCreateOffline(Draft()) > 0);
+    REQUIRE(WaitUntil([&]() { return !rig.App.GetOfflineQueueSnapshot()->PendingCreates.empty(); }));
+    rig.App.RetryOfflineQueuesNow();
+    CHECK(WaitUntil([&]() {
+        rig.App.TickOfflineCreates();
+        const std::shared_ptr<const std::vector<CachedTicket>> rows = rig.Pane->ActiveTicketsSnapshot();
+        return rows && std::any_of(rows->begin(), rows->end(), [](const CachedTicket& t) {
+                   return t.id == "PROJ-9" && t.GetFieldValue("status") == "To Do";
+               });
+    }));
+    REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight("PROJ-9"); }));
+    CHECK(rig.Client->Reads->load() == 1);
+    CHECK_FALSE(Shows(*rig.Other, "PROJ-9"));
+}
+
+TEST_CASE("Saved issue: an offline create stays shown with its draft fields when reading it back fails") {
+    Rig rig;
+    rig.Client->SetFetchIssuesForKeysError(TrackerErrorTransport("timeout"));
+    rig.Client->EnqueueCreateIssueSuccess("PROJ-9");
+    REQUIRE(rig.App.QueueCreateOffline(Draft()) > 0);
+    REQUIRE(WaitUntil([&]() { return !rig.App.GetOfflineQueueSnapshot()->PendingCreates.empty(); }));
+    rig.App.RetryOfflineQueuesNow();
+    REQUIRE(WaitUntil([&]() {
+        rig.App.TickOfflineCreates();
+        return rig.Client->Reads->load() > 0;
+    }));
+    REQUIRE(WaitUntil([&]() { return !rig.App.IsBulkImportPrefetchInFlight("PROJ-9"); }));
+    REQUIRE(Shows(*rig.Pane, "PROJ-9"));
+    const std::shared_ptr<const std::vector<CachedTicket>> rows = rig.Pane->ActiveTicketsSnapshot();
+    for (const CachedTicket& t : *rows) {
+        if (t.id == "PROJ-9") {
+            CHECK(t.GetFieldValue("summary") == "X");
+        }
+    }
+}
+
+TEST_CASE("Saved issue: created issues are not read back for a pane that changed its tracker") {
+    Rig rig;
+    LatchedReplayBackend latched;
+    latched.CacheKey = kKey;
+    latched.PaneId = "mine";
+    latched.Generation = rig.Pane->LatchBackend().Generation;
+    const std::shared_ptr<CountingClient> second = std::make_shared<CountingClient>();
+    (void)rig.Pane->InstallBackend(second, "Jira@second.example");
+    GridContextDepsAdapter(rig.App, *rig.Pane).ShowCreatedIssues(latched, {"PROJ-9"});
+    CHECK_FALSE(rig.App.IsBulkImportPrefetchInFlight("PROJ-9"));
+    CHECK(rig.Client->Reads->load() == 0);
+    CHECK(second->Reads->load() == 0);
+}
+
 TEST_CASE("Saved issue: an updated issue outside the view is not added to it (#2982)") {
     Rig rig;
     rig.Client->SetBuildUpdatePayloadResult(true, nlohmann::json{{"summary", "X"}});

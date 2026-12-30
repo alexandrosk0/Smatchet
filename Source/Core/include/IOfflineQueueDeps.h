@@ -181,7 +181,9 @@ class IOfflineQueueDeps {
 
     /// Show the issues a replay pass created in the pane it ran for: `issueKeys` join the ids that pane owns, and the
     /// pane is read again from the cache. Without the first step the read leaves them out, because it is limited to the
-    /// ids of the pane's last sync (#2982). Does nothing when the pane was closed or switched tracker since `latched`.
+    /// ids of the pane's last sync (#2982). Then starts a background read of them from the tracker, for the fields the
+    /// draft does not have (#3511); not while offline, and a failed read leaves the saved rows as they are. Does
+    /// nothing when the pane was closed or switched tracker since `latched`.
     virtual void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) = 0;
 
     /// The tracker has taken the queued edit of `fieldId` on `issueKey`: the panes on `backendKey` that show that
