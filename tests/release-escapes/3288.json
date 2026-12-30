@@ -1,0 +1,22 @@
+{
+  "schema": 1,
+  "issue": 3288,
+  "versions": [
+    "0.7.0"
+  ],
+  "state": "closed",
+  "what_escaped": "A fresh 0.7.0 install or portable zip has none of the four Lua scripts (SmatchetHooks, Automation, RunLua, LuaRecorderFuzz) that 0.6.9 had. The first start then reports a Lua error and opens the Scripting window.",
+  "root_cause": "The release script copied Scripts/*.lua with a find that does not enter a start folder which is a link, copied nothing, and still succeeded. Read in the release script at tag v0.7.0 (line 264) and in the diff of #3350, which changes it to find -H. That a Ninja build tree has a link there is taken from the Issue.",
+  "gate": "R2",
+  "gate_existed": false,
+  "fixed_by": [
+    3350
+  ],
+  "tests": [
+    {
+      "kind": "bats",
+      "path": "tests/bats/release_package_contents.bats",
+      "name": "a package holds the Lua scripts when the build's Scripts folder is a link (#3288)"
+    }
+  ]
+}

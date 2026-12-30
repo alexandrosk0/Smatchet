@@ -1,0 +1,18 @@
+{
+  "schema": 1,
+  "issue": 3535,
+  "versions": [
+    "0.7.0"
+  ],
+  "state": "not-an-escape",
+  "what_escaped": "After the grid is squeezed once, the Key column of the default view is saved about 6 px wide and stays so after a restart. The Issue reports it for a develop build, found by the differential run against 0.7.0, and says that 0.7.0 keeps the width.",
+  "root_cause": "not established",
+  "gate": "R5",
+  "gate_existed": false,
+  "reason": "Not a fault of a published version: by the Issue's own words the defect is in develop and 0.7.0 keeps the width; the version is named as the build it was compared with. Fixed in develop by #3542, with the test JiraDeterministic/GridSqueeze_KeepsTheKeyColumnWidth in tests/ui/grid_header_drag.test.cpp.",
+  "fixed_by": [
+    3542
+  ],
+  "owner": "alexandrosk0",
+  "decided": "2026-12-30"
+}
