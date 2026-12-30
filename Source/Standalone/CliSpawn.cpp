@@ -283,27 +283,52 @@ bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild*
     return true; // without outChild, `child` releases the process handle here
 }
 
-void PostAppQuitBestEffort(httplib::Client& cli) {
+std::string PostAppQuitBestEffort(httplib::Client& cli) {
     try {
         nlohmann::json quitBody;
         quitBody["name"] = "app.quit";
         quitBody["arguments"] = {{"__confirm", true}}; // app.quit is Destructive
-        cli.Post("/mcp/tools/call", quitBody.dump(), "application/json");
+        const auto res = cli.Post("/mcp/tools/call", quitBody.dump(), "application/json");
+        if (!res)
+            return std::string();
+        nlohmann::json body;
+        nlohmann::json envelope;
+        if (res->status == 200 && SafeParseJson(res->body, body))
+            envelope = ExtractEnvelopeFromMcpResult(body);
+        return AppQuitRefusal(res->status, envelope);
     } catch (...) { // catch-all-ok: spawn teardown must not overwrite the already-emitted command result.
+        return std::string();
     }
 }
 
-void PostAppQuitBestEffort(const std::string& host, int port, const std::string& authToken) {
+bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
+    std::string refusal = PostAppQuitBestEffort(cli);
+    if (refusal == "rate-limited") { // it still accepts the parent, only not this soon
+        std::this_thread::sleep_for(std::chrono::seconds(1));
+        refusal = PostAppQuitBestEffort(cli);
+    }
+    int exitCode = 0;
+    // One that ended by itself meanwhile keeps its own exit code: it may have crashed.
+    if (refusal.empty() || PollSpawnedChild(child, exitCode) == SpawnedChildStatus::Exited)
+        return false;
+    std::fprintf(stderr, "[spawn] WARN: app.quit was refused (%s); stopping the ephemeral instance\n",
+                 refusal.c_str()); // CLI stdout — product output, not logging
+    StopSpawnedChild(child);
+    return true;
+}
+
+bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child) {
     if (host.empty() || port <= 0)
-        return;
+        return false;
     try {
         httplib::Client cli(host, port);
         cli.set_connection_timeout(1, 0);
         cli.set_read_timeout(1, 0);
         if (!authToken.empty())
             cli.set_default_headers({{"X-Smatchet-Token", authToken}});
-        PostAppQuitBestEffort(cli);
+        return QuitSpawnedChild(cli, child);
     } catch (...) { // catch-all-ok: exception cleanup is best-effort after a spawn failure.
+        return false;
     }
 }
 

@@ -10,6 +10,7 @@
 #include "OfflineQueueService.h"
 #include "PendingActionPolicyPure.h"
 #include "Sync/CacheRecreatingMessage.h"
+#include "Sync/HeldRowSend.h"
 #include "Sync/PendingActionQueueService.h"
 #include "TextMerge.h"
 #include "TrackerFieldPayload.h"
@@ -110,7 +111,7 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
 void MarkWaitsForSettings(IssueCreateResult& result, const TrackerConfig& cfg, const std::string& key,
                           const IssueDraft& draft) {
     result.HeldForSite = !smatchet::cache_keys::DraftSiteHoldReason(cfg, key, draft).empty();
-    result.HeldForAccount = !result.HeldForSite && !smatchet::cache_keys::DraftHoldReason(cfg, key, draft).empty();
+    result.HeldForAccount = !result.HeldForSite && smatchet::cache_keys::HoldsLiveWrite(cfg, key, draft.QueuedAccount);
 }
 
 // Checks the settings before anything is sent. True when the draft must wait: `out` then says so, and the caller may
@@ -122,7 +123,7 @@ bool HoldLiveDraft(const std::string& key, const IssueDraft& draft, IssueCreateR
     }
     out.Error = std::string(IssueDraftHelpers::UpdatedIssueKey(draft).empty() ? "Not created" : "Not updated") +
                 (out.HeldForSite ? ": the settings name another tracker site than the one it was made for."
-                                 : ": the API key was changed before the issue was sent.");
+                                 : ": the account of the API key has changed or is not known yet.");
     out.ErrorTransient = true;
     return true;
 }
@@ -215,8 +216,7 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
     LocalCacheManager* cache = cacheOwner.get();
     IssueDraft draftCopy = draft;
     // The account at submit: the settings can change before a failed create is queued.
-    draftCopy.QueuedAccount =
-        smatchet::cache_keys::QueuedCreateAccountMark(submitCfg, target.BackendKey, draft.ProjectKey);
+    draftCopy.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(submitCfg, target.BackendKey);
 
     // Update path: prune fields whose draft value already matches cache so we don't
     // round-trip ADF descriptions (formatting loss), re-run no-op transitions for
@@ -451,7 +451,7 @@ PendingActionTarget AppController::LatchPendingActionTarget() const {
     return LatchTargetFrom(focusedContext(), GetLastTrackerConnectivityState());
 }
 
-const GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
+GridLiveContext* AppController::FindPaneContext_(const std::string& paneId) const {
     std::lock_guard<std::mutex> mapLk(gridContextsMutex_);
     const auto it = gridContexts_.find(paneId);
     return it != gridContexts_.end() ? it->second.get() : nullptr;
@@ -569,6 +569,15 @@ std::int64_t AppController::FindQueuedPendingActionId(PendingActionKind kind, co
 
 std::string AppController::FocusedCacheBackendKey() const { return focusedContext().CacheBackendKeyCopy(); }
 
+void AppController::Impl::RepublishQueueViews(ISyncCache& cache) {
+    if (app_.offlineQueue_) {
+        app_.offlineQueue_->PublishSnapshot(cache);
+    }
+    if (app_.pendingActions_) {
+        app_.pendingActions_->PublishSnapshot(cache);
+    }
+}
+
 void AppController::Impl::InitQueuedDiscards() {
     if (queuedDiscards_) {
         return;
@@ -576,14 +585,7 @@ void AppController::Impl::InitQueuedDiscards() {
     smatchet::sync::QueuedRowDiscards::Deps deps;
     deps.CacheNow = [this]() { return app_.SyncCacheShared(); };
     deps.Launch = [this](std::function<void()> task) { app_.LaunchBackgroundTask(std::move(task)); };
-    deps.Republish = [this](ISyncCache& cache) {
-        if (app_.offlineQueue_) {
-            app_.offlineQueue_->PublishSnapshot(cache);
-        }
-        if (app_.pendingActions_) {
-            app_.pendingActions_->PublishSnapshot(cache);
-        }
-    };
+    deps.Republish = [this](ISyncCache& cache) { RepublishQueueViews(cache); };
     deps.PostToUi = [this](std::function<void()> task) {
         app_.mainThreadDispatcher.PostCompletionToMainThread(std::move(task));
     };
@@ -615,6 +617,38 @@ void AppController::SendPendingActionAgain(std::int64_t id) {
     if (pendingActions_) {
         pendingActions_->SendAgain(id);
     }
+}
+
+void AppController::SendHeldRow(const smatchet::sync::HeldRowSend& send,
+                                std::function<void(smatchet::sync::HeldRowSendResult)> onDone) {
+    LaunchBackgroundTask([this, send, onDone]() {
+        smatchet::sync::HeldRowSendResult result = smatchet::sync::HeldRowSendResult::Failed;
+        try {
+            const std::shared_ptr<ISyncCache> cache = SyncCacheShared();
+            if (cache) {
+                result = smatchet::sync::ApplyHeldRowSend(*cache, ConfigManager::Load(), send);
+                const char* const queue = send.Queue == SyncQueue::Creates      ? "pending_creates"
+                                          : send.Queue == SyncQueue::FieldEdits ? "pending_field_edits"
+                                                                                : "pending_actions";
+                BackendAuditTrail::AppendResult("offline_queue_send_with_current_key", "ui", std::string(),
+                                                std::to_string(send.Id),
+                                                result == smatchet::sync::HeldRowSendResult::Queued, std::string(),
+                                                nlohmann::json{{"queue", queue}});
+                impl_->RepublishQueueViews(*cache);
+            }
+        } catch (const std::exception& ex) {
+            LOG_WARN("Offline queue: row %lld may not have been handed over: %s", static_cast<long long>(send.Id),
+                     ex.what());
+        }
+        mainThreadDispatcher.PostCompletionToMainThread([this, result, onDone]() {
+            if (result == smatchet::sync::HeldRowSendResult::Queued) {
+                RetryOfflineQueuesNow();
+            }
+            if (onDone) {
+                onDone(result);
+            }
+        });
+    });
 }
 
 void AppController::RetryOfflineQueuesNow() {

@@ -82,7 +82,9 @@ class TicketSyncService {
     /// The caller must follow with a `SyncWithBackend` right away (AppController::FinishCacheRecreate_ does, in the
     /// same call). A fold nobody consumed is dropped by the next `BeginCacheTeardown`, so it
     /// cannot turn an unrelated later refresh into a Full.
-    void EndCacheTeardown(bool foldIntoFollowUp = false);
+    /// True when the gate cut a running session off and no recorded request takes its place: a caller that starts no
+    /// sync of its own must let the pane sync again.
+    bool EndCacheTeardown(bool foldIntoFollowUp = false);
 
     /// True between `BeginCacheTeardown` and `EndCacheTeardown`. Any thread.
     bool IsCacheTeardownActive() const { return startsBlocked_.load(); }
@@ -264,6 +266,12 @@ class TicketSyncService {
     /// False when a backend was needed but no factory can build it: the sync warning is set and the session must not
     /// start (it would run against the old tracker).
     bool SwapBackendIfTrackerChanged(const TrackerConfig& cfgCopy);
+    /// The kind of client `cfg` needs, "" when the live one already serves its tracker and `cacheKey`. `siteChange`: it
+    /// is the same kind for another site, account or workspace.
+    std::string BackendKindToCreate_(const TrackerConfig& cfg, const std::string& cacheKey, bool& siteChange);
+    /// Takes the rows of the site the pane left off the grid. A move inside one Linear team keeps the rows whose web
+    /// address names the workspace `cfg` names: they are the same issues.
+    void DropRowsOfPreviousSite_(const TrackerConfig& cfg, const std::string& previousKey);
 
     /// Background streaming-fetch worker body. Coordinates with the UI thread via FSM atomics
     /// + `QueueMutex`.
@@ -385,6 +393,8 @@ class TicketSyncService {
     std::atomic<std::uint64_t> sessionEpoch_{0};
     /// Raised by BeginCacheTeardown, lowered by EndCacheTeardown (the cache-recreate gate).
     std::atomic<bool> startsBlocked_{false};
+    /// UI thread: BeginCacheTeardown cancelled a session that was still running.
+    bool teardownCutSessionOff_ = false;
     /// Cleared by the destructor; a worker's UI-thread post checks it before touching the service.
     std::shared_ptr<std::atomic<bool>> alive_ = std::make_shared<std::atomic<bool>>(true);
     /// Saved-views reads (SyncWithBackendLoadingViews_) still running on a worker; shared so the worker can lower it
@@ -396,8 +406,9 @@ class TicketSyncService {
                                       smatchet::sync::SyncMode mode);
     /// The body of SyncWithBackend, without counting a new request (the UI-thread post of a finished files read is
     /// the request it was made for).
+    /// `accountAsked`: the worker has asked for the API key's account, so do not go back to it.
     void SyncWithBackendNow_(const TrackerConfig* configOverride, const ViewsStore* viewsOverride,
-                             smatchet::sync::SyncMode mode);
+                             smatchet::sync::SyncMode mode, bool accountAsked = false);
     /// A files read finished after a newer request was made: its sync is not started. A Full mode is kept (queued
     /// behind a running session, else folded into the next request) so dropping it never downgrades to Delta, unless a
     /// newer request already applied a Full (that one covers it; keeping it would turn the next request into a second
@@ -447,6 +458,14 @@ class TicketSyncService {
     smatchet::sync::RefusedKeySet refusedKeys_;
     /// The apply drain's id -> index map, kept for the whole session (UI thread).
     smatchet::sync::ActiveRowIndex mergeIndex_;
+    /// `ITicketSyncDeps::MarkLocalEdits` as the session started. A row edited here after it keeps the edit: what the
+    /// session fetched may be the row from before it. Written on the UI thread before the worker starts, then only
+    /// read.
+    std::uint64_t sessionEditMark_ = 0;
+    /// Worker, right after `stored` was written to the cache: has the rows edited in the pane since the check before
+    /// that write stored again, since theirs may have landed first. An edit made later is saved after it anyway. Done
+    /// here and not at the merge, because a superseded or cancelled session never merges.
+    void ResaveRowsEditedMeanwhile_(const std::vector<CachedTicket>& stored);
     /// Fills `sessionMeta_` from the cache (worker thread). Returns the error text when the read failed (the
     /// snapshot is then empty), empty on success.
     std::string LoadSessionMeta();

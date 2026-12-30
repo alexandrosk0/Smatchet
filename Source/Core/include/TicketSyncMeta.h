@@ -122,6 +122,24 @@ inline CachedTicket MergeSameVersionRow(const CachedTicket& existing, const Cach
     return merged;
 }
 
+/// Saving one pane's edited copy over the shared row at the same tracker version: MergeSameVersionRow, except that what
+/// the edit removed stays removed: the rich value of a field the copy has without one (a cleared description), and the
+/// comment thread when the edit changed the comment text and carries no thread.
+inline CachedTicket MergeEditedRow(const CachedTicket& existing, const CachedTicket& edited) {
+    CachedTicket merged = MergeSameVersionRow(existing, edited);
+    for (const auto& kv : edited.fieldValues) {
+        if (edited.fieldRichValues.count(kv.first) == 0) {
+            merged.fieldRichValues.erase(kv.first);
+        }
+    }
+    const auto comment = edited.fieldValues.find("comment");
+    if (comment != edited.fieldValues.end() && edited.fieldRichValues.count(kCommentThreadRichKey) == 0 &&
+        comment->second != existing.GetFieldValue("comment")) {
+        merged.fieldRichValues.erase(kCommentThreadRichKey);
+    }
+    return merged;
+}
+
 /// True when a row saved with `incoming` meta over a cached row with `existing` meta is the same
 /// tracker version (both stamps known and naming one instant), i.e. MergeSameVersionRow applies.
 inline bool IsSameVersion(const TicketSyncMeta& existing, const TicketSyncMeta& incoming) {

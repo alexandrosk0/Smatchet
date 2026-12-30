@@ -1,4 +1,5 @@
 #include "SmatchetUI.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "DraftStore.h"
 #include "AppController.h"
 #include "PluginHost.h"
@@ -45,6 +46,8 @@
 #include "SmatchetAiAssistantUi.h"
 #endif
 #include "SmatchetToast.h"
+#include "Ui/GridPaneRows.h"
+#include "LeftViewHistoryService.h"
 #include "SmatchetLeftViewHistoryUi.h"
 #include "SmatchetNotificationCenterUi.h"
 #include "SmatchetImGuiFonts.h"
@@ -85,7 +88,6 @@ static bool g_openFilePathsHandlerInstalled = false;
 namespace smatchet {
 namespace ui_detail {
 void PersistWindowOpenPreferences(UiDrawSession& d);
-void StartAppUpdateCheck(UiDrawSession& d, AppController& app, bool manual);
 void DrainAppUpdateCheck(UiDrawSession& d);
 void DrawAppUpdateModal(AppController& app, UiDrawSession& d);
 } // namespace ui_detail
@@ -173,7 +175,6 @@ void SmatchetUI::Draw(AppController& app) {
     }
 
     drawChromeAndModeToggles(app, d);
-    smatchet::ui_detail::DrainAppUpdateCheck(d);
     drawSecondaryWindows(app, d);
     // P4V-style bottom-panel gestures: splitter drag-to-hide + the drag-up reveal grip.
     // Runs after the docked windows so this frame's dock tree is settled.
@@ -421,7 +422,9 @@ void SmatchetUI::drawPerFrameTicksAndHandlers(AppController& app, UiDrawSession&
     // early, and it covers the whole session by construction.
     if (d.cfgInitialized && d.cfg.UpdateCheckEnabled && !d.appUpdateStartupCheckStarted && !d.ephemeralSession) {
         d.appUpdateStartupCheckStarted = true;
+#if !defined(__ANDROID__) // the installer the dialog offers is for Windows; Preferences can still check
         smatchet::ui_detail::StartAppUpdateCheck(d, app, false);
+#endif
     }
     if (d.deadLetterPanelStatusHasClearDeadline && std::chrono::steady_clock::now() >= d.deadLetterPanelStatusClearAt) {
         d.deadLetterPanelStatus.clear();
@@ -582,8 +585,14 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
     const bool sameKindNewSite =
         !last.empty() && siteKey != last &&
         smatchet::cache_keys::CacheBackendKeyKind(siteKey) == smatchet::cache_keys::CacheBackendKeyKind(last);
+    const bool sameSiteNowKnown =
+        sameKindNewSite && smatchet::cache_keys::IsSameLinearSiteIdentified(d.cfg, last, siteKey);
     last = siteKey;
     if (!sameKindNewSite) {
+        return;
+    }
+    if (sameSiteNowKnown) {
+        d.triggerCatalogRefetch = true; // all stays in view; the catalog is to be saved under the new key too
         return;
     }
     LOG_INFO("SmatchetUI: tracker site changed to '%s' — resetting site-specific session state",
@@ -595,6 +604,18 @@ static void ResetOnCacheSiteChange(AppController& app, UiDrawSession& d) {
     // discarded by the result guard in drawEnsureCatalogAndInitialSync, while restarting over it would
     // move-assign the running std::async future and block this frame until the old fetch returns.
     d.triggerCatalogRefetch = true;
+}
+
+void FollowLinearUser(AppController& app, UiDrawSession& d) {
+    smatchet::cache_keys::ShownLinearRows shown = smatchet::cache_keys::LinearRowsToShow(d.cfg);
+    if (smatchet::cache_keys::IsAnotherLinearUser(d.shownLinearRows, shown)) {
+        SmatchetToastManager::Instance().ForgetAll(); // they name issues, and say nothing of the site
+    }
+    d.shownLinearRows = std::move(shown);
+    app.ShowLinearRowsOf(d.shownLinearRows);
+    for (GridPane& pane : d.gridPanes) {
+        smatchet::ui::ForgetRowsOfOtherLinearUsers(d.shownLinearRows, pane); // also of a pane that is not drawn now
+    }
 }
 
 // ViewState load + backend-key change reset, view-command registration, connectivity
@@ -699,6 +720,10 @@ void SmatchetUI::drawViewStateAndConnectivity(AppController& app, UiDrawSession&
         SMATCHET_UI_PERF_SCOPE("MainThreadDispatcher::Drain");
         app.mainThreadDispatcher.Drain();
     }
+    if (ConfigManager::AdoptLinearAccounts(g_ui.cfg)) {
+        app.ResyncPanesOffActiveSite(g_ui.cfg, /*skipFocused=*/false); // the panes of the key that is known now
+    }
+    FollowLinearUser(app, d);
     // After the drain (dictation post-backs splice there) and before the panels draw (#2458).
     SmatchetLocalizedImGui::ApplyPendingDictationReload();
     {
@@ -865,6 +890,8 @@ void SmatchetUI::drawSecondaryWindows(AppController& app, UiDrawSession& d) {
                 userInfoAddToQuery(*appPtr, g_ui, paneId, issueKey);
             };
         }
+        // Before the window is prepared: size and dock settings nobody takes would go to the next window drawn.
+        userInfoUi_.CloseForAnotherLinearUser(app, g_ui, g_ui.showUserInfo);
         const bool wantUserInfoFocus = g_ui.requestUserInfoFocus;
         // Hidden window: nothing to focus, so the latch is simply consumed below.
         bool userInfoFocusResolved = true;
@@ -994,7 +1021,12 @@ void SmatchetUI::drawGlobalOverlays(AppController& app, UiDrawSession& d) {
         SMATCHET_UI_PERF_SCOPE("SmatchetToastManager::Render");
         SmatchetToastManager::Instance().Render();
     }
+    // Drained here, not on the desktop path alone: the check also runs in Mobile mode, and must end there too.
+    smatchet::ui_detail::DrainAppUpdateCheck(d);
     smatchet::ui_detail::DrawAppUpdateModal(app, d);
+    // Not with the bar: a shortcut can open the editor where the bar is not drawn (Zen mode, the mobile layout).
+    toolbar_.DrawEditor(app, d.cfg);
+    smatchet::ui::DrawCommandConfirmDialog(app);
     // Global-overlay placement is deliberate: About must be reachable regardless of
     // docking layout or which panel has focus.
     DrawAboutModal(app, d);

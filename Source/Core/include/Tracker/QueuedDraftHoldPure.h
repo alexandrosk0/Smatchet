@@ -30,7 +30,7 @@ inline std::string DraftSiteHoldReason(const TrackerConfig& cfg, const std::stri
 /// Why a draft must wait before it is sent with `cfg`; empty when it may go.
 inline std::string DraftHoldReason(const TrackerConfig& cfg, const std::string& key, const IssueDraft& draft) {
     const std::string site = DraftSiteHoldReason(cfg, key, draft);
-    return site.empty() ? QueuedCreateHoldReason(cfg, key, draft.QueuedAccount, draft.ProjectKey) : site;
+    return site.empty() ? QueuedWriteHoldReason(cfg, key, draft.QueuedAccount) : site;
 }
 
 } // namespace cache_keys

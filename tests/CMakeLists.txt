@@ -268,6 +268,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/LocalCacheManagerPendingActionsPersist.test.cpp
         # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
         Core/LocalCacheLocationMigration.test.cpp
+        Core/LocalCacheRollback.test.cpp
         Core/LocalCacheQueueSurvival.test.cpp
         # lookup_cache (Pillar 6 offline lookups), in-memory cases — LocalCacheManager_Lookup.cpp
         # linked below.
@@ -301,8 +302,13 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueDiscards.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_SchemaShape.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueCarryOver.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueCopy.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheOlderFile.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueLedger.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/DraftStore.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/IssueDraft.cpp"
@@ -333,6 +339,9 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         # mutex and iterate lock-free while a writer swaps generations. Header-only (GridLiveContext.h).
         Core/AppControllerFieldCatalogLock.test.cpp
         Core/TicketSyncService.test.cpp
+        # Panes that ask for one Linear account at the same time, and syncs that wait for the answer.
+        Core/TrackerAccountService.test.cpp
+        Core/HeldRowSend.test.cpp
         Core/JiraBackendInstancesPure.test.cpp
         Core/CacheBackendKeyPure.test.cpp
         # TestEnvGuard extras persist. Same lane as ConfigSaveConcurrency already
@@ -341,6 +350,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/TrackerBackendFactoryConfig.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/GridLiveContext.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/HeldRowSend.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerAccountService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerHttpPure.cpp"
         # parent-issue-hierarchy: TicketSyncService.cpp + IssueDraft.cpp resolve
         # ParentHierarchyPure::ParentKeyOf (missing-parent fetch) — pure, ImGui-free.
@@ -429,6 +440,7 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Commands/Command.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
         # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
         # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
@@ -556,6 +568,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PendingActionQueueService.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/QueuedRowDiscards.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/PendingActionPolicyPure.cpp"
+        # HeldRowSend.cpp asks for the team a held Linear create would go to (ResolveCreateTarget).
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMutationPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearMentionPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/AnnotateContextCommentPure.cpp"
         # OfflineQueueService link closure: the audit pair (BackendAuditTrail +
@@ -638,6 +652,8 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         Core/UserTextureDestroyPolicy.test.cpp
         # DX12 SRV heap budget vs the icon cache cap (Persistence/SrvHeapBudgetPure.h) — header-only, ImGui-free.
         Core/SrvHeapBudgetPure.test.cpp
+        # How long the standalone DX12 renderer waits for the GPU (Source/Standalone/Dx12GpuWaitPure.h) — header-only.
+        Core/Dx12GpuWaitPure.test.cpp
         # Binary atomic-write primitive + temp-sibling rule + streaming byte compare (FileIo.cpp, linked
         # above for ScopedFileLock). Real files in a private temp dir; the POSIX cases pin 0600 and the
         # exclusive no-follow temp.
@@ -758,6 +774,9 @@ add_executable(SmatchetTests
     Core/LocalizationFormatGuard.test.cpp
     Core/ConfigSaveConcurrency.test.cpp
     Core/ConfigUnreadableFile.test.cpp
+    Core/LinearAccountSettings.test.cpp
+    Core/HeldRowSend.test.cpp
+    Core/TrackerAccountService.test.cpp
     Core/MainThreadDispatcherDrain.test.cpp
     Core/StringSinkList.test.cpp
     Core/CacheEvictionPolicy.test.cpp
@@ -770,6 +789,8 @@ add_executable(SmatchetTests
     Core/UserTextureDestroyPolicy.test.cpp
     # DX12 SRV heap budget (SrvHeapBudgetPure.h): header-only, also in the Linux subset.
     Core/SrvHeapBudgetPure.test.cpp
+    # DX12 GPU waits with a limit (Source/Standalone/Dx12GpuWaitPure.h): header-only, also in the Linux subset.
+    Core/Dx12GpuWaitPure.test.cpp
     # mobile P1.4 — pure area-average RGBA32 downscale behind the non-Windows attachment-thumbnail
     # decode arm (stb_image cannot decode-scale; WIC does on Windows). Header-only
     # (Source/Core/include/Ui/RgbaDownscalePure.h); no production .cpp to link.
@@ -777,6 +798,7 @@ add_executable(SmatchetTests
     # multi-grid-tabs.md Slice 5a (plan item 21) — pure hidden-pane LRU eviction decision
     # (least-recently-visible first; visible + busy-sync never evicted). Header-only policy.
     Core/GridPaneEvictionPolicy.test.cpp
+    Core/GridPaneRows.test.cpp
     # pane-stale-delete-collision — pure keep-set roster filter shared by TicketSyncService's
     # session convergence and AppController's namespace-wide refresh. Header-only.
     Core/TicketRosterFilterPure.test.cpp
@@ -1103,6 +1125,7 @@ add_executable(SmatchetTests
     Core/LocalCacheManagerSalvage.test.cpp
     # One-time import of a legacy cache into its planned location (read-only source, init-lock, no-replace publish).
     Core/LocalCacheLocationMigration.test.cpp
+    Core/LocalCacheRollback.test.cpp
     Core/LocalCacheQueueSurvival.test.cpp
     # Multi-grid Slice 1b (ADR-0018) — tickets_v2 backend-key namespacing: one-time copy
     # migration round-trip on a pre-migration fixture DB, idempotence via cache_meta flag,
@@ -1959,8 +1982,13 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_PendingQueues.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueDiscards.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Salvage.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_SchemaShape.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_Retention.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheLocationMigration.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_QueueCarryOver.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueCopy.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheOlderFile.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheQueueLedger.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/DraftStore.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/LocalCacheManager_CacheIdentity.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Persistence/BackendAuditTrail.cpp"
@@ -1976,6 +2004,7 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/JiraBackendInstancesPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     # C5 — ScopedFileLock moved out of ConfigManager_PathUtils.cpp into the layer-0
     # FileIo module; both the Config writers and BackendAuditTrail resolve it here.
@@ -1987,6 +2016,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/RecentSelections.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Ui/SmatchetTheme.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TicketSyncService.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/HeldRowSend.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/TrackerAccountService.cpp"
     # EditMetaCacheService (AppController god-object decomposition Phase 1). Pulls
     # GridLiveContext / ConfigManager / TrackerFieldValueUtils / TrackerFieldValueParser /
     # ProjectResolver (ExtractIssueKeyPrefix) — all already linked into this target. cpr/ImGui/
@@ -2689,7 +2720,7 @@ target_compile_options(SmatchetTests PRIVATE $<$<CXX_COMPILER_ID:MSVC>:/EHsc>)
 # ImGuiLib stays uninstrumented (linked as-is); MSVC ASan tolerates the mixed link.
 # Manual run THROUGH the MSVC env (the clang_rt.asan_dynamic DLL must be on PATH):
 #   with-msvc-env.sh bash -c 'ASAN_OPTIONS=abort_on_error=1 ./...SmatchetTests.exe'
-option(SMATCHET_SANITIZE_TESTS "Apply SMATCHET_SANITIZER to the SmatchetTests doctest rig" OFF)
+option(SMATCHET_SANITIZE_TESTS "Apply SMATCHET_SANITIZER to the SmatchetTests and SmatchetLuaTests doctest rigs" OFF)
 if(SMATCHET_SANITIZE_TESTS)
     smatchet_apply_sanitizers(SmatchetTests)
 endif()
@@ -2935,6 +2966,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Commands/ConfigSetLiveUi.posix.test.cpp
         # The screenshot scenarios' pinned config fields: held through the capture, never saved, then released.
         Commands/ScenarioPinnedConfig.posix.test.cpp
+        # draft.save / draft.list through the registry into the running draft store and its file.
+        Commands/DraftCommands.posix.test.cpp
         # Links and attachments handed to a stand-in xdg-open: argument, launch failure, reaping (#2702, #2703).
         Core/ExternalOpen.posix.test.cpp
         Core/AppControllerFieldCatalog.posix.test.cpp
@@ -2952,6 +2985,8 @@ if(UNIX AND SMATCHET_BUILD_POSIX_CORE_CHECK)
         Core/PaneLayoutSession.posix.test.cpp
         # A Jira site switch re-arms every pane still on the previous Jira site to sync on the new one (#2446).
         Core/AppControllerJiraSiteSwitch.posix.test.cpp
+        # A Linear pane's first sync with a key nobody identified: one question, cached rows kept offline.
+        Core/AppControllerLinearAccount.posix.test.cpp
         # The same file runs in SmatchetTests: this is the binary that runs on Linux.
         Core/JiraClientSiteBinding.test.cpp
         # The mention popup's people search never reaches, or credits its answer to, another site than the latched one.

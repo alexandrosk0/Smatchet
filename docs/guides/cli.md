@@ -388,6 +388,15 @@ Smatchet.exe cmd ticket.create --projectKey=PROJ --summary="Fix auth bug" --offl
 
 ---
 
+### draft
+
+| Command | Params | Notes |
+|---|---|---|
+| `draft.save` | `summary?`, `description?` *(at least one)* | Keep an unsent issue for the Create issue window, which shows it at once or when next opened, and says that a command saved it. Nothing is sent. Fails when the window already keeps a draft or the app keeps as many as it can: no draft this app keeps is replaced or dropped. A second running Smatchet has its own list: when both keep a draft for the same window, the file ends up with the later text of each field, so the two can mix. |
+| `draft.list` | `limit?`, `offset?` | Which unsent texts the app keeps: `surface`, `scope`, `textBytes`, `updatedUnixMs`. Never the texts. Some entries are notes about another one, such as `quickcreate.saved_by_command`. |
+
+---
+
 ### config
 
 | Command | Params | Notes |
@@ -497,6 +506,7 @@ Keys that require a plugin or app restart to take effect are noted.
 | `logTrackerHttpBodies` | bool | `false` | Log truncated HTTP bodies at Trace. Applies to the open window at once. Turning it on is [local-user-only](#local-user-only-commands-and-settings) and needs `--yes`; turning it off needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`) |
 | `readOnlyMode` | bool | `false` | Disable all tracker mutations. Applies to the open window at once. Turning it on needs confirmation from the CLI (`--yes`), MCP (`"__confirm": true` in the arguments) or Lua (`__confirm = true`), like `app.set_readonly`; turning it off is [local-user-only](#local-user-only-commands-and-settings) |
 | `enableFieldOverflowTooltips` | bool | `true` | Show overflow tooltips on hover |
+| `bareDurationIsHours` | bool | `false` | A duration typed or pasted without a unit is hours instead of minutes (Preferences > Editing > Time estimates). Applies to the open window at once |
 | `showPerformance` | bool | `false` | Show Performance Monitor panel |
 | `showLogWindow` | bool | `false` | Show Runtime Log panel |
 | `jqlQuery` | string | `assignee=currentUser()` | JQL for a sync without a view. A running window syncs the query of its active view instead, and its settings saves keep the value written here |

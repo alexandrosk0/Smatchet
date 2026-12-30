@@ -855,6 +855,146 @@ void RegisterReadOnlyTextSelectAll(ImGuiTestEngine* engine) {
     };
 }
 
+char g_runOtherText[32] = "";
+
+// The run's window with a button and a text field under the run, and a second window beside it.
+void SubmitRunAndOtherHost(ImGuiTestContext*) {
+    ImGui::SetNextWindowPos(ImVec2(80.0f, 120.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(360.0f, 200.0f), ImGuiCond_Always);
+    const ImGuiWindowFlags flags = ImGuiWindowFlags_NoSavedSettings | ImGuiWindowFlags_NoDocking;
+    if (ImGui::Begin("SmatchetTest::RunHost2", nullptr, flags)) {
+        SelectableText::Context& run = SelectableText::Begin("##GestureRun2");
+        g_runCtx = &run;
+        const ImVec2 pos = ImGui::GetCursorScreenPos();
+        ImGui::TextUnformatted(kRunText);
+        SelectableText::RegisterSegment(run, kRunText, kRunText + std::strlen(kRunText), pos,
+                                        ImGui::GetTextLineHeight(), ImGui::GetFont(), ImGui::CalcTextSize(kRunText).x);
+        SelectableText::End(run);
+        ImGui::Button("In window");
+        ImGui::InputText("Field", g_runOtherText, sizeof(g_runOtherText));
+        char fixed[] = "fixed text";
+        ImGui::InputText("Read-only", fixed, sizeof(fixed), ImGuiInputTextFlags_ReadOnly);
+    }
+    ImGui::End();
+    ImGui::SetNextWindowPos(ImVec2(520.0f, 120.0f), ImGuiCond_Always);
+    ImGui::SetNextWindowSize(ImVec2(260.0f, 200.0f), ImGuiCond_Always);
+    if (ImGui::Begin("SmatchetTest::RunOther", nullptr, flags)) {
+        ImGui::Button("Elsewhere");
+    }
+    ImGui::End();
+}
+
+// GestureKeys/ReadOnlyTextLeavesKeysToTheirOwner (#3183, #3218): a run copies and selects all only while its window has
+// the keyboard and no text field is being typed in. Otherwise Ctrl+C put an old selection of the chat over the cells
+// the grid had just copied, and Ctrl+A in the grid also selected the chat under the mouse.
+void RegisterReadOnlyTextKeyOwner(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "GestureKeys", "ReadOnlyTextLeavesKeysToTheirOwner");
+    t->GuiFunc = SubmitRunAndOtherHost;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        const char* const kSentinel = "copied elsewhere";
+        g_runCtx = nullptr;
+        ctx->Yield(3);
+        ImGuiWindow* host = ImGui::FindWindowByName("SmatchetTest::RunHost2");
+        IM_CHECK(host != nullptr && g_runCtx != nullptr);
+        const auto overRun = [&] {
+            const SelectableText::Segment& seg = g_runCtx->segments.front();
+            ctx->MouseMoveToPos(ImVec2(seg.pos.x + 20.0f, seg.pos.y + seg.lineH * 0.5f));
+            ctx->Yield(2);
+        };
+        const auto selected = [] { return SelectableText::HasSelection(*g_runCtx); };
+        const auto copied = [&] {
+            ImGui::SetClipboardText(kSentinel);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_C);
+            ctx->Yield(2);
+            return std::string(ImGui::GetClipboardText());
+        };
+        const auto selectAll = [&] {
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->Yield(2);
+        };
+
+        // Selected and copied while the run has the keyboard.
+        overRun();
+        ctx->MouseClick(0);
+        selectAll();
+        IM_CHECK(selected());
+        IM_CHECK_STR_EQ(copied().c_str(), kRunText);
+
+        // Another window has the keyboard: the selection stays, and Ctrl+C is that window's.
+        ctx->WindowFocus("//SmatchetTest::RunOther");
+        ctx->Yield(2);
+        IM_CHECK(selected());
+        IM_CHECK_STR_EQ(copied().c_str(), kSentinel);
+
+        // The run's window has it, on another item: still the last run used, so it copies.
+        ctx->NavMoveTo("//SmatchetTest::RunHost2/In window");
+        ctx->Yield(2);
+        IM_CHECK(selected());
+        IM_CHECK_STR_EQ(copied().c_str(), kRunText);
+
+        // A press on the window's own frame (its title bar, a scrollbar) keeps it.
+        ctx->MouseMoveToPos(ImVec2(host->Pos.x + 150.0f, host->Pos.y + host->TitleBarHeight * 0.5f));
+        ctx->MouseClick(0);
+        ctx->Yield(2);
+        IM_CHECK(selected());
+
+        // A click elsewhere drops the selection: in another window, and beside the run in its own.
+        ctx->ItemClick("//SmatchetTest::RunOther/Elsewhere");
+        ctx->Yield(2);
+        IM_CHECK(!selected());
+        overRun();
+        ctx->MouseClick(0);
+        selectAll();
+        IM_CHECK(selected());
+        ctx->ItemClick("//SmatchetTest::RunHost2/In window");
+        ctx->Yield(2);
+        IM_CHECK(!selected());
+
+        // Hovered while its window has the keyboard: Ctrl+A selects it, and Ctrl+C copies it.
+        overRun();
+        selectAll();
+        IM_CHECK(selected());
+        IM_CHECK_STR_EQ(copied().c_str(), kRunText);
+
+        // Hovered while another window has the keyboard: Ctrl+A is that window's.
+        ctx->ItemClick("//SmatchetTest::RunOther/Elsewhere");
+        overRun();
+        selectAll();
+        IM_CHECK(!selected());
+
+        // Hovered while a text field of its own window is typed in: both keys are the field's.
+        ctx->ItemClick("//SmatchetTest::RunHost2/Field");
+        ctx->KeyCharsReplace("typed");
+        overRun();
+        IM_CHECK(ImGui::GetIO().WantTextInput);
+        selectAll();
+        IM_CHECK(!selected());
+        IM_CHECK_STR_EQ(copied().c_str(), "typed");
+        ctx->KeyPress(ImGuiKey_Escape);
+
+        // A read-only field takes no text input, yet the keys are its own as well.
+        ctx->ItemClick("//SmatchetTest::RunHost2/Read-only");
+        overRun();
+        IM_CHECK(!ImGui::GetIO().WantTextInput);
+        selectAll();
+        IM_CHECK(!selected());
+        IM_CHECK_STR_EQ(copied().c_str(), "fixed text");
+        ctx->KeyPress(ImGuiKey_Escape);
+
+        // The context menu's Copy: the click on it is not a click outside the run.
+        overRun();
+        ctx->MouseClick(0);
+        selectAll();
+        ctx->MouseClick(1);
+        ctx->Yield(2);
+        ImGui::SetClipboardText(kSentinel);
+        ctx->ItemClick("//$FOCUSED/Copy");
+        ctx->Yield(2);
+        IM_CHECK_STR_EQ(ImGui::GetClipboardText(), kRunText);
+        IM_CHECK(selected());
+    };
+}
+
 // --- H: a read-only table's columns ------------------------------------------------------------------------------
 
 constexpr const char* kTableWindow = "SmatchetTest::GestureTableHost";
@@ -1069,6 +1209,7 @@ extern "C" void SmatchetRegisterGestureKeysTests(ImGuiTestEngine* engine) {
     RegisterCalendarKeys(engine);
     RegisterPathRemapKeys(engine);
     RegisterReadOnlyTextSelectAll(engine);
+    RegisterReadOnlyTextKeyOwner(engine);
     RegisterTableColumnKeys(engine);
     RegisterTableLastColumnKeys(engine);
     RegisterTableWideRowKeys(engine);

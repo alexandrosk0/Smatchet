@@ -18,7 +18,7 @@ The selection survives the edit. When the grid re-sorts after the first save, th
 | Single choice | Assignee, Priority, Status, single-select custom fields | One value from a searchable list |
 | Multi choice | Components, Versions, multi-select custom fields | Tick-box list with **Replace / Add / Remove** |
 | Labels | Labels | Tick-box list with **Replace / Add / Remove** |
-| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates |
+| Typed value | Summary and other plain text, numbers, durations, dates, date-times | The same input the cell's own editor uses, including the calendar for dates. A duration typed as a number alone is minutes, or hours when **Preferences > Editing > Time estimates** says so |
 
 Rich-text (ADF), cascading and special columns are not offered; the menu item does not appear for them.
 
@@ -67,7 +67,7 @@ Bulk edit never bypasses the offline queue.
 - Online, rows are saved as normal ticket edits. On Linear, rows that get the same value go out together, up to 50 in one request, so a large selection saves much faster. Each row still gets its own result. On the other trackers each row is one request.
 - **Not confirmed** means that a row was sent together with others and the tracker's answer never arrived, so the row may or may not have been saved. It is not queued and not sent again, because that could overwrite a newer change. Check it after the next sync; if it still shows the old value, edit it again. The toast's entry in the Notification Center selects these rows together with the failed ones. Undo and `ticket.revert_bulk` do not cover them.
 - Offline, or when the tracker is unreachable, each row is **queued** and replayed when the connection returns. The toast counts these as *queued*, not *failed*.
-- Changing the Linear API key while a bulk edit runs stops it: the rows not sent yet wait in the offline queue until that key is back, because two Linear workspaces can have issues with the same keys.
+- Changing the Linear API key while a bulk edit runs stops it: the rows not sent yet go to the offline queue. A new key of the same Linear user and workspace sends them; with a key of another user or workspace they wait, because two Linear workspaces can have issues with the same keys.
 - If someone changed a row's value after you selected it, a queued row that replays later raises the usual edit conflict instead of overwriting their change.
 - Every row writes its own audit entry, visible in the backend audit trail.
 

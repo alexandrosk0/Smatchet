@@ -438,6 +438,7 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | :--- | :--- |
 | `AppController_LuaBindings.cpp` | State setup, the sandbox and timeout hook, `mcp.register_tool` parsing |
 | `AppController_LuaBindingsCore.cpp` | The ImGui-free glues on `ILuaBindingHost` (testable with a fake host) |
+| `AppController_LuaBindings_UiApi.{h,cpp}` | The names of the UI-side API (`imgui`, `ai`, `ui`, the `draw` recorder), ImGui-free. Register a new UI binding here, give it a stub in `tests/Lua/LuaUiApiStubs.cpp`, and regenerate `tests/contracts/lua-api-ui.snap` |
 | `AppController_LuaBindings_{Ui,Ai,Tickets,Draw}.cpp` | The `ui` / `ai` / ticket glues and the `draw` recorder + replay |
 | `AppController_LuaStubs.cpp` | No-op stubs that link when Lua is compiled out |
 | `LuaAutomationHost.cpp` | Automation log and error sinks |
@@ -447,7 +448,7 @@ This section is for contributors changing the C++ side of the Lua surface. The b
 | `Source/Core/include/Lua/LuaSourceLoad.h` | Compiles the bytes of a script file that was already read and consent-checked |
 | `Source/Core/include/Lua/LuaSandboxedFunctionLoad.h` | Runs consent-checked script bytes in a sandbox and returns one function they define (scenario cell providers) |
 
-`Source/Core/CMakeLists.txt` compiles the six `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
+`Source/Core/CMakeLists.txt` compiles the seven `AppController_LuaBindings*.cpp` sources only when `SMATCHET_WITH_LUA_AUTOMATION` is ON and `AppController_LuaStubs.cpp` only when it is OFF.
 
 ### Rules
 

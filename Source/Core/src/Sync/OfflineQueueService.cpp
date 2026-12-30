@@ -559,11 +559,8 @@ std::int64_t OfflineQueueService::QueueCreateOffline(const IssueDraft& draft, co
     // queued under Jira never replays against Plane.
     const std::string stampKey = backendKey.empty() ? deps_.CacheBackendKey() : backendKey;
     IssueDraft queued = draft;
-    // A create that was latched at submit brings the account it was submitted with; none means a team id names its
-    // team.
-    if (queued.QueuedAccount.empty() && backendKey.empty()) {
-        queued.QueuedAccount =
-            smatchet::cache_keys::QueuedCreateAccountMark(ConfigManager::Load(), stampKey, draft.ProjectKey);
+    if (queued.QueuedAccount.empty()) { // a live create that failed brings the account it was submitted with
+        queued.QueuedAccount = smatchet::cache_keys::QueuedAccountMark(ConfigManager::Load(), stampKey);
     }
     const std::string payload = IssueDraftHelpers::ToJson(queued);
     // The live queue payload above is the FULL, unredacted draft — replay must reconstruct the
@@ -1679,6 +1676,10 @@ void OfflineQueueService::ReplayOneFieldEdit(const PendingFieldEditRecord& row, 
     if (RunFieldEditCacheMutation(
             "delete_pending_field_edit", row.Id, [&]() { cache->DeletePendingFieldEdit(row.Id); }, tally)) {
         ++tally.Successes;
+        if (!MayHaveQueuedFieldEdit(row.BackendKey, row.IssueKey,
+                                    row.FieldId)) { // else the shown value is not this one
+            depsRef.NoteFieldEditSent(row.BackendKey, row.IssueKey, row.FieldId);
+        }
         depsRef.RequestDeferredLiveTrackerBackendSuccessNotify();
         BackendAuditTrail::AppendResult("offline_replay_field_edit", "offline_field_replay", row.IssueKey,
                                         std::to_string(row.Id), true, std::string(),
@@ -1916,12 +1917,17 @@ bool OfflineQueueService::HoldsRowOf(const CreateHoldPtr& hold, ISyncCache* cach
     if (!hold || cache == nullptr) {
         return false;
     }
+    // The row may date from before Linear said whose the API key is, under another key and mark of the same user.
+    const TrackerConfig cfg = ConfigManager::Load();
     const auto isHeldRow = [&](const PendingCreate& row) {
-        if (!hold->IsRow(row) || (!backendKey.empty() && row.BackendKey != backendKey)) {
+        namespace keys = smatchet::cache_keys;
+        if (!hold->IsRow(row) || !(backendKey.empty() || row.BackendKey == backendKey ||
+                                   keys::IsSameLinearSiteIdentified(cfg, row.BackendKey, backendKey) ||
+                                   keys::IsSameLinearSiteIdentified(cfg, backendKey, row.BackendKey))) {
             return false;
         }
         const std::string rowAccount = smatchet::pendingaction::QueuedAccountOf(row.Payload);
-        return account.empty() || rowAccount.empty() || rowAccount == account; // two accounts can share a cache key
+        return account.empty() || rowAccount.empty() || keys::SameQueuedAccount(cfg, rowAccount, account);
     };
     const auto isQueued = [&]() {
         const std::vector<PendingCreate> rows = cache->LoadPendingCreates();

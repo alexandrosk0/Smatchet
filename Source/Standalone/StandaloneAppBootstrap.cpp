@@ -290,16 +290,7 @@ void SetupImGuiContext() {
     ImGuiIO& io = ImGui::GetIO();
     static std::string s_imguiIniPath = ConfigManager::GetImGuiSettingsPath();
     // Every boot path that sets io.IniFilename runs this migration; list at ConfigManager::kCurrentLayoutSchemaVersion.
-    {
-        TrackerConfig bootCfg = ConfigManager::Load();
-        if (bootCfg.LayoutSchemaVersion < ConfigManager::kCurrentLayoutSchemaVersion) {
-            ConfigManager::WriteDefaultImGuiSettingsFile();
-            bootCfg.LayoutSchemaVersion = ConfigManager::kCurrentLayoutSchemaVersion;
-            ConfigManager::Save(bootCfg);
-        } else {
-            ConfigManager::EnsureDefaultImGuiSettingsFile();
-        }
-    }
+    ConfigManager::PrepareImGuiSettingsForBoot();
     io.IniFilename = s_imguiIniPath.c_str();
     io.ConfigFlags |= ImGuiConfigFlags_NavEnableKeyboard;
     io.ConfigFlags |= ImGuiConfigFlags_DockingEnable;
@@ -385,6 +376,7 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
         ctx.app->SetRuntimePluginHost(ctx.pluginHost.get());
         ctx.app->SetRequestAppQuitHandler([window = ctx.window]() {
             if (window) {
+                LOG_INFO("Standalone: quit requested.");
                 glfwSetWindowShouldClose(window, GLFW_TRUE);
             }
         });
@@ -458,8 +450,8 @@ bool InitAppAndPlugins(BootstrapContext& ctx, const TrackerConfig& cfg, const bo
 void TeardownPartialBoot(BootstrapContext& ctx, GLFWwindow* window, const bool useDx12,
                          const bool glfwBackendInitialized = true, const bool rendererBackendInitialized = true) {
     if (useDx12) {
-        if (ctx.dx12) {
-            ctx.dx12->Shutdown();
+        if (ctx.dx12 && !ctx.dx12->Shutdown()) {
+            return; // the GPU still uses the window's objects; the process end frees them
         }
     } else if (rendererBackendInitialized) {
         ImGui_ImplOpenGL3_Shutdown();
@@ -711,11 +703,11 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
         // RunFrameLoop, and the mobile-texture-guard scenario forces its faults inside it.
         ImDrawData* drawData = ImGui::GetDrawData();
         smatchet::ui::GuardImGuiDynamicTextures(drawData);
-        bool presented = false; // a 0x0 DX12 frame skips Present and is not the first presented frame
+        bool presented = false; // a 0x0 or skipped DX12 frame has no Present and is not the first presented frame
         if (useDx12) {
-            ctx.dx12->Resize(display_w, display_h);
-            if (display_w > 0 && display_h > 0) {
-                ctx.dx12->BeginFrame(bg); // premultiplied clear inside, matching the GL path
+            ctx.dx12->Resize(display_w, display_h, g_ui.requestScreenshot);
+            // premultiplied clear inside BeginFrame, matching the GL path
+            if (display_w > 0 && display_h > 0 && ctx.dx12->BeginFrame(bg, g_ui.requestScreenshot)) {
                 ctx.dx12->RenderDrawData(drawData);
                 ctx.dx12->Present(smatchet::vsync::Enabled() ? 1 : 0);
                 presented = true;
@@ -748,6 +740,7 @@ void RunRenderLoop(BootstrapContext& ctx, const std::function<bool()>& shouldSto
 }
 
 void ShutdownApplication(BootstrapContext& ctx) {
+    LOG_INFO("Standalone: the main loop has ended, closing the app.");
     if (ctx.app && ctx.pluginHost) {
         ctx.app->ClearAutomationLogSinks();
         ctx.app->SetRuntimePluginHost(nullptr);
@@ -767,6 +760,7 @@ void ShutdownApplication(BootstrapContext& ctx) {
     ctx.mainWindow.reset();
     ctx.app.reset();
     ctx.pluginHost.reset();
+    LOG_INFO("Standalone: the app is closed, releasing the window.");
 }
 
 bool BootEphemeral(int argc, char** argv, std::string& err) {
@@ -794,8 +788,11 @@ void Shutdown(BootstrapContext& ctx) {
 
     if (ctx.window) {
         if (ctx.dx12) {
-            ctx.dx12->Shutdown();
+            const bool released = ctx.dx12->Shutdown();
             ctx.dx12.reset();
+            if (!released) {
+                return; // the GPU still uses the window's objects; the process end frees them
+            }
         } else {
             ImGui_ImplOpenGL3_Shutdown();
         }

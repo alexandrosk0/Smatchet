@@ -32,9 +32,12 @@ struct LocalCacheManagerTestAccess {
     /// Runs the post-rebuild salvage from `quarantinedMain` (and its -wal, which may not exist) into `mgr`.
     static void Salvage(LocalCacheManager& mgr, const std::string& quarantinedMain, const std::string& quarantinedWal,
                         const std::string& reason) {
-        WithGuard(mgr, [&](const LocalCacheManager::ConnGuard& guard) {
-            mgr.SalvageFromQuarantine_(guard, quarantinedMain, quarantinedWal, reason);
-        });
+        smatchet::persistence::OwedQueueSource source;
+        source.Token = smatchet::persistence::NewQueueToken();
+        source.Main = quarantinedMain;
+        source.Wal = quarantinedWal;
+        source.Reason = reason;
+        WithGuard(mgr, [&](const LocalCacheManager::ConnGuard& guard) { mgr.SettleOneOwedQueue_(guard, source); });
     }
     /// Runs the format-version stamp as the open does, on the manager's own connection.
     static void StampFormatVersion(LocalCacheManager& mgr) {

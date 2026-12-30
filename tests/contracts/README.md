@@ -10,7 +10,9 @@ Release gate R6 of [`docs/audits/TESTING_INFRA_AUDIT.md`](../../docs/audits/TEST
 | `mcp-tools.snap` | an MCP tool and which clients `tools/list` shows it to, one property of its input schema (required or not, JSON schema), or one allowed enum value | `smatchet::mcp::pure::AppendRegistryToolEntries` (the function `tools/list` calls) plus `run_lua` | `SmatchetCommandsTests` |
 | `config-keys.snap` | a key of `smatchet_config.json` with its JSON type and default | `ConfigManager::Save(TrackerConfig())` into an empty profile | `SmatchetCommandsTests` |
 | `requests-jira.snap`, `requests-github.snap`, `requests-linear.snap`, `requests-plane.snap` | one HTTP request an operation sends: method, path, query, headers, body | every virtual of the six tracker role interfaces, called on the real client against the loopback fixture | `SmatchetCommandsTests` |
+| `commands-app.snap`, `mcp-tools-app.snap`, `config-keys-app.snap` | what the full application (MCP, AI, Whisper and Lua on) adds to the three files above or changes in them; secret keys are left out of the last one | the running application's own registry, and the settings-file image of `TrackerConfig()` | the UI-test build, `scripts/dev/test-ui-contract-app-profile.sh` (Windows on CI) |
 | `lua-api.snap` | a global with its Lua type and whether the sandbox blocks it, or a member of the table the sandbox hands a script | `smatchet::lua::InitLuaCore` on a bare state, then `CreateSandboxEnvironment` | `SmatchetLuaTests` |
+| `lua-api-ui.snap` | what the app's own Lua state adds to `lua-api.snap` or changes in it (`imgui`, `ai`, `SmatchetDrawList`); the automation worker and the MCP server run scripts without these | the same, plus `smatchet_lua_init_detail::RegisterLuaUiApi` with empty function bodies | `SmatchetLuaTests` |
 
 The database schema snapshot belongs to release gate R4 and is not here.
 
@@ -40,9 +42,12 @@ A test never rewrites its file in a normal run, and refuses to when `CI` is set.
 ```bash
 bash scripts/dev/update-contract-snapshots.sh              # every surface
 bash scripts/dev/update-contract-snapshots.sh --only lua   # or: --only commands
+bash scripts/dev/update-contract-snapshots.sh --only app   # the *-app.snap files
 ```
 
-It needs the two test binaries. On Linux:
+The `*-app.snap` files hold only the difference from the other files, so a command that every build has never changes them. They come from the UI-test build of the application (`SMATCHET_EXE`), and `--only app` is the one way to rewrite them. It compares with the other files as they are on disk, so when a change touches both, regenerate the others first. An entry that moves to the light build leaves its `-app` file; that is reported as a removal and breaks nobody.
+
+The other files need the two test binaries. On Linux:
 
 ```bash
 cmake --preset posix-core-check -DSMATCHET_BUILD_TESTS=ON
@@ -57,6 +62,10 @@ The script does not build. It fails if a binary writes fewer files than it owns,
 
 `SMATCHET_COMMANDS_TESTS_BIN` and `SMATCHET_LUA_TESTS_BIN` point the script at binaries elsewhere. The first four surfaces are generated from the `posix-core-check` build only: `SmatchetCommandsTests` is the one test binary that links every command and the real tracker clients, and it is built on Linux.
 
+## When a pull request turns red without a push
+
+The status `Contract snapshots are current` goes red on an open pull request when `develop` has changed a snapshot, or the code behind one, since its tests ran, in a way that both could be green and `develop` red after the merge. Merge `develop`, run `update-contract-snapshots.sh` (with `--only app` when a `*-app.snap` file is involved), read the difference and push once. The rule and its limits are in the header of [`scripts/ci/stale-contract-snapshots.py`](../../scripts/ci/stale-contract-snapshots.py).
+
 ## The rule for a change
 
 1. Read every changed line of the diff the script prints. A removed or changed line is something a script, an MCP client, a saved config file or a tracker server relied on.
@@ -68,8 +77,8 @@ A snapshot committed by an agent in autonomous mode is listed in the pull reques
 
 ## What is not covered
 
-- **Feature-gated entries.** The `posix-core-check` build has MCP, AI, Whisper and Lua automation off, so commands, tools and config keys that exist only with those features (`ai.*`, the Whisper commands and `whisper_*` keys, `view.toggle.scripts`, `view.toggle.mcp_server`, `view.assistant`, `show_lua_automation_window`) are absent, and secret keys appear under their Linux names, not the Windows `*_enc` ones.
-- **Lua bindings that need the UI.** `imgui`, `ai`, `SmatchetDrawList` and the working `ui.*` functions are registered by `AppController::Impl::InitLuaUi`, which no test binary links. `lua-api.snap` holds the `ui.*` names through the placeholders `InitLuaCore` registers. Data members of a bound type (`Ticket.id`) are not listed either: sol2 resolves them without a table entry.
+- **The Windows names of the secret keys.** `config-keys.snap` lists the secrets under their Linux names; on Windows they are written as `*_enc`, and only when set. `tests/Core/ConfigManager.test.cpp` covers those names.
+- **Data members of a bound Lua type** (`Ticket.id`): sol2 resolves them without a table entry. Of the UI-side functions only the names are recorded, as for the rest of the Lua API; no test here runs them.
 - **Config keys that are read but never written**: legacy aliases that `Load` accepts, and the separate views, panes and recents files.
 - **Requests the fixture's answers do not lead to.** Each operation runs once against a backend that answers with a small success body; a request sent only after an error, on a second page, after a non-empty answer (GitHub's sub-issue request follows an issue that reports sub-issues), for an input shape the driver does not use, or only once the client holds loaded data (Plane's `Reader.ProbeIssueExists` asks the server only about an issue row it has already loaded, and each operation runs on a fresh client) is not recorded. An operation that sends nothing is recorded as `sends-no-request`, so one that starts to send is caught. Of a multipart body only the parts are recorded (name, filename, content type), not their bytes. The headers the HTTP library adds to every request (`User-Agent`, `Host`, `Accept-Encoding`, `Content-Length`, `Connection`) are left out, and path and query are recorded decoded, so a change in percent-encoding alone is not seen.
 - **The MCP protocol envelope** (`initialize`, resources, the order of `tools/list`) and **the standalone command-line flags**.

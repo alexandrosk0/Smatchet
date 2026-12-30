@@ -13,7 +13,7 @@
 // **Strict no-ImGui rule.** This TU must not include `<imgui.h>` or any
 // transitive ImGui surface. ImGui-touching glue (imgui.text / image / button /
 // progress_bar / same_line / separator / get_content_region_avail) lives in
-// AppController_LuaBindings.cpp::InitLuaUi where it stays UI-coupled.
+// AppController_LuaBindings_Ui.cpp and is registered by AppController_LuaBindings_UiApi.cpp.
 //
 // Behaviour-preservation contract: every glue body matches the pre-lift version,
 // modulo the receiver cast (and the field-edit glues' queued result, below):

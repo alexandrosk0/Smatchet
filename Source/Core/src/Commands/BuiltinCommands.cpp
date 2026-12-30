@@ -64,6 +64,7 @@ void RegisterBuiltinCommands(CommandRegistry& reg, AppController& app) {
     RegisterFieldsCommands(reg, app);
     RegisterUsersCommands(reg, app);
     RegisterOfflineCommands(reg, app);
+    RegisterDraftCommands(reg);
     RegisterAttachCommands(reg, app);
     RegisterScenarioCommands(reg, app, app);
     RegisterUiTestCommands(reg, app, app);

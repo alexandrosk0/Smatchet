@@ -589,7 +589,7 @@ TEST_CASE("a draft that updates a GitHub issue waits when its Projects field wou
     CHECK(factory->CreatesSent() == 0); // an update in either case
 }
 
-TEST_CASE("a Linear create sent by a team id that is held keeps no account mark, so it goes out after a switch back") {
+TEST_CASE("a Linear create that is held keeps the account it was made with, so it goes out after a switch back") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db("held_team_id_create.sqlite");
     TrackerConfig cfg = ConfigManager::Load();
@@ -601,24 +601,25 @@ TEST_CASE("a Linear create sent by a team id that is held keeps no account mark,
     const TrackerConfig first = cfg;
     CountingBackendFactory* factory = nullptr;
     std::unique_ptr<AppController> app = MakeApp(db.Path, factory, nullptr, "Linear");
-    const std::string key = app->LatchPendingActionTarget().BackendKey;
+    const PendingActionTarget latched = app->LatchPendingActionTarget();
     IssueDraft draft;
     draft.ProjectKey = "ENG";
+    draft.QueuedAccount = latched.QueuedAccount;
     cfg.LinearTeamId = "9b2504e0-4f89-41d3-9a0c-0305e82c3302";
     cfg.LinearTeamKey = "OPS";
     cfg.LinearApiKey = "lin_api_second_workspace";
     ConfigManager::Save(cfg);
     std::string refusal;
-    REQUIRE(app->QueueCreateOffline(draft, key, refusal) > 0); // latched with the first settings: no mark
+    REQUIRE(app->QueueCreateOffline(draft, latched.BackendKey, refusal) > 0);
     LocalCacheManager reopened(db.Path);
     const std::vector<PendingCreate> rows = reopened.LoadPendingCreates();
     REQUIRE(rows.size() == 1);
     IssueDraft queued;
     std::string error;
     REQUIRE(IssueDraftHelpers::FromJson(rows[0].Payload, queued, error));
-    using smatchet::cache_keys::QueuedCreateHoldReason;
-    CHECK_FALSE(QueuedCreateHoldReason(cfg, rows[0].BackendKey, queued.QueuedAccount, queued.ProjectKey).empty());
-    CHECK(QueuedCreateHoldReason(first, rows[0].BackendKey, queued.QueuedAccount, queued.ProjectKey).empty());
+    using smatchet::cache_keys::QueuedWriteHoldReason;
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, rows[0].BackendKey, queued.QueuedAccount).empty());
+    CHECK(QueuedWriteHoldReason(first, rows[0].BackendKey, queued.QueuedAccount).empty());
 }
 
 TEST_CASE("a quit while a bulk request is out queues only the rows without an answer, once each") {
@@ -1145,7 +1146,7 @@ TEST_CASE("offline.replay_now does not count what waits for another Linear accou
     REQUIRE(app->SubmitOrQueueComment(offline, "ENG-1", "hi").K == PendingActionSubmitResult::Kind::Queued);
     IssueDraft draft;
     draft.ProjectKey = "ENG";
-    draft.QueuedAccount = smatchet::cache_keys::QueuedCreateAccountMark(cfg, offline.BackendKey, draft.ProjectKey);
+    draft.QueuedAccount = offline.QueuedAccount;
     LocalCacheManager other(db.Path);
     other.EnqueuePendingCreate(offline.BackendKey, IssueDraftHelpers::ToJson(draft));
     other.EnqueuePendingFieldEdit(offline.BackendKey, "ENG-1", "status", "{}", "", "", false, offline.QueuedAccount);
@@ -1186,7 +1187,7 @@ TEST_CASE("offline.replay_now counts a GitHub edit that waits for another owner'
     CHECK(app->ReplayOfflineQueuesNow(true).FieldEdits == 1);
 }
 
-TEST_CASE("offline.replay_now counts the creates without an account mark that a replay takes") {
+TEST_CASE("offline.replay_now holds the creates without an account mark, and counts a row it cannot read") {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     TempDb db("replay_unmarked.sqlite");
     TrackerConfig cfg = ConfigManager::Load();
@@ -1200,16 +1201,12 @@ TEST_CASE("offline.replay_now counts the creates without an account mark that a 
     const std::string key = app->LatchPendingActionTarget().BackendKey;
     LocalCacheManager other(db.Path);
     IssueDraft draft;
-    draft.ProjectKey = "ENG"; // looked up in whatever account the key belongs to
-    other.EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(draft));
-    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "held-rows");
-    SUBCASE("a team id names one team in any account") {
-        draft.ProjectKey = "0f8fad5b-d9cb-469f-a165-70867728950e";
+    for (const char* const team : {"ENG", "0f8fad5b-d9cb-469f-a165-70867728950e"}) {
+        draft.ProjectKey = team; // a team id does not say who made the issue (ADR-0028)
         other.EnqueuePendingCreate(key, IssueDraftHelpers::ToJson(draft));
     }
-    SUBCASE("a row that cannot be read is moved to the failed ones by the replay") {
-        other.EnqueuePendingCreate(key, "not json");
-    }
+    CHECK(app->ReplayOfflineQueuesNow(true).Reason == "held-rows");
+    other.EnqueuePendingCreate(key, "not json"); // the replay moves it to the failed ones
     const OfflineReplayStart start = app->ReplayOfflineQueuesNow(true);
     CHECK(start.Reason == "no-frame-loop");
     CHECK(start.Creates == 1);

@@ -17,8 +17,6 @@
 #include "Commands/Command.h"
 #include "Commands/CommandRegistry.h"
 #include "Commands/IAppThreading.h"
-#include "Config/CacheBackendKeyPure.h"
-#include "ConfigManager.h"
 #include "Interfaces/IAppTicketMutations.h"
 #include "IssueCreatePipeline.h"
 #include "IssueDraft.h"
@@ -145,15 +143,20 @@ class GatedTracker : public IAppTicketMutations {
         std::lock_guard<std::mutex> lock(mu_);
         focusedKey_ = backendKey;
     }
+    // The user the settings name; a new API key changes it.
+    void SignIn(const std::string& account) {
+        std::lock_guard<std::mutex> lock(mu_);
+        account_ = account;
+    }
+    // The account the queued create was stamped with.
+    std::string QueuedAccount() const {
+        std::lock_guard<std::mutex> lock(mu_);
+        return queuedAccount_;
+    }
     // The namespace the queued create was stamped with.
     std::string QueuedNamespace() const {
         std::lock_guard<std::mutex> lock(mu_);
         return queuedNamespace_;
-    }
-    // The account mark the queued create was submitted with.
-    std::string QueuedAccount() const {
-        std::lock_guard<std::mutex> lock(mu_);
-        return queuedAccount_;
     }
 
     std::shared_ptr<const TrackerField> FindFieldSnapshotById(const std::string&) const override { return Field; }
@@ -162,6 +165,7 @@ class GatedTracker : public IAppTicketMutations {
         PendingActionTarget target;
         std::lock_guard<std::mutex> lock(mu_);
         target.BackendKey = focusedKey_;
+        target.QueuedAccount = account_;
         return target;
     }
     PendingActionTarget LatchPendingActionTargetForPane(const std::string&) const override {
@@ -207,7 +211,7 @@ class GatedTracker : public IAppTicketMutations {
         return QueueCreateOffline(draft, std::string(), outError);
     }
     // The SQLite insert stand-in: blocks the calling thread until the gate opens, then stamps the create the way
-    // OfflineQueueService does: the given namespace, or with none the focused pane's, read at insert time.
+    // OfflineQueueService does: the given namespace and account, or with none the focused pane's, read at insert time.
     std::int64_t QueueCreateOffline(const IssueDraft& draft, const std::string& backendKey,
                                     std::string& outError) override {
         ++queueCalls_;
@@ -219,7 +223,7 @@ class GatedTracker : public IAppTicketMutations {
         {
             std::lock_guard<std::mutex> lock(mu_);
             queuedNamespace_ = backendKey.empty() ? focusedKey_ : backendKey;
-            queuedAccount_ = draft.QueuedAccount;
+            queuedAccount_ = draft.QueuedAccount.empty() ? account_ : draft.QueuedAccount;
         }
         queueFinished_ = true;
         if (!opened) {
@@ -286,8 +290,9 @@ class GatedTracker : public IAppTicketMutations {
     std::thread::id queueThread_;
     std::string focusedKey_ = "jira:A";
     std::string queuedNamespace_;
-    std::string queuedAccount_;
     std::vector<UnrunWrite> unrunWrites_;
+    std::string account_ = "userA";
+    std::string queuedAccount_;
 };
 
 // The palette's context: an explicit confirm (Shift+Enter) and the app's threading facet.
@@ -457,6 +462,33 @@ TEST_CASE("ticket.create --offline from the palette queues under the pane focuse
     const ToastHistoryEntry* toast = LastToast();
     REQUIRE(toast != nullptr);
     CHECK(toast->Type == ToastType::Info);
+}
+
+TEST_CASE("ticket.create --offline keeps the account it was made under when the API key changes before the insert") {
+    // The mark of another user under this user's namespace would hold the create for good.
+    SmatchetToastManager::Instance().ClearHistory();
+    GatedTracker tracker;
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
+    SUBCASE("from the palette, on a worker") {
+        FakeFrameLoop ui;
+        REQUIRE(reg.Dispatch("ticket.create", kOfflineArgs, PaletteCtx(ui)).Ok);
+        tracker.SignIn("userB");
+        tracker.Open();
+        ui.JoinWorkers();
+        CHECK(ui.Drain() == 1);
+    }
+    SUBCASE("from a confirmed button, on the caller's thread") {
+        CommandContext ctx;
+        ctx.ConfirmedDestructive = true;
+        ctx.ConfirmedTarget = std::make_shared<const PendingActionTarget>(tracker.LatchPendingActionTarget());
+        tracker.SignIn("userB");
+        tracker.Open();
+        REQUIRE(reg.Dispatch("ticket.create", kOfflineArgs, ctx).Ok);
+    }
+    REQUIRE(tracker.QueueCalls() == 1);
+    CHECK(tracker.QueuedNamespace() == "jira:A");
+    CHECK(tracker.QueuedAccount() == "userA");
 }
 
 TEST_CASE("ticket.create --offline from the palette toasts the queue's refusal") {
@@ -659,32 +691,20 @@ TEST_CASE("ticket.create queues a create the quit dropped before it started, und
 }
 
 TEST_CASE("ticket.create queues with the account it was submitted for, whatever the settings say later") {
-    // Two Linear workspaces can share one cache key, so replay also compares the account (QueuedCreateAccountMark).
-    smatchet_tests::TestEnvGuard env;
+    // Two Linear workspaces can have the same issue keys, so replay also compares the account.
     GatedTracker tracker;
-    tracker.Focus("Linear");
     tracker.CreateOk = false;
     tracker.Failure.NotStarted = true;
     FakeFrameLoop ui;
     CommandRegistry reg;
     smatchet::cmd::RegisterTicketMutationCommands(reg, tracker);
-    TrackerConfig cfg = ConfigManager::Load();
-    cfg.LinearApiKey = "key-of-the-first-workspace";
-    cfg.LinearTeamId.clear();
-    ConfigManager::Save(cfg);
-    const std::string submitted = smatchet::cache_keys::QueuedCreateAccountMark(cfg, "Linear", kLiveArgs["projectKey"]);
-    REQUIRE_FALSE(submitted.empty());
 
-    nlohmann::json args = kLiveArgs;
-    SUBCASE("a live create the quit dropped") {}
-    SUBCASE("an offline create") { args = kOfflineArgs; }
-    REQUIRE(reg.Dispatch("ticket.create", args, PaletteCtx(ui)).Ok);
-    cfg.LinearApiKey = "key-of-another-workspace";
-    ConfigManager::Save(cfg);
+    REQUIRE(reg.Dispatch("ticket.create", kLiveArgs, PaletteCtx(ui)).Ok); // a live create the quit drops
+    tracker.SignIn("userB");
     tracker.Open();
     ui.JoinWorkers();
     REQUIRE(tracker.QueueCalls() == 1);
-    CHECK(tracker.QueuedAccount() == submitted);
+    CHECK(tracker.QueuedAccount() == "userA");
 }
 
 TEST_CASE("ticket.create warns that a create which timed out may exist, and never queues it (#3105)") {

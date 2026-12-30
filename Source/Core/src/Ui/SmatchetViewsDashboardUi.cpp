@@ -801,6 +801,13 @@ void SmatchetUI::drawViewsSortTab(ViewsDashboardDrawCtx& ctx) {
     }
 }
 
+// After an edit of the view's sort keys: re-sort every pane that shows it, and arm the layout autosave.
+static void CommitViewsSortEdit(Views& views, UiDrawSession& d, const ViewDefinition& view) {
+    views.BumpRevision();
+    SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, view);
+    d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+}
+
 // Drag-reorderable per-key sort rows (handle + label + direction toggle + delete). Split out of
 // drawViewsSortTab under the function-size cap; behaviour-identical.
 void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* mutableActive) {
@@ -832,18 +839,14 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
         if (ImGui::SmallButton(dirLabel)) {
             dir = (dir + 1) % 3; // cycle —, Asc, Desc
             mutableActive->SortSpecs[static_cast<size_t>(i)].Direction = dir;
-            ViewState.BumpRevision();
-            SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
-            d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+            CommitViewsSortEdit(ViewState, d, *mutableActive);
         }
         ImGui::SameLine();
         bool erased = false;
         if (ImGui::SmallButton("X")) {
             mutableActive->SortSpecs.erase(mutableActive->SortSpecs.begin() + i);
             keyOrder.erase(keyOrder.begin() + i);
-            ViewState.BumpRevision();
-            SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
-            d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+            CommitViewsSortEdit(ViewState, d, *mutableActive);
             erased = true;
         }
         ImGui::EndGroup();
@@ -873,9 +876,7 @@ void SmatchetUI::drawViewsSortRows(ViewsDashboardDrawCtx& ctx, ViewDefinition* m
             }
         }
         mutableActive->SortSpecs = std::move(rebuilt);
-        ViewState.BumpRevision();
-        SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
-        d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+        CommitViewsSortEdit(ViewState, d, *mutableActive);
     }
 }
 
@@ -905,9 +906,7 @@ void SmatchetUI::drawViewsAddSortKeyPopup(ViewsDashboardDrawCtx& ctx, ViewDefini
                     spec.ColumnKey = key;
                     spec.Direction = 1; // Asc by default
                     mutableActive->SortSpecs.push_back(spec);
-                    ViewState.BumpRevision();
-                    SmatchetViewsDashboardUiDetail::FlagSortSpecsOfView(d, *mutableActive);
-                    d.viewLayoutSaveAt = std::chrono::steady_clock::now() + std::chrono::milliseconds(400);
+                    CommitViewsSortEdit(ViewState, d, *mutableActive);
                     ImGui::CloseCurrentPopup();
                 }
             }
@@ -1114,7 +1113,7 @@ bool SmatchetUI::switchActiveJiraSite(AppController& app, UiDrawSession& d, cons
     }
     // Every other Jira pane still holds the previous site's rows and the client bound to it, while its field catalog
     // and lookups already follow the active site: sync each of them again on this site (#2446).
-    app.ResyncPanesOffActiveJiraSite(d.cfg, resyncFocused);
+    app.ResyncPanesOffActiveSite(d.cfg, resyncFocused);
     return true;
 }
 

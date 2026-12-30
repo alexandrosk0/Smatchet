@@ -28,6 +28,7 @@
 #endif
 
 #include "SmatchetPreferencesUi_detail.h"
+#include "SmatchetAppUpdateCheck.h"
 #include "SmatchetUI.h"
 // AppController fan-in: these sections need only the update/quit (IAppMeta) and local-cache
 // (IAppSync) facets.
@@ -52,6 +53,10 @@
 #include <future>
 #include <string>
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" bool SmatchetUiTestQuitRequestsHeld(); // AppController_HostIntegration.cpp, UI-test builds only
+#endif
+
 #if !defined(SMATCHET_EMBEDDED_IN_UNREAL)
 namespace {
 std::string GetCurrentExePath() {
@@ -69,6 +74,17 @@ std::string GetCurrentExePath() {
     return (_NSGetExecutablePath(buf, &sz) == 0) ? std::string(buf) : std::string();
 #else
     return std::string();
+#endif
+}
+
+// UI-test builds: true while a test holds the app's quit requests (the random-input UI monkey).
+// The restart button must then not start the second instance either, or the walk would go on
+// beside a detached copy that shares its profile. Always false in a shipped build.
+bool UiTestHoldsAppQuit() {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    return SmatchetUiTestQuitRequestsHeld();
+#else
+    return false;
 #endif
 }
 
@@ -128,16 +144,14 @@ void DrawGeneralUpdatesSection(const IAppMeta& meta, UiDrawSession& d) {
         ImGui::SetItemTooltip("When enabled, startup and manual checks can target prerelease GitHub releases too.");
     }
     if (d.prefsFilter.ShowSetting("general.updates.check_now")) {
+        const bool checking = d.appUpdateCheckInFlight;
+        ImGui::BeginDisabled(checking);
         if (ImGui::Button("Check for Updates Now")) {
             d.appUpdateStartupCheckStarted = true;
-            d.appUpdateActionStatus.clear();
-            d.appUpdateCheckManual = true;
-            d.appUpdateCheckInFlight = true;
-            d.appUpdateFuture = std::async(std::launch::async, [&meta, cfg = d.cfg]() {
-                return meta.CheckForAppUpdate(cfg.UpdateIncludePrerelease);
-            });
+            smatchet::ui_detail::StartAppUpdateCheck(d, meta, true);
         }
-        if (d.appUpdateCheckInFlight) {
+        ImGui::EndDisabled();
+        if (checking) {
             ImGui::SameLine();
             ImGui::TextDisabled("(checking...)");
         }
@@ -297,7 +311,9 @@ void DrawGeneralStorageSection(const IAppMeta& meta, UiDrawSession& d) {
         ImGui::TextWrapped("Restart Unreal Editor for the storage-mode change to take effect.");
 #else
         if (ImGui::Button("Restart Smatchet now")) {
-            if (LaunchDetachedSelf()) {
+            if (UiTestHoldsAppQuit()) {
+                meta.RequestAppQuit(); // counted and dropped by the hold; nothing is relaunched
+            } else if (LaunchDetachedSelf()) {
                 s_storageModeChanged = false;
                 meta.RequestAppQuit();
             } else {
@@ -328,10 +344,9 @@ void DrawLocalCacheLocationLines(const smatchet::persistence::LocalCacheStatus& 
                                      "to the current location just now. Restart Smatchet to move it.",
                                      status.LegacyPath.c_str()));
     } else if (!status.ImportedFrom.empty()) {
-        ImGui::TextWrapped(
-            "%s", SmatchetLocalization::Format("prefs.local_db.imported_from",
-                                               "Copied from the cache file left at %s. That file was not changed.",
-                                               status.ImportedFrom.c_str()));
+        ImGui::TextWrapped("%s", SmatchetLocalization::Format("prefs.local_db.imported_from",
+                                                              "Copied from the cache file left at %s.",
+                                                              status.ImportedFrom.c_str()));
     }
     if (status.LastRecovery.Rebuilt) {
         // Kept after the one-time notice is gone: the damaged copy still holds whatever could not be carried over.
@@ -341,11 +356,56 @@ void DrawLocalCacheLocationLines(const smatchet::persistence::LocalCacheStatus& 
                                      status.LastRecovery.QuarantinedPath.c_str()));
     }
     for (std::size_t i = 0; i < status.OtherLegacyCaches.size(); ++i) {
-        ImGui::TextWrapped("%s", SmatchetLocalization::Format(
-                                     "prefs.local_db.other_caches",
-                                     "Another older cache file was found at %s and was not used. It was not changed.",
-                                     status.OtherLegacyCaches[i].c_str()));
+        ImGui::TextWrapped("%s",
+                           SmatchetLocalization::Format("prefs.local_db.other_caches",
+                                                        "Another older cache file was found at %s and was not used.",
+                                                        status.OtherLegacyCaches[i].c_str()));
     }
+}
+
+// Changes an older version queued in its own cache file after this cache was made: only that version sends them, until
+// the user takes them over. Also the older files that would send changes a second time.
+void DrawOlderQueueRow(IAppSync& sync, const smatchet::persistence::LocalCacheStatus& status) {
+    for (const std::string& path : status.OlderCachesNotTold) {
+        ImGui::TextWrapped("%s", SmatchetLocalization::Format(
+                                     "prefs.local_db.older_not_told",
+                                     "The older cache file %s could not be changed. Do not go back to an older version "
+                                     "of Smatchet for now: it would send changes again that this version has taken "
+                                     "over.",
+                                     path.c_str()));
+    }
+    for (const smatchet::persistence::OlderQueue& queue : status.OlderQueues) {
+        if (queue.Rows < 0) {
+            ImGui::TextWrapped(
+                "%s", SmatchetLocalization::Format("prefs.local_db.older_unreadable",
+                                                   "The older cache file %s could not be checked for unsent changes. "
+                                                   "Starting Smatchet once with the setup that used this file can "
+                                                   "recover them.",
+                                                   queue.Path.c_str()));
+            continue;
+        }
+        ImGui::TextWrapped("%s", SmatchetLocalization::Format(
+                                     "prefs.local_db.older_queue",
+                                     "An older version of Smatchet left %lld unsent change(s) in %s. Only that version "
+                                     "sends them, unless you take them over.",
+                                     static_cast<long long>(queue.Rows), queue.Path.c_str()));
+    }
+    if (!smatchet::persistence::HasOlderChanges(status)) {
+        return;
+    }
+    ImGui::BeginDisabled(sync.IsLocalCacheRecreating());
+    if (ImGui::Button(SmatchetLocalization::T("prefs.local_db.take_over", "Take over unsent changes"))) {
+        const VoidResult started = sync.StartTakeOverOlderQueues();
+        if (!started.has_value()) {
+            SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.local_cache", "Local database"),
+                                                  started.error(), ToastType::Warning, 6000);
+        }
+    }
+    ImGui::EndDisabled();
+    ImGui::SetItemTooltip("%s", SmatchetLocalization::T("prefs.local_db.take_over_tooltip",
+                                                        "Move them to this version's offline queue, which sends them. "
+                                                        "The older version lists them as failed and does not send "
+                                                        "them."));
 }
 
 // Shown only after a write reported corruption: the repair keeps the queued offline changes (Recreate does not).
@@ -384,7 +444,8 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     ImGui::TextUnformatted("Local SQLite cache: tickets, offline queues, pending edits.");
     ImGui::SameLine();
     SmatchetHelpMarker::Render("prefs.local_data.recreate_intro.help",
-                               "Stored tickets, offline create queues, and pending field edits live in a "
+                               "Stored tickets, offline create queues, pending field edits, and the assistant "
+                               "conversation live in a "
                                "local SQLite file. Recreating it clears that data and the downloaded attachment copies "
                                "and icons; tracker credentials and views are not removed. A full issue "
                                "refresh runs afterward.");
@@ -431,6 +492,7 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                             "Try the database file again without restarting."));
     }
     DrawLocalCacheRepairRow(sync, cacheStatus);
+    DrawOlderQueueRow(sync, cacheStatus);
     ImGui::Spacing();
     // The recreate runs on a worker behind a gate (IAppSync::StartRecreateLocalCacheDatabase); a second one cannot
     // start while it runs, and the cue says why the button is off.
@@ -449,9 +511,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
                                                     "Unavailable while this session uses a cache file from an older "
                                                      "location. Restart Smatchet to move it first.")
                           : SmatchetLocalization::T("prefs.local_data.recreate_tooltip",
-                                                    "Permanently delete the local cache file and downloaded "
-                                                     "attachment copies and icons, and start with an empty "
-                                                     "database."));
+                                                    "Permanently delete the local cache file, with the saved "
+                                                     "assistant conversation, and downloaded attachment copies and "
+                                                     "icons, and start with an empty database."));
     if (recreating) {
         ImGui::SameLine();
         ImGui::TextDisabled("%s", SmatchetLocalization::T("prefs.local_db.recreating", "Recreating the database..."));
@@ -462,8 +524,9 @@ void DrawGeneralLocalDatabaseSection(IAppSync& sync, UiDrawSession& d) {
     if (smatchet::ui::BeginDialog(s_recreateDialog, "Delete local database?###RecreateSqliteDbConfirm", nullptr,
                                   ImGuiWindowFlags_AlwaysAutoResize)) {
         ImGui::TextWrapped(
-            "This removes cached issues, downloaded attachment copies and icons, and any queued offline writes "
-            "stored on this machine. It does not delete anything on the tracker. Continue?");
+            "This removes cached issues, downloaded attachment copies and icons, any queued offline writes, and the "
+            "saved assistant conversation, pinned messages included, stored on this machine. It does not delete "
+            "anything on the tracker. Continue?");
         ImGui::Separator();
         // P2-M16: action-first order + the shared destructive styling, now drawn by the shared footer.
         const bool deleteClicked =

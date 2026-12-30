@@ -23,6 +23,8 @@ LocalCacheNoticeStrings Strings() {
     s.Rebuilt = "rebuilt; copy at {quarantined}";
     s.RebuiltSalvaged = "rebuilt; {rows} recovered; copy at {quarantined}";
     s.RebuiltSalvageIncomplete = "rebuilt; {rows} recovered, some lost; copy at {quarantined}";
+    s.OlderQueue = "{rows} left in {path}";
+    s.OlderCacheNotTold = "{path} not changed";
     return s;
 }
 
@@ -121,6 +123,21 @@ TEST_CASE("startup notice: the rebuild wording follows what the salvage managed"
     r.IncompleteTables.push_back("pending_actions");
     CHECK(DescribeLocalCacheStartupNotice(Ready(r), Strings()) ==
           "rebuilt; 12 recovered, some lost; copy at /data/cache.sqlite.corrupt-1700000000");
+}
+
+TEST_CASE("startup notice: what an older version left behind is said, after a rebuild too (#3460)") {
+    LocalCacheStatus status = Ready(LocalCacheRecoveryReport());
+    smatchet::persistence::OlderQueue queue;
+    queue.Path = "/old/{rows}.sqlite";
+    queue.Rows = 3;
+    status.OlderQueues.push_back(queue);
+    status.OlderCachesNotTold.push_back("/ro/b.sqlite");
+    CHECK(DescribeLocalCacheStartupNotice(status, Strings()) ==
+          "3 left in /old/{rows}.sqlite /ro/b.sqlite not changed");
+    status.LastRecovery = Rebuilt();
+    CHECK(DescribeLocalCacheStartupNotice(status, Strings()) ==
+          "rebuilt; copy at /data/cache.sqlite.corrupt-1700000000 3 left in /old/{rows}.sqlite /ro/b.sqlite not "
+          "changed");
 }
 
 TEST_CASE("startup notice: a placeholder inside a value is not expanded a second time") {

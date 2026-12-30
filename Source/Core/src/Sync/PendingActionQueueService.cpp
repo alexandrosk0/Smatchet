@@ -131,9 +131,9 @@ bool IsOffSiteUpload(PendingActionKind kind, const std::string& backendKey) {
 // Why the row must wait for another site or account than `cfg` names; empty when it may be sent with `cfg`.
 std::string HoldReason(const TrackerConfig& cfg, const PendingActionRecord& row) {
     // Only a Linear row stores a mark, so only its payload is parsed for one.
-    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, row.BackendKey).empty()
-                                 ? std::string()
-                                 : pendingaction::QueuedAccountOf(row.PayloadJson);
+    const std::string mark = smatchet::cache_keys::CacheBackendKeyKind(row.BackendKey) == "Linear"
+                                 ? pendingaction::QueuedAccountOf(row.PayloadJson)
+                                 : std::string();
     return smatchet::cache_keys::QueuedWriteHoldReason(cfg, row.BackendKey, mark);
 }
 
@@ -314,7 +314,7 @@ PendingActionQueueService::SubmitOutcome PendingActionQueueService::SubmitOrQueu
     }
     const std::string account = AccountOf(cfg, target);
     // Another account can have an issue with the same key: the row waits until the first one is back.
-    const bool otherAccount = smatchet::cache_keys::QueuedAccountMark(cfg, target.BackendKey) != account;
+    const bool otherAccount = smatchet::cache_keys::HoldsLiveWrite(cfg, target.BackendKey, account);
     // The GitHub client reads its site when it sends, and that one can have an issue with the same key too. Plane's and
     // Linear's refuse another site themselves, but only after the attempt.
     const bool otherSite = !smatchet::cache_keys::QueuedSiteHoldReason(cfg, target.BackendKey).empty();

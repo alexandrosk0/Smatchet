@@ -132,7 +132,7 @@ struct PendingActionSubmitResult {
     /// Handed to a background worker and not finished yet (a Lua edit made on the UI thread, #2826). `K` is Sent, for
     /// "accepted"; the real outcome follows in the grid, or as a toast when it fails.
     bool Started = false;
-    /// Queued only: the settings name another account now, so it waits for that one and not for the tracker.
+    /// Queued only: the settings name another account now, so it waits for its own and not for the tracker.
     bool HeldForAccount = false;
     /// Queued only: the settings name another tracker site now, so it waits until they name its own again.
     bool HeldForSite = false;

@@ -355,8 +355,9 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     //     the embedded string (single source of truth) rather than reading back the file we
     //     are about to write, so there is no flush/read race.
     //  2. Persist that same default to disk so the next launch loads it too.
-    ImGui::LoadIniSettingsFromMemory(ConfigManager::GetDefaultImGuiDockLayoutIni());
-    ConfigManager::WriteDefaultImGuiSettingsFile();
+    // The default keeps the sides the user chose in the View menu (Panel Position, Move Primary Side Bar).
+    ImGui::LoadIniSettingsFromMemory(ConfigManager::DefaultImGuiDockLayoutIniFor(d.cfg).c_str());
+    ConfigManager::WriteDefaultImGuiSettingsFile(d.cfg);
 
     //  3. Force-re-parent already-created windows. LoadIniSettings rebuilds node metadata
     //     but does NOT re-dock live windows — they keep their old DockId and float free.
@@ -386,8 +387,8 @@ void SmatchetUI_ApplyDeferredLayoutReset(UiDrawSession& d) {
     }
 
     //  3b. The AI Assistant panel docks through its own ApplyAssistantDocking() path, NOT the
-    //      pendingReDockWindows list above. The default tree has no secondary side bar node
-    //      (0x10 is created only when the user swaps the panel right), so a reset returns the
+    //      pendingReDockWindows list above. The default tree leaves the secondary side bar
+    //      (0x10) empty for the user to move the panel into, so a reset returns the
     //      panel to its default primary (left) side bar and arms a side-swap so the open panel
     //      snaps home next frame (a closed panel docks correctly when it next opens). Persist
     //      the side/visibility preferences so the next launch agrees with the reset layout.
@@ -445,7 +446,13 @@ void DrainUiDrawSessionFuturesBeforeAppTeardown(AppController& app) {
         d.prefsDirty = false;
     }
 
-    // DR8: the app-update-check worker (StartAppUpdateCheckAsync) captures AppController& by
+    // An installer still downloading must not hold up the quit: its task is joined later. The service itself refuses to
+    // start one once the app is closing.
+    if (d.installerDownloadCancel) {
+        d.installerDownloadCancel->store(true, std::memory_order_release);
+    }
+
+    // DR8: the app-update-check worker (StartAppUpdateCheck) captures AppController& by
     // reference. Its future was previously only joined by g_ui's static destructor, which runs
     // after main() returns and after AppController is gone — a use-after-free if a check is still
     // in flight at shutdown. Drain it here while AppController is still alive (teardown ordering).

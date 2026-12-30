@@ -424,3 +424,436 @@ jobs:
           else
             gh issue create --title "$title" --label "$label" --body "$body" || true
           fi
+
+  # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: Lua and Whisper were off in every sanitizer
+  # lane, so the code they compile in never ran instrumented. This job builds with both ON (the
+  # defaults a release ships with) and runs both doctest rigs: SmatchetTests, whose core TUs now
+  # carry the feature-guarded code, and SmatchetLuaTests, the sandbox, timeout and binding rig.
+  # The two jobs above stay feature-OFF on purpose: they are the backstop for code that only
+  # compiles that way.
+  sanitizer-nightly-all-features:
+    name: Sanitizer nightly (MSVC ASan, all features, both rigs)
+    runs-on: windows-2022
+    timeout-minutes: 150
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Cache FetchContent _deps (msvc-asan, all features)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .fetchcontent-src
+          key: ${{ runner.os }}-fetchcontent-msvc-asan-allfeatures-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            ${{ runner.os }}-fetchcontent-msvc-asan-nightly-
+            ${{ runner.os }}-fetchcontent-
+
+      - name: Configure ninja-msvc-asan (Lua and Whisper on, Lua rig on)
+        run: cmake --preset ninja-msvc-asan -DSMATCHET_WITH_WHISPER=ON -DSMATCHET_WITH_LUA_AUTOMATION=ON -DSMATCHET_BUILD_LUA_TESTS=ON
+
+      - name: Build (MSVC ASan, all features)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset ninja-msvc-asan --target SmatchetStandalone SmatchetTests SmatchetLuaTests 2>&1 | tee build-msvc-asan-all.log
+
+      - name: Check both rigs are instrumented
+        shell: bash
+        run: |
+          for rig in build/ninja-msvc-asan/tests/SmatchetTests.exe build/ninja-msvc-asan/tests/Lua/SmatchetLuaTests.exe; do
+            if [ ! -f "$rig" ]; then
+              echo "::error::$rig was not built."
+              exit 1
+            fi
+            if ! grep -a -q 'clang_rt\.asan' "$rig"; then
+              echo "::error::$rig does not import the ASan runtime — the rig is not instrumented."
+              exit 1
+            fi
+          done
+
+      - name: Run the instrumented doctest rig (ASan, all features)
+        shell: bash
+        timeout-minutes: 45
+        working-directory: build/ninja-msvc-asan
+        env:
+          ASAN_OPTIONS: abort_on_error=0
+        run: |
+          set -o pipefail
+          ./tests/SmatchetTests.exe 2>&1 | tee ../../rig-msvc-asan-all.log
+          if ! grep -qE '^\[doctest\] test cases: +[1-9]' ../../rig-msvc-asan-all.log; then
+            echo "::error::the doctest rig exited 0 without reporting a single test case."
+            exit 1
+          fi
+
+      - name: Run the instrumented Lua rig (ASan)
+        shell: bash
+        timeout-minutes: 20
+        working-directory: build/ninja-msvc-asan
+        env:
+          ASAN_OPTIONS: abort_on_error=0
+        run: |
+          set -o pipefail
+          ./tests/Lua/SmatchetLuaTests.exe 2>&1 | tee ../../rig-lua-msvc-asan.log
+          if ! grep -qE '^\[doctest\] test cases: +[1-9]' ../../rig-lua-msvc-asan.log; then
+            echo "::error::the Lua rig exited 0 without reporting a single test case."
+            exit 1
+          fi
+
+      - name: Surface sanitizer report in job summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Sanitizer nightly failure (MSVC ASan, all features, both rigs)"
+            echo '```'
+            for log in rig-msvc-asan-all.log rig-lua-msvc-asan.log; do
+              [ -f "$log" ] || continue
+              grep -a -A 30 'ERROR: AddressSanitizer' "$log" | head -120 || true
+              grep -a -E '^\[doctest\] (test cases|assertions):' "$log" || true
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update issue on failure
+        if: failure() && github.ref == 'refs/heads/develop'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -f build-msvc-asan-all.log ] && grep -qE '^FAILED:|ninja: build stopped' build-msvc-asan-all.log; then
+            title="Sanitizer nightly BUILD BREAK (ninja-msvc-asan with all features: compile failure, not a sanitizer finding)"
+            label="build-break"
+            body="The nightly MSVC ASan build with Lua and Whisper ON on \`develop\` (job \`sanitizer-nightly-all-features\`) failed during the COMPILE phase, so neither rig ran.
+
+          Run: ${RUN_URL}
+
+          Fix it as a build break (BUILD.md § Troubleshooting), not as a sanitizer finding."
+          else
+            title="Sanitizer nightly failed (MSVC ASan, all features, both rigs)"
+            label="bug"
+            body="The nightly instrumented rigs built with Lua and Whisper ON (job \`sanitizer-nightly-all-features\`: SmatchetTests and SmatchetLuaTests under MSVC ASan) failed on \`develop\`.
+
+          Run: ${RUN_URL}
+
+          The job summary has the AddressSanitizer report when there is one. Without a report it is a test that failed under the sanitizer build, or a rig that reached no verdict; the run log says which."
+          fi
+          bash scripts/ci/nightly-issue.sh --title "$title" --label "$label" --body "$body"
+
+  # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: the UI tests and the UI monkey never ran
+  # under a sanitizer, although this preset existed. The whole UI suite runs unmasked (the
+  # runner release.yml uses: it passes only when tests ran and none failed, and retries only a
+  # run in which no test ran at all), then the tests that need a fixture, then two random-input
+  # walks. All three runners fail on a sanitizer report anywhere in the app's output, whatever
+  # the test counts say.
+  sanitizer-nightly-ui-clang:
+    name: Sanitizer nightly (Clang ASan+UBSan, UI tests + UI monkey)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Set up pinned LLVM (clang-cl)
+        uses: ./.github/actions/setup-pinned-llvm
+
+      - name: Cache FetchContent _deps (ninja-ui-test-asan-clang)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .fetchcontent-src
+          key: ${{ runner.os }}-fetchcontent-ninja-ui-test-asan-clang-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            ${{ runner.os }}-fetchcontent-
+
+      - name: Configure ninja-ui-test-asan-clang
+        run: cmake --preset ninja-ui-test-asan-clang
+
+      - name: Build (Clang ASan+UBSan, UI tests on)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset ninja-ui-test-asan-clang -- -k 0 2>&1 | tee build-ninja-ui-test-asan-clang.log
+
+      - name: Check the app is instrumented
+        shell: bash
+        run: |
+          app=build/ninja-ui-test-asan-clang/Smatchet.exe
+          if ! grep -a -q 'clang_rt\.asan' "$app"; then
+            echo "::error::$app does not import the ASan runtime — the UI lane would run uninstrumented."
+            exit 1
+          fi
+
+      - name: Install Mesa software GL
+        id: mesa
+        uses: ./.github/actions/install-mesa-gl
+        with:
+          target-dir: build/ninja-ui-test-asan-clang
+
+      - name: Run the UI suite under the sanitizer
+        shell: bash
+        timeout-minutes: 100
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+          UBSAN_OPTIONS: print_stacktrace=1
+          # The suite takes about 15 minutes uninstrumented. One attempt gets 45 minutes; a
+          # second is made only when the first ran no test at all.
+          RELEASE_UI_ATTEMPTS: "2"
+          RELEASE_UI_BUILD_LABEL: the sanitizer build
+          RELEASE_UI_ATTEMPT_SECS: "2880"
+          RELEASE_UI_DEADLINE_MS: "2700000"
+        run: |
+          set -o pipefail
+          bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-ui-test-asan-clang/Smatchet.exe 2>&1 | tee ui-suite-ninja-ui-test-asan-clang.log
+
+      # The tests that need a fixture skip in the step above, and a skip counts as passed.
+      - name: Run the fixture UI tests under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+          UBSAN_OPTIONS: print_stacktrace=1
+        run: |
+          set -o pipefail
+          bash scripts/ci/ui-fixture-suite.sh --exe build/ninja-ui-test-asan-clang/Smatchet.exe 2>&1 | tee ui-fixture-ninja-ui-test-asan-clang.log
+
+      - name: Run the UI monkey under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 35
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+          UBSAN_OPTIONS: print_stacktrace=1
+          UI_MONKEY_WALKS: "2"
+          UI_MONKEY_WALK_SECS: "900"
+          UI_MONKEY_LOG: ui-monkey-ninja-ui-test-asan-clang.log
+        run: bash scripts/ci/ui-monkey-soak.sh --exe build/ninja-ui-test-asan-clang/Smatchet.exe
+
+      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
+      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
+      # profile and no tracker, and this step's process has no token in its environment.
+      - name: Upload the minidump of an app that did not exit
+        if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-monkey-hang-dump-ninja-ui-test-asan-clang
+          path: |
+            ui-monkey-dumps/*.dmp
+            build/ninja-ui-test-asan-clang/Smatchet.pdb
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Surface sanitizer report in job summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Sanitizer nightly failure (Clang ASan+UBSan, UI tests + UI monkey)"
+            echo '```'
+            for log in ui-suite-ninja-ui-test-asan-clang.log ui-fixture-ninja-ui-test-asan-clang.log ui-monkey-ninja-ui-test-asan-clang.log; do
+              [ -f "$log" ] || continue
+              grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' "$log" | head -120 || true
+              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of|.*status=(fail|sanitizer|crash|hung|timeout|nolog))|ui-monkey-soak: walks passed' "$log" | tail -25 || true
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update issue on failure
+        if: failure() && github.ref == 'refs/heads/develop'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -f build-ninja-ui-test-asan-clang.log ] && grep -qE '^FAILED:|ninja: build stopped' build-ninja-ui-test-asan-clang.log; then
+            title="Sanitizer nightly BUILD BREAK (ninja-ui-test-asan-clang compile failure, not a sanitizer finding)"
+            label="build-break"
+            body="The nightly \`ninja-ui-test-asan-clang\` build on \`develop\` (job \`sanitizer-nightly-ui-clang\`) failed during the COMPILE phase, so nothing ran under the sanitizer.
+
+          Run: ${RUN_URL}
+
+          Fix it as a build break (BUILD.md § Troubleshooting), not as a sanitizer finding."
+          else
+            title="Sanitizer nightly failed (Clang ASan+UBSan, UI tests + UI monkey)"
+            label="bug"
+            body="The nightly UI suite, fixture UI tests or UI monkey on \`develop\` (job \`sanitizer-nightly-ui-clang\`, preset \`ninja-ui-test-asan-clang\`) failed under the sanitizer.
+
+          Run: ${RUN_URL}
+
+          The job summary has the sanitizer report when there is one. Without a report it is a UI test that failed, a walk that crashed or sent no input, or a run that reached no verdict; the run log says which."
+          fi
+          bash scripts/ci/nightly-issue.sh --title "$title" --label "$label" --body "$body"
+
+  # Finding 13 of docs/audits/TESTING_INFRA_AUDIT.md: the UI tests and the UI monkey never ran
+  # under a sanitizer, although this preset existed. The whole UI suite runs unmasked (the
+  # runner release.yml uses: it passes only when tests ran and none failed, and retries only a
+  # run in which no test ran at all), then the tests that need a fixture, then two random-input
+  # walks. All three runners fail on a sanitizer report anywhere in the app's output, whatever
+  # the test counts say.
+  sanitizer-nightly-ui-msvc:
+    name: Sanitizer nightly (MSVC ASan, UI tests + UI monkey)
+    runs-on: windows-2022
+    timeout-minutes: 240
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: recursive
+          persist-credentials: false
+
+      - name: Setup MSVC dev environment
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
+
+      - name: Cache FetchContent _deps (ninja-ui-test-asan-msvc)
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            .fetchcontent-src
+          key: ${{ runner.os }}-fetchcontent-ninja-ui-test-asan-msvc-${{ hashFiles('CMakeLists.txt', 'cmake/*.cmake') }}
+          restore-keys: |
+            ${{ runner.os }}-fetchcontent-
+
+      - name: Configure ninja-ui-test-asan-msvc
+        run: cmake --preset ninja-ui-test-asan-msvc
+
+      - name: Build (MSVC ASan, UI tests on)
+        shell: bash
+        run: |
+          set -o pipefail
+          cmake --build --preset ninja-ui-test-asan-msvc -- -k 0 2>&1 | tee build-ninja-ui-test-asan-msvc.log
+
+      - name: Check the app is instrumented
+        shell: bash
+        run: |
+          app=build/ninja-ui-test-asan-msvc/Smatchet.exe
+          if ! grep -a -q 'clang_rt\.asan' "$app"; then
+            echo "::error::$app does not import the ASan runtime — the UI lane would run uninstrumented."
+            exit 1
+          fi
+
+      - name: Install Mesa software GL
+        id: mesa
+        uses: ./.github/actions/install-mesa-gl
+        with:
+          target-dir: build/ninja-ui-test-asan-msvc
+
+      - name: Run the UI suite under the sanitizer
+        shell: bash
+        timeout-minutes: 100
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+          # The suite takes about 15 minutes uninstrumented. One attempt gets 45 minutes; a
+          # second is made only when the first ran no test at all.
+          RELEASE_UI_ATTEMPTS: "2"
+          RELEASE_UI_BUILD_LABEL: the sanitizer build
+          RELEASE_UI_ATTEMPT_SECS: "2880"
+          RELEASE_UI_DEADLINE_MS: "2700000"
+        run: |
+          set -o pipefail
+          bash scripts/publish/run-release-ui-suite.sh --exe build/ninja-ui-test-asan-msvc/Smatchet.exe 2>&1 | tee ui-suite-ninja-ui-test-asan-msvc.log
+
+      # The tests that need a fixture skip in the step above, and a skip counts as passed.
+      - name: Run the fixture UI tests under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 60
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+        run: |
+          set -o pipefail
+          bash scripts/ci/ui-fixture-suite.sh --exe build/ninja-ui-test-asan-msvc/Smatchet.exe 2>&1 | tee ui-fixture-ninja-ui-test-asan-msvc.log
+
+      - name: Run the UI monkey under the sanitizer
+        if: ${{ !cancelled() && steps.mesa.outcome == 'success' }}
+        shell: bash
+        timeout-minutes: 35
+        env:
+          GALLIUM_DRIVER: llvmpipe
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          ASAN_OPTIONS: abort_on_error=0
+          UI_MONKEY_WALKS: "2"
+          UI_MONKEY_WALK_SECS: "900"
+          UI_MONKEY_LOG: ui-monkey-ninja-ui-test-asan-msvc.log
+        run: bash scripts/ci/ui-monkey-soak.sh --exe build/ninja-ui-test-asan-msvc/Smatchet.exe
+
+      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
+      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
+      # profile and no tracker, and this step's process has no token in its environment.
+      - name: Upload the minidump of an app that did not exit
+        if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-monkey-hang-dump-ninja-ui-test-asan-msvc
+          path: |
+            ui-monkey-dumps/*.dmp
+            build/ninja-ui-test-asan-msvc/Smatchet.pdb
+          if-no-files-found: warn
+          retention-days: 14
+
+      - name: Surface sanitizer report in job summary
+        if: failure()
+        shell: bash
+        run: |
+          {
+            echo "## Sanitizer nightly failure (MSVC ASan, UI tests + UI monkey)"
+            echo '```'
+            for log in ui-suite-ninja-ui-test-asan-msvc.log ui-fixture-ninja-ui-test-asan-msvc.log ui-monkey-ninja-ui-test-asan-msvc.log; do
+              [ -f "$log" ] || continue
+              grep -a -A 30 -E 'ERROR: AddressSanitizer|runtime error:' "$log" | head -120 || true
+              grep -a -E 'release-ui: (OK|FAILED|the suite never ran)|ui-fixture: (FAILED|[0-9]+ of|.*status=(fail|sanitizer|crash|hung|timeout|nolog))|ui-monkey-soak: walks passed' "$log" | tail -25 || true
+            done
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Open or update issue on failure
+        if: failure() && github.ref == 'refs/heads/develop'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          set -uo pipefail
+          if [ -f build-ninja-ui-test-asan-msvc.log ] && grep -qE '^FAILED:|ninja: build stopped' build-ninja-ui-test-asan-msvc.log; then
+            title="Sanitizer nightly BUILD BREAK (ninja-ui-test-asan-msvc compile failure, not a sanitizer finding)"
+            label="build-break"
+            body="The nightly \`ninja-ui-test-asan-msvc\` build on \`develop\` (job \`sanitizer-nightly-ui-msvc\`) failed during the COMPILE phase, so nothing ran under the sanitizer.
+
+          Run: ${RUN_URL}
+
+          Fix it as a build break (BUILD.md § Troubleshooting), not as a sanitizer finding."
+          else
+            title="Sanitizer nightly failed (MSVC ASan, UI tests + UI monkey)"
+            label="bug"
+            body="The nightly UI suite, fixture UI tests or UI monkey on \`develop\` (job \`sanitizer-nightly-ui-msvc\`, preset \`ninja-ui-test-asan-msvc\`) failed under the sanitizer.
+
+          Run: ${RUN_URL}
+
+          The job summary has the sanitizer report when there is one. Without a report it is a UI test that failed, a walk that crashed or sent no input, or a run that reached no verdict; the run log says which."
+          fi
+          bash scripts/ci/nightly-issue.sh --title "$title" --label "$label" --body "$body"

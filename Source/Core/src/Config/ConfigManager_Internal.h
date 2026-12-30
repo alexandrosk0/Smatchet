@@ -162,6 +162,16 @@ template <class File, class Parse> bool MayReplaceLayoutFile(const std::string& 
 // Atomic whole-file write; a failure is logged and noted for the UI. Blocking; takes the locks itself.
 bool WriteLayoutFile(const std::string& path, const nlohmann::json& content);
 
+// -------- identified Linear accounts (ConfigManager_LinearAccounts.cpp) -----------------
+
+// Reads the list. A file without one was written by an older version: it gives one unidentified entry, for the Linear
+// key in the file. So call it after the secrets are loaded and before the environment overrides them.
+void LoadLinearAccounts(const nlohmann::json& j, TrackerConfig& cfg);
+// Adds the accounts identified since the start, whether they could be written or not.
+void AddLinearAccountsOfThisRun(TrackerConfig& cfg);
+// Gives a file without a list its first one, from the key in the file. Call it before the image's key is written.
+void StartLinearAccountList(nlohmann::json& j);
+
 // -------- secret protection (DPAPI on Windows, passthrough elsewhere) -----------------
 
 std::string ProtectSecretForConfig(const std::string& plainText);
@@ -269,6 +279,9 @@ void SetSettleWindowWrittenHookForTest(std::function<void()> hook);
 // Test seam: runs in SetConfigKey after the key's file write landed and before the image for `outWrite` is read. Same
 // rule as above.
 void SetKeyWrittenHookForTest(std::function<void()> hook);
+// Test seam: what a save of `config` puts into a settings file that does not exist yet. Reads and writes no file, so
+// a test can call it inside the running app, whose own settings file it must not touch.
+nlohmann::json TrackerConfigKeysForTest(const TrackerConfig& config);
 // True when ApplyRunningValues would change a load.
 bool HasRunningValues();
 // Guards the base-directory globals (runtime-asset + user-data dirs) so a background reader

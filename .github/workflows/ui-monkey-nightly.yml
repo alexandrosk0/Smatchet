@@ -1,4 +1,6 @@
 name: UI monkey nightly
+# The title is how release-gate.py recognises a release soak while it is still running.
+run-name: ${{ inputs.soak == 'release' && 'UI monkey nightly [release soak]' || 'UI monkey nightly' }}
 
 # Layer 2 of the nightly "code monkey" (docs/plans/nightly-monkey-tester.md): a random-
 # INPUT UI monkey. It boots the real app under the ImGui Test Engine (headless llvmpipe,
@@ -24,13 +26,18 @@ on:
   workflow_dispatch:
     inputs:
       seed:
-        description: 'Fixed seed to replay a specific finding (blank = built-in default).'
+        description: 'Fixed seed to replay a specific finding (blank = a new seed derived from the run id).'
         required: false
         default: ''
       steps:
-        description: 'Number of random-input steps.'
+        description: 'Number of random-input steps (blank = 2500).'
         required: false
-        default: '2500'
+        default: ''
+      soak:
+        description: 'Size of the run. `release` is the release soak: sizes come from scripts/publish/release-gate.json and the proof job checks them (release gate R7).'
+        type: choice
+        options: [nightly, release]
+        default: nightly
 
 permissions:
   contents: read
@@ -47,7 +54,12 @@ jobs:
   ui-monkey-nightly:
     name: UI monkey nightly (ImGui Test Engine, llvmpipe)
     runs-on: windows-2022
-    timeout-minutes: 45
+    # Release soak: 12 walks, each up to its 240 s budget plus boot, after an 18 min build:
+    # about 75 min, and 12 x the 600 s per-walk bound is the 120 min worst case of the walks.
+    timeout-minutes: 150
+    outputs:
+      walks: ${{ steps.run.outputs.walks }}
+      steps: ${{ steps.run.outputs.steps }}
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -77,129 +89,62 @@ jobs:
         with:
           target-dir: build/ninja-ui-test-msvc
 
+      # A release soak takes every size from the manifest. A seed or a step count typed into
+      # the dispatch would make it a different run under the soak's title, so it is refused.
+      - name: Release soak sizes (scripts/publish/release-gate.json)
+        id: soak
+        if: inputs.soak == 'release'
+        shell: bash
+        env:
+          MONKEY_SEED: ${{ inputs.seed }}
+          MONKEY_STEPS: ${{ inputs.steps }}
+        run: |
+          set -euo pipefail
+          if [ -n "$MONKEY_SEED" ] || [ -n "$MONKEY_STEPS" ]; then
+            echo "::error::soak=release takes its sizes from release-gate.json; leave seed and steps blank."
+            exit 1
+          fi
+          python scripts/publish/soak-profile.py request --workflow ui-monkey-nightly.yml | tee -a "$GITHUB_OUTPUT"
+
+      # One `ui_test.run --name=UiMonkey --spawn` per walk, each with its own seed and a fresh
+      # profile, judged by scripts/ci/ui-monkey-soak.sh (tests/bats/monkey_soak.bats). What that
+      # script holds, and why:
+      #   * --spawn isolates a crash in a child so the parent still reports it; --timeout is the
+      #     parent's wait for it (420 s outlasts the walk's 240 s budget plus boot; without it
+      #     the wait is frames/60 + 30 s, shorter than the walk, and reads as a crash).
+      #   * Output goes to a file, never a `$( )` capture: the --spawn grandchild inherits the
+      #     parent's stdout, and a capture blocked past the hang backstop until the job died
+      #     on timeout-minutes, 57 nightlies in a row, each `cancelled` with nothing filed.
+      #   * The filter is 'UiMonkey' (substring), not 'UiMonkey/*': the engine's filter is not a
+      #     glob, and the glob matched zero tests from the lane's first night (Issue #1666).
+      #   * A zero-match (kind=harness) is told apart from a crash by the envelope's `ok`, and a
+      #     test that passed without walking (kind=incomplete: the app never booted or settled)
+      #     is a finding too. Without that last check a walk that sent no input was a green run.
+      #   * The seed is new every run (derived from the run id): a fixed default walked the
+      #     same path every night and proved the same thing every night.
       - name: Run the UI monkey
         id: run
         continue-on-error: true
+        # Below the job's bound, so a hang ends as this step's failure (and the report and
+        # issue steps run) and not as a cancelled job, which files nothing.
+        timeout-minutes: 125
         shell: bash
         working-directory: build/ninja-ui-test-msvc
         env:
           GALLIUM_DRIVER: llvmpipe
           LIBGL_ALWAYS_SOFTWARE: "1"
-          SMATCHET_UI_MONKEY: "1"
-          SMATCHET_UI_MONKEY_SEED: ${{ github.event.inputs.seed }}
-          SMATCHET_UI_MONKEY_STEPS: ${{ github.event.inputs.steps }}
-        run: |
-          set -uo pipefail
-          # --spawn isolates a crash in a child process so the parent still reports it. The
-          # monkey self-bounds by SMATCHET_UI_MONKEY_STEPS and by a 240 s walk budget, under the
-          # 300 s engine watchdog it sets for itself (tests/ui/ui_monkey.test.cpp, #2216).
-          # --timeout is the parent's wait for the spawned run: without it the wait is derived
-          # from --frames as frames/60 + 30 s (about 163 s here), shorter than the walk, and the
-          # parent's timeout envelope (ok:false) reads as a crash below. 420 s outlasts the walk
-          # plus boot and stays under the `timeout` hang backstop.
-          #
-          # Output goes to a FILE — never a `$( )` capture. The --spawn grandchild inherits
-          # the parent's stdout, so a command substitution's pipe stays open until the
-          # GRANDCHILD closes it too, while `timeout` only ever kills its DIRECT child: the
-          # capture blocked straight past the 600s backstop and the job died on
-          # timeout-minutes instead, 57 nightlies in a row — each reported `cancelled`,
-          # with the evaluate and issue-filing steps below skipped, so a lane that has
-          # never once completed a real run also never filed a thing. (Runner cleanup
-          # logged the tell: `Terminate orphan process: pid (…) (Smatchet)`.) A file
-          # redirect has no writer-dependency — the shell resumes the moment `timeout`
-          # returns, whatever the grandchild is still doing.
-          #
-          # Filter is 'UiMonkey' (the CATEGORY, substring-matched) — NOT 'UiMonkey/*'.
-          # ImGuiTestEngine_PassFilter is substring/anchor-based ('^'/'$'), never glob:
-          # 'UiMonkey/*' contains a literal '/*' that is a substring of neither the
-          # category ("UiMonkey") nor the name ("RandomWalk"), so it matched ZERO tests
-          # and this lane ran vacuously from its first nightly (Issue #1666 — the
-          # "crash" it reported was actually this zero-match, mislabeled).
-          echo "ui-monkey: ui_test.run --name=UiMonkey --frames=8000 --timeout=420000 --spawn --yes"
-          # errexit is on (`shell: bash` => `bash --noprofile --norc -eo pipefail {0}`) and
-          # `set -uo pipefail` does not clear it, so a bare invocation + `rc=$?` would exit
-          # the script the moment the hang backstop fires (rc 124) — skipping the taskkill
-          # reap, the log tee and the $GITHUB_OUTPUT writes, leaving Evaluate result with
-          # empty outputs on exactly the path this backstop exists to catch. `|| rc=$?`
-          # keeps the status in an errexit-exempt condition context.
-          rc=0
-          timeout -k 30 600 ./Smatchet.exe cmd ui_test.run --name='UiMonkey' \
-            --frames=8000 --timeout=420000 --spawn --yes > ui-monkey-run.out 2>&1 || rc=$?
-          # `timeout` has returned, so the parent is gone and any surviving Smatchet.exe is
-          # the orphaned --spawn grandchild. Reap it before reading the log so it cannot
-          # outlive the step (no-op on a clean run, hence the `|| true`).
-          taskkill //F //IM Smatchet.exe //T >/dev/null 2>&1 || true
-          tee ../../ui-monkey.log < ui-monkey-run.out
-          # Surface the spawned child log (per-test detail / the logged seed / any crash).
-          childlog="$(grep -a 'child stdout/stderr' ui-monkey-run.out | tail -1 | sed 's/.*child stdout\/stderr[^A-Za-z]*//' || true)"
-          if [ -n "${childlog:-}" ] && [ -f "$childlog" ]; then
-            echo "===== ui-monkey spawned-child log ====="; cat "$childlog" | tee -a ../../ui-monkey.log
-          fi
-          tested="$(grep -aoE '"tested"[ :]+[0-9]+' ui-monkey-run.out | grep -oE '[0-9]+' | tail -1 || echo 0)"
-          passed="$(grep -aoE '"passed"[ :]+[0-9]+' ui-monkey-run.out | grep -oE '[0-9]+' | tail -1 || echo 0)"
-          failed="$(grep -aoE '"failed"[ :]+[0-9]+' ui-monkey-run.out | grep -oE '[0-9]+' | tail -1 || echo 0)"
-          # The command envelope's own `ok` flag is the authoritative crash-vs-clean signal:
-          # a genuine zero-match returns `"ok":true` with `"tested":0` (harness), while a
-          # test that hung / crashed makes ui_test.run return `"ok":false` with an ERROR
-          # envelope that has NO tested field (the CLI still exits rc==0 reporting the
-          # scenario timeout, so rc alone can't distinguish the two — this is a REAL crash,
-          # not a harness miss). Default true when no envelope is found (e.g. hard child
-          # death) — the tested==0 branch then classifies it as crash regardless. rc is
-          # now load-bearing in one more case: rc==124 (or 137) means the hang backstop
-          # above fired, which Evaluate result reads as a crash-kind finding, not harness.
-          okflag="$(grep -aoE '"ok"[ :]+(true|false)' ui-monkey-run.out | grep -oE '(true|false)' | tail -1 || echo true)"
-          # The seed is logged by the SPAWNED CHILD (ui_monkey.test.cpp), not the parent —
-          # grep the combined ui-monkey.log (parent output + child log tee'd above), not $out.
-          seed="$(grep -aoE 'ui-monkey seed=[0-9]+' ../../ui-monkey.log | head -1 | sed 's/ui-monkey seed=//' || true)"
-          echo "tested=${tested:-0} passed=${passed:-0} failed=${failed:-0} ok=${okflag} rc=${rc}"
-          {
-            echo "tested=${tested:-0}"
-            echo "passed=${passed:-0}"
-            echo "failed=${failed:-0}"
-            echo "ok=${okflag}"
-            echo "rc=${rc}"
-            echo "seed=${seed:-unknown}"
-          } >> "$GITHUB_OUTPUT"
-
-      - name: Evaluate result
-        id: eval
-        shell: bash
-        env:
-          TESTED: ${{ steps.run.outputs.tested }}
-          PASSED: ${{ steps.run.outputs.passed }}
-          FAILED: ${{ steps.run.outputs.failed }}
-          OK: ${{ steps.run.outputs.ok }}
-          RC: ${{ steps.run.outputs.rc }}
-        run: |
-          set -uo pipefail
-          # A clean run is ok==true && tested>=1 && passed>=1 && failed==0. Anything else is
-          # a finding, but the KIND matters (Issue #1666 lesson — a zero-match got filed as a
-          # "crash" with seed=unknown, sending a human after a phantom):
-          #   kind=harness — ONLY a genuine zero-match: the command completed cleanly
-          #     (ok==true, rc==0) but matched no test (tested==0). The walk never executed
-          #     (bad --name filter, unregistered test, env var not propagating). No seed.
-          #   kind=crash — everything else non-clean: a test ran and failed/crashed, OR the
-          #     command returned ok==false (error/timeout envelope — a hung or crashed test;
-          #     note the CLI still exits rc==0 reporting a scenario timeout, so `ok` — NOT rc
-          #     — is the discriminator), OR the parent was hard-killed (rc!=0). Crash is the
-          #     fail-safe default whenever the run was not a clean, orderly zero-match.
-          if [ "${TESTED:-0}" = "0" ] && [ "${OK:-true}" = "true" ] && [ "${RC:-1}" = "0" ]; then
-            echo "finding=1" >> "$GITHUB_OUTPUT"
-            echo "kind=harness" >> "$GITHUB_OUTPUT"
-          elif [ "${OK:-true}" = "false" ] || [ "${RC:-1}" != "0" ] || [ "${TESTED:-0}" = "0" ] || [ "${FAILED:-0}" != "0" ] || [ "${PASSED:-0}" = "0" ]; then
-            echo "finding=1" >> "$GITHUB_OUTPUT"
-            echo "kind=crash" >> "$GITHUB_OUTPUT"
-          else
-            echo "finding=0" >> "$GITHUB_OUTPUT"
-            echo "kind=none" >> "$GITHUB_OUTPUT"
-          fi
+          UI_MONKEY_SEED: ${{ inputs.seed }}
+          UI_MONKEY_WALKS: ${{ steps.soak.outputs.walks || '1' }}
+          UI_MONKEY_STEPS: ${{ steps.soak.outputs.steps_per_walk || inputs.steps || '2500' }}
+          UI_MONKEY_LOG: ../../ui-monkey.log
+        run: bash ../../scripts/ci/ui-monkey-soak.sh --exe ./Smatchet.exe
 
       - name: Surface report in job summary
-        if: steps.eval.outputs.finding == '1'
+        if: ${{ !cancelled() && steps.run.outputs.finding == '1' }}
         shell: bash
         env:
           SEED: ${{ steps.run.outputs.seed }}
-          KIND: ${{ steps.eval.outputs.kind }}
+          KIND: ${{ steps.run.outputs.kind }}
           TESTED: ${{ steps.run.outputs.tested }}
         run: |
           {
@@ -207,9 +152,11 @@ jobs:
             echo ""
             if [ "$KIND" = "harness" ]; then
               echo "- **The walk never executed** (tested=${TESTED:-0}) — filter/registration/env problem, NOT a UI crash."
+            elif [ "$KIND" = "incomplete" ]; then
+              echo "- **The test passed but the walk sent no input** (seed \`${SEED:-unknown}\`): the app did not boot or its main UI never settled, so nothing was exercised."
             else
               echo "- Reproducing seed: \`${SEED:-unknown}\`"
-              echo "- Replay: set \`SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED=${SEED:-<seed>}\` then \`ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes\`"
+              echo "- Replay: dispatch this workflow with \`seed=${SEED:-<seed>}\`, or locally set \`SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED=${SEED:-<seed>}\` then \`ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes\`"
             fi
             echo ""
             echo '```'
@@ -217,15 +164,33 @@ jobs:
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # Only an app that would not exit leaves a dump (scripts/ci/ui-monkey-soak.sh). It is a
+      # MiniDumpNormal: thread stacks and the module list, no heap. The run uses a new empty
+      # profile and no tracker, and this step's process has no token in its environment.
+      - name: Upload the minidump of an app that did not exit
+        if: ${{ !cancelled() && hashFiles('ui-monkey-dumps/*.dmp') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ui-monkey-hang-dump
+          path: |
+            ui-monkey-dumps/*.dmp
+            build/ninja-ui-test-msvc/Smatchet.pdb
+          if-no-files-found: warn
+          retention-days: 14
+
       - name: Open or update bug issue on finding
-        if: steps.eval.outputs.finding == '1' && github.ref == 'refs/heads/develop'
+        # Also after a release soak on any ref: a soak picks new random inputs every time, so a
+        # later soak that passes does not show the finding is gone. The issue is what keeps it
+        # in front of the release gate until a person closes it (release-gate.json § finding_issues).
+        if: ${{ !cancelled() && steps.run.outputs.finding == '1' && (github.ref == 'refs/heads/develop' || inputs.soak == 'release') }}
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
           SEED: ${{ steps.run.outputs.seed }}
-          KIND: ${{ steps.eval.outputs.kind }}
+          KIND: ${{ steps.run.outputs.kind }}
           TESTED: ${{ steps.run.outputs.tested }}
+          DUMP_NOTE: ${{ steps.run.outputs.dump_note }}
         run: |
           set -uo pipefail
           # What the engine itself reported, so the issue and every recurrence comment
@@ -236,7 +201,13 @@ jobs:
           # so the first error (usually the cause) leads.
           sig="$(grep -aE '^\[[0-9]+\] (Error |\[Watchdog\]|.*IM_ASSERT)' ui-monkey.log 2>/dev/null \
                    | cut -c1-300 | awk '!seen[$0]++' | head -8 || true)"
-          [ -n "$sig" ] || sig="(no engine error line in the log: the child process died or hung; read the run log)"
+          if [ -z "$sig" ]; then
+            case "$KIND" in
+              quit) sig="(the app instance ended with exit code 0 during the walk; no crash was reported)" ;;
+              hung) sig="(the walk passed; the app was still running after it was asked to quit)" ;;
+              *) sig="(no engine error line in the log: the child process died or hung; read the run log)" ;;
+            esac
+          fi
           # Two DISTINCT issue shapes (Issue #1666 lesson — the original zero-match got
           # filed under the crash title with seed=unknown, sending a human after a
           # phantom crash). Each kind gets its own stable title so dedup upserts the
@@ -254,6 +225,49 @@ jobs:
           Check: the ImGui Test Engine filter is substring/anchor-based (never glob);
           the registered test is category \`UiMonkey\`, name \`RandomWalk\`; registration
           is gated on SMATCHET_UI_MONKEY=1 in the CHILD process env."
+          elif [ "$KIND" = "incomplete" ]; then
+            title="UI monkey nightly walk sent no input (the app never booted or settled)"
+            body="The nightly UI monkey's test ran and passed, but the walk itself did not:
+          the log has no completion line with a step count above zero. The test returns
+          without a failure when the app controller is missing or the main menu bar never
+          draws, so this run exercised nothing.
+
+          Run: ${RUN_URL}
+          Seed: \`${SEED:-unknown}\`
+
+          Read the spawned child's log in the run for the \`ui-monkey:\` line that says why."
+          elif [ "$KIND" = "hung" ]; then
+            title="UI monkey nightly walk left an app that did not exit"
+            body="A random walk ran to its end and passed, the app was then asked to quit
+          (\`app.quit\`), and its process was still running, or could not be shown to have
+          exited, after the runner's wait (10 s in the CLI, then UI_MONKEY_EXIT_SECS, 120 s
+          by default). Something the walk started keeps shutdown from finishing.
+
+          Dump: ${DUMP_NOTE:-no minidump was taken}. When one was taken it is in the run's
+          \`ui-monkey-hang-dump\` artifact together with the build's PDB.
+
+          Run: ${RUN_URL}
+          Seed: \`${SEED:-unknown}\`
+          Replay: build \`ninja-ui-test-msvc\`, then run under llvmpipe and watch the
+          process after the result is printed:
+          \`\`\`
+          SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED=${SEED:-<seed>} \\
+            ./Smatchet.exe cmd ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes
+          \`\`\`"
+          elif [ "$KIND" = "quit" ]; then
+            title="UI monkey nightly walk made the app quit (exit code 0, not a crash)"
+            body="The app instance ended with exit code 0 in the middle of a random walk, before
+          the result was written. That is a quit, not a crash: either the walk reached an
+          action that quits the app while quit requests were not held, or the app has an exit
+          path that is not a quit request. The walk has no verdict either way.
+
+          Run: ${RUN_URL}
+          Seed: \`${SEED:-unknown}\`
+          Replay: build \`ninja-ui-test-msvc\`, then run under llvmpipe:
+          \`\`\`
+          SMATCHET_UI_MONKEY=1 SMATCHET_UI_MONKEY_SEED=${SEED:-<seed>} \\
+            ./Smatchet.exe cmd ui_test.run --name='UiMonkey' --frames=8000 --timeout=420000 --spawn --yes
+          \`\`\`"
           else
             title="UI monkey nightly found a crash (ImGui random-input walk)"
             body="The nightly UI monkey on \`develop\` tripped an in-frame assert / crash.
@@ -291,7 +305,8 @@ jobs:
           fi
 
       # The run step is continue-on-error so the report and the issue above are
-      # always written; this step gives the run its true colour. Without it a
+      # always written; this step gives the run its true colour (the runner's own exit
+      # code is masked above, so only its `finding` output is read). Without it a
       # crash found here left a green check, and the release gate, which
       # dispatches this lane against the tag, would have read that as a pass.
       # An empty value (the evaluation never ran) fails too.
@@ -299,10 +314,36 @@ jobs:
         if: ${{ !cancelled() }}
         shell: bash
         env:
-          FINDING: ${{ steps.eval.outputs.finding }}
-          KIND: ${{ steps.eval.outputs.kind }}
+          FINDING: ${{ steps.run.outputs.finding }}
+          KIND: ${{ steps.run.outputs.kind }}
         run: |
           if [ "$FINDING" != "0" ]; then
             echo "::error::UI monkey finding (kind=${KIND:-unknown}, finding=${FINDING:-not evaluated}). See the job summary and the uploaded report."
             exit 1
           fi
+
+  # The release gate accepts a run of this lane as the release soak only when this job passed
+  # (scripts/publish/release-gate.json, `soak.proof_job`). It fails unless the lane measured at
+  # least the manifest's minimum, so a run that was started as a soak but ran short proves
+  # nothing. Skipped on every other run, and when the lane job did not succeed.
+  soak-proof:
+    name: Release soak proof (UI monkey)
+    needs: ui-monkey-nightly
+    if: inputs.soak == 'release'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: The run reached release size
+        shell: bash
+        env:
+          WALKS: ${{ needs.ui-monkey-nightly.outputs.walks }}
+          STEPS: ${{ needs.ui-monkey-nightly.outputs.steps }}
+        run: |
+          python3 scripts/publish/soak-profile.py verify --workflow ui-monkey-nightly.yml \
+            --measured "walks=${WALKS}" \
+            --measured "steps=${STEPS}"

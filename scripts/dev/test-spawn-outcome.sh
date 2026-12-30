@@ -4,17 +4,19 @@
 #   clean:  a run whose app shuts down normally exits 0 and prints its result.
 #   crash:  a run whose app exits with code 77 after its result was written is
 #           reported as `child-died` with that code, and prints no ok:true result.
+#   refuse: an app that no longer accepts the CLI's token, so not its app.quit either, is
+#           stopped, not left running, after a run that worked and after one that timed out.
 #   cancel: `scenario.cancel` in the middle of a UI test leaves the app running, and
 #           the app prints the partial result with the name of the test it stopped.
 #   attach: `--spawn` says so when it uses that running app instead of launching one.
 #   token:  the run works on a platform profile with a saved MCP token, which the CLI does not read.
 #   late:   an app that is not ready in time is stopped, not left running.
 #
-# The two UI-test cases are SpawnOutcome/* in tests/ui/spawn_warmup_deterministic_gate.test.cpp;
+# The UI-test cases are SpawnOutcome/* in tests/ui/spawn_warmup_deterministic_gate.test.cpp;
 # they skip unless SMATCHET_UITEST_SPAWN_OUTCOME names them, as it does here.
 #
 # Exit codes: 0 — all of them hold; 1 — one does not; 2 — binary missing.
-# Env: SMATCHET_EXE, SMATCHET_TEST_PORT (five ports from here), UI_TEST_TIMEOUT (per command, default 120 s).
+# Env: SMATCHET_EXE, SMATCHET_TEST_PORT (six ports from here), UI_TEST_TIMEOUT (per command, default 120 s).
 # The cancel and attach cases start the app on a port of their own. One that is taken is replaced by another, so
 # SMATCHET_TEST_PORT names only the first port they try; without it, that one is random too.
 
@@ -77,6 +79,29 @@ SMATCHET_UITEST_SPAWN_OUTCOME=crash-at-exit ui_test_capture "$RUN_TIMEOUT" \
 ok=1
 if [ "$UI_TEST_RC" -eq 4 ] && says '"code":"child-died"' && says '"childExitCode":77' && ! says '"ok":true'; then ok=0; fi
 check "a crash after the result fails the run (exit $UI_TEST_RC)" "$ok"
+
+echo "[test-spawn-outcome] an app that refuses to quit ..."
+check_refuser_gone() { # <name>, after a --spawn run: nothing may answer on the port it used
+    local used
+    used="$(sed -n 's/.*launching ephemeral instance on port \([0-9]*\).*/\1/p' <<<"$UI_TEST_OUTPUT")"
+    ui_test_capture "$RUN_TIMEOUT" "$EXE" cmd app.version --yes --mcp-port="${used:-$((PORT + 5))}"
+    ok=1
+    if [ -n "$used" ] && [ "$UI_TEST_RC" -eq 6 ]; then ok=0; fi # 6: not connected
+    check "$1 (exit $UI_TEST_RC)" "$ok"
+}
+SMATCHET_UITEST_SPAWN_OUTCOME=change-mcp-token ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=ChangesTheMcpToken --spawn --yes --mcp-port="$((PORT + 5))"
+ok=1
+if [ "$UI_TEST_RC" -eq 0 ] && says '"ok":true' && says '"passed":1' && says 'app.quit was refused \(HTTP 401\)'; then ok=0; fi
+check "a run whose app refuses app.quit keeps its result and says so (exit $UI_TEST_RC)" "$ok"
+check_refuser_gone "the app that refused is gone"
+
+SMATCHET_UITEST_SPAWN_OUTCOME=change-mcp-token-and-run-on ui_test_capture "$RUN_TIMEOUT" \
+    "$EXE" cmd ui_test.run --name=RunsOnWithAChangedMcpToken --timeout=6000 --spawn --yes --mcp-port="$((PORT + 5))"
+ok=1
+if [ "$UI_TEST_RC" -eq 8 ] && says 'app.quit was refused \(HTTP 401\)' && ! says '"ok":true'; then ok=0; fi
+check "a run that times out says that its app refused app.quit (exit $UI_TEST_RC)" "$ok"
+check_refuser_gone "the app that refused after a timeout is gone"
 
 echo "[test-spawn-outcome] cancel in the middle of a test ..."
 app_log="$UI_TEST_HOME/app.out"

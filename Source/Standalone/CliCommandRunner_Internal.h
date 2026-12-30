@@ -107,6 +107,11 @@ SpawnShutdown AwaitSpawnedChildExit(const std::function<SpawnedChildStatus(int&)
 /// The exit code of a --spawn run whose command succeeded and whose child then ended this way. Only a crash fails it.
 int ExitCodeForSpawnShutdown(SpawnShutdown shutdown);
 
+/// Why the child did not take the parent's app.quit: "HTTP 401" (it no longer accepts the parent's token), or the error
+/// code of its answer. Empty when it took it, and when there was no answer (`httpStatus` 0): a child that ends or hangs
+/// while it is asked has refused nothing.
+std::string AppQuitRefusal(int httpStatus, const nlohmann::json& envelope);
+
 /// Remembers how a child exited, because POSIX hands out an exit status only once.
 class ChildExitMemory {
   public:
@@ -165,8 +170,14 @@ SpawnedChildStatus PollSpawnedChild(SpawnedChild& child, int& outExitCode);
 /// handle/pid + the child's stdout/stderr capture path) when non-null.
 bool LaunchEphemeralInstance(const std::string& exePath, int port, SpawnedChild* outChild,
                              const std::string& authToken);
-void PostAppQuitBestEffort(httplib::Client& cli);
-void PostAppQuitBestEffort(const std::string& host, int port, const std::string& authToken);
+/// Returns the AppQuitRefusal; never throws.
+std::string PostAppQuitBestEffort(httplib::Client& cli);
+/// Asks the child to quit, and stops it when it refuses: it was then never asked to end and would run on, hidden, for
+/// good. That happens when the command changed the MCP token, because the app then rightly refuses the parent's
+/// one-time token (#3479). A child that takes the request, does not answer or has already exited is left alone. Returns
+/// whether it was stopped.
+bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child);
+bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child);
 std::string SwapOutLogForConfineSafeBasename(nlohmann::json& args);
 void RelocateChildOutLog(const std::string& requestedOutLog, const std::string& childResolvedOutLog);
 

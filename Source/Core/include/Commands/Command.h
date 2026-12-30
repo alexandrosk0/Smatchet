@@ -27,6 +27,7 @@
 
 class IAppScenarioHost;
 class IAppThreading;
+struct PendingActionTarget;
 
 namespace smatchet {
 namespace cmd {
@@ -208,6 +209,9 @@ struct CommandContext {
     /// Mcp and everything keyed on that is unchanged; this only says the caller is the person at the
     /// terminal, not a client of the user's open window.
     bool FromLocalCommandLine = false;
+    /// The pane that had the focus when the user said Run to a question, for a command that then runs on a worker. A
+    /// tracker write goes there or is refused, never to a pane focused since. Null: the pane focused when it runs.
+    std::shared_ptr<const PendingActionTarget> ConfirmedTarget;
 };
 
 /// True when the caller is an MCP client or a Lua script and not the user's own terminal: the callers

@@ -27,10 +27,13 @@ typedef std::map<std::string, std::string> Entries;
 /// True when an entry that the snapshot does not hold breaks existing callers, such as a new required argument.
 typedef std::function<bool(const std::string& id, const std::string& value, const Entries& snapshot)> AddedIsBreakingFn;
 
+const char* const kUpdateCommand = "bash scripts/dev/update-contract-snapshots.sh";
+
 struct Surface {
-    std::string Name;     ///< short name shown in messages, e.g. "commands"
-    std::string FileName; ///< file under tests/contracts/, e.g. "commands.snap"
-    std::string Profile;  ///< one line: which build and which inputs the entries come from
+    std::string Name;                           ///< short name shown in messages, e.g. "commands"
+    std::string FileName;                       ///< file under tests/contracts/, e.g. "commands.snap"
+    std::string Profile;                        ///< one line: which build and which inputs the entries come from
+    std::string UpdateCommand = kUpdateCommand; ///< what rewrites the file; named in its header and in failures
     /// Fewest entries the surface can hold. Both the generated map and the file must reach it, so an empty
     /// generator or an emptied file fails where zero would otherwise equal zero.
     std::size_t MinEntries = 1;
@@ -73,7 +76,6 @@ struct UpdatePolicy {
 
 const char* const kEntrySeparator = " => ";
 const char* const kUpdateEnvVar = "SMATCHET_UPDATE_CONTRACT_SNAPSHOTS";
-const char* const kUpdateCommand = "bash scripts/dev/update-contract-snapshots.sh";
 const std::size_t kMaxSnapshotBytes = 8u * 1024u * 1024u;
 const std::size_t kMaxReportedDifferences = 200;
 
@@ -116,7 +118,7 @@ inline bool Serialize(const Surface& surface, const Entries& entries, std::strin
     std::ostringstream out;
     out << "# Smatchet contract snapshot: " << surface.Name << "\n";
     out << "# Profile: " << surface.Profile << "\n";
-    out << "# Generated from the running code. Do not edit by hand: " << kUpdateCommand << "\n";
+    out << "# Generated from the running code. Do not edit by hand: " << surface.UpdateCommand << "\n";
     out << "# A change to this file is a contract change. Rule: tests/contracts/README.md\n";
     for (const auto& entry : entries) {
         const std::string problem = EntryFormatProblem(entry.first, entry.second);
@@ -203,6 +205,37 @@ inline Comparison Compare(const Entries& snapshot, const Entries& actual, const 
     return result;
 }
 
+/// Value written for an entry of `base` that `profile` does not have.
+const char* const kMissingInProfile = "not in this profile";
+
+/// What a second build or state (`profile`) adds to `base` or changes in it, plus one entry for each it lacks. Kept
+/// as its own snapshot, so the two files never repeat each other.
+inline Entries DifferenceFrom(const Entries& base, const Entries& profile) {
+    Entries difference;
+    for (const auto& entry : profile) {
+        const Entries::const_iterator found = base.find(entry.first);
+        if (found == base.end() || found->second != entry.second) {
+            difference.insert(entry);
+        }
+    }
+    for (const auto& entry : base) {
+        if (profile.count(entry.first) == 0) {
+            difference[entry.first] = kMissingInProfile;
+        }
+    }
+    return difference;
+}
+
+/// `breaks` for a snapshot that holds only a difference from `base`: the command an added argument belongs to, or an
+/// alias a new command takes over, may be in `base` and not in the snapshot, so both are looked in.
+inline AddedIsBreakingFn JudgedWithBase(const Entries& base, const AddedIsBreakingFn& breaks) {
+    return [base, breaks](const std::string& id, const std::string& value, const Entries& snapshot) {
+        Entries whole = snapshot;
+        whole.insert(base.begin(), base.end());
+        return breaks(id, value, whole);
+    };
+}
+
 inline void AppendDifference(const Difference& difference, std::ostringstream& out) {
     switch (difference.Kind) {
     case DifferenceKind::Removed:
@@ -242,7 +275,7 @@ inline std::string DescribeDifferences(const Surface& surface, const Comparison&
     }
     out << (comparison.Breaking() ? "A removed or changed entry breaks whoever uses it. "
                                   : "Nothing that exists today changed. ")
-        << "If the change is intended, run `" << kUpdateCommand
+        << "If the change is intended, run `" << surface.UpdateCommand
         << "`, read the diff it leaves, and follow tests/contracts/README.md. Otherwise fix the code.";
     return out.str();
 }
@@ -313,7 +346,7 @@ inline Outcome CheckSnapshotIn(const std::string& directory, const Surface& surf
     std::string fileText;
     if (!ReadFileBounded(path, kMaxSnapshotBytes, fileText)) {
         return Fail(subject + ": cannot read " + path + " (missing, or over the size cap). Create it with `" +
-                    kUpdateCommand + "`.");
+                    surface.UpdateCommand + "`.");
     }
     Entries snapshot;
     if (!Parse(fileText, snapshot, error)) {

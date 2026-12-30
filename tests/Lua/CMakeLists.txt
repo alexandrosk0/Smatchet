@@ -23,8 +23,8 @@ add_executable(SmatchetLuaTests
     LuaTimeout.test.cpp
     LuaStubsCompile.test.cpp
     LuaBindings.test.cpp
-    # Frozen contract surface (release gate R6): the names InitLuaCore registers and what the sandbox blocks,
-    # compared with tests/contracts/lua-api.snap. Header-only helper in tests/support.
+    # Frozen contract surface (release gate R6): the names InitLuaCore and RegisterLuaUiApi register and what
+    # the sandbox blocks, compared with tests/contracts/lua-api.snap and lua-api-ui.snap. Header-only helper in tests/support.
     LuaApiContractSnapshot.test.cpp
     # PR #1271 — pure doctest for the shared depth/node-bounded parse helper
     # (smatchet::json_safe::ParseBounded, Source/Core/include/Json/BoundedJsonParse.h)
@@ -40,6 +40,8 @@ add_executable(SmatchetLuaTests
     LuaIssueCreateResult.test.cpp
     # Sandboxed load of a scenario's cell provider (Lua/LuaSandboxedFunctionLoad.h). Header-only.
     LuaSandboxedFunctionLoad.test.cpp
+    # The patched sol2 helper that sizes a userdata (#3481).
+    LuaSol2UserdataSpace.test.cpp
     # Phase 6b: link the lifted, ImGui-free production TU directly so the
     # round-trip test exercises the real `smatchet::lua::InitLuaCore` body
     # (per the Phase-5 mcp-pure recipe -- production .cpp on the test target's
@@ -47,6 +49,9 @@ add_executable(SmatchetLuaTests
     # FieldEditAuditSource, Logger, Commands::CommandRegistry/Command/FuzzyMatch)
     # are added below.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindingsCore.cpp"
+    # The registration of the UI-side Lua API, ImGui-free; LuaUiApiStubs.cpp gives its glue functions empty bodies.
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp"
+    LuaUiApiStubs.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager.cpp"
     # ConfigManager god-file split (god-file-splits plan): companion Save/Load/Secret TUs.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Save.cpp"
@@ -54,6 +59,7 @@ add_executable(SmatchetLuaTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/JiraBackendInstancesPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/CacheBackendKeyPure.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Secrets.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_LinearAccounts.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_PathUtils.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Config/ConfigManager_Views.cpp"
     # C5 — ScopedFileLock now lives in the layer-0 FileIo module; ConfigManager_PathUtils.cpp
@@ -93,6 +99,7 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
     if(NOT SMATCHET_LLD_PROGRAM)
         set_source_files_properties(
             "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindingsCore.cpp"
+            "${CMAKE_SOURCE_DIR}/Source/Core/src/AppController_LuaBindings_UiApi.cpp"
             PROPERTIES
                 COMPILE_OPTIONS "-mcmodel=large"
                 SKIP_PRECOMPILE_HEADERS ON)
@@ -174,6 +181,13 @@ if(CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
         -static-libstdc++
         -static
     )
+endif()
+
+# Sanitizer coverage of the Lua rig, on the same knob as SmatchetTests (tests/CMakeLists.txt):
+# without it a sanitizer preset would build this rig uninstrumented and its green run would
+# say nothing. No-op unless SMATCHET_SANITIZER is set.
+if(SMATCHET_SANITIZE_TESTS)
+    smatchet_apply_sanitizers(SmatchetLuaTests)
 endif()
 
 add_test(NAME smatchet_lua_tests COMMAND SmatchetLuaTests)

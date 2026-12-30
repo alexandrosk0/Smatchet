@@ -167,6 +167,28 @@ TEST_CASE("PaneIdsShowingView: lists the panes bound to the view, nothing for an
     CHECK(SmatchetViewsDashboardUiDetail::PaneIdsShowingView(panes, "").empty());
 }
 
+TEST_CASE("RequestSortReapply: flags every pane of the tracker showing the view and no other") {
+    struct SortPane {
+        std::string id;
+        std::string backendKey;
+        std::string viewId;
+        bool forceApplySortSpecs;
+    };
+    std::vector<SortPane> panes = {{"main", "jira", "v1", false},
+                                   {"pane-2", "jira", "v2", false},
+                                   {"pane-3", "jira", "v1", false},
+                                   {"pane-4", "plane", "v1", false}};
+    SmatchetViewsDashboardUiDetail::RequestSortReapply(panes, "jira", "v1");
+    CHECK(panes[0].forceApplySortSpecs);
+    CHECK_FALSE(panes[1].forceApplySortSpecs);
+    CHECK(panes[2].forceApplySortSpecs);
+    CHECK_FALSE(panes[3].forceApplySortSpecs); // the same id on another tracker is another view
+
+    std::vector<SortPane> unbound = {{"main", "jira", "", false}};
+    SmatchetViewsDashboardUiDetail::RequestSortReapply(unbound, "jira", "");
+    CHECK_FALSE(unbound[0].forceApplySortSpecs);
+}
+
 TEST_CASE("RebindPanesToRestoredView: rebinds listed same-tracker panes still on the fallback, never the focused one") {
     // After the delete of "v1", the panes that showed it fell back to the active view "v2"; "pane-5" is hidden
     // and still names "v1"; "pane-6" showed it and the user has since switched it to "v3".

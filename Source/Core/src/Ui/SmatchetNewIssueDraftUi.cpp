@@ -493,7 +493,9 @@ bool QueueNewIssueDraftOffline(AppController& app, UiDrawSession& d, const std::
     }
     PrepareNewIssueDraftForSubmit(d);
     std::string queueRefusal;
-    const std::int64_t qid = app.QueueCreateOffline(NewIssueDraftForSend(app, d), queueRefusal);
+    IssueDraft failed = NewIssueDraftForSend(app, d);
+    failed.QueuedAccount = d.newIssueQueueFallbackAccount; // not the account the settings name by now
+    const std::int64_t qid = app.QueueCreateOffline(failed, d.newIssueSendKey, queueRefusal);
     if (qid <= 0) {
         d.gridEditSuccess.clear();
         d.gridEditError = queueRefusal.empty() ? std::string("Failed to queue offline.") : queueRefusal;
@@ -531,6 +533,7 @@ void TrySubmitNewIssueDraft(AppController& app, UiDrawSession& d) {
         // The worker takes its own lease. Two would keep the copies of a create that then succeeds.
         s_rowChips.Hold.reset();
         // Unreachable tracker: the create worker saves the draft to the offline queue (Quality Pillar 6).
+        d.newIssueSendKey = app.FocusedCacheBackendKey();
         d.newIssueCreateFuture = app.CreateOrQueueIssueAsync(NewIssueDraftForSend(app, d));
         d.newIssueCreateInFlight = true;
     }
@@ -688,6 +691,20 @@ void DrawDraftDiscardConfirm(AppController& app, UiDrawSession& d) {
     }
 }
 
+// Brings the opened row into view, anchored on its tall first cell, whose group is the last item. A table body lower
+// than that cell (a short window with a panel docked under the grid) keeps the top of the row, and Create in any case.
+void ScrollDraftCellIntoView(float createBottomY) {
+    const ImGuiWindow* window = ImGui::GetCurrentWindowRead();
+    const float bodyHeight = window->InnerRect.GetHeight() - window->DecoInnerSizeY1; // under the frozen header
+    const float top = ImGui::GetItemRectMin().y;
+    const float bottom = ImGui::GetItemRectMax().y;
+    if (bottom - top <= bodyHeight) {
+        ImGui::SetScrollHereY(1.0f);
+        return;
+    }
+    ImGui::SetScrollFromPosY(std::max(top + bodyHeight, createBottomY) - window->Pos.y, 1.0f);
+}
+
 void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     ImGui::PushID("newissue_draft_id");
     ImGui::BeginGroup();
@@ -708,6 +725,7 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
     if (ImGui::Button("Create", draftActionBtn)) {
         TrySubmitNewIssueDraft(app, d);
     }
+    const float createBottomY = ImGui::GetItemRectMax().y;
     if (projectMissing || preparing) {
         ImGui::EndDisabled();
         if (ImGui::IsItemHovered(ImGuiHoveredFlags_AllowWhenDisabled)) {
@@ -759,8 +777,7 @@ void DrawDraftIdColumnCell(AppController& app, UiDrawSession& d) {
 
     ImGui::EndGroup();
     if (d.newIssueScrollDraftRowIntoViewPending) {
-        // Anchor scroll to ID column (tall); end-of-row cursor is last column (short).
-        ImGui::SetScrollHereY(1.0f);
+        ScrollDraftCellIntoView(createBottomY);
         d.newIssueScrollDraftRowIntoViewPending = false;
     }
     if (attachmentsOn && ImGui::BeginPopupContextItem("newissue_draft_att_ctx")) {
@@ -1076,6 +1093,7 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
                 d.gridEditError = "Create failed (" + r.Error + ") and queue offline failed.";
                 d.newIssueQueueFallbackVisible = true;
                 d.newIssueQueueFallbackError = r.Error;
+                d.newIssueQueueFallbackAccount = r.QueuedAccount;
             } else {
                 d.newIssueQueueFallbackVisible = false;
                 d.newIssueQueueFallbackError.clear();
@@ -1173,6 +1191,7 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     // cached vector is a memory-only lookup with no disk hit, so it is safe to recompute every frame.
     const std::unordered_set<std::string> requiredIds = BuildDraftRequiredFieldIds(app, d);
 
+    const bool caretWasPending = d.newIssueFocusSummaryPending;
     for (int colIndex = 0; colIndex < static_cast<int>(columns.size()); ++colIndex) {
         const auto& column = columns[static_cast<size_t>(colIndex)];
         ImGui::TableSetColumnIndex(colIndex);
@@ -1186,10 +1205,9 @@ void RenderNewIssueDraftRow(AppController& app, UiDrawSession& d, const std::vec
     }
     HandleDraftRowDrop(app, d);
 
-    if (d.newIssueScrollDraftRowIntoViewPending) {
-        // Pending scroll is handled after ID column EndGroup; if no Id column, clear stale flag.
-        d.newIssueScrollDraftRowIntoViewPending = false;
-    }
+    // The caret's move into Summary scrolls on its own and wins over a scroll asked for in the same frame: ask once
+    // more. Also drops a request that no Id column took.
+    d.newIssueScrollDraftRowIntoViewPending = caretWasPending && !d.newIssueFocusSummaryPending;
     SyncNewIssueRowDraft(d);
     // No Id column drew the popup this frame: drop the request rather than open it later.
     s_openDiscardConfirmPending = false;

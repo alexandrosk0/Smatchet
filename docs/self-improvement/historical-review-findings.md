@@ -120,7 +120,7 @@ Shortened. The full text of all 645 is in [`historical-review-findings-2026-08-1
 
 **HIGH (1)**
 
-- **F1 · #1680 (1878db71) · `AI_POLICY.md:112`** — AI_POLICY.md:112-118 names the session cost-ceiling check as the automated cost backstop, but it can never fire. agent-token-log.py, the only writer of .claude/.agent-tokens.jsonl, writes `session`, `in` and `out` **Fix:** In agent-layer/agents/scripts/core/cost-ceiling-check.py read `in`/`out` and `session` (fix the filter together with the token keys), and have the selftest use a row produced by agent-token-log.py. *open*
+- **F1 · #1680 (1878db71) · `AI_POLICY.md:112`** — AI_POLICY.md:112-118 names the session cost-ceiling check as the automated cost backstop, but it can never fire. agent-token-log.py, the only writer of .claude/.agent-tokens.jsonl, writes `session`, `in` and `out` **Fix:** In agent-layer/agents/scripts/core/cost-ceiling-check.py read `in`/`out` and `session` (fix the filter together with the token keys), and have the selftest use a row produced by agent-token-log.py. *fixed (#3480)*
 
 **MEDIUM (51)**
 

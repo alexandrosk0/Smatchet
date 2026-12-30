@@ -184,6 +184,12 @@ class IOfflineQueueDeps {
     /// ids of the pane's last sync (#2982). Does nothing when the pane was closed or switched tracker since `latched`.
     virtual void ShowCreatedIssues(const LatchedReplayBackend& latched, const std::vector<std::string>& issueKeys) = 0;
 
+    /// The tracker has taken the queued edit of `fieldId` on `issueKey`: the panes on `backendKey` that show that
+    /// edit keep the value while the tracker's search may still lack it (LocalRefreshGate::NoteSentField). Worker
+    /// thread. Defaulted for the test fakes.
+    virtual void NoteFieldEditSent(const std::string& /*backendKey*/, const std::string& /*issueKey*/,
+                                   const std::string& /*fieldId*/) {}
+
     /// Set the "post a `Live tracker backend OK` toast on the next UI frame" latch. Called
     /// after every successful replay so the user sees connectivity recovery without polling.
     virtual void RequestDeferredLiveTrackerBackendSuccessNotify() = 0;
