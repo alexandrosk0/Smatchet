@@ -183,6 +183,10 @@ std::string PostAppQuitBestEffort(httplib::Client& cli);
 /// whether it was stopped.
 bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child);
 bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child);
+/// The same after the command ran out of time. With SMATCHET_SPAWN_KEEP_REFUSING_APP=1 an app that refuses is left
+/// running and its process id is printed: it may hang, and the caller (scripts/ci/ui-monkey-soak.sh) takes a dump of it
+/// and ends it.
+void QuitTimedOutChild(httplib::Client& cli, SpawnedChild& child);
 std::string SwapOutLogForConfineSafeBasename(nlohmann::json& args);
 void RelocateChildOutLog(const std::string& requestedOutLog, const std::string& childResolvedOutLog);
 

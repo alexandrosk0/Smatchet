@@ -208,8 +208,8 @@ Things to know before tagging:
   and nothing closes it when the lane passes again. While one is open, `prove-commit` refuses
   and names it. Fix it and close the issue; if it is already fixed, closing it is the
   statement that it is. To release with it open, start the run by hand with
-  `allow_open_findings` set to the reason (one sentence, 15 to 500 characters). That waives
-  this check only, not the proof of the commit; the run summary records who asked, the
+  `allow_open_findings` set to the reason (one sentence, 15 to 500 characters) that names every
+  issue it waives as `#N`; an issue it does not name still refuses. That waives this check only, not the proof of the commit; the run summary records who asked, the
   reason and the issues.
 - **A red lane means a new commit.** Fix it on `develop`, tag the fixed commit. Re-running the
   red lane on the same commit is right only when it was a confirmed flake; the gate then reads the

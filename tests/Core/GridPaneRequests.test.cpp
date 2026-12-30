@@ -462,3 +462,178 @@ TEST_CASE("BuildPersistedPanes keeps order and focus, and marks panes that must 
     CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", true, false).FromUnreadableFile);
     CHECK(SmatchetGridPaneWindows::BuildPersistedPanes(panes, "p2", false, true).FromUnreadableFile);
 }
+
+using SmatchetGridPaneWindows::detail::CarryPickedView;
+using SmatchetGridPaneWindows::detail::GiveViewToPendingPane;
+using SmatchetGridPaneWindows::detail::OweRefreshToPendingPane;
+using SmatchetGridPaneWindows::detail::ViewIsForRequestedPane;
+
+TEST_CASE("A view picked before a requested pane exists goes to that pane (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("gh", "GitHub", "g1")};
+    PaneAddRequest request;
+    CHECK_FALSE(ViewIsForRequestedPane(request, "")); // no request at all
+    request.sourceId = "main";
+    CHECK_FALSE(ViewIsForRequestedPane(request, ""));
+    CHECK(GiveViewToPendingPane(panes, "main", request, false, "v2", "Jira"));
+    CHECK(request.targetViewId == "v2");
+    CHECK(request.targetViewRun == PaneViewRun::Changed);
+    CHECK(panes[0].viewId == "v1");
+    CHECK(panes[0].viewRunOwed == PaneViewRun::None);
+    CHECK(ViewIsForRequestedPane(request, "v2"));
+    CHECK_FALSE(ViewIsForRequestedPane(request, "v1"));
+
+    std::unordered_map<std::string, ViewWorkspaceState> buckets;
+    for (const char* id : {"v1", "v2"}) {
+        ViewDefinition view;
+        view.Id = id;
+        buckets["Jira"].Views.push_back(view);
+    }
+    std::string focused = "main";
+    SmatchetGridPaneWindows::detail::ApplyPaneAddAndCloseRequestsCore(panes, focused, request, buckets);
+    REQUIRE(panes.size() == 3u);
+    CHECK(panes[2].viewId == "v2");
+    CHECK(panes[2].viewRunOwed == PaneViewRun::Changed);
+    CHECK(panes[0].viewId == "v1");
+    CHECK_FALSE(ViewIsForRequestedPane(request, "v2")); // the request is used up
+}
+
+TEST_CASE("A view picked before a requested pane exists stays with its own tracker (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("gh", "GitHub", "g1")};
+    PaneAddRequest toOther;
+    toOther.sourceId = "main";
+    toOther.targetBackendKey = "GitHub";
+    toOther.targetViewId = "g1";
+    CHECK_FALSE(GiveViewToPendingPane(panes, "main", toOther, false, "v2", "Jira"));
+    CHECK(toOther.targetViewId == "g1");
+    CHECK(panes[0].viewId == "v1");
+
+    PaneAddRequest ofOther;
+    ofOther.sourceId = "gh"; // the new pane is on the tracker of its source
+    CHECK_FALSE(GiveViewToPendingPane(panes, "main", ofOther, false, "v2", "Jira"));
+    CHECK(ofOther.targetViewId.empty());
+
+    PaneAddRequest noSource;
+    noSource.sourceId = "closed since"; // the host duplicates the first pane then
+    CHECK(GiveViewToPendingPane(panes, "main", noSource, false, "v2", "Jira"));
+    CHECK(noSource.targetViewId == "v2");
+}
+
+TEST_CASE("A view picked while the focus is moving goes to the pane that gets it (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("pane-2", "Jira", "v1"),
+                                   MakePane("gh", "GitHub", "g1")};
+    PaneAddRequest none;
+    CHECK_FALSE(GiveViewToPendingPane(panes, "pane-2", none, false, "v2", "Jira")); // nothing is moving
+    CHECK(panes[1].viewId == "v1");
+    CHECK(GiveViewToPendingPane(panes, "pane-2", none, true, "v2", "Jira"));
+    CHECK(panes[1].viewId == "v2");
+    CHECK(panes[1].viewRunOwed == PaneViewRun::Changed);
+    CHECK(panes[0].viewId == "v1");
+    CHECK_FALSE(GiveViewToPendingPane(panes, "gh", none, true, "v2", "Jira")); // another tracker's pane
+    CHECK(panes[2].viewId == "g1");
+    CHECK_FALSE(GiveViewToPendingPane(panes, "gone", none, true, "v2", "Jira"));
+    CHECK_FALSE(GiveViewToPendingPane(panes, "pane-2", none, true, "", "Jira"));
+    CHECK(panes[1].viewId == "v2");
+    std::vector<GridPane> empty;
+    CHECK_FALSE(GiveViewToPendingPane(empty, "main", none, true, "v2", "Jira"));
+}
+
+TEST_CASE("A view of the tracker being left goes to the pane being left (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("gh", "GitHub", "g1")};
+    panes[0].focused = true; // the last frame was drawn with it
+    PaneAddRequest none;
+    CHECK(GiveViewToPendingPane(panes, "gh", none, true, "v2", "Jira"));
+    CHECK(panes[0].viewId == "v2");
+    CHECK(panes[0].viewRunOwed == PaneViewRun::Changed);
+    CHECK(panes[1].viewId == "g1");
+    CHECK(panes[1].viewRunOwed == PaneViewRun::None);
+}
+
+TEST_CASE("A view command does not change the view of a pane opened for links or on another site (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("pane-2", "Jira", "v1")};
+    PaneAddRequest links;
+    links.sourceId = "main";
+    links.targetViewId = "links";
+    links.viewIsFixed = true;
+    PaneAddRequest site;
+    site.sourceId = "main";
+    site.targetViewId = "links";
+    site.targetJiraDomain = "https://other.example.com";
+    for (PaneAddRequest* const request : {&links, &site}) {
+        CHECK_FALSE(GiveViewToPendingPane(panes, "main", *request, false, "v2", "Jira"));
+        CHECK(request->targetViewId == "links");
+        CHECK(request->targetViewRun == PaneViewRun::None);
+        CHECK(panes[0].viewId == "v1");
+    }
+    // With the focus moving as well, the pane that gets it first takes the view.
+    CHECK(GiveViewToPendingPane(panes, "pane-2", links, true, "v2", "Jira"));
+    CHECK(links.targetViewId == "links");
+    CHECK(panes[1].viewId == "v2");
+}
+
+TEST_CASE("A refresh asked for while the focus is moving goes to the pane that shows the view (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("pane-2", "Jira", "v2")};
+    panes[0].focused = true;
+    PaneAddRequest none;
+    CHECK_FALSE(OweRefreshToPendingPane(panes, "pane-2", none, false, "v2", "Jira", PaneViewRun::Full));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "Jira", PaneViewRun::Full));
+    CHECK(panes[1].viewRunOwed == PaneViewRun::Full);
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "Jira", PaneViewRun::Changed));
+    CHECK(panes[1].viewRunOwed == PaneViewRun::Full); // a plain refresh does not weaken it
+    CHECK(panes[0].viewRunOwed == PaneViewRun::None);
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v1", "Jira", PaneViewRun::Changed));
+    CHECK(panes[0].viewRunOwed == PaneViewRun::Changed); // the active view is still the left pane's
+
+    // The script picked v3 for pane-3 and moved on to pane-2 before pane-3 had the focus.
+    panes.push_back(MakePane("pane-3", "Jira", "v3"));
+    panes[0].viewRunOwed = PaneViewRun::None;
+    panes[1].viewRunOwed = PaneViewRun::None;
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v3", "Jira", PaneViewRun::Full));
+    CHECK(panes[2].viewRunOwed == PaneViewRun::Full);
+    // No pane shows the view: handled all the same, so the pane being left does not run it.
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v4", "Jira", PaneViewRun::Changed));
+    CHECK(OweRefreshToPendingPane(panes, "pane-2", none, true, "v2", "GitHub", PaneViewRun::Changed));
+    CHECK(panes[0].viewRunOwed == PaneViewRun::None);
+    CHECK(panes[1].viewRunOwed == PaneViewRun::None);
+    // The focus was set to the pane that has it already: a plain sync reaches it.
+    CHECK_FALSE(OweRefreshToPendingPane(panes, "main", none, true, "v1", "Jira", PaneViewRun::Changed));
+
+    PaneAddRequest request;
+    request.sourceId = "main";
+    CHECK_FALSE(OweRefreshToPendingPane(panes, "main", request, false, "v1", "Jira", PaneViewRun::Full));
+    CHECK(GiveViewToPendingPane(panes, "main", request, false, "v3", "Jira"));
+    CHECK(OweRefreshToPendingPane(panes, "main", request, false, "v3", "Jira", PaneViewRun::Full));
+    CHECK(request.targetViewRun == PaneViewRun::Full);
+}
+
+TEST_CASE("A second pane request keeps the view picked for the first (#3525)") {
+    std::vector<GridPane> panes = {MakePane("main", "Jira", "v1"), MakePane("gh", "GitHub", "g1")};
+    PaneAddRequest pending;
+    pending.sourceId = "main";
+    PaneAddRequest next = pending;
+    CarryPickedView(panes, "main", pending, next); // nothing was picked
+    CHECK(next.targetViewId.empty());
+    REQUIRE(GiveViewToPendingPane(panes, "main", pending, false, "v2", "Jira"));
+    CarryPickedView(panes, "main", pending, next);
+    CHECK(next.targetViewId == "v2");
+    CHECK(next.targetViewRun == PaneViewRun::Changed);
+    CHECK(panes[0].viewId == "v1");
+
+    // The next pane has a view or a tracker of its own: the focused pane follows the active view, with its rows.
+    PaneAddRequest ownView;
+    ownView.sourceId = "main";
+    ownView.targetViewId = "v3";
+    CarryPickedView(panes, "main", pending, ownView);
+    CHECK(ownView.targetViewId == "v3");
+    CHECK(ownView.targetViewRun == PaneViewRun::None);
+    CHECK(panes[0].viewId == "v2");
+    CHECK(panes[0].viewRunOwed == PaneViewRun::Changed);
+
+    panes[0] = MakePane("main", "Jira", "v1");
+    PaneAddRequest otherTracker;
+    otherTracker.sourceId = "main";
+    otherTracker.targetBackendKey = "GitHub";
+    CarryPickedView(panes, "main", pending, otherTracker);
+    CHECK(otherTracker.targetViewId.empty());
+    CHECK(panes[0].viewId == "v2");
+    CHECK(panes[0].viewRunOwed == PaneViewRun::Changed);
+}

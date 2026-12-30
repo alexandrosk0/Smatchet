@@ -306,7 +306,8 @@ static bool HasExited(SpawnedChild& child) {
     return PollSpawnedChild(child, exitCode) == SpawnedChildStatus::Exited;
 }
 
-bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
+/// Asks the child to quit, twice at most. Returns why it refused when it has to be stopped, and is empty otherwise.
+static std::string AskSpawnedChildToQuit(httplib::Client& cli, SpawnedChild& child) {
     std::string refusal = PostAppQuitBestEffort(cli);
     SpawnQuitStep step = NextSpawnQuitStep(refusal, false, HasExited(child));
     if (step == SpawnQuitStep::AskAgain) {
@@ -314,12 +315,40 @@ bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
         refusal = PostAppQuitBestEffort(cli);
         step = NextSpawnQuitStep(refusal, true, HasExited(child));
     }
-    if (step != SpawnQuitStep::Stop)
-        return false;
+    return step == SpawnQuitStep::Stop ? refusal : std::string();
+}
+
+static void StopRefusingChild(SpawnedChild& child, const std::string& refusal) {
     std::fprintf(stderr, "[spawn] WARN: app.quit was refused (%s); stopping the ephemeral instance\n",
                  refusal.c_str()); // CLI stdout — product output, not logging
     StopSpawnedChild(child);
+}
+
+bool QuitSpawnedChild(httplib::Client& cli, SpawnedChild& child) {
+    const std::string refusal = AskSpawnedChildToQuit(cli, child);
+    if (refusal.empty())
+        return false;
+    StopRefusingChild(child, refusal);
     return true;
+}
+
+void QuitTimedOutChild(httplib::Client& cli, SpawnedChild& child) {
+    const std::string refusal = AskSpawnedChildToQuit(cli, child);
+    if (refusal.empty())
+        return;
+    if (EnvOr("SMATCHET_SPAWN_KEEP_REFUSING_APP", std::string()) != "1") {
+        StopRefusingChild(child, refusal);
+        return;
+    }
+#if defined(_WIN32)
+    const long long pid =
+        child.processHandle ? static_cast<long long>(GetProcessId(static_cast<HANDLE>(child.processHandle))) : 0;
+#else
+    const long long pid = child.pid;
+#endif
+    // Other words than StopRefusingChild's: scripts read those as "stopped".
+    std::fprintf(stderr, "[spawn] WARN: the app does not take app.quit (%s) and is left running (pid %lld)\n",
+                 refusal.c_str(), pid); // CLI stdout — product output, not logging
 }
 
 bool QuitSpawnedChild(const std::string& host, int port, const std::string& authToken, SpawnedChild& child) {

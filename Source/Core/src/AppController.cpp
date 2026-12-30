@@ -136,6 +136,10 @@
 #include "SmatchetUiSession.h"
 #endif
 
+#if defined(SMATCHET_BUILD_UI_TESTS)
+extern "C" bool SmatchetUiTestQuitRequestsHeld(); // AppController_HostIntegration.cpp
+#endif
+
 namespace {
 
 std::mutex g_TrackerIssueFetchMutex;
@@ -609,6 +613,13 @@ AppUpdateInfo AppController::CheckForAppUpdate(bool includePrerelease) const {
 
 VoidResult AppController::DownloadAndLaunchInstallerUpdate(const std::string& downloadUrl, const std::string& assetName,
                                                            std::shared_ptr<std::atomic<bool>> cancelFlag) const {
+#if defined(SMATCHET_BUILD_UI_TESTS)
+    // The installer starts before the app is asked to quit, and a held request would leave it running beside the app.
+    if (SmatchetUiTestQuitRequestsHeld()) {
+        RequestAppQuit(); // counted and dropped by the hold
+        return VoidResult::Err("A UI test holds the app: the update was not started.");
+    }
+#endif
     return attachmentAppUpdate_->DownloadAndLaunchInstallerUpdate(downloadUrl, assetName, cancelFlag);
 }
 
