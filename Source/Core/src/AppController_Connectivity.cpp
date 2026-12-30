@@ -1,14 +1,20 @@
 #include "AppController.h"
 
 #include "AppActivity.h"
+#include "Config/CacheBackendKeyPure.h" // WaitsForWithheldToken, Queued*HoldReason
 #include "ConnectivityMonitorService.h"
 #include "EditMetaCacheService.h"
 #include "GridContextDepsAdapter.h"
 #include "IssueTransitionsCacheService.h"
 #include "LabelListCacheService.h"
 #include "Logger.h"
+#include "OfflineFirstPure.h" // IsOfflineState
 #include "OfflineQueueService.h"
+#include "PendingActionPolicyPure.h" // QueuedAccountOf
+#include "Tracker/IssueDraft.h"
+#include "Tracker/QueuedDraftHoldPure.h"
 #include "ProjectComponentsCacheService.h"
+#include "Sync/QueuedRowDiscards.h"
 
 #include <chrono>
 #include <functional>
@@ -194,4 +200,86 @@ void AppController::ResolveFieldEditConflictAsync(FieldEditResolution resolution
             return true;
         },
         std::move(onDone));
+}
+
+OfflineReplayStart AppController::ReplayOfflineQueuesNow(bool dryRun) {
+    OfflineReplayStart start;
+    const auto refuse = [&start](const char* reason, const char* message) {
+        start.Reason = reason;
+        start.Message = message;
+        return start;
+    };
+    const std::shared_ptr<LocalCacheManager> cache = std::atomic_load(&Cache);
+    if (!cache) {
+        return refuse("cache-unavailable", "The local database is not open.");
+    }
+    // One latch: the rows counted are the ones a pass started now would send (#2871).
+    const LatchedBackend latched = focusedContext().LatchBackend();
+    const TrackerConfig cfg = ConfigManager::Load();
+    // The replay leaves a row of another site or account queued (Sync/AGENTS.md), so it is not one to send.
+    namespace keys = smatchet::cache_keys;
+    const auto createMayGo = [&cfg](const PendingCreate& row) {
+        IssueDraft draft;
+        std::string error;
+        return !IssueDraftHelpers::FromJson(row.Payload, draft, error) || // the pass takes it out of the queue
+               keys::DraftHoldReason(cfg, row.BackendKey, draft).empty();
+    };
+    const auto actionMayGo = [&cfg](const PendingActionRecord& row) {
+        const std::string mark = keys::QueuedAccountMark(cfg, row.BackendKey).empty()
+                                     ? std::string()
+                                     : smatchet::pendingaction::QueuedAccountOf(row.PayloadJson);
+        return keys::QueuedWriteHoldReason(cfg, row.BackendKey, mark).empty();
+    };
+    int held = 0;
+    const smatchet::sync::QueuedRowDiscards* const discards = QueueDiscards();
+    const auto count = [&latched, &held, discards](SyncQueue queue, std::int64_t id, const std::string& rowKey,
+                                                   bool replayable, int& mine) {
+        if (discards == nullptr || !discards->IsHeld(queue, id)) { // gone for the user, though its Undo is on offer
+            ++(rowKey == latched.CacheKey && replayable ? mine : held);
+        }
+    };
+    for (const PendingCreate& row : cache->LoadPendingCreates()) {
+        const bool inDraft = offlineQueue_ && offlineQueue_->IsPendingCreateHeld(row.Id);
+        count(SyncQueue::Creates, row.Id, row.BackendKey, !inDraft && createMayGo(row), start.Creates);
+    }
+    for (const PendingFieldEditRecord& row : cache->LoadPendingFieldEdits()) {
+        const bool here = keys::QueuedWriteHoldReason(cfg, row.BackendKey, row.QueuedAccount, row.FieldId).empty();
+        count(SyncQueue::FieldEdits, row.Id, row.BackendKey, !row.HasMergeConflict && here, start.FieldEdits);
+    }
+    for (const PendingActionRecord& row : cache->LoadPendingActions()) {
+        const bool ready = row.State != PendingActionState::kNeedsReview && actionMayGo(row);
+        count(SyncQueue::Actions, row.Id, row.BackendKey, ready, start.Actions);
+    }
+    if (!latched.Backend || latched.CacheKey.empty()) {
+        return refuse("no-tracker", "No tracker is connected.");
+    }
+    if (cfg.ReadOnlyMode) {
+        return refuse("read-only", "Read-only mode is enabled in Preferences.");
+    }
+    if (smatchet::cache_keys::WaitsForWithheldToken(cfg, latched.CacheKey)) {
+        return refuse("token-withheld", "The tracker site changed: enter its token in Preferences first.");
+    }
+    if (start.Creates + start.FieldEdits + start.Actions == 0) {
+        return held == 0 ? refuse("nothing-queued", "Nothing is queued.")
+                         : refuse("held-rows",
+                                  "The queued changes belong to another tracker or account, wait for your review in "
+                                  "the Offline Queue panel, or are open as a new-issue draft.");
+    }
+    if (!HasFrameLoop()) {
+        // The replay runs on the frame ticks, and a one-shot process ends before a pass could.
+        return refuse("no-frame-loop", "A one-shot command cannot send queued changes. Start Smatchet: it sends them "
+                                       "on its own, or run this command while it is running.");
+    }
+    if (smatchet::offline::IsOfflineState(GetLastTrackerConnectivityState())) {
+        // The replay sends nothing to a tracker known to be down. Ask at once whether it is back; that starts a pass.
+        if (!dryRun) {
+            RequestTrackerProbeNow();
+        }
+        return refuse("tracker-offline", "The tracker cannot be reached. The changes are sent once it answers.");
+    }
+    start.Started = true;
+    if (!dryRun) {
+        PostCompletionToMainThread([this]() { RetryOfflineQueuesNow(); }); // the replay timers belong to that thread
+    }
+    return start;
 }

@@ -113,7 +113,7 @@ struct FieldEditCommitOutcome {
     /// Queued only: the settings name another account than the edit was made with, or one that is not known yet, so it
     /// waits whether the tracker is reachable or not.
     bool HeldForAccount = false;
-    /// Queued only: the settings name another GitHub server now, so it waits until they name its own again.
+    /// Queued only: the settings name another tracker site now, so it waits until they name its own again.
     bool HeldForSite = false;
     std::string Error;
 };
@@ -199,8 +199,8 @@ class FieldEditPipelineService {
     static void StampAccount(PendingActionTarget& target);
     /// `cfg` names another account than the target's. Its issues can have the same keys, so nothing may be sent.
     static bool AccountChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
-    /// AccountChanged, or `cfg` names another GitHub server than the target's.
-    static bool TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target);
+    /// AccountChanged, or an edit of `fieldId` would go to another site than the target's.
+    static bool TargetChanged(const TrackerConfig& cfg, const PendingActionTarget& target, const std::string& fieldId);
 
     /// The audit pair of one edit: AuditBegin returns the operation id that AuditEnd takes.
     static std::string AuditBegin(const FieldEditCommitRequest& req, const std::string& backendKey);

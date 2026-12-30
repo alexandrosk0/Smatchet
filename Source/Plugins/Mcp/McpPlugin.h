@@ -7,6 +7,7 @@
 #include "SmatchetDefaults.h"
 #include "McpServerStatus.h"
 #include "PluginMcpStatusCapability.h"
+#include <chrono>
 #include <memory>
 #include <nlohmann/json_fwd.hpp>
 #include <string>
@@ -35,6 +36,9 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
 
     const char* Id() const override { return "mcp"; }
     void OnStart(AppController& app) override;
+    /// Closes the listen port, removes this server's instance.json, and wakes and refuses requests. Never waits for a
+    /// request in flight; OnStop does.
+    void BeginStop() override;
     // cppcheck-suppress virtualCallInConstructor // invoked from ~McpPlugin for non-dynamic teardown
     void OnStop() override;
 
@@ -59,6 +63,8 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     bool AuthTokenMatches(const std::string& cfgToken) const;
     /** Compare run_lua exposure toggle to current config (for restart-on-change). */
     bool LuaExecutionEnabledMatches(bool enabled) const;
+    /// Test seam: how often, and how far apart, a busy port is tried. Before OnStart.
+    void SetBindRetryForTest(int attempts, std::chrono::milliseconds delay);
 
   private:
     /// Shared authorization gate for every MCP route. Returns true when the
@@ -77,6 +83,10 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     void RegisterSseRoute();       ///< GET <kSsePath> (SSE event stream)
     void RegisterJsonRpcRoutes();  ///< POST /mcp/messages + POST <kSsePath>
     void StartServerThread();      ///< bind + listen on the worker thread
+    void RunServer();              ///< the worker thread's body
+    /// Binds the port and publishes instance.json, trying a busy port again until it is free. False when a stop
+    /// came first, or when a spawned instance gave up. Worker thread.
+    bool BindAndPublish();
 
     /// Per-route REST handlers, extracted from the registration phases above so
     /// each registrar stays a thin sequence of route installs under the size
@@ -122,6 +132,12 @@ class McpPlugin : public IPlugin, public IPluginMcpStatus {
     /// JSON-RPC `tools/call` registry-hit arm: dispatch a registered command into `jres`.
     void HandleJsonRpcRegistryCall(const std::string& name, const nlohmann::json& params, const std::string& rpcRemote,
                                    nlohmann::json& jres);
+
+    /// Lets in a request posted for the SSE stream `sessionId` (GET /mcp/sse), or answers `res` with why not. A request
+    /// that `wantsReply` is owed one SendJsonRpcReply. Any thread.
+    bool AdmitSseRequest(const std::string& sessionId, bool wantsReply, httplib::Response& res);
+    /// Sends `reply` on that stream, or in `res` when `sessionId` is empty or its stream has closed. Any thread.
+    void SendJsonRpcReply(const std::string& sessionId, const nlohmann::json& reply, httplib::Response& res);
 
     /// JSON-RPC `tools/call` `run_lua` arm: execute (or reject) a Lua snippet/script into `jres`.
     void HandleJsonRpcRunLua(const nlohmann::json& params, const std::string& rpcRemote, nlohmann::json& jres);

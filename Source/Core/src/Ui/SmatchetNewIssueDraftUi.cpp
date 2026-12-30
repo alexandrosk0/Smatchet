@@ -10,6 +10,7 @@
 #include "Json/BoundedJsonParse.h"
 #include "Logger.h"
 #include "Ui/NewIssueDraftPure.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetAttachmentChips.h"
 #include "Ui/SmatchetComposerAssist.h"
 #include "Ui/SmatchetDialogScope.h"
@@ -716,8 +717,11 @@ void ToastClosedRowResult(const IssueCreateResult& r, bool textKept) {
         type = HasPartialFailure(r) ? ToastType::Warning : ToastType::Success;
         text = "Created " + r.IssueKey + (HasPartialFailure(r) ? ", but " + PartialFailureSummary(r) : ".");
     } else if (r.QueuedOfflineId > 0) {
-        type = ToastType::Info;
-        text = SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
+        const char* const waits = smatchet::ui::WaitsForSettingsText(r.HeldForAccount, r.HeldForSite);
+        type = waits != nullptr ? ToastType::Warning : ToastType::Info;
+        text = waits != nullptr
+                   ? waits
+                   : SmatchetLocalization::T("quickcreate.queued_offline", "Offline detected; queued for replay.");
     } else {
         text = SmatchetLocalization::Format("newissue.create_failed", "The issue was not created: %s", r.Error.c_str());
         if (IsAmbiguousCreateFailure(r)) {
@@ -1345,7 +1349,12 @@ void PollNewIssueCreateResult(UiDrawSession& d) {
             FinishSentNewIssueDraft(d, "Created " + r.IssueKey + ".");
             ReportCreatedWithFailures(d, r);
         } else if (r.QueuedOfflineId > 0) {
-            FinishSentNewIssueDraft(d, "Offline detected; queued offline.");
+            const char* const waits = smatchet::ui::WaitsForSettingsText(r.HeldForAccount, r.HeldForSite);
+            FinishSentNewIssueDraft(d, waits != nullptr ? std::string() : "Offline detected; queued offline.");
+            if (waits != nullptr) {
+                SmatchetToastManager::Instance().Push(SmatchetLocalization::T("toast.queued_offline", "Queued Offline"),
+                                                      waits, ToastType::Warning);
+            }
         } else {
             s_rowChips.Hold = std::move(r.StagedLease); // until the draft is queued, sent again or discarded
             d.newIssueMissingFieldIds = r.MissingFieldIds;

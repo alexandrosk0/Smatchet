@@ -5,6 +5,7 @@
 #include "Config/CacheBackendKeyPure.h"
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 
+#include "LaunchClaim.h"
 #include "MarkdownConvert.h"
 #include "OfflineQueueService.h"
 #include "PendingActionPolicyPure.h"
@@ -38,6 +39,7 @@
 #include "JiraClient.h"
 #include "ProjectResolver.h"
 #include "Tracker/NewIssueInheritFields.h"
+#include "Tracker/QueuedDraftHoldPure.h"
 #include "TrackerHttpUtils.h"
 #include "Logger.h"
 #include "LocalCacheManager.h"
@@ -104,6 +106,28 @@ void PruneDraftAgainstTickets(IssueDraft& draft, const std::shared_ptr<const std
     }
 }
 
+// Says whether the queued draft of `result` will wait for a change of the settings, because `cfg` names another site or
+// account than the draft's.
+void MarkWaitsForSettings(IssueCreateResult& result, const TrackerConfig& cfg, const std::string& key,
+                          const IssueDraft& draft) {
+    result.HeldForSite = !smatchet::cache_keys::DraftSiteHoldReason(cfg, key, draft).empty();
+    result.HeldForAccount = !result.HeldForSite && smatchet::cache_keys::HoldsLiveWrite(cfg, key, draft.QueuedAccount);
+}
+
+// Checks the settings before anything is sent. True when the draft must wait: `out` then says so, and the caller may
+// save the draft to the offline queue.
+bool HoldLiveDraft(const std::string& key, const IssueDraft& draft, IssueCreateResult& out) {
+    MarkWaitsForSettings(out, ConfigManager::Load(), key, draft);
+    if (!out.HeldForSite && !out.HeldForAccount) {
+        return false;
+    }
+    out.Error = std::string(IssueDraftHelpers::UpdatedIssueKey(draft).empty() ? "Not created" : "Not updated") +
+                (out.HeldForSite ? ": the settings name another tracker site than the one it was made for."
+                                 : ": the account of the API key has changed or is not known yet.");
+    out.ErrorTransient = true;
+    return true;
+}
+
 // Before the queue service exists: a staged file is not uploaded at all, because only the service opens its checked
 // copy and the path stored beside a staged id is never trusted.
 IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations, ISyncCache* cache,
@@ -117,6 +141,37 @@ IssueCreateResult RunCreateWithoutStagedFiles(ITrackerIssueMutations& mutations,
         }
     }
     return IssueCreatePipeline::Run(mutations, cache, backendKey, unstaged, required, catalog);
+}
+
+// Sends the draft, or holds it back when the settings name another site or account by now. Staged files go through
+// their checked copies, and the files the issue did not get are queued (OfflineQueueService::RunLiveCreate).
+IssueCreateResult SendLiveDraft(OfflineQueueService* queue, ITrackerIssueMutations& mutations, ISyncCache* cache,
+                                const std::string& backendKey, const IssueDraft& draft,
+                                const RequiredFieldSet& required, const std::vector<TrackerField>& catalog) {
+    IssueCreateResult result;
+    if (HoldLiveDraft(backendKey, draft, result)) {
+        return result;
+    }
+    result = queue != nullptr ? queue->RunLiveCreate(mutations, cache, backendKey, draft, required, catalog)
+                              : RunCreateWithoutStagedFiles(mutations, cache, backendKey, draft, required, catalog);
+    if (IsOfflineQueueableFailure(result)) {
+        // The client can refuse it for the settings too, when they changed after the check above.
+        MarkWaitsForSettings(result, ConfigManager::Load(), backendKey, draft);
+    }
+    return result;
+}
+
+// A task a quit destroys before its body runs settles the future as not started, so the caller can tell it from a
+// create that threw half way and may have reached the tracker (a broken promise).
+std::shared_ptr<smatchet::LaunchClaim>
+SettleIfNeverStarted(const std::shared_ptr<std::promise<IssueCreateResult>>& promise, const std::string& account) {
+    return std::make_shared<smatchet::LaunchClaim>([promise, account]() {
+        IssueCreateResult unrun;
+        unrun.NotStarted = true;
+        unrun.QueuedAccount = account;
+        unrun.Error = "the create was abandoned before it started (the app is shutting down).";
+        promise->set_value(std::move(unrun));
+    });
 }
 
 } // namespace
@@ -175,10 +230,14 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
         return refuse("Tracker backend does not support issue mutations.");
     }
 
+    const std::shared_ptr<smatchet::LaunchClaim> claim = SettleIfNeverStarted(promise, draftCopy.QueuedAccount);
     // `target` is captured to keep the latched backend (and thus `mutations`) alive for the
     // duration of the worker, per ADR 0012.
-    LaunchBackgroundTask([this, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy, required, cancel,
-                          queueOnNetworkFailure]() {
+    LaunchBackgroundTask([this, claim, promise, target, mutations, cacheOwner, cache, draftCopy, catalogCopy, required,
+                          cancel, queueOnNetworkFailure]() {
+        if (!claim->TakeForRun()) {
+            return;
+        }
         const std::string& cacheBackendKey = target.BackendKey;
         // Cooperative cancel (WS-A): if the owner abandoned this create (bulk-import
         // `.clear()` / window-close / shutdown) before the worker started, return a
@@ -190,18 +249,8 @@ std::future<IssueCreateResult> AppController::LaunchIssueCreate_(const IssueDraf
             promise->set_value(std::move(cancelled));
             return;
         }
-        IssueCreateResult result;
-        if (smatchet::cache_keys::HoldsLiveWrite(ConfigManager::Load(), cacheBackendKey, draftCopy.QueuedAccount)) {
-            // The client would send it as whoever the settings name by now. Queued, it waits for its own account.
-            result.Error = "Not created: the account of the API key has changed or is not known yet.";
-            result.ErrorTransient = true;
-        } else if (offlineQueue_) {
-            // Staged files go through their checked copies, and the files the issue did not get are queued.
-            result =
-                offlineQueue_->RunLiveCreate(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
-        } else {
-            result = RunCreateWithoutStagedFiles(*mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
-        }
+        IssueCreateResult result =
+            SendLiveDraft(offlineQueue_.get(), *mutations, cache, cacheBackendKey, draftCopy, required, *catalogCopy);
         result.QueuedAccount = draftCopy.QueuedAccount;
         if (queueOnNetworkFailure && IsOfflineQueueableFailure(result) && !cancel.IsCancelled() && offlineQueue_) {
             // Pillar 6: unreachable tracker — queue the (pruned) draft for replay, off the UI thread,
