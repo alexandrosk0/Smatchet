@@ -1,5 +1,7 @@
 // Field-edit write path (SubmitFieldEditOrQueue): rules in Source/Core/src/Sync/AGENTS.md § Invariants.
 #include "AppController.h"
+#include "AppControllerImpl.h" // unappliedFieldEdits_
+#include "LuaAutomationHost.h"
 #include "CatalogOfflinePolicyPure.h"
 #include "ComponentOptionsPickPure.h" // CatalogIsRowProject: the one scope comparison the catalog and the grid share
 #include "GridContextFieldCatalogOps.h"
@@ -9,7 +11,8 @@
 #include "IssueTransitionsCacheService.h" // transitions delegators forward to transitions_.
 #include "ITrackerIssueMutations.h" // fan-in Phase 2: AppController.h fwd-decls it now; this TU calls Mutations() methods.
 #include "LocalCacheManager.h" // direct: AppController.h now fwd-decls LocalCacheManager (fan-in Phase 1); this TU calls Cache-> methods.
-#include "LookupPayloadsPure.h"       // lookup_cache kinds + the user roster codec (Pillar 6).
+#include "LookupPayloadsPure.h" // lookup_cache kinds + the user roster codec (Pillar 6).
+#include "ScopeExit.h"
 #include "Sync/CatalogRestorePure.h"  // which snapshot keys the startup restore tries, and when it may apply
 #include "Sync/LookupFreshnessPure.h" // a restored snapshot inside its lifetime is current, not an offline stand-in
 #include "Sync/PaneRowRule.h"
@@ -1805,7 +1808,9 @@ FieldEditCommitRequest AppController::BuildFieldEditRequest_(const PendingAction
         const auto ticketIt = std::find_if(tickets->begin(), tickets->end(),
                                            [&issueId](const CachedTicket& ticket) { return ticket.id == issueId; });
         if (ticketIt != tickets->end()) {
-            FieldEditPipelineService::CaptureTicketSnapshots(*ticketIt, true, req);
+            CachedTicket ticket = *ticketIt;
+            impl_->unappliedFieldEdits_.ApplyTo(req.Target.BackendKey, ticket);
+            FieldEditPipelineService::CaptureTicketSnapshots(ticket, true, req);
         }
     }
     return req;
@@ -1861,7 +1866,9 @@ void AppController::SubmitFieldEditBatch(const PendingActionTarget& target, cons
         row.IssueId = issueId;
         const std::unordered_map<std::string, const CachedTicket*>::const_iterator it = byId.find(issueId);
         if (it != byId.end()) {
-            FieldEditPipelineService::CaptureTicketSnapshots(*it->second, true, row);
+            CachedTicket ticket = *it->second;
+            impl_->unappliedFieldEdits_.ApplyTo(batch.Target.BackendKey, ticket); // as BuildFieldEditRequest_ does
+            FieldEditPipelineService::CaptureTicketSnapshots(ticket, true, row);
         }
         batch.Rows.push_back(static_cast<const FieldEditRowRequest&>(row));
     }
@@ -1870,8 +1877,10 @@ void AppController::SubmitFieldEditBatch(const PendingActionTarget& target, cons
         if (!shown) {
             return;
         }
-        for (const CachedTicket& ticket : *shown) {
-            if (ticket.id == stale.IssueId) {
+        for (const CachedTicket& candidate : *shown) {
+            if (candidate.id == stale.IssueId) {
+                CachedTicket ticket = candidate;
+                impl_->unappliedFieldEdits_.ApplyTo(batch.Target.BackendKey, ticket);
                 FieldEditPipelineService::RefreshSnapshots(ticket, batch.Field.Id, stale);
                 return;
             }
@@ -1905,22 +1914,43 @@ PendingActionSubmitResult AppController::FinishFieldEditSubmit_(const PendingAct
     // The local update and the probe request touch UI-thread state: run them there.
     const PendingActionTarget applyTarget = target;
     const bool probeNow = outcome.QueuedAfterTransportFailure;
-    std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow]() {
+    const bool applyHere = IsOnUiThread();
+    const std::uint64_t unapplied =
+        applyHere ? 0U
+                  : impl_->unappliedFieldEdits_.Add(applyTarget.BackendKey, issueId, outcome.Apply.UpdatedDisplayValues,
+                                                    outcome.Apply.UpdatedRichValues);
+    std::function<void()> applyOnUi = [this, applyTarget, issueId, apply = std::move(outcome.Apply), probeNow,
+                                       unapplied]() {
+        bool afterSave = false;
+        const smatchet::ScopeExit forget([this, unapplied, &afterSave]() {
+            if (!afterSave) {
+                impl_->unappliedFieldEdits_.Remove(unapplied);
+            }
+        });
         const VoidResult applied = fieldEdit_->ApplyFieldEditResult(applyTarget, issueId, apply);
         if (!applied.has_value()) {
             LOG_WARN("AppController::SubmitFieldEditOrQueue local update failed issue=%s: %s", issueId.c_str(),
                      applied.error().c_str());
+        } else if (unapplied != 0U) {
+            // The saves of edits applied just before put their whole row into the grid again, without this edit's
+            // value, until its own save lands. So the entry ends behind that save, in the same queue.
+            afterSave =
+                ticketSaves_.Post([this, unapplied]() { impl_->unappliedFieldEdits_.Remove(unapplied); }).empty();
         }
         if (probeNow) {
             RequestTrackerProbeNow();
         }
     };
-    if (IsOnUiThread()) {
+    if (applyHere) {
         applyOnUi();
     } else {
-        PostToMainThread(std::move(applyOnUi));
+        PostCompletionToMainThread(std::move(applyOnUi)); // it also ends the edit's `unapplied` entry
     }
     return result;
+}
+
+void AppController::AddUnappliedFieldEdits(const PendingActionTarget& target, CachedTicket& ticket) const {
+    impl_->unappliedFieldEdits_.ApplyTo(target.BackendKey, ticket);
 }
 
 FieldEditCommitOutcome AppController::CommitOrQueueFieldEdit(const FieldEditCommitRequest& req) {

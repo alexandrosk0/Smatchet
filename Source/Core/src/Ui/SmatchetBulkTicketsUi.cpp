@@ -15,6 +15,7 @@
 #include "Ui/GuardedFutureGet.h"
 #include "Ui/BulkImportAbandon.h"
 #include "Ui/BulkImportStatusPure.h"
+#include "Ui/PendingActionSubmitAsync.h"
 #include "Ui/SmatchetDialogScope.h"
 #include "Ui/SmatchetInput.h"
 #include "SmatchetWindowExpand.h"
@@ -243,7 +244,8 @@ void BulkImportReapCompletions(AppController& app, UiDrawSession& d) {
         if (r.Ok) {
             d.bulkImportStatus[i] = smatchet::ui::bulkimport::DoneStatus(r);
         } else if (r.QueuedOfflineId > 0) {
-            d.bulkImportStatus[i] = smatchet::ui::bulkimport::QueuedOfflineStatus(r.QueuedOfflineId);
+            d.bulkImportStatus[i] = smatchet::ui::bulkimport::QueuedOfflineStatus(
+                r.QueuedOfflineId, smatchet::ui::WaitsForSettingsText(r.HeldForAccount, r.HeldForSite));
         } else {
             // A create that may have landed is not resent by a re-run (it could duplicate the issue).
             std::string msg = IsAmbiguousCreateFailure(r)
@@ -620,7 +622,15 @@ void DrawBulkImportPreviewRow(AppController& app, UiDrawSession& d, size_t i,
     if (!row.Error.empty() && (i >= d.bulkImportStatus.size() || d.bulkImportStatus[i].empty())) {
         ImGui::TextColored(SmatchetTheme::GetActiveSemanticColors().ErrorText, "%s", row.Error.c_str());
     } else {
+        const bool clipped = ImGui::CalcTextSize(status).x > ImGui::GetContentRegionAvail().x;
         ImGui::TextUnformatted(status);
+        if (clipped && ImGui::IsItemHovered(ImGuiHoveredFlags_ForTooltip | ImGuiHoveredFlags_AllowWhenDisabled)) {
+            ImGui::BeginTooltip();
+            ImGui::PushTextWrapPos(ImGui::GetFontSize() * 42.0f);
+            ImGui::TextUnformatted(status);
+            ImGui::PopTextWrapPos();
+            ImGui::EndTooltip();
+        }
     }
 
     if (noopRow) {

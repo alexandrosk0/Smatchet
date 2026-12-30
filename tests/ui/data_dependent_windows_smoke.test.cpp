@@ -113,9 +113,10 @@
 #include "RecentSelections.h"       // the project picker lists a recent project before any fetch
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
-#include "TicketGridModel.h"             // TicketGridColumn — the draft-row keys host table (case 7b)
+#include "TicketGridModel.h" // TicketGridColumn — the draft-row keys host table (case 7b)
 #include "ToastHistoryTestHelpers.h"
 #include "Tracker/IssueCreatePipeline.h" // IssueCreateResult — a finished create handed to the draft row
+#include "Ui/PendingActionSubmitAsync.h" // WaitsForSettingsText
 #include "Ui/SmatchetGridUiSupport.h"    // RenderNewIssueDraftRow
 #include "Ui/SmatchetSubmitKeys.h"       // KeyHintDrawnForTest
 #include "UiTestWriteScope.h"            // the fresh profile is read-only, which refuses a create
@@ -128,6 +129,7 @@
 
 #include <nlohmann/json.hpp>
 
+#include <algorithm>
 #include <chrono>
 #include <cstdlib> // getenv — fixture-env gate (case 7)
 #include <future>
@@ -204,7 +206,7 @@ bool UiTestWithLocalCache() {
 //                 uses the full buffer; for windows with "###id" only the suffix
 //                 matters for FindWindowByName).
 // `childItemRef` — bare item label (resolved relative to SetRef(windowTitle)).
-void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::* openFlag, bool UiDrawSession::* focusFlag,
+void RunWindowRenderSmoke(ImGuiTestContext* ctx, bool UiDrawSession::*openFlag, bool UiDrawSession::*focusFlag,
                           const char* windowTitle, const char* childItemRef) {
     const AppController* app = SmatchetActiveUiTestAppController();
     if (app == nullptr) {
@@ -1008,6 +1010,41 @@ void RegisterNewIssueDraftRowKeptDraftSettled(ImGuiTestEngine* engine) {
         ctx->Yield(2);
         IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
         IM_CHECK_STR_EQ_NO_RET(KeptDraftText("newissue.row", scope.c_str()).c_str(), "");
+
+        // Queued because the settings changed: a warning says so, and the row closes like a sent one.
+        const char* const reasons[] = {nullptr, smatchet::ui::WaitsForSettingsText(true, false),
+                                       smatchet::ui::WaitsForSettingsText(false, true)};
+        for (int n = 0; n < 6; ++n) {
+            const char* const reason = reasons[n % 3];
+            const bool closedMeanwhile = n >= 3; // by a view change: then a toast is all the user sees
+            if (!OpenDraftWithNewIssueButton(ctx)) {
+                s_drawDraftRowHost = false;
+                return;
+            }
+            SmatchetToastManager::Instance().ClearHistory();
+            std::promise<IssueCreateResult> create;
+            g_ui.newIssueCreateFuture = create.get_future();
+            g_ui.newIssueCreateInFlight = true;
+            ctx->Yield();
+            if (closedMeanwhile) {
+                CancelUnfinishedNewIssueForGridChange(g_ui);
+                ctx->Yield();
+            }
+            IssueCreateResult queued;
+            queued.QueuedOfflineId = 7;
+            queued.HeldForAccount = reason == reasons[1];
+            queued.HeldForSite = reason == reasons[2];
+            create.set_value(queued);
+            ctx->Yield(2);
+            IM_CHECK_NO_RET(!g_ui.newIssueDraftActive);
+            for (const char* const text : {reasons[1], reasons[2]}) {
+                const ToastHistoryEntry* const toast = toast_ui_test::FindToast(text);
+                IM_CHECK_EQ_NO_RET(toast != nullptr, text == reason);
+                IM_CHECK_NO_RET(toast == nullptr || toast->Type == ToastType::Warning);
+            }
+            const bool saysOffline = toast_ui_test::FindToast("Offline detected") != nullptr;
+            IM_CHECK_EQ_NO_RET(saysOffline, reason == nullptr);
+        }
 
         // A create that may have gone through, finishing after a view change closed the row.
         if (!OpenDraftWithNewIssueButton(ctx)) {

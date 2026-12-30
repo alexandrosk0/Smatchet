@@ -363,7 +363,7 @@ TEST_CASE("LocalCacheManager: DeletePendingCreate / DeleteDeadPendingCreate remo
     fix.Ref().ArchivePendingCreate(id2, "test", "");
     auto dead = fix.Ref().LoadDeadPendingCreates();
     REQUIRE(dead.size() == 1);
-    fix.Ref().DeleteDeadPendingCreate(dead[0].DeadId);
+    fix.Ref().DeleteDeadPendingCreates({dead[0].DeadId});
     CHECK(fix.Ref().LoadDeadPendingCreates().empty());
 }
 
@@ -491,7 +491,7 @@ TEST_CASE("LocalCacheManager: DeleteDeadPendingFieldEdit removes archive by dead
     fix.Ref().ArchivePendingFieldEdit(id, "test", "");
     auto dead = fix.Ref().LoadDeadPendingFieldEdits();
     REQUIRE(dead.size() == 1);
-    fix.Ref().DeleteDeadPendingFieldEdit(dead[0].DeadId);
+    fix.Ref().DeleteDeadPendingFieldEdits({dead[0].DeadId});
     CHECK(fix.Ref().LoadDeadPendingFieldEdits().empty());
 }
 

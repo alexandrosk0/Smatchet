@@ -120,11 +120,15 @@ enum class QueuedHold {
 
 /// Whether a write queued under `key` with the mark `storedMark` may be sent with `cfg`. The Plane, GitHub and Linear
 /// clients send to whatever site the settings name at that moment, so a write waits while `cfg` names another one than
-/// `key` does; a Jira client keeps to its own site. A Linear write also needs the same workspace and user.
-QueuedHold ClassifyQueuedWrite(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark);
+/// `key` does; a Jira client keeps to its own site. A GitHub issue key and create name their repo, so only the host
+/// counts there, and for a Projects v2 field (`fieldId`, field edits only) the owner of the project as well. A Linear
+/// write also needs the same workspace and user.
+QueuedHold ClassifyQueuedWrite(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                               const std::string& fieldId = std::string());
 
 /// ClassifyQueuedWrite for the user to read; empty when it may be sent.
-std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark);
+std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                                  const std::string& fieldId = std::string());
 
 /// Whether a write made under `key` with `mark` must be queued instead of sent now, because `cfg` names another account
 /// by the time it is its turn.
@@ -133,8 +137,10 @@ bool HoldsLiveWrite(const TrackerConfig& cfg, const std::string& key, const std:
 /// Whether two marks name one account, as far as the accounts in `cfg` tell.
 bool SameQueuedAccount(const TrackerConfig& cfg, const std::string& markA, const std::string& markB);
 
-/// The site half of QueuedWriteHoldReason. A replay loop asks for the whole of it.
-std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key);
+/// The site half of QueuedWriteHoldReason; the workspace and user of a Linear write are the other half. A replay loop
+/// asks for the whole of it.
+std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key,
+                                 const std::string& fieldId = std::string());
 
 /// True when `key` names a GitHub server and `cfg` names another one. The repository may differ: an issue key holds its
 /// own. For a write made now, which GitHubClient would send to the server of `cfg`. Also true when the address in `cfg`

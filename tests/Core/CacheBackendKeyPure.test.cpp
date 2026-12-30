@@ -440,6 +440,43 @@ TEST_CASE("ConfigNamesOtherGitHubServer: only the server counts, not the reposit
     }
 }
 
+TEST_CASE("QueuedWriteHoldReason: a GitHub write waits for its server, a Projects v2 field also for its owner") {
+    using smatchet::cache_keys::QueuedSiteHoldReason;
+    using smatchet::cache_keys::QueuedWriteHoldReason;
+    TrackerConfig cfg;
+    cfg.GitHubOwner = "octo";
+    cfg.GitHubRepo = "one";
+    // An issue key and a create name their repo, so only the host decides where they go.
+    CHECK(QueuedSiteHoldReason(cfg, "GitHub@api.github.com/octo/two").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/other/two", "", "labels").empty());
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@ghe.example.com/octo/one").empty());
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, "GitHub@api.github.com.example.com/octo/one").empty());
+    // A Projects v2 field belongs to the project of the configured owner.
+    CHECK(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/octo/two", "", "pv2.sprint").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/other/two", "", "pv2.sprint").empty());
+    CHECK_FALSE(QueuedWriteHoldReason(cfg, "GitHub@api.github.com/octo-two/one", "", "pv2.sprint").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Jira@elsewhere.example.com#0123456789ab", "").empty());
+    CHECK(QueuedWriteHoldReason(cfg, "Plane", "").empty());
+}
+
+TEST_CASE("QueuedSiteHoldReason: another account of the same Linear team is not another site") {
+    using smatchet::cache_keys::QueuedSiteHoldReason;
+    TrackerConfig cfg;
+    cfg.TrackerType = "Linear";
+    cfg.LinearTeamKey = "ENG";
+    cfg.LinearApiKey = "lin_api_one";
+    const std::string key = TrackerCacheBackendKey(cfg);
+    const std::string mark = smatchet::cache_keys::QueuedAccountMark(cfg, key);
+    CHECK(QueuedSiteHoldReason(cfg, key).empty());
+    CHECK_FALSE(smatchet::cache_keys::HoldsLiveWrite(cfg, key, mark));
+    cfg.LinearApiKey = "lin_api_two";
+    REQUIRE(TrackerCacheBackendKey(cfg) != key);
+    CHECK(QueuedSiteHoldReason(cfg, key).empty());
+    CHECK(smatchet::cache_keys::HoldsLiveWrite(cfg, key, mark)); // the account's half says so
+    cfg.LinearTeamKey = "OPS";
+    CHECK_FALSE(QueuedSiteHoldReason(cfg, key).empty());
+}
+
 TEST_CASE("ConfigNamesCacheKeySite: an answer may be saved under a key only while the settings name its site") {
     using smatchet::cache_keys::ConfigNamesCacheKeySite;
     TrackerConfig cfg;
@@ -795,7 +832,9 @@ TEST_CASE("ClassifyQueuedWrite: the other trackers wait for their site only") {
     cfg.GitHubOwner = "octo";
     cfg.GitHubRepo = "one";
     CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/one", "") == QueuedHold::None);
-    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/two", "") == QueuedHold::OtherSite);
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/octo/two", "") == QueuedHold::None); // the key names its repo
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@ghe.example.com/octo/one", "") == QueuedHold::OtherSite);
+    CHECK(ClassifyQueuedWrite(cfg, "GitHub@api.github.com/other/two", "", "pv2.sprint") == QueuedHold::OtherSite);
     CHECK(ClassifyQueuedWrite(cfg, "Jira@elsewhere.example.com#0123456789ab", "") == QueuedHold::None);
     CHECK(ClassifyQueuedWrite(cfg, "Plane", "") == QueuedHold::None);
     CHECK_FALSE(HoldsLiveWrite(cfg, "GitHub@api.github.com/octo/two", "")); // its client refuses by itself

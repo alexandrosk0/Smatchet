@@ -319,8 +319,9 @@ bool ReadAnswersForCacheKey(const TrackerConfig& cfg, const std::string& key) {
 
 namespace {
 
-const char* const kNoAccount = "none";       // the mark of a write made while no API key was set
-const char* const kKnownAccountMark = "a1:"; // then "<workspace>:<user>"
+constexpr char kProjectFieldPrefix[] = "pv2."; // GitHubProjectsV2Pure.h: a field of the owner's project
+const char* const kNoAccount = "none";         // the mark of a write made while no API key was set
+const char* const kKnownAccountMark = "a1:";   // then "<workspace>:<user>"
 
 struct MarkedAccount {
     std::string Workspace;
@@ -366,8 +367,13 @@ MarkedAccount AccountOfKey(const TrackerConfig& cfg, const std::string& key) {
     return out;
 }
 
+// Whether `cfg` names the site and team of a Linear cache key, whoever its account is.
+bool NamesLinearSite(const TrackerConfig& cfg, const std::string& key) {
+    return key == "Linear" || IsSameLinearTeam(cfg, key);
+}
+
 QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key, const std::string& mark) {
-    if (key != "Linear" && !IsSameLinearTeam(cfg, key)) {
+    if (!NamesLinearSite(cfg, key)) {
         return QueuedHold::OtherSite;
     }
     const std::string keyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
@@ -410,6 +416,15 @@ QueuedHold ClassifyLinearWrite(const TrackerConfig& cfg, const std::string& key,
     return clientSends ? QueuedHold::None : QueuedHold::NotIdentifiedYet;
 }
 
+// True when a GitHub write queued under `key` goes where it was written for: see QueuedWriteHoldReason.
+bool GitHubSendsToSite(const TrackerConfig& cfg, const std::string& key, const std::string& fieldId) {
+    std::string site = "GitHub@" + HostOr(cfg.GitHubBaseUrl, kGitHubDefaultApiHost) + "/";
+    if (fieldId.compare(0, sizeof(kProjectFieldPrefix) - 1, kProjectFieldPrefix) == 0) {
+        site += LowerTrimmed(cfg.GitHubOwner) + "/";
+    }
+    return key.compare(0, site.size(), site) == 0;
+}
+
 } // namespace
 
 std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) {
@@ -426,11 +441,12 @@ std::string QueuedAccountMark(const TrackerConfig& cfg, const std::string& key) 
                : keyHash;
 }
 
-QueuedHold ClassifyQueuedWrite(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
+QueuedHold ClassifyQueuedWrite(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                               const std::string& fieldId) {
     if (CacheBackendKeyKind(key) == "Linear") {
         return ClassifyLinearWrite(cfg, key, storedMark);
     }
-    return QueuedSiteHoldReason(cfg, key).empty() ? QueuedHold::None : QueuedHold::OtherSite;
+    return QueuedSiteHoldReason(cfg, key, fieldId).empty() ? QueuedHold::None : QueuedHold::OtherSite;
 }
 
 bool HoldsLiveWrite(const TrackerConfig& cfg, const std::string& key, const std::string& mark) {
@@ -451,44 +467,34 @@ bool SameQueuedAccount(const TrackerConfig& cfg, const std::string& markA, const
     return a.IsKnown() && a.Workspace == b.Workspace && a.User == b.User;
 }
 
-std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key) {
+std::string QueuedSiteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& fieldId) {
+    const std::string kind = CacheBackendKeyKind(key);
     // GitHubClient refuses these (ConfigNamesOtherGitHubServer), so a replay would only spend its attempts.
-    if (CacheBackendKeyKind(key) == "GitHub" && key != "GitHub" && GitHubAddressIsUnclear(cfg)) {
+    if (kind == "GitHub" && key != kind && GitHubAddressIsUnclear(cfg)) {
         return "Waiting: the GitHub address in the settings holds a login, a space or another character that does not "
                "belong there. Correct it in Preferences to send this.";
     }
-    if (CacheBackendKeyKind(key) == "Jira" || ConfigNamesCacheKeySite(cfg, key)) {
+    // A Linear key also names the account, which is not the site's half of the question.
+    const bool sameSite = kind == "Linear" ? NamesLinearSite(cfg, key) : ConfigNamesCacheKeySite(cfg, key);
+    if (kind == "Jira" || sameSite || (kind == "GitHub" && GitHubSendsToSite(cfg, key, fieldId))) {
         return std::string();
     }
     return "Waiting: this was written for " + DescribeCacheBackendKey(key) + ", but the settings name another site.";
 }
 
 bool ConfigNamesOtherGitHubServer(const TrackerConfig& cfg, const std::string& key) {
-    // "GitHub@<host>/<owner>/<repo>"; a bare "GitHub" names no server.
-    const std::string::size_type repo = key.rfind('/');
-    if (CacheBackendKeyKind(key) != "GitHub" || repo == std::string::npos || repo == 0) {
-        return false;
-    }
-    const std::string::size_type owner = key.rfind('/', repo - 1);
-    if (owner == std::string::npos) {
-        return false;
-    }
-    if (GitHubAddressIsUnclear(cfg)) {
-        return true;
-    }
-    TrackerConfig sameRepo = cfg;
-    sameRepo.GitHubOwner = key.substr(owner + 1, repo - owner - 1);
-    sameRepo.GitHubRepo = key.substr(repo + 1);
-    return !ConfigNamesCacheKeySite(sameRepo, key);
+    // "GitHub@<host>/<owner>/<repo>"; any other key names no server.
+    return CacheBackendKeyKind(key) == "GitHub" && std::count(key.begin(), key.end(), '/') >= 2 &&
+           !QueuedSiteHoldReason(cfg, key).empty();
 }
 
-std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark) {
-    switch (ClassifyQueuedWrite(cfg, key, storedMark)) {
+std::string QueuedWriteHoldReason(const TrackerConfig& cfg, const std::string& key, const std::string& storedMark,
+                                  const std::string& fieldId) {
+    switch (ClassifyQueuedWrite(cfg, key, storedMark, fieldId)) {
     case QueuedHold::None:
         return std::string();
     case QueuedHold::OtherSite:
-        return "Waiting: this was written for " + DescribeCacheBackendKey(key) +
-               ", but the settings name another site.";
+        return QueuedSiteHoldReason(cfg, key, fieldId);
     case QueuedHold::NoApiKey:
         return "Waiting: no Linear API key is set.";
     case QueuedHold::NotIdentifiedYet:
