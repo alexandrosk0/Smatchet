@@ -49,7 +49,7 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
         while (HoldFirstScan && call == 1 && !Cancelled.load() && std::chrono::steady_clock::now() < deadline) {
             std::this_thread::sleep_for(std::chrono::milliseconds(1));
         }
-        std::vector<TrackerActivityEntry> entries;
+        std::vector<TrackerActivityEntry> entries = Feed;
         if (HasActivity) {
             entries.emplace_back(); // no timestamp, so the day filter keeps it, and no URL
             entries.back().IssueKey = "OPS-1";
@@ -88,6 +88,7 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
     }
 
     bool HoldFirstScan = false;
+    std::vector<TrackerActivityEntry> Feed;
     bool HasActivity = false;
     int FailedMemberCall = 0;
     std::atomic<bool> Cancelled{false};
@@ -523,4 +524,81 @@ TEST_CASE("User Info: Reload while the tracker is offline sends nothing, and wor
         ImGui::ActivateItemByID(ImHashStr("Retry", 0, group));
         return backend->MemberCalls.load() == 2;
     }));
+}
+
+namespace {
+
+/// Whether the menu of activity row `row` is drawn when it is open. It is only while the row itself is.
+bool RowMenuDrawn(UserInfoFixture& f, const ImGuiWindow& window, int row) {
+    const ImGuiID menu = ImHashStr("act_row_menu", 0, ImHashData(&row, sizeof(row), window.ID));
+    char name[32];
+    std::snprintf(name, sizeof(name), "##Popup_%08x", menu);
+    for (int i = 0; i < 3; ++i) {
+        f.gui.Frame([&]() {
+            if (!ImGui::IsPopupOpen(menu, ImGuiPopupFlags_None)) {
+                ImGui::OpenPopupEx(menu);
+            }
+            f.window.DrawWindow(f.app, f.session, &f.session.showUserInfo);
+        });
+    }
+    const ImGuiWindow* const popup = ImGui::FindWindowByName(name);
+    const bool drawn = popup != nullptr && popup->Active;
+    f.gui.Frame([&]() {
+        ImGui::ClosePopupsOverWindow(nullptr, false);
+        f.window.DrawWindow(f.app, f.session, &f.session.showUserInfo);
+    });
+    return drawn;
+}
+
+/// The pixels of height over which the mouse meets activity row `row` under the name `label`; 0 when there is none.
+int RowSpan(UserInfoFixture& f, const ImGuiWindow& window, int row, const std::string& label) {
+    const ImGuiID id = ImHashStr(label.c_str(), 0, ImHashData(&row, sizeof(row), window.ID));
+    int span = 0;
+    for (int y = 0; y < 850; ++y) {
+        ImGui::GetIO().AddMousePosEvent(200.0f, static_cast<float>(y));
+        f.Draw();
+        span += ImGui::GetCurrentContext()->HoveredId == id ? 1 : 0;
+    }
+    return span;
+}
+
+} // namespace
+
+TEST_CASE("User Info: the activity list leaves out what is older than the day filter") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    for (const char* const timestamp : {"2001-01-01T10:00:00", "", "2999-01-01T10:00:00"}) {
+        TrackerActivityEntry entry;
+        entry.Timestamp = timestamp;
+        entry.IssueKey = "OPS-1";
+        backend->Feed.push_back(std::move(entry));
+    }
+    SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->ActivityReturns.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    ImGui::SetWindowSize(window, ImVec2(900.0f, 850.0f));
+    f.DrawFor(50);
+    CHECK_FALSE(RowMenuDrawn(f, *window, 0));
+    CHECK(RowMenuDrawn(f, *window, 1)); // no time of its own, so it stays
+    CHECK(RowMenuDrawn(f, *window, 2));
+}
+
+TEST_CASE("User Info: how an activity row shows a text with line breaks") {
+    UserInfoFixture f;
+    const auto backend = f.AddPane("jira");
+    TrackerActivityEntry entry;
+    entry.IssueKey = "OPS-1";
+    entry.ActionLabel = "edit";
+    entry.Details = "one\ntwo";
+    backend->Feed.push_back(std::move(entry));
+    SmatchetUserInfoUi::Open(f.session, "jira", "Jo", std::string(), "acc-jo");
+    REQUIRE(f.DrawUntil([&]() { return backend->ActivityReturns.load() == 1; }));
+    ImGuiWindow* const window = ImGui::FindWindowByName("User Info");
+    REQUIRE(window != nullptr);
+    ImGui::SetWindowPos(window, ImVec2(0.0f, 0.0f));
+    ImGui::SetWindowSize(window, ImVec2(900.0f, 850.0f));
+    f.DrawFor(50);
+    const int twoLines = static_cast<int>(ImGui::GetFontSize() * 2.0f);
+    CHECK(RowSpan(f, *window, 0, "  OPS-1  edit  one\ntwo") >= twoLines);
 }
