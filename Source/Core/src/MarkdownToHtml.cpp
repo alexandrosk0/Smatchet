@@ -4,6 +4,7 @@
 
 #include "MarkdownConvert.h"
 #include "MarkdownConvert_Internal.h"
+#include "MarkdownTableCellPure.h"
 
 #include "Logger.h"
 
@@ -122,9 +123,11 @@ int HtmlEnterBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
         break;
     case MD_BLOCK_TH:
         b.out << "<th>";
+        b.inTableCell = true;
         break;
     case MD_BLOCK_TD:
         b.out << "<td>";
+        b.inTableCell = true;
         break;
     default:
         break;
@@ -177,9 +180,11 @@ int HtmlLeaveBlock(MD_BLOCKTYPE type, void* detail, void* userdata) {
         break;
     case MD_BLOCK_TH:
         b.out << "</th>";
+        b.inTableCell = false;
         break;
     case MD_BLOCK_TD:
         b.out << "</td>";
+        b.inTableCell = false;
         break;
     default:
         break;
@@ -280,6 +285,12 @@ int HtmlTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* 
         // See note in AdfTextCallback — emit a real line break so single-Enter behaves
         // intuitively in the editor rather than collapsing to a space.
         b.out << "<br/>";
+        return 0;
+    }
+    if (b.inTableCell && type == MD_TEXT_NORMAL) {
+        MarkdownTableCell::SplitAtBreaks(
+            text, size, [&b](const char* piece, std::size_t length) { HtmlEscape(b.out, std::string(piece, length)); },
+            [&b](bool) { b.out << "<br/>"; });
         return 0;
     }
     const std::string txt(text, size);
