@@ -159,13 +159,22 @@ endfunction()
 # A git clone has no time limit of its own: when the server stops sending, the configure step waits
 # until the CI job is cancelled. With these two variables git gives up after a minute without data,
 # and FetchContent's clone script tries again (three times in all). They reach git because every
-# child process of this configure inherits them. A value set by the caller wins.
+# child process of this configure inherits them. A variable the caller has set is kept; http.lowSpeed*
+# from the git configuration is not, because git lets the environment win.
+# They count once the connection is up: a server that goes silent during the TLS handshake costs 300
+# seconds a try, a limit of libcurl for which git has no setting.
 function(smatchet_limit_stalled_git_transfers)
-    if(NOT DEFINED ENV{GIT_HTTP_LOW_SPEED_LIMIT} AND NOT DEFINED ENV{GIT_HTTP_LOW_SPEED_TIME})
+    if(NOT DEFINED ENV{GIT_HTTP_LOW_SPEED_LIMIT})
         set(ENV{GIT_HTTP_LOW_SPEED_LIMIT} 1) # bytes per second: slow is fine, silent is not
+    endif()
+    if(NOT DEFINED ENV{GIT_HTTP_LOW_SPEED_TIME})
         set(ENV{GIT_HTTP_LOW_SPEED_TIME} 60) # seconds
     endif()
 endfunction()
+
+# Time limits of an archive download, in seconds: without data, and for one try as a whole. The second
+# also covers the TLS handshake, which the first does not. CMake makes up to six tries after a timeout.
+set(SMATCHET_ARCHIVE_TIME_LIMITS INACTIVITY_TIMEOUT 60 TIMEOUT 120)
 
 # nlohmann/json pin: the release archive (111 KB: headers, CMake files, natvis, licence), because a
 # clone brings the whole history of a header-only library (331 MB). Its files are the ones of the
@@ -180,7 +189,7 @@ function(smatchet_declare_json)
     FetchContent_Declare(json
         URL "https://github.com/nlohmann/json/releases/download/v${SMATCHET_JSON_VERSION}/json.tar.xz"
         URL_HASH "SHA256=${SMATCHET_JSON_SHA256}"
-        INACTIVITY_TIMEOUT 60
+        ${SMATCHET_ARCHIVE_TIME_LIMITS}
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 endfunction()
 
@@ -202,7 +211,7 @@ function(smatchet_declare_curl)
     FetchContent_Declare(curl
         URL "https://github.com/curl/curl/releases/download/curl-${_curl_tag}/curl-${SMATCHET_CURL_VERSION}.tar.xz"
         URL_HASH "SHA256=${SMATCHET_CURL_SHA256}"
-        INACTIVITY_TIMEOUT 60
+        ${SMATCHET_ARCHIVE_TIME_LIMITS}
         DOWNLOAD_EXTRACT_TIMESTAMP FALSE)
 
     # TLS backend. cpr 1.9.2 selects it with the pre-7.81 option names (CMAKE_USE_SCHANNEL,

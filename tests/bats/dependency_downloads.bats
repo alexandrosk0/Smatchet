@@ -33,7 +33,7 @@ smatchet_limit_stalled_git_transfers()
 execute_process(COMMAND "\${CMAKE_COMMAND}" -E environment OUTPUT_VARIABLE _env)
 string(REGEX MATCHALL "GIT_HTTP_LOW_SPEED_[A-Z]+=[0-9]+" _found "\${_env}")
 list(SORT _found)
-message(STATUS "limits: \${_found}")
+message(STATUS "limits: \${_found} end")
 CMAKE
     cmake -P "$W/limits.cmake"
 }
@@ -64,12 +64,15 @@ PY
 @test "a git clone of the configure gives up after a minute without data" {
     run _limits
     [ "$status" -eq 0 ] || { echo "$output"; false; }
-    [[ "$output" == *"limits: GIT_HTTP_LOW_SPEED_LIMIT=1;GIT_HTTP_LOW_SPEED_TIME=60"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"limits: GIT_HTTP_LOW_SPEED_LIMIT=1;GIT_HTTP_LOW_SPEED_TIME=60 end"* ]] || { echo "$output"; false; }
 }
 
 @test "limits set by the caller are kept" {
     GIT_HTTP_LOW_SPEED_LIMIT=500 GIT_HTTP_LOW_SPEED_TIME=7 run _limits
-    [[ "$output" == *"limits: GIT_HTTP_LOW_SPEED_LIMIT=500;GIT_HTTP_LOW_SPEED_TIME=7"* ]] || { echo "$output"; false; }
+    [[ "$output" == *"limits: GIT_HTTP_LOW_SPEED_LIMIT=500;GIT_HTTP_LOW_SPEED_TIME=7 end"* ]] || { echo "$output"; false; }
+    # Only one of the two set: the other still gets its default, or git applies no limit at all.
+    GIT_HTTP_LOW_SPEED_TIME=7 run _limits
+    [[ "$output" == *"limits: GIT_HTTP_LOW_SPEED_LIMIT=1;GIT_HTTP_LOW_SPEED_TIME=7 end"* ]] || { echo "$output"; false; }
 }
 
 @test "a FetchContent clone from a server that goes silent fails, after three tries" {
@@ -88,6 +91,26 @@ CMAKE
     GIT_HTTP_LOW_SPEED_LIMIT=1 GIT_HTTP_LOW_SPEED_TIME=1 run timeout 90 cmake -S "$W/project" -B "$W/build"
     [ "$status" -ne 0 ] && [ "$status" -ne 124 ] || { echo "status $status"; echo "$output"; false; }
     [ "$(wc -l < "$W/connections")" -ge 3 ] || { cat "$W/connections"; echo "$output"; false; }
+}
+
+@test "both archives are checked against their pinned hash and have time limits" {
+    cat > "$W/archives.cmake" <<CMAKE
+include("$MODULE")
+function(FetchContent_Declare name)
+    message(STATUS "declared \${name}: \${ARGN} end")
+endfunction()
+smatchet_declare_json()
+smatchet_declare_curl()
+CMAKE
+    run cmake -P "$W/archives.cmake"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    local name
+    for name in json curl; do
+        hash="$(sed -n "s/^set(SMATCHET_${name^^}_SHA256 \"\([0-9a-f]\{64\}\)\")\$/\1/p" "$MODULE")"
+        [ -n "$hash" ]
+        grep -Eq "declared $name: URL;https://github.com/[^;]+\.tar\.xz;URL_HASH;SHA256=$hash;INACTIVITY_TIMEOUT;60;TIMEOUT;120;" <<< "$output" \
+            || { echo "$name"; echo "$output"; false; }
+    done
 }
 
 @test "the root CMakeLists sets the limit before the first dependency is fetched" {

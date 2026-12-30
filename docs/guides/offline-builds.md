@@ -13,7 +13,7 @@ This doc shows three options, in order of effort:
 
 ## Dependency inventory
 
-Pinned in [CMakeLists.txt](../../CMakeLists.txt), [cmake/ImGuiTestEngine.cmake](../../cmake/ImGuiTestEngine.cmake), and [tests/CMakeLists.txt](../../tests/CMakeLists.txt):
+Pinned in [CMakeLists.txt](../../CMakeLists.txt), [cmake/SmatchetThirdParty.cmake](../../cmake/SmatchetThirdParty.cmake) (the json and libcurl archives), [cmake/ImGuiTestEngine.cmake](../../cmake/ImGuiTestEngine.cmake), and [tests/CMakeLists.txt](../../tests/CMakeLists.txt):
 
 | FetchContent name | Repo | Pin | Source-of-truth |
 |---|---|---|---|
@@ -29,7 +29,7 @@ Pinned in [CMakeLists.txt](../../CMakeLists.txt), [cmake/ImGuiTestEngine.cmake](
 | `imgui_test_engine` | `ocornut/imgui_test_engine` | `8568767ad4c53d6ce02d65f01a09d30fb630bd80` | `cmake/ImGuiTestEngine.cmake` |
 | `doctest` | `doctest/doctest` | `v2.4.11` | `tests/CMakeLists.txt` |
 
-When in doubt, the canonical answer is `grep -rE "FetchContent_Declare|GIT_REPOSITORY|GIT_TAG" CMakeLists.txt cmake/ tests/`.
+When in doubt, the canonical answer is `grep -rE "FetchContent_Declare|GIT_REPOSITORY|GIT_TAG|set\(SMATCHET_(JSON|CURL)_" CMakeLists.txt cmake/ tests/`.
 
 ## Option 1 — Copy `_deps/` from a peer
 
@@ -49,7 +49,7 @@ Then re-run `cmake --preset ninja-iter-msvc`. FetchContent detects the existing 
 
 - **Same preset name**: `build/ninja-iter-msvc/_deps` does not feed `build/ninja-debug-msvc/_deps`. Each preset has its own copy.
 - **Same compiler + same generator**: a `_deps/` built under MSVC will not reliably feed a Clang preset or vice versa; pre-built object files diverge. Header-only deps (`json`, `ghc_filesystem`, `httplib`, `sol2`, `doctest`) port; compiled deps (`cpr`, `sqlitecpp`, `glfw`, `imgui`, `md4c`, `imgui_test_engine`) do not.
-- **Same `GIT_TAG`**: if the source tree bumps a pin (e.g. `v3.11.3` → `v3.11.4`), the stale `_deps/<name>-src/` will not match. Wipe that subdir and let FetchContent re-fetch.
+- **Same pin**: if the source tree bumps a pin (e.g. md4c `release-0.5.2` → `release-0.5.3`), the stale `_deps/<name>-src/` will not match. Wipe that subdir and let FetchContent re-fetch.
 
 If a deps copy is large or stale, just delete it: `rm -rf build/<preset>/_deps && cmake --preset <preset>`.
 
@@ -127,9 +127,9 @@ The dep's *clone* succeeds; only its *submodule* step dies. Cause: the populate 
 - `export GIT_EXEC_PATH="$(git --exec-path)"` **and** prepend `$(git --exec-path)` to `PATH` before the configure step (GIT_EXEC_PATH alone is not enough — the wrapper resolves siblings via PATH), **or**
 - Use Option 1/2/3 above to skip the clone entirely (seed a clean source tree + `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`).
 
-**`Failed to ... json-populate-gitupdate` after switching to an older branch.** Older branches fetch json with git, and the directory now holds the release archive, which is no git checkout. Delete `.fetchcontent-src/json-src` and `.fetchcontent-src/json-subbuild`, then configure again. The way forward needs nothing: the archive replaces an old checkout by itself.
+**`Failed to ... json-populate-gitupdate` after switching to an older branch.** Older branches fetch json with git, and the directory now holds the release archive, which is no git checkout. Delete `.fetchcontent-src/json-src` and `.fetchcontent-src/json-subbuild`, then configure again. The way forward needs nothing: the archive replaces an old checkout by itself. If the switch to the archive is ever reverted, delete the `.fetchcontent-src` caches in GitHub Actions too, or CI fails the same way.
 
-**A download stalls.** Git gives up after 60 seconds without data and tries twice more; the json and libcurl archives have the same time limit. On a link that is silent for longer, set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` yourself: a value you set wins.
+**A download stalls.** Git gives up after 60 seconds without data and tries twice more. A server that goes silent during the TLS handshake takes 300 seconds a try instead; git has no setting for that. The json and libcurl archives give up after 60 seconds without data and after 120 seconds in all, and CMake tries up to six times. On a link that is silent for longer, set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` in the environment: a value you set there is kept, one from `git config` is not.
 
 **`.fetchcontent-src` cross-worktree cache poisoning.** Configure aborts at the generate step:
 

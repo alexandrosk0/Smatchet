@@ -2906,7 +2906,8 @@ Done in the same PR as the random-walk change (refs #3508): `NextSpawnQuitStep`,
   archive, pinned by hash, would be a much smaller download.
   Outcome: json comes from its release archive (111 KB instead of a 331 MB clone), same version and same files, pinned by
   SHA-256. `smatchet_limit_stalled_git_transfers` in `cmake/SmatchetThirdParty.cmake` lets git give up after 60 seconds without
-  data, for every configure and not only in CI; the json and libcurl archives have the same limit. In CI each dependency is
+  data, for every configure and not only in CI; the json and libcurl archives have that limit and 120 seconds in all. A stall
+  in the TLS handshake of a git clone still takes 300 seconds a try, for which git has no setting. In CI each dependency is
   named before it is fetched. `tests/bats/dependency_downloads.bats` clones from a local server that never answers.
   Status: applied
   Last-reviewed: 2026-12-30

@@ -811,7 +811,7 @@ FetchContent_Declare(ghc_filesystem
     # FetchContent runs `git submodule update --recursive --init` unconditionally;
     # on a fresh worktree/CI cold cache that wrapper dies on "git-sh-setup: file
     # not found" under the vcvars64-stripped PATH. Skip it. Same fix as
-    # json/cpr/httplib.
+    # cpr/httplib.
     GIT_SUBMODULES ""
 )
 
@@ -1204,7 +1204,7 @@ if(SMATCHET_WITH_WHISPER AND SMATCHET_WHISPER_LOCAL_BACKEND)
         # link); FetchContent's unconditional `git submodule update --init`
         # otherwise dies on "git-sh-setup: file not found" under the
         # vcvars64-stripped PATH on a fresh worktree/CI cold cache. Same fix as
-        # json/cpr/httplib.
+        # cpr/httplib.
         GIT_SUBMODULES "")
     FetchContent_MakeAvailable(whisper_cpp)
 endif()
