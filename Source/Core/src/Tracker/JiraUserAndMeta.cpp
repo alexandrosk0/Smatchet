@@ -502,8 +502,10 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::SearchUsersByQuery(co
 }
 
 // ITrackerActivity override (relocated from ITrackerCollaboration — one home per capability).
+// SMATCHET_DEVIATION(rule=duplication; reason=same ITrackerActivity signature and opening guards as the other clients; owner=tracker-backend; revisit=never)
 Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                               const std::string& accountId) {
+                                                                               const std::string& accountId,
+                                                                               const ActivityCancelled& cancelled) {
     using GroupsResult = Result<std::vector<std::string>, TrackerError>;
     std::vector<std::string> outGroupNames;
     std::string outError;
@@ -519,10 +521,11 @@ Result<std::vector<std::string>, TrackerError> JiraClient::FetchUserGroupNames(c
 
     const std::string url =
         base + "/rest/api/3/user?accountId=" + UrlEncode(accountId) + "&expand=groups,applicationRoles";
-    const auto fetched = TrackerGetJsonOrLogError("JiraClient", url, headers, "user lookup",
-                                                  "accountId=" + TruncateForLog(accountId, 40));
+    const auto fetched =
+        TrackerGetJsonOrLogError("JiraClient", url, headers, "user lookup",
+                                 "accountId=" + TruncateForLog(accountId, 40), cpr::Parameters(), cancelled);
     if (!fetched) {
-        return GroupsResult::Err(fetched.error());
+        return GroupsResult::Err(cancelled && cancelled() ? TrackerErrorCancelled() : fetched.error());
     }
 
     try {
@@ -607,7 +610,9 @@ JiraClient::FetchUsersByAccountIds(const TrackerConfig& cfg, const std::vector<s
 }
 
 Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(const TrackerConfig& cfg,
-                                                                             const std::string& groupName) {
+                                                                             const std::string& groupName,
+                                                                             const ActivityCancelled& cancelled) {
+    // SMATCHET_DEVIATION(rule=duplication; reason=same ITrackerActivity signature and opening guards as the other clients; owner=tracker-backend; revisit=never)
     using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
     std::vector<TrackerUser> outMembers;
     std::string outError;
@@ -629,10 +634,11 @@ Result<std::vector<TrackerUser>, TrackerError> JiraClient::FetchGroupMembers(con
         const std::string url = base + "/rest/api/3/group/member?groupname=" + UrlEncode(groupName) +
                                 "&startAt=" + std::to_string(page * kPageSize) +
                                 "&maxResults=" + std::to_string(kPageSize);
-        const auto fetched = TrackerGetJsonOrLogError("JiraClient", url, headers, "group/member",
-                                                      "group=" + TruncateForLog(groupName, 80));
+        const auto fetched =
+            TrackerGetJsonOrLogError("JiraClient", url, headers, "group/member",
+                                     "group=" + TruncateForLog(groupName, 80), cpr::Parameters(), cancelled);
         if (!fetched) {
-            return MembersResult::Err(fetched.error());
+            return MembersResult::Err(cancelled && cancelled() ? TrackerErrorCancelled() : fetched.error());
         }
 
         bool isLast = true;

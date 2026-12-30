@@ -8,6 +8,7 @@
 #include "ITrackerFieldCatalog.h"
 #include "ITrackerIssueMutations.h"
 #include "ITrackerIssueReader.h"
+#include "Tracker/ActivityCancelCounter.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "ConfigManager.h"
 
@@ -237,12 +238,15 @@ class JiraClient : public ITrackerBackend,
      * Best-effort group names for a user (Cloud may return 403; then the Ok list is empty).
      * ITrackerActivity override (relocated from ITrackerCollaboration — one home per capability).
      */
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                       const std::string& accountId) override;
+    // SMATCHET_DEVIATION(rule=duplication; reason=interface-mandated override-signature symmetry across independent backend clients; owner=tracker-backend; revisit=never)
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& cfg, const std::string& accountId,
+                        const ActivityCancelled& cancelled = nullptr) override;
 
     /** GET /rest/api/3/group/member (paged) — members of a named Jira group. */
-    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
-                                                                     const std::string& groupName) override;
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchGroupMembers(const TrackerConfig& cfg, const std::string& groupName,
+                      const ActivityCancelled& cancelled = nullptr) override;
 
     /**
      * JQL `assignee WAS / reporter WAS` discovery + changelog scan (JiraActivityFeed) —
@@ -250,10 +254,10 @@ class JiraClient : public ITrackerBackend,
      */
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
-                      const std::string& dayTo, const std::string& projectScope,
-                      TrackerActivityProgress& progress) override;
+                      const std::string& dayTo, const std::string& projectScope, TrackerActivityProgress& progress,
+                      const ActivityCancelled& cancelled = nullptr) override;
 
-    /** Raise the cancel flag for any in-flight FetchUserActivity run. */
+    /** End the FetchUserActivity that is running. */
     void ClearUserActivity() override;
 
     /** Move/add an issue to a sprint via Jira Agile API. `outClassified` (if non-null) receives the
@@ -298,9 +302,7 @@ class JiraClient : public ITrackerBackend,
     std::string cachedProjectsSite_;
     std::mutex listProjectsMutex_;
 
-    // Cancel flag for the in-flight FetchUserActivity run (checked inside the changelog
-    // scan loop; raised by ClearUserActivity from any thread).
-    std::atomic<bool> activityCancel_{false};
+    smatchet::tracker::ActivityCancelCounter activityCancels_; // ends the running FetchUserActivity
 
     // Shutdown/abort cancel token shared with AppController. Set via SetMutationCancelToken; when
     // raised, an in-flight UpdateIssueFields HTTP retry loop aborts promptly so an automation

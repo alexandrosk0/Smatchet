@@ -1,4 +1,4 @@
-// AppController::FetchPaneUserActivity for the User Info window. A scan that ended because the window closed proves
+// The lookups of AppController for the User Info window. One that ended because the window closed proves
 // nothing about the tracker: it must not count as a live answer (which would clear an offline state) and is no failure
 // to log. Linked into SmatchetCommandsTests: it needs the real (headless) AppController, which only the
 // posix-core-check archive provides.
@@ -16,6 +16,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <functional>
 #include <memory>
 #include <string>
 #include <utility>
@@ -31,9 +32,23 @@ class ActivityBackend : public smatchet_tests::FakeTrackerClient {
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& /*cfg*/, const std::string& /*accountId*/, const std::string& /*dayFrom*/,
                       const std::string& /*dayTo*/, const std::string& /*projectScope*/,
-                      TrackerActivityProgress& /*progress*/) override {
+                      TrackerActivityProgress& /*progress*/, const std::function<bool()>& /*cancelled*/) override {
         using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
         return error_.IsOk() ? FeedResult::Ok({}) : FeedResult::Err(error_);
+    }
+
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& /*cfg*/, const std::string& /*accountId*/,
+                        const std::function<bool()>& /*cancelled*/) override {
+        using NamesResult = Result<std::vector<std::string>, TrackerError>;
+        return error_.IsOk() ? NamesResult::Ok({}) : NamesResult::Err(error_);
+    }
+
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchGroupMembers(const TrackerConfig& /*cfg*/, const std::string& /*groupName*/,
+                      const std::function<bool()>& /*cancelled*/) override {
+        using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
+        return error_.IsOk() ? MembersResult::Ok({}) : MembersResult::Err(error_);
     }
 
   private:
@@ -53,7 +68,19 @@ struct Outcome {
     bool Logged = false;
 };
 
-Outcome Fetch(TrackerError error) {
+using Lookup = std::function<bool(AppController&)>; ///< one lookup of the pane "jira"; true when it succeeded
+
+/// The three lookups of the User Info window.
+std::vector<Lookup> Lookups() {
+    return {[](AppController& app) {
+                TrackerActivityProgress progress;
+                return app.FetchPaneUserActivity("jira", "acc-1", "2026-06-01", "2026-06-07", "", progress).has_value();
+            },
+            [](AppController& app) { return app.FetchPaneUserGroupNames("jira", "acc-1").has_value(); },
+            [](AppController& app) { return app.FetchPaneGroupMembers("jira", "team").has_value(); }};
+}
+
+Outcome Fetch(const Lookup& lookup, TrackerError error) {
     smatchet_tests::OfflineQueueTestEnvGuard env;
     AppController app;
     // Without this the connectivity service does not exist, and no answer would ever count.
@@ -69,34 +96,37 @@ Outcome Fetch(TrackerError error) {
     (void)app.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny(); // whatever the setup left
     Logger::Instance().Clear();
 
-    TrackerActivityProgress progress;
     Outcome outcome;
-    outcome.Ok = app.FetchPaneUserActivity("jira", "acc-1", "2026-06-01", "2026-06-07", "", progress).has_value();
+    outcome.Ok = lookup(app);
     outcome.CountedAsLiveAnswer = app.ConsumeDeferredLiveTrackerBackendSuccessNotifyIfAny();
     const std::vector<LogEntry> log = Logger::Instance().GetEntriesSnapshot();
     outcome.Logged = std::any_of(log.begin(), log.end(), [](const LogEntry& entry) {
-        return entry.message.find("FetchPaneUserActivity failed") != std::string::npos;
+        return entry.message.find(" failed pane=") != std::string::npos;
     });
     return outcome;
 }
 
 } // namespace
 
-TEST_CASE("Pane user activity: an answer counts as a sign of the tracker, a failure is logged") {
-    const Outcome answered = Fetch(TrackerError::Ok());
-    CHECK(answered.Ok);
-    CHECK(answered.CountedAsLiveAnswer);
-    CHECK_FALSE(answered.Logged);
+TEST_CASE("User Info lookups: an answer counts as a sign of the tracker, a failure is logged") {
+    for (const Lookup& lookup : Lookups()) {
+        const Outcome answered = Fetch(lookup, TrackerError::Ok());
+        CHECK(answered.Ok);
+        CHECK(answered.CountedAsLiveAnswer);
+        CHECK_FALSE(answered.Logged);
 
-    const Outcome failed = Fetch(TrackerErrorTransport("no connection"));
-    CHECK_FALSE(failed.Ok);
-    CHECK_FALSE(failed.CountedAsLiveAnswer);
-    CHECK(failed.Logged);
+        const Outcome failed = Fetch(lookup, TrackerErrorTransport("no connection"));
+        CHECK_FALSE(failed.Ok);
+        CHECK_FALSE(failed.CountedAsLiveAnswer);
+        CHECK(failed.Logged);
+    }
 }
 
-TEST_CASE("Pane user activity: a cancelled scan is neither a live answer nor a logged failure") {
-    const Outcome cancelled = Fetch(TrackerErrorCancelled());
-    CHECK_FALSE(cancelled.Ok);
-    CHECK_FALSE(cancelled.CountedAsLiveAnswer);
-    CHECK_FALSE(cancelled.Logged);
+TEST_CASE("User Info lookups: a cancelled one is neither a live answer nor a logged failure") {
+    for (const Lookup& lookup : Lookups()) {
+        const Outcome cancelled = Fetch(lookup, TrackerErrorCancelled());
+        CHECK_FALSE(cancelled.Ok);
+        CHECK_FALSE(cancelled.CountedAsLiveAnswer);
+        CHECK_FALSE(cancelled.Logged);
+    }
 }
