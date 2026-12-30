@@ -259,7 +259,7 @@ jobs:
     if: ${{ needs.changes.outputs.code == 'true' && needs.changes.outputs.android_only != 'true' }}
     runs-on: windows-2022
     # With about 400 cache misses the test build takes 22 minutes, ctest 8 and the app build,
-    # which is never cached, 15: 45 cancelled three such runs in the app build.
+    # most of which cannot be cached, 15: 45 cancelled three runs in the app build.
     timeout-minutes: 60
 
     steps:
@@ -2696,7 +2696,7 @@ jobs:
     if: ${{ needs.changes.outputs.source_core_cpp == 'true' }}
     runs-on: windows-2022
     # The build alone took up to 47 minutes and ctest 14; on a slow runner 70 cancelled a
-    # build that was still compiling after 65 minutes, with an eighth of its steps left.
+    # build that was still compiling after 65 minutes, with a tenth of its steps left.
     timeout-minutes: 100
 
     steps:
