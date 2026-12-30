@@ -331,6 +331,7 @@ smatchet_add_fuzz_target(fuzz_jql_escape
 smatchet_add_fuzz_target(fuzz_jira_link_gesture
     SOURCES
         fuzz_jira_link_gesture.cpp
+        "${_fuzz_core}/src/Tracker/HttpsAuthorityPure.cpp"
         "${_fuzz_core}/src/Tracker/JiraLinkGesturePure.cpp"
         "${_fuzz_core}/src/Tracker/JqlEscape.cpp"
         "${_fuzz_core}/src/Tracker/TrackerFieldValueParseExplain.cpp"

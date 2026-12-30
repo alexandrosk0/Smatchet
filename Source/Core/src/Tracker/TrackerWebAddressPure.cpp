@@ -1,7 +1,7 @@
 #include "TrackerWebAddressPure.h"
 
 #include "GitHubClientHelpers.h"
-#include "JiraLinkGesturePure.h"
+#include "HttpsAuthorityPure.h"
 #include "StringUtil.h"
 
 #include <algorithm>
@@ -49,7 +49,7 @@ std::string PlaceBase(const std::string& webBase) {
     const std::size_t hostEnd = std::min(address.find('/', hostBegin), address.size());
     std::string authority;
     // The strict grammar of a link's host. It ends a host at '?' and '#' too, which no configured address may have.
-    if (!jira_links::ParseHttpsAuthority("https://" + address.substr(hostBegin, hostEnd - hostBegin), authority) ||
+    if (!ParseHttpsAuthority("https://" + address.substr(hostBegin, hostEnd - hostBegin), authority) ||
         authority.size() != hostEnd - hostBegin) {
         return std::string();
     }
