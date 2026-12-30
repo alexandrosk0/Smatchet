@@ -19,7 +19,8 @@ The script never builds. The caller hands it the candidate installer; the old in
 downloaded with package-contents.py (digest-checked). Every build is driven through its local
 command endpoint, as its own `cmd --spawn` drives it (one hidden instance per session). The
 tracker is a recording stand-in on 127.0.0.1 (lib/recording_jira.py): no real tracker, token
-or user data is involved.
+or user data is involved. The first build of a row is handed the stand-in's token and saves it; every
+later build must find it in the settings file, and the stand-in refuses a request without it.
 
 It installs to the per-user install location and uses the default user-data directory, on
 purpose: SMATCHET_USER_DATA would switch off the import of an old build's cache, which is one
@@ -210,6 +211,10 @@ class Row:
         self.work = work
         self.checks = []
         self.finished = False
+        self.tracker = None  # the row's stand-in tracker
+        # Set by check_token_saved to the tracker's mark at that moment: from then on no build of the row is given
+        # the token.
+        self.token_saved_at = None
         self.started = time.time()
         self.seconds = 0.0
         os.makedirs(work)
@@ -431,6 +436,7 @@ class Session:
     def __init__(self, row, machine, label, renderer):
         self.row = row
         self.label = label
+        self.mark = row.tracker.mark()  # what the tracker receives after it comes from this build
         self.log_dir = os.path.join(row.work, label)
         os.makedirs(self.log_dir)
         self.debug_log = os.path.join(self.log_dir, "smatchet-debug.log")
@@ -438,11 +444,14 @@ class Session:
         env = clean_environment()
         env.update({
             "SMATCHET_MCP_SPAWN_TOKEN": token,
-            # The only secret a build needs, and it is not one: the stand-in accepts this literal.
-            "SMATCHET_TRACKER_TOKEN": FIXTURE_TOKEN,
             "SMATCHET_UPDATE_CHECK": "0",
             "SMATCHET_DEBUG_LOG": self.debug_log,
         })
+        if row.token_saved_at is None:
+            # The only secret a build needs, and it is not one: the stand-in accepts this literal. The first build
+            # of a row gets it this way (no command sets a token) and saves it with its settings. Every later
+            # build must find it there: the stand-in refuses a request without it.
+            env["SMATCHET_TRACKER_TOKEN"] = FIXTURE_TOKEN
         if renderer:
             env["SMATCHET_RENDERER"] = renderer
         # The working directory of the Start Menu shortcut: the builds up to 0.7.0 keep their cache there.
@@ -777,10 +786,11 @@ def setup_session(row, machine, label, backend, renderer, expect_version, needs_
     return version
 
 
-def wait_synced(current, backend, seconds=180, at_least=False):
+def wait_synced(current, backend, at_least=False):
     """Waits until the build lists exactly the stand-in's issues. With `at_least`, until it lists every issue
     the stand-in had when the wait began: for a session in which the build may itself create more."""
     wanted = backend.issue_keys()
+    seconds = max(10, int(180 * SETTLE))
     if at_least:
         current.poll("tickets.list_active", {"limit": 200},
                      lambda data: set(wanted) <= set(str(item.get("id")) for item in capture.items_of(data)
@@ -792,6 +802,15 @@ def wait_synced(current, backend, seconds=180, at_least=False):
         except capture.CaptureError as error:
             current.row.require("%s: the build syncs the tracker's issues" % current.label, False, str(error))
     current.row.check("%s: the build syncs the tracker's issues" % current.label, True)
+    if current.row.token_saved_at is None:
+        return
+    # A build that has lost its token sends nothing, so nothing is refused, and it lists the issues in its cache as
+    # if it had just read them. Only an answered request shows that it still has the token.
+    what = "the build reads the tracker with the token that was saved"
+    current.poll("tickets.list_active", {"limit": 200}, lambda _: backend.accepted_since(current.mark) > 0, seconds, what,
+                 more=lambda: "the tracker answered none of its requests, and refused %d"
+                 % len(backend.refused_since(current.mark)))
+    current.row.check("%s: %s" % (current.label, what), True)
 
 
 def wait_replayed(current, backend, mark, count):
@@ -802,13 +821,47 @@ def wait_replayed(current, backend, mark, count):
                  lambda data: len(backend.creates_since(mark)) >= count and isinstance(data, dict)
                  and not capture.items_of(data.get("creates")) and not capture.items_of(data.get("fieldEdits")),
                  seconds, "the tracker receives %d queued create(s) and the queue is then empty" % count,
-                 more=lambda: "the tracker received %d" % len(backend.creates_since(mark)))
+                 more=lambda: "the tracker received %d; it answered %d request(s) of this session, and refused %d without "
+                 "the user's token" % (len(backend.creates_since(mark)), backend.accepted_since(mark),
+                                       len(backend.refused_since(mark))))
 
 
 def queue_create(current, summary):
     data = current.call("ticket.create", {"projectKey": PROJECT_KEY, "summary": summary, "offline": True}, confirm=True)
     current.row.require("%s: the build queues %r" % (current.label, summary),
                         isinstance(data, dict) and data.get("queued") is True, "it answered %s" % _short(data))
+
+
+def _has_token(settings):
+    """Encrypted on Windows; plain where a platform has nothing to encrypt with (WriteSecretFields)."""
+    return any(settings.get(key) for key in ("token_enc", "token"))
+
+
+def check_token_saved(row, machine, label, backend):
+    """The build that made the data must have saved its tracker token, for the site it is used with. No later build
+    of the row is given the token, so what they send shows whether they still have it. The value is never printed."""
+    try:
+        settings = capture.read_json(os.path.join(machine.user_data, SETTINGS_FILE))
+    except (OSError, ValueError):
+        settings = None
+    settings = settings if isinstance(settings, dict) else {}
+    row.require("%s saved the tracker token with its settings" % label, _has_token(settings),
+                "%s has no token; the rest of the row could not show that an upgrade keeps it" % SETTINGS_FILE)
+    # Builds after 0.7.0 note the site a token was saved for, and do not use it for another.
+    row.require("%s saved the token for the site in use" % label, settings.get("token_site", backend.url) == backend.url,
+                "it is saved for %r and the site is %s" % (settings.get("token_site"), backend.url))
+    row.token_saved_at = backend.mark()
+
+
+def check_token_kept(row, backend):
+    """No build that had to find the token among its settings sent a request with a wrong one, or without. (One that
+    sends no request at all is caught by wait_synced.) Read at the end of the row, however it ended."""
+    if row.token_saved_at is None:
+        return  # every build so far was handed the token
+    refused = backend.refused_since(row.token_saved_at)
+    row.check("no request was sent without the user's tracker token", not refused,
+              "%d request(s) without it, the first: %s %s" % (len(refused), refused[0]["method"], refused[0]["path"])
+              if refused else "")
 
 
 def create_data(row, machine, label, backend, renderer):
@@ -847,7 +900,18 @@ def create_data(row, machine, label, backend, renderer):
             return (by_id.get(new_pane, {}).get("viewId") == view_id and "main" in by_id
                     and by_id["main"].get("viewId") not in (None, "", view_id))
 
-        current.poll("pane.list", {}, bound, 60, "the new pane shows the new view and `main` keeps another view")
+        # A build sometimes handles the new pane's focus only after the view was made, which puts that pane, and the
+        # active view, back on the view the pane was opened with (#3525, seen with 0.6.9 and 0.7.0). Selecting the view
+        # again is then enough. Two panes that differ are wanted here, not a check of that race.
+        deadline = time.time() + max(1.0, 10 * SETTLE)
+        while not bound(current.instance.call("pane.list", {}, record=False)):
+            if time.time() >= deadline:
+                print("[%s] note: %s: the new pane went back to its first view; the new view is selected again"
+                      % (row.name, label))
+                current.call("view.activate", {"id": view_id})
+                break
+            time.sleep(SETTLE)
+        current.poll("pane.list", {}, bound, max(4, int(60 * SETTLE)), "the new pane shows the new view and `main` keeps another view")
         # 3. The writes an upgrade must not lose: queued with the tracker out of reach, so they stay queued.
         backend.down()
         for summary in PENDING_SUMMARIES:
@@ -856,6 +920,7 @@ def create_data(row, machine, label, backend, renderer):
         time.sleep(3 * SETTLE)  # a pane change is saved half a second after it happens
         state = read_state(current)
         current.quit()
+    check_token_saved(row, machine, label, backend)
     row.require("%s lists the queued creates" % label,
                 sorted(_summary_of(payload) for payload in state["pending_creates"].values()) == sorted(PENDING_SUMMARIES),
                 "it lists %s" % _short(state["pending_creates"]))
@@ -1107,14 +1172,19 @@ def saved_layout_files(machine):
     return saved
 
 
-def _saved_settings(raw):
-    """The settings file as key -> value, without the secrets it encrypts anew at each save; None when the
-    bytes are not a JSON object."""
+def _settings_object(raw):
+    """The settings file as key -> value; None when the bytes are not a JSON object."""
     try:
         settings = json.loads(raw.decode("utf-8")) if raw is not None else None
     except ValueError:
         return None
-    if not isinstance(settings, dict):
+    return settings if isinstance(settings, dict) else None
+
+
+def _saved_settings(raw):
+    """_settings_object without the secrets it encrypts anew at each save."""
+    settings = _settings_object(raw)
+    if settings is None:
         return None
     return {key: value for key, value in settings.items() if not ENCRYPTED_SETTING.search(key)}
 
@@ -1150,6 +1220,8 @@ def check_last_quit(row, machine, label, saved_before, cache_path, listed, keys_
         else:
             row.equal("%s: the last quit left every saved setting as it was" % label, settings_before, settings_after,
                       what="the last session's")
+            row.check("%s: the last quit left the tracker token in the settings file" % label,
+                      _has_token(_settings_object(saved_after[SETTINGS_FILE])), "%s has no token" % SETTINGS_FILE)
     # The tickets a build can show with the tracker out of reach are its cache. `listed`: what the last
     # session listed, with the tracker in reach. The quit must leave at least those on disk, under the same key.
     row.check("%s: the last session listed tickets" % label, bool(listed), "it listed none")
@@ -1295,7 +1367,7 @@ def uninstall_and_check(row, machine, label, installer_files, removable_scripts=
 
 def upgrade_row(row, machine, options, old_tag, old_installer):
     old_version = old_tag.lstrip("v")
-    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
@@ -1353,6 +1425,7 @@ def upgrade_row(row, machine, options, old_tag, old_installer):
         row.finished = True
     finally:
         backend.close()
+        check_token_kept(row, backend)
         _keep_evidence(row, machine)
 
 
@@ -1383,7 +1456,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
     """The candidate creates the data, the newest published release is installed over it, then the candidate
     again. The old build must run, show what it can read, and destroy nothing."""
     old_version = old_tag.lstrip("v")
-    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
@@ -1479,6 +1552,7 @@ def downgrade_row(row, machine, options, old_tag, old_installer):
         row.finished = True
     finally:
         backend.close()
+        check_token_kept(row, backend)
         _keep_evidence(row, machine)
 
 
@@ -1495,7 +1569,7 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
     """The old build queues creates offline, the candidate delivers them, and the user goes back to the old
     build and starts it with the tracker in reach: the tracker must get no create a second time (#3454)."""
     old_version = old_tag.lstrip("v")
-    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
@@ -1525,6 +1599,7 @@ def rollback_delivered_row(row, machine, options, old_tag, old_installer):
         row.finished = True
     finally:
         backend.close()
+        check_token_kept(row, backend)
         _keep_evidence(row, machine)
 
 
@@ -1532,7 +1607,7 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
     """The user upgrades, goes back to the old build, queues creates there offline, and installs the candidate
     again: it must list those creates, or say where they are (#3460)."""
     old_version = old_tag.lstrip("v")
-    backend = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
+    backend = row.tracker = recording_jira.RecordingJira(os.path.join(row.work, "tracker-requests.jsonl"))
     try:
         left = machine.wipe()
         row.require("the machine is clean before the row", not left, "a previous install left: %s" % ", ".join(left))
@@ -1541,6 +1616,7 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         with session(row, machine, old_tag + " sync", options.renderer) as current:
             wait_synced(current, backend)
             current.quit()
+        check_token_saved(row, machine, old_tag, backend)
         install_build(row, machine, options.candidate_installer, "the candidate", options.candidate_version,
                       options.candidate_sha256)
         with session(row, machine, "candidate sync", options.renderer) as current:
@@ -1595,6 +1671,7 @@ def rollback_queued_row(row, machine, options, old_tag, old_installer):
         row.finished = True
     finally:
         backend.close()
+        check_token_kept(row, backend)
         _keep_evidence(row, machine)
 
 
