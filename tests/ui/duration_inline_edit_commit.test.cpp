@@ -1221,6 +1221,55 @@ void RegisterWorklogRestoredRemainingCorrected(ImGuiTestEngine* engine) {
     };
 }
 
+// A typed Time remaining comes back with the restored line after the dialog was closed; Clear drops it and puts the
+// issue's own estimate back.
+void RegisterWorklogRemainingDraftComesBack(ImGuiTestEngine* engine) {
+    ImGuiTest* t = RegisterWorklogDialogTest(engine, "WorklogDialog_TypedTimeRemaining_ComesBackAndClears");
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        if (!OpenWorklogDialogForTest(ctx)) {
+            return;
+        }
+        IM_CHECK_NO_RET(!GetWorklogDialogSnapshotForTests().DraftRestored);
+        ImGuiWindow* dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("##WorklogTimeRemaining/##duration_input");
+            ctx->Yield(2);
+            ctx->KeyPress(ImGuiMod_Ctrl | ImGuiKey_A);
+            ctx->KeyChars("2h");
+            ctx->Yield(2);
+        }
+        CloseWorklogDialog(ctx);
+        smatchet::drafts::DraftEntry stored;
+        IM_CHECK_NO_RET(smatchet::drafts::Get("worklog.remaining", WorklogDraftScopeForTest(), stored));
+        IM_CHECK_STR_EQ_NO_RET(stored.Text.c_str(), "2h");
+
+        if (!OpenWorklogDialogForTest(ctx, /*keepDrafts=*/true)) {
+            return;
+        }
+        ctx->Yield(3);
+        const WorklogDialogTestSnapshot reopened = GetWorklogDialogSnapshotForTests();
+        IM_CHECK_NO_RET(reopened.DraftRestored);
+        IM_CHECK_NO_RET(reopened.TimeRemainingManuallyEdited);
+        IM_CHECK_STR_EQ_NO_RET(reopened.TimeRemaining.c_str(), "2h");
+        dialog = WorklogDialogOnTop();
+        IM_CHECK_NO_RET(dialog != nullptr);
+        if (dialog != nullptr) {
+            ctx->SetRef(dialog->ID);
+            ctx->ItemClick("Clear");
+            ctx->Yield(3);
+            const WorklogDialogTestSnapshot cleared = GetWorklogDialogSnapshotForTests();
+            IM_CHECK_NO_RET(!cleared.DraftRestored);
+            IM_CHECK_NO_RET(!cleared.TimeRemainingManuallyEdited);
+            IM_CHECK_STR_EQ_NO_RET(cleared.TimeRemaining.c_str(), "4h"); // what the issue has
+            IM_CHECK_NO_RET(!smatchet::drafts::Get("worklog.remaining", WorklogDraftScopeForTest(), stored));
+        }
+        IM_CHECK_NO_RET(g_worklogMutations.CallCount() == 0);
+        CloseWorklogDialog(ctx);
+    };
+}
+
 // N. Save prints its key (Ctrl+Enter) and the empty description shows its placeholder inside the box,
 // which goes once something is typed (INPUT_UX_AUDIT.md #6). Fails if the dialog goes back to a plain
 // Save button or a bare multiline field.
@@ -2598,6 +2647,7 @@ extern "C" void SmatchetRegisterDurationInlineEditCommitTests(ImGuiTestEngine* e
     RegisterWorklogTypedRemainingIsSent(engine);
     RegisterWorklogBlankRemainingIsAuto(engine);
     RegisterWorklogRestoredRemainingCorrected(engine);
+    RegisterWorklogRemainingDraftComesBack(engine);
     RegisterWorklogSaveNamesItsKey(engine);                    // N: Save names Ctrl+Enter, placeholder
     RegisterWorklogKeptEntryStaysOnItsSite(engine);            // O: the kept entry is per tracker site
     RegisterWorklogActsForThePaneThatDrawsIt(engine);          // P: a click in a pane focus has not reached
