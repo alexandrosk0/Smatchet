@@ -39,7 +39,8 @@ setup() {
     SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/doctest-shards.XXXXXX")"
     RIG="$SANDBOX/FakeTests"
     # STUB_TOTAL cases. STUB_MODE picks what case STUB_AT does: fail, hang, die (exit
-    # without a summary), asan (a report, then exit), mute (no end line), or nothing.
+    # without a summary), asan (a report, then exit), mute (no end line), rmroot (delete
+    # the folder the temp folders are made in), or nothing.
     cat > "$RIG" <<'EOF'
 #!/usr/bin/env bash
 set -u
@@ -65,6 +66,7 @@ for i in $(seq "$first" "$last"); do
         case "$mode" in
             hang) sleep 60 ;;
             die) exit 3 ;;
+            rmroot) rm -rf "$(dirname "$TMPDIR")" ;;
             asan) echo "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1"; exit 1 ;;
             mute) continue ;;
             fail)
@@ -110,10 +112,18 @@ teardown() {
     [ -z "${SANDBOX:-}" ] || rm -rf "$SANDBOX"
 }
 
+# The stub rig is a bash script, which Windows cannot start as a process.
+needs_posix_stub() {
+    case "$(uname -s)" in
+        MINGW* | MSYS* | CYGWIN*) skip "the stub rig is a script; Windows cannot spawn it as a process" ;;
+    esac
+}
+
 # The last line of the output is the verdict line.
 _verdict() { printf '%s\n' "$output" | tail -n 1; }
 
 @test "every case in every range ran: verdict passed, exit 0" {
+    needs_posix_stub
     run "$PY" "$SUT" "$RIG" --jobs 2 --shards 5
     [ "$status" -eq 0 ]
     [ "$(_verdict)" = "doctest-shards: verdict=passed" ]
@@ -123,6 +133,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a passed range is printed without the per-case blocks of --duration" {
+    needs_posix_stub
     STUB_MODE=message STUB_AT=3 run "$PY" "$SUT" "$RIG" --jobs 1 --shards 1
     [ "$status" -eq 0 ]
     [[ "$output" != *"TEST CASE:  case 2"* ]]
@@ -133,6 +144,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "the slowest cases are listed, slowest first" {
+    needs_posix_stub
     run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
     [ "$status" -eq 0 ]
     slowest="$(printf '%s\n' "$output" | grep -A 1 '^Slowest cases:' | tail -n 1)"
@@ -140,6 +152,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "each range gets a temp folder of its own" {
+    needs_posix_stub
     STUB_TEMP_LOG="$SANDBOX/temps" run "$PY" "$SUT" "$RIG" --jobs 3 --shards 6
     [ "$status" -eq 0 ]
     [ "$(sort -u "$SANDBOX/temps" | wc -l)" -eq 6 ]
@@ -148,6 +161,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a rig still running at the time limit: verdict time-limit, the range is named" {
+    needs_posix_stub
     STUB_MODE=hang STUB_AT=12 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4 --timeout-minutes 0.03
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=time-limit" ]
@@ -157,6 +171,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a range that had not started at the time limit is time-limit too, not a pass" {
+    needs_posix_stub
     STUB_MODE=hang STUB_AT=1 run "$PY" "$SUT" "$RIG" --jobs 1 --shards 2 --timeout-minutes 0.03
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=time-limit" ]
@@ -164,6 +179,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a failed test case: verdict test-failure, the range's output is printed whole" {
+    needs_posix_stub
     STUB_MODE=fail STUB_AT=7 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=test-failure" ]
@@ -172,6 +188,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a range that dies without a summary: verdict no-verdict" {
+    needs_posix_stub
     STUB_MODE=die STUB_AT=25 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
@@ -179,6 +196,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a sanitizer report is printed whole for the caller to find" {
+    needs_posix_stub
     STUB_MODE=asan STUB_AT=25 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
@@ -186,6 +204,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "a range that exits 0 but reports fewer ends than cases is not a pass" {
+    needs_posix_stub
     STUB_MODE=mute STUB_AT=33 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
@@ -193,6 +212,7 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
 }
 
 @test "no-verdict outranks time-limit, which outranks test-failure" {
+    needs_posix_stub
     # Range 1 fails a test, range 2 hangs: time-limit.
     cat > "$SANDBOX/both" <<EOF
 #!/usr/bin/env bash
@@ -211,7 +231,20 @@ EOF
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
 }
 
+@test "a range that cannot be run still ends in a verdict, and the other ranges are printed" {
+    needs_posix_stub
+    mkdir "$SANDBOX/temproot"
+    TMPDIR="$SANDBOX/temproot" STUB_MODE=rmroot STUB_AT=1 run "$PY" "$SUT" "$RIG" --jobs 1 --shards 4
+    [ "$status" -eq 1 ]
+    [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
+    [[ "$output" == *"::group::cases 1-10: passed"* ]]
+    [[ "$output" == *"::error::cases 11-20: could not be run or read: "* ]]
+    [[ "$output" == *"::error::cases 31-40: could not be run or read: "* ]]
+    [[ "$output" != *"Traceback"* ]]
+}
+
 @test "a rig that names no test cases, or does not start, is no-verdict and runs nothing" {
+    needs_posix_stub
     STUB_MODE=nocount run "$PY" "$SUT" "$RIG"
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
@@ -222,6 +255,7 @@ EOF
 }
 
 @test "a passed run that used most of its limit warns; the totals reach the step summary" {
+    needs_posix_stub
     # One percent of one minute is 0.6 s; the stub's ranges take a second.
     cat > "$SANDBOX/slow" <<SLOW
 #!/usr/bin/env bash
@@ -262,22 +296,27 @@ _lint_nightly() {
 import re, sys, yaml
 
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
-RUNNER = re.compile(r"python \S*scripts/ci/run-doctest-shards\.py tests/SmatchetTests\.exe\b[^\n|]*")
+RUNNER = re.compile(r"python \S*scripts/ci/run-doctest-shards\.py tests/SmatchetTests\.exe\b[^\n]*")
+# The whole line: options, both streams into tee, and nothing after the log's name.
+WHOLE = re.compile(r"python \S+ tests/SmatchetTests\.exe(?: --[a-z-]+ \d+)+ 2>&1 \| tee \S+")
+ALONE = re.compile(r"^\s*(?:\S+=\S*\s+)*\./tests/SmatchetTests\.exe\b", re.MULTILINE)
 # The MSVC jobs that run SmatchetTests, and whether the job files its Issue by verdict.
 for name, by_verdict in (("sanitizer-nightly-rig", True), ("sanitizer-nightly-all-features", False)):
     job = jobs.get(name) or {}
     steps = job.get("steps") or []
-    runs = [s for s in steps if "tests/SmatchetTests.exe" in str(s.get("run") or "") and "grep -a -q" not in s["run"]]
+    scripts = [str(s.get("run") or "") for s in steps]
+    if any(ALONE.search(script) for script in scripts):
+        print(f"{name}: the rig is run as one process")
+    runs = [s for s, script in zip(steps, scripts) if RUNNER.search(script)]
     if len(runs) != 1:
-        print(f"{name}: expected one step that runs SmatchetTests.exe, found {len(runs)}")
+        print(f"{name}: the rig is not run through scripts/ci/run-doctest-shards.py in exactly one step "
+              f"(found {len(runs)})")
         continue
     step = runs[0]
     call = RUNNER.search(step["run"])
-    if not call:
-        print(f"{name}: the rig is not run through scripts/ci/run-doctest-shards.py")
-        continue
-    if re.search(r"^\s*\./tests/SmatchetTests\.exe", step["run"], re.MULTILINE):
-        print(f"{name}: the rig is also run as one process")
+    if not WHOLE.fullmatch(call.group(0).strip()):
+        print(f"{name}: the runner's line is not `python <runner> tests/SmatchetTests.exe <options> 2>&1 | tee <log>` "
+              "and nothing else; what follows it can hide its exit code")
     if "set -o pipefail" not in step["run"]:
         print(f"{name}: the rig step pipes into tee without pipefail, so a failed run would pass")
     limit = re.search(r"--timeout-minutes (\d+)\b", call.group(0))
@@ -329,7 +368,13 @@ EOF
     sed -E 's/python \S*run-doctest-shards\.py (tests\/SmatchetTests\.exe)[^|]*/.\/\1 2>\&1 /' \
         "$NIGHTLY" > "$SANDBOX/single.yml"
     run _lint_nightly "$SANDBOX/single.yml"
+    [[ "$output" == *"sanitizer-nightly-rig: the rig is run as one process"* ]]
     [[ "$output" == *"sanitizer-nightly-rig: the rig is not run through scripts/ci/run-doctest-shards.py"* ]]
+    # The runner's exit code thrown away.
+    sed -E 's/(tee \.\.\/\.\.\/rig-msvc-asan\.log)$/\1 || true/' "$NIGHTLY" > "$SANDBOX/masked.yml"
+    run _lint_nightly "$SANDBOX/masked.yml"
+    [[ "$output" == *"sanitizer-nightly-rig: the runner's line is not"* ]]
+    [[ "$output" != *"sanitizer-nightly-all-features"* ]]
     # The time-limit branch gone from the Issue step.
     grep -vF 'verdict=time-limit' "$NIGHTLY" > "$SANDBOX/nobranch.yml"
     run _lint_nightly "$SANDBOX/nobranch.yml"

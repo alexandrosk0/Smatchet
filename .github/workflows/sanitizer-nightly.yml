@@ -417,7 +417,8 @@ jobs:
           Run: ${RUN_URL}
 
           Make the slow cases cheaper or find the hang. A longer limit needs a
-          measured reason. The lane proves nothing meanwhile."
+          measured reason. The lane proves nothing meanwhile. A test may also have
+          failed in a range that did finish: see the \`::error::\` lines of the run."
           elif grep -a -qs '^doctest-shards: verdict=test-failure' "$rig_log"; then
             title="Sanitizer nightly TEST FAILURE (no sanitizer report)"
             label="bug"
@@ -437,7 +438,9 @@ jobs:
           AddressSanitizer report, a time limit reached by the runner or a doctest
           summary — it never started, was not instrumented, ran no test case, died
           without a report, or the step itself was stopped. This is a broken
-          harness until shown otherwise, and the lane proves nothing meanwhile.
+          harness until shown otherwise, and the lane proves nothing meanwhile. A
+          test may also have failed in a range that did reach its summary: see the
+          \`::error::\` lines of the run.
 
           Run: ${RUN_URL}
 

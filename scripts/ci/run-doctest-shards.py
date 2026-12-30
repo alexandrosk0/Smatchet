@@ -128,6 +128,13 @@ def read_back(out):
 
 def count_cases(exe, deadline):
     """Returns (number of cases, None) or (0, why they could not be counted)."""
+    try:
+        return _count_cases(exe, deadline)
+    except OSError as problem:
+        return 0, f"{exe} --count could not be run or read: {problem}"
+
+
+def _count_cases(exe, deadline):
     with tempfile.TemporaryFile() as out:
         try:
             process = launch([exe, "--count", "--no-colors=true"], out)
@@ -153,6 +160,15 @@ def ranges(total, shards):
 
 
 def run_range(exe, first, last, deadline):
+    """One range, start to verdict. Never raises for a file or process error: a range that
+    could not be run or read is a range without a verdict, and the other ranges are still printed."""
+    try:
+        return _run_range(exe, first, last, deadline)
+    except OSError as problem:
+        return Result(NO_VERDICT, f"could not be run or read: {problem}", 0.0, [], "")
+
+
+def _run_range(exe, first, last, deadline):
     start = time.monotonic()
     if start >= deadline:
         return Result(TIME_LIMIT, "not started before the time limit", 0.0, [], "")
@@ -162,10 +178,7 @@ def run_range(exe, first, last, deadline):
     state, error = PASSED, None
     try:
         with tempfile.TemporaryFile() as out:
-            try:
-                process = launch(command, out, env)
-            except OSError as problem:
-                return Result(NO_VERDICT, f"did not start: {problem}", 0.0, [], "")
+            process = launch(command, out, env)
             try:
                 code = process.wait(timeout=max(0.0, deadline - start))
             except subprocess.TimeoutExpired:
