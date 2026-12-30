@@ -312,6 +312,7 @@ void InvokeLuaCallbackSandboxed(sol::state& lua, sol::protected_function& fn, co
     if (!fn.valid())
         return;
     try {
+        const FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
         LuaHookGuard hook(lua);
         sol::protected_function_result r = fn(cbArg1, cbArg2);
         if (!r.valid()) {
@@ -330,6 +331,7 @@ void InvokeLuaCallbackSandboxed3(sol::state& lua, sol::protected_function& fn, c
     if (!fn.valid())
         return;
     try {
+        const FieldEditAuditSource::ScopedOverride luaSource(FieldEditAuditSource::kLua);
         LuaHookGuard hook(lua);
         sol::protected_function_result r = fn(cbArg1, cbArg2, cbArg3);
         if (!r.valid()) {

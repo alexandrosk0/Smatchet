@@ -926,18 +926,27 @@ TEST_CASE("an edit job a quit destroyed is audited under the one who started it,
         unrun.Rows.push_back(UnrunFieldEditRow{"PROJ-1", {"b"}});
         const FieldEditAuditSource::ScopedOverride byScript(FieldEditAuditSource::kLua);
         app->StashUnrunFieldEdits(std::move(unrun));
+        UnrunWrite write;
+        write.What = "a comment";
+        write.QueueOffline = [&sources]() {
+            sources.push_back(FieldEditAuditSource::Current());
+            return true;
+        };
+        app->StashUnrunWrite(std::move(write));
     }
+    CHECK(sources == std::vector<std::string>{"lua", "lua"});
     CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-1"});
     std::ifstream audit(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
     int edits = 0;
     for (std::string line; std::getline(audit, line);) {
-        if (line.find("\"field_edit_diff\"") != std::string::npos) {
+        if (line.find("\"field_edit_diff\"") != std::string::npos ||
+            line.find("\"offline_queue_field_edit\"") != std::string::npos) {
             ++edits;
             CAPTURE(line);
             CHECK(line.find("\"source\":\"lua\"") != std::string::npos);
         }
     }
-    CHECK(edits == 2); // begin and result
+    CHECK(edits == 3); // begin, the queued row, result
 }
 
 TEST_CASE("jobs a quit destroyed are queued as if each ran after the one before (#2826)") {

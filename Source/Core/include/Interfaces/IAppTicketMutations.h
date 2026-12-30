@@ -65,6 +65,8 @@ struct UnrunWrite {
     /// Saves the write to the offline queue with no network request; false when the queue refused it. It must
     /// capture values only, plus the facet the write goes through.
     std::function<bool()> QueueOffline;
+    /// Who started the write, as in UnrunFieldEditJob. StashUnrunWrite sets it.
+    const char* AuditSource = nullptr;
 };
 
 class IAppTicketMutations {

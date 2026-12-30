@@ -5,6 +5,7 @@
 #include "Commands/FuzzyMatch.h"
 #include "Commands/ParamBoundsPure.h"
 #include "ConfigManager.h"
+#include "Persistence/FieldEditAuditSource.h"
 #include "ConfigSaveWorker.h"
 #include "TunableLimits.h"
 #include "Json/BoundedJsonParse.h"
@@ -282,10 +283,10 @@ bool ValidateAndResolveArgs(const Command& snapshot, const nlohmann::json& args,
                             CommandResult& outFailure) {
     argsResolved = (args.is_object() ? args : nlohmann::json::object());
     for (const ParamSpec& p : snapshot.Params) {
-        // An empty Lua table converts to {}. It counts as left out, never as []: an empty list can mean "clear it".
+        // An empty Lua table converts to {}. It counts as null, never as []: an empty list can mean "clear it".
         if (p.JsonArray && argsResolved.contains(p.Name) && argsResolved[p.Name].is_object() &&
             argsResolved[p.Name].empty()) {
-            argsResolved.erase(p.Name);
+            argsResolved[p.Name] = nullptr;
         }
         if (!argsResolved.contains(p.Name) || argsResolved[p.Name].is_null()) {
             if (p.Required) {
@@ -438,6 +439,10 @@ CommandResult CommandRegistry::Dispatch(const std::string& name, const nlohmann:
     // (6) invoke (lock released).
     CommandResult r;
     try {
+        // The audit trail must not take what an MCP client writes for the user's own. A script has its own scope
+        // already.
+        const FieldEditAuditSource::ScopedOverride attribution(
+            ctx.Source == CommandSource::Mcp ? FieldEditAuditSource::kMcp : FieldEditAuditSource::Current());
         r = snapshot.Handler(argsResolved, ctx);
     } catch (const std::exception& e) {
         r = CommandResult::Failure(ErrorCode::HandlerError,

@@ -254,6 +254,8 @@ template <typename Queue> static void QueueUnsentFieldEditsOnWorker(const Queue&
 // that one only.
 static void QueueUnrunWrites(const std::vector<UnrunWrite>& writes) {
     for (const UnrunWrite& write : writes) {
+        const FieldEditAuditSource::ScopedOverride attribution(
+            write.AuditSource != nullptr ? write.AuditSource : FieldEditAuditSource::kUi);
         bool queued = false;
         try {
             queued = write.QueueOffline && write.QueueOffline();
@@ -389,6 +391,7 @@ void AppController::StashUnrunFieldEdits(UnrunFieldEditJob job) {
 
 void AppController::StashUnrunWrite(UnrunWrite write) {
     const std::string what = write.What;
+    write.AuditSource = FieldEditAuditSource::Current();
     bool lost = false;
     {
         std::lock_guard<std::mutex> lock(impl_->unrunFieldEditsMutex_);
