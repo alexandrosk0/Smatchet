@@ -47,7 +47,7 @@ FAULTS = (
     "lua-no-length", "lua-length-changes", "never-quiet", "lua-lookup-removed", "lua-listed-now-by-lookup", "request-head",
     "nested-file-changed", "github-body-changed", "github-read-changed", "github-write-not-sent", "github-value-changed",
     "image-first-differs",
-    "grid-commands-added",
+    "grid-commands-added", "stray-request",
 )
 FAULT = os.environ.get("DIFF_STUB_FAULT", "")
 assert FAULT == "" or FAULT in FAULTS, FAULT
@@ -258,6 +258,13 @@ class App:
             found = self.http("GET", "/rest/api/3/search/jql?jql=" + urllib.parse.quote("project = UPG"))
             if self.fault == "request-extra-read":
                 self.http("GET", "/rest/api/3/myself")
+            if self.fault == "stray-request":  # as another program on the machine would send one
+                try:
+                    urllib.request.build_opener(urllib.request.ProxyHandler({})).open(
+                        urllib.request.Request(self.config["domain"] + "/rest/api/3/myself", method="DELETE",
+                                               headers={"Authorization": "Basic b3RoZXI="}), timeout=5).close()
+                except OSError:
+                    pass
             if self.fault == "request-head":
                 try:
                     self.http("HEAD", "/rest/api/3/myself")
@@ -472,6 +479,10 @@ class App:
     def do_scenario_run(self, args):
         if args["name"] not in SCENARIOS:
             raise Refused("validation-error", "no such scenario")
+        # The token field in Preferences is drawn before the picture is taken, and what is drawn first decides where
+        # later characters lie in the font texture: a real build's picture changes with the token (#3528).
+        if re.search("[0-9a-f]{32}$", os.environ.get("SMATCHET_TRACKER_TOKEN", "")):
+            raise Refused("validation-error", "a screenshot was started with this run's own token")
         path = args.get("screenshotPath")
         if path:
             self.draw(args["name"], path)
