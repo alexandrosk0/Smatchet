@@ -4,6 +4,7 @@
 #include "GitHubIssueSearchMapping.h" // kPullRequestSummaryPrefix — shared with the read-path mapper
 #include "StringUtil.h"
 #include "TrackerFieldPayloadPure.h"
+#include "Types/BoardFieldId.h"
 
 #include <algorithm>
 #include <cctype>
@@ -135,7 +136,7 @@ Result<GitHubIssueUpdatePlan, std::string> BuildGitHubIssueUpdatePlan(const nloh
                 plan.NeedsMilestoneResolve = true; // the caller looks the number up
                 plan.MilestoneTitle = milestone;
             }
-        } else if (id.compare(0, 4, "pv2.") == 0) {
+        } else if (smatchet::IsBoardFieldId(id)) {
             // Projects v2 edit — BuildFieldPayload embedded the field node id and the
             // ready ProjectV2FieldValue (null = clear); a bare string here means the
             // offline queue's verbatim fallback ran without the catalog, which cannot

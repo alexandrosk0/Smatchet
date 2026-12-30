@@ -1378,7 +1378,7 @@ OfflineQueueService::EvaluateFieldEditConflict(const PendingFieldEditRecord& row
     if (!hasScalarBase) {
         return FieldEditConflictOutcome::Proceed;
     }
-    if (smatchet::sync::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
+    if (smatchet::IsBoardFieldId(row.FieldId) && fresh.fieldValues.count(row.FieldId) == 0) {
         // The issue was read, its project board was not: "no value" would be a guess (#2935).
         // This cannot tell a short outage from an issue the board read never reaches, so it tries again before it asks.
         if (!OfflineQueueReplayPolicy::ShouldArchive(row.Attempts + 1)) {
