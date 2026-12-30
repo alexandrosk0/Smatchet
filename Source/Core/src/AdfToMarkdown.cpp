@@ -271,6 +271,67 @@ std::string EscapedChars(const std::string& text, const char* special) {
     return out;
 }
 
+// Whether a run of backslashes that ends before `next` would lose some of them as Markdown, and is not already kept by
+// the code that escapes `next` itself. A single one before a letter, as in a path, is text.
+bool LosesBackslashes(std::size_t count, char next) {
+    if (next == '\0' || std::strchr("&<[]!|`\r\n", next) != nullptr)
+        return false;
+    return count > 1 || (static_cast<unsigned char>(next) < 0x80 && std::ispunct(static_cast<unsigned char>(next)));
+}
+
+// The position after the address in angle brackets that starts at `text[open]`, or after that `<` when none does.
+std::size_t EndOfAngleAddress(const std::string& text, std::size_t open) {
+    const std::size_t end = text.find_first_of(" \t\r\n<>", open + 1);
+    if (end == std::string::npos || text[end] != '>')
+        return open + 1;
+    const auto last = text.begin() + static_cast<std::ptrdiff_t>(end);
+    const auto mark = std::find_if(text.begin() + static_cast<std::ptrdiff_t>(open), last,
+                                   [](char ch) { return ch == ':' || ch == '@'; });
+    return mark != last ? end + 1 : open + 1;
+}
+
+bool EndsWithScheme(const std::string& md) { return md.size() >= 3 && md.compare(md.size() - 3, 3, "://") == 0; }
+
+// Plain text with its backslashes doubled where Markdown would take some of them for escapes: `\\server\share` and
+// `C:\_build` stay as they are. Typed Markdown in which a backslash is no escape is left alone: code between
+// backticks, an address in angle brackets, and text with a link. So is a run next to `://`: md4c reads the first one
+// after it as text, and LinkText escapes the `:`. `afterScheme`: whether `text` is written right after a `://`.
+std::string KeepBackslashes(const std::string& text, bool afterScheme = false) {
+    if (text.find('\\') == std::string::npos || text.find("](") != std::string::npos)
+        return text;
+    std::string out;
+    out.reserve(text.size() + 16);
+    std::array<bool, 33> unclosed{};
+    std::size_t copied = 0;
+    std::size_t at = text.find_first_of("\\`<");
+    while (at != std::string::npos) {
+        if (text[at] == '<') {
+            at = text.find_first_of("\\`<", EndOfAngleAddress(text, at));
+            continue;
+        }
+        std::size_t end = (std::min)(text.find_first_not_of(text[at], at), text.size());
+        if (text[at] == '`') {
+            const std::size_t spanEnd = MarkdownTableCell::CodeSpanEnd(text, at, end, unclosed);
+            at = text.find_first_of("\\`<", spanEnd == std::string::npos ? end : spanEnd);
+            continue;
+        }
+        if (end == text.size())
+            break;
+        const bool nextToScheme = (at == 0 ? afterScheme : at >= 3 && text.compare(at - 3, 3, "://") == 0) ||
+                                  text.compare(end, 3, "://") == 0;
+        if (!nextToScheme && LosesBackslashes(end - at, text[end])) {
+            out.append(text, copied, end - copied);
+            // The last one also kept these from opening emphasis.
+            out.append(end - at + (std::strchr("*_~", text[end]) != nullptr ? 1 : 0), '\\');
+            copied = end;
+        } else if (text[end] == '`' && (end - at) % 2 != 0) {
+            ++end; // an escaped backtick opens no code
+        }
+        at = text.find_first_of("\\`<", end);
+    }
+    return out.append(text, copied, std::string::npos);
+}
+
 // Plain text for between the brackets of a link. Its own brackets are escaped when they could end that link early or
 // make another one in it; one simple pair (`[ABC-1] title`) is left as it is, unless it is at the end and more of the
 // link's text follows, which could start with a `(`.
@@ -416,6 +477,8 @@ class InlineMdOut {
   public:
     explicit InlineMdOut(bool inTableCell = false) : tableCell(inTableCell) {}
     void Text(const std::string& plain) { pending += plain; }
+    /// Whether the held text ends in `://`.
+    bool TextEndsWithScheme() const { return EndsWithScheme(pending); }
     /// `nodes[at]` is written next; a bare address may touch the nodes around it.
     void SetNeighbors(const json& nodes, std::size_t at) {
         previous = at > 0 ? &nodes[at - 1] : nullptr;
@@ -675,8 +738,10 @@ void EmitInlineTextNode(const json& node, InlineMdOut& o) {
     }
     if (bracketed && ownAddress && IsWebAddress(href))
         o.Markup() << (IsWholeWebAddress(href) ? href : AddressText(href));
+    else if (bracketed)
+        o.Text(LinkText(KeepBackslashes(text)));
     else
-        o.Text(bracketed ? LinkText(text) : text);
+        o.Text(autolink ? text : KeepBackslashes(text, o.TextEndsWithScheme()));
     if (bracketed || !closeWrap.empty()) {
         if (bracketed)
             o.LinkEnd(destination);
@@ -1452,6 +1517,8 @@ struct HtmlMdCtx {
         if (pendingText.empty())
             return;
         std::string& sink = *outPtrStack.back();
+        if (!pendingVerbatim)
+            pendingText = KeepBackslashes(pendingText, EndsWithScheme(sink));
         if (!pendingVerbatim && !linkHrefs.empty())
             pendingText = LinkText(pendingText, !linkCloses);
         if (pendingVerbatim) {

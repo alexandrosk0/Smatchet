@@ -1539,3 +1539,64 @@ TEST_CASE("AdfToMarkdown: backslashes before :// in link text are kept, and conv
         CHECK(saved.find("<a href=\"https://ok/\">" + text + "</a>") != std::string::npos);
     }
 }
+
+TEST_CASE("Markdown converters: backslashes in a path or a pattern are kept on save") {
+    const char* const texts[] = {
+        "\\\\server\\share",   "see \\\\server\\_dev\\*.log now", "C:\\_build\\.git", "\\\\\\\\server\\\\share",
+        "\\d+\\.\\d*x",        "a\\*b\\*c \\~d\\~ \\_e\\_",       "\\- no list",      "a \\\\ b",
+        "<\\\\server\\share>", "\\(a\\) \\#1 50\\% \\$5"};
+    for (const char* const text : texts) {
+        CAPTURE(text);
+        const json blocks = json::array({TextPara(text)});
+        CHECK(SavedAdf(blocks) == blocks);
+        CHECK(SavedCell(blocks) == blocks);
+        const json link = AdfMarkedText(text, json{{"type", "link"}, {"attrs", {{"href", "https://ok.example/"}}}});
+        CHECK(SavedAdf(json::array({AdfPara(json::array({link}))}))[0]["content"] == json::array({link}));
+        const json bold = AdfMarkedText(text, json{{"type", "strong"}});
+        CHECK(SavedAdf(json::array({AdfPara(json::array({bold}))}))[0]["content"] == json::array({bold}));
+    }
+    const json address = json::array({TextPara("https://\\\\x")});
+    CHECK(SavedAdf(address) == address);
+    bool fellBack = false;
+    const std::string saved = MarkdownConvert::MarkdownToHtml(
+        MarkdownConvert::HtmlSubsetToMarkdown("<p>\\\\server\\share\\_dev</p>", &fellBack));
+    CHECK(saved.find("\\\\server\\share\\_dev") != std::string::npos);
+}
+
+TEST_CASE("AdfToMarkdown: typed Markdown and plain paths get no more backslashes") {
+    const auto md = [](const char* text) { return Adf2Md(AdfDoc(json::array({TextPara(text)}))); };
+    CHECK(md("C:\\dir\\file") == "C:\\dir\\file");
+    CHECK(md("`a\\\\b`") == "`a\\\\b`");
+    CHECK(md("[x](C:\\\\d)") == "[x](C:\\\\d)");
+    CHECK(md("<http://x/\\\\b>") == "<http://x/\\\\b>");
+    CHECK(md("**a** and _b_") == "**a** and _b_");
+}
+
+TEST_CASE("Markdown converters: a backtick, a tag or an address elsewhere does not cost a path its backslashes") {
+    const char* const texts[] = {"it`s \\\\server\\_dev",      "a<br>b \\\\server\\_dev", "\\` \\\\server\\_dev",
+                                 "a <b> c@d \\\\server\\_dev", "<ab \\\\server\\_dev",    "\\\\server\\_dev it`s"};
+    for (const char* const text : texts) {
+        CAPTURE(text);
+        const json blocks = json::array({TextPara(text)});
+        const json saved = SavedAdf(blocks);
+        const std::string out = FirstAdfText(MarkdownConvert::MarkdownToAdf(Adf2Md(AdfDoc(saved))));
+        CHECK(out.find("\\\\server\\_dev") != std::string::npos);
+    }
+    // The first backslash after `://` is text for md4c, also when the text comes in two pieces.
+    const json split = json::array({AdfText("https://"), AdfText("\\\\b $server")});
+    CHECK(FirstAdfText(MarkdownConvert::MarkdownToAdf(Adf2Md(AdfDoc(json::array({AdfPara(split)}))))) ==
+          "https://\\\\b $server");
+}
+
+TEST_CASE("AdfToMarkdown: long text with many backslashes, tags and backticks converts in linear time") {
+    for (const char* const piece : {"\\\\a", "\\_", "<ab>\\\\a", "<ab\\\\a", "`\\\\a", "<a:b>\\\\`", "://\\\\"}) {
+        CAPTURE(piece);
+        std::string text;
+        while (text.size() < 1000000)
+            text += piece;
+        const auto start = std::chrono::steady_clock::now();
+        CHECK(Adf2Md(AdfDoc(json::array({AdfPara(json::array({AdfText(text)}))}))).size() >= text.size());
+        const auto took = std::chrono::steady_clock::now() - start;
+        CHECK(took < std::chrono::seconds(10));
+    }
+}
