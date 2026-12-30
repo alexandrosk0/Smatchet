@@ -335,4 +335,14 @@ TEST_CASE("fields.list_available on Jira keeps History and Comments after a rest
         CHECK(app.GetAvailableFields() == paneCatalog); // it found a catalog in place and installed nothing
         CheckSevenFields(app);
     }
+
+    SUBCASE("offline, the grid's failed fetch restores the saved catalog") {
+        // Nothing is in memory, so the failure reads the saved copy on a worker and installs it from the main-thread
+        // queue: wait for the read, then run the install.
+        CHECK_FALSE(app.ApplyGridFieldCatalogResult(app.LatchGridCatalogFetch(), cfg, std::string(), {}, {}, {},
+                                                    "the tracker is unreachable", true));
+        REQUIRE(app.FlushFieldCatalogSnapshotIo());
+        smatchet_tests::DrainAll(app.mainThreadDispatcher);
+        CheckSevenFields(app);
+    }
 }
