@@ -15,8 +15,11 @@
 #include <sol/sol.hpp>
 
 #include "AppController.h"
+#include "Commands/Command.h"
+#include "Commands/CommandRegistry.h"
 #include "ConfigManager.h"
 #include "LuaScriptConsent.h"
+#include "Persistence/FieldEditAuditSource.h"
 
 #include "imgui.h"
 #include "imgui_te_context.h"
@@ -422,9 +425,40 @@ void RegisterHalfSetUpJobCase(ImGuiTestEngine* engine) {
     };
 }
 
+/// What a button of a script's window does is the script's: the audit trail must not name the user.
+void RegisterWindowButtonAuditCase(ImGuiTestEngine* engine) {
+    ImGuiTest* t = IM_REGISTER_TEST(engine, "LuaRunLimits", "WindowButtonIsAuditedAsLua");
+    static std::string s_source;
+    t->TestFunc = [](ImGuiTestContext* ctx) {
+        AppController* app = SmatchetActiveUiTestAppController();
+        IM_CHECK(app != nullptr);
+        s_source.clear();
+        smatchet::cmd::Command probe;
+        probe.Name = "test.lua_window_audit_probe";
+        probe.Handler = [](const nlohmann::json&, const smatchet::cmd::CommandContext&) {
+            s_source = FieldEditAuditSource::Current();
+            return smatchet::cmd::CommandResult::Success(nlohmann::json::object());
+        };
+        app->Commands().Register(std::move(probe));
+        std::string err;
+        std::string summary;
+        IM_CHECK(app->ExecuteLuaConsoleSnippet(
+            "ui.register_window('__audit_probe_window', function(draw)\n"
+            "  draw:button('AuditProbe', function() commands.invoke('test.lua_window_audit_probe', {}) end)\n"
+            "end)\n",
+            err, summary));
+        ctx->Yield(3);                                           // the Lua plugin draws it, docked or not
+        ctx->ItemClick("//__audit_probe_window/AuditProbe##b0"); // the draw list numbers its buttons
+        ctx->Yield(2);
+        app->ExecuteLuaConsoleSnippet("ui.unregister_window('__audit_probe_window')\n", err, summary);
+        IM_CHECK_STR_EQ(s_source.c_str(), "lua");
+    };
+}
+
 } // namespace
 
 extern "C" void SmatchetRegisterLuaScriptRunLimitsTests(ImGuiTestEngine* engine) {
+    RegisterWindowButtonAuditCase(engine);
     RegisterPrecompiledTextCase(engine);
     RegisterPrecompiledFileCase(engine);
     RegisterPrecompiledJobCase(engine);

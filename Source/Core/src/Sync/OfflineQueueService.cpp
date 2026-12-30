@@ -622,8 +622,8 @@ RowTally ApplyToRows(const std::vector<std::int64_t>& ids, const char* auditActi
             LOG_WARN("OfflineQueueService: %s id=%lld failed: %s", auditAction, static_cast<long long>(id),
                      error.c_str());
         }
-        BackendAuditTrail::AppendResult(auditAction, "ui", std::string(), std::to_string(id), error.empty(), error,
-                                        nlohmann::json{{idMember, id}});
+        BackendAuditTrail::AppendResult(auditAction, FieldEditAuditSource::Current(), std::string(), std::to_string(id),
+                                        error.empty(), error, nlohmann::json{{idMember, id}});
     }
     return tally;
 }

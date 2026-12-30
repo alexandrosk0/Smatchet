@@ -936,6 +936,7 @@ TEST_CASE("an edit job a quit destroyed is audited under the one who started it,
     }
     CHECK(sources == std::vector<std::string>{"lua", "lua"});
     CHECK(QueuedIssueIds(db.Path) == std::vector<std::string>{"PROJ-1"});
+    REQUIRE(BackendAuditTrail::WaitForPendingWrites(std::chrono::seconds(10)));
     std::ifstream audit(BackendAuditTrail::GetAuditFilePath(), std::ios::binary);
     int edits = 0;
     for (std::string line; std::getline(audit, line);) {

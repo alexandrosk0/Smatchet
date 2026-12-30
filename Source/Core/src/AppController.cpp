@@ -578,7 +578,9 @@ void AppController::LaunchBackgroundTask(std::function<void()> task) {
     // A task this worker skips (shutdown came first) is destroyed here, on the worker, before the thread exits, so
     // JoinBackgroundTasks returns only after its destructor ran: a LaunchClaim's unrun release (a bulk job's
     // StashUnrunFieldEdits, #2700) always lands before ~AppController queues the stash. Keep that order.
-    std::thread worker([this, task = std::move(task), done]() mutable {
+    // The worker keeps the audit source of the thread that launched it: an MCP client's write stays that client's.
+    std::thread worker([this, task = std::move(task), done, source = FieldEditAuditSource::Current()]() mutable {
+        const FieldEditAuditSource::ScopedOverride attribution(source);
         if (!shuttingDown_.load()) {
             // An exception escaping a worker thread function calls std::terminate
             // (the UI-thread SEH guard does NOT cover worker threads) — a single
