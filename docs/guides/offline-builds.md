@@ -17,7 +17,7 @@ Pinned in [CMakeLists.txt](../../CMakeLists.txt), [cmake/ImGuiTestEngine.cmake](
 
 | FetchContent name | Repo | Pin | Source-of-truth |
 |---|---|---|---|
-| `json` | `nlohmann/json` | `v3.11.3` | `CMakeLists.txt` |
+| `json` | `nlohmann/json` | `v3.11.3` (release archive, SHA-256) | `cmake/SmatchetThirdParty.cmake` |
 | `cpr` | `libcpr/cpr` | `1.9.2` | `CMakeLists.txt` |
 | `sqlitecpp` | `SRombauts/SQLiteCpp` | `3.4.0` | `CMakeLists.txt` |
 | `httplib` | `yhirose/cpp-httplib` | `v0.14.1` | `CMakeLists.txt` |
@@ -115,17 +115,21 @@ This is the right option for a static team that builds frequently against the sa
 **`git-sh-setup: file not found` during a fresh configure.** A from-scratch FetchContent populate of a dep with git submodules fails its submodule-update sub-step:
 
 ```text
-Cloning into 'json-src'...
+Cloning into 'cpr-src'...
 C:/Program Files/Git/mingw64/libexec/git-core\git-submodule: line 22: .: git-sh-setup: file not found
-CMake Error ... Failed to update submodules in: '.../.fetchcontent-src/json-src'
-  Build step for json failed: 1
+CMake Error ... Failed to update submodules in: '.../.fetchcontent-src/cpr-src'
+  Build step for cpr failed: 1
 ```
 
-The dep's *clone* succeeds; only its *submodule* step dies. Cause: the populate runs `git submodule` from a cmd.exe spawn whose PATH was sourced through `scripts/dev/with-msvc-env.sh` (vcvars64), and vcvars drops Git's `libexec/git-core` from PATH so the submodule wrapper can't find its `git-sh-setup` helper. The json declare now carries `GIT_SUBMODULES ""` (json's submodules are test-data only), so this no longer fires for json. If it recurs on a different dep:
+The dep's *clone* succeeds; only its *submodule* step dies. Cause: the populate runs `git submodule` from a cmd.exe spawn whose PATH was sourced through `scripts/dev/with-msvc-env.sh` (vcvars64), and vcvars drops Git's `libexec/git-core` from PATH so the submodule wrapper can't find its `git-sh-setup` helper. The git declares carry `GIT_SUBMODULES ""` for this reason. If it recurs on a new dep:
 
 - Add `GIT_SUBMODULES ""` to that dep's `FetchContent_Declare` if its submodules aren't needed for the build, **or**
 - `export GIT_EXEC_PATH="$(git --exec-path)"` **and** prepend `$(git --exec-path)` to `PATH` before the configure step (GIT_EXEC_PATH alone is not enough — the wrapper resolves siblings via PATH), **or**
 - Use Option 1/2/3 above to skip the clone entirely (seed a clean source tree + `-DFETCHCONTENT_FULLY_DISCONNECTED=ON`).
+
+**`Failed to ... json-populate-gitupdate` after switching to an older branch.** Older branches fetch json with git, and the directory now holds the release archive, which is no git checkout. Delete `.fetchcontent-src/json-src` and `.fetchcontent-src/json-subbuild`, then configure again. The way forward needs nothing: the archive replaces an old checkout by itself.
+
+**A download stalls.** Git gives up after 60 seconds without data and tries twice more; the json and libcurl archives have the same time limit. On a link that is silent for longer, set `GIT_HTTP_LOW_SPEED_LIMIT` and `GIT_HTTP_LOW_SPEED_TIME` yourself: a value you set wins.
 
 **`.fetchcontent-src` cross-worktree cache poisoning.** Configure aborts at the generate step:
 

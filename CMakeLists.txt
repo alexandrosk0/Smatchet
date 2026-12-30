@@ -641,20 +641,10 @@ if(NOT SMATCHET_FETCHCONTENT_VERBOSE)
     message(STATUS "FetchContent: sources under ${FETCHCONTENT_BASE_DIR} (SMATCHET_FETCHCONTENT_VERBOSE=ON for per-dependency log)")
 endif()
 
+smatchet_limit_stalled_git_transfers()
+
 smatchet_fetch_status("Fetching nlohmann/json...")
-# GIT_SUBMODULES "" — skip json's submodule fetch (test-data only; not needed for
-# the header-only lib). The submodule-update sub-step runs `git submodule` via a
-# cmd.exe spawn whose PATH (under a vcvars64-sourced shell) drops Git's
-# libexec/git-core, so the helper `git-sh-setup` can't be found and the clone
-# fails with "Failed to update submodules in: .../json-src". Declaring no
-# submodules sidesteps it entirely. See docs/guides/offline-builds.md
-# § Troubleshooting + BUILD.md § Troubleshooting.
-# Pinned to the exact commit the v3.11.3 lightweight tag resolves to (reproducible
-# builds / supply chain) — same content the floating tag points to today, zero
-# behaviour change. Lightweight tag (points straight at the commit); resolved via:
-# git ls-remote https://github.com/nlohmann/json.git refs/tags/v3.11.3
-FetchContent_Declare(json GIT_REPOSITORY https://github.com/nlohmann/json.git GIT_TAG 9cca280a4d0ccf0c08f47a99aa71d1b0e52f8d03  # json v3.11.3
-    GIT_SUBMODULES "")
+smatchet_declare_json()
 FetchContent_MakeAvailable(json)
 
 # cpr (libcurl HTTP) is app-only — the headless TSan subset links no HTTP client.
@@ -673,8 +663,8 @@ smatchet_declare_curl()
 # supply chain) — same content the floating tag points to today, zero behaviour
 # change. 1.9.2 is a lightweight tag (points straight at the commit); resolved
 # via: git ls-remote https://github.com/libcpr/cpr.git 1.9.2
-# GIT_SUBMODULES "" — same fresh-worktree/CI-cold-cache failure mode as json
-# (above): FetchContent runs `git submodule update --init` unconditionally after
+# GIT_SUBMODULES "" — a fresh worktree or a cold CI cache fails without it:
+# FetchContent runs `git submodule update --init` unconditionally after
 # the clone, and that bare `git submodule` wrapper resolves `git-sh-setup` via a
 # vcvars64-sourced PATH that drops Git's libexec/git-core, dying with
 # "git-sh-setup: file not found" → "Failed to update submodules in: .../cpr-src"
@@ -719,7 +709,7 @@ smatchet_prepare_sqlitecpp()
 # GIT_SUBMODULES "" — SQLiteCpp vendors googletest as a `.gitmodules` submodule
 # (test-only; we build with tests off). Two reasons to skip it: it spares a
 # googletest clone we never link, AND it avoids the same fresh-worktree/CI
-# cold-cache failure as json/cpr above — FetchContent's unconditional
+# cold-cache failure as cpr above — FetchContent's unconditional
 # `git submodule update --init` dies on `git-sh-setup: file not found` under the
 # vcvars64-stripped PATH ("Failed to update submodules in: .../sqlitecpp-src").
 FetchContent_Declare(sqlitecpp GIT_REPOSITORY https://github.com/SRombauts/SQLiteCpp.git GIT_TAG df0a28ca9733f687ab7ce77f070c0df84368a45e  # SQLiteCpp 3.4.0
@@ -765,7 +755,7 @@ smatchet_prepare_httplib()
 # vcvars64-sourced PATH that drops Git's libexec/git-core and dies with
 # "git-sh-setup: file not found" → "Failed to update submodules". Empirically
 # confirmed: httplib fails the fresh fetch with NO `.gitmodules` present. Skip
-# the step. Same fix as json/cpr/sqlitecpp/sol2 above.
+# the step. Same fix as cpr/sqlitecpp/sol2 above.
 FetchContent_Declare(httplib GIT_REPOSITORY https://github.com/yhirose/cpp-httplib.git GIT_TAG c419c904da4ed0d057f169c225c58cc795c07e4d  # cpp-httplib v0.61.0
     GIT_SUBMODULES "")
 FetchContent_MakeAvailable(httplib)
@@ -786,7 +776,7 @@ FetchContent_Declare(md4c
     # GIT_SUBMODULES "" — md4c has no submodules we link, but FetchContent runs
     # `git submodule update --recursive --init` unconditionally; on a fresh
     # worktree/CI cold cache that wrapper dies on "git-sh-setup: file not found"
-    # under the vcvars64-stripped PATH. Skip it. Same fix as json/cpr/httplib.
+    # under the vcvars64-stripped PATH. Skip it. Same fix as cpr/httplib.
     GIT_SUBMODULES ""
 )
 FetchContent_GetProperties(md4c)
@@ -878,7 +868,7 @@ if(NOT ANDROID AND NOT IOS)
     # GIT_SUBMODULES "" — glfw has no submodules we link, but FetchContent runs
     # `git submodule update --recursive --init` unconditionally; on a fresh
     # worktree/CI cold cache that wrapper dies on "git-sh-setup: file not found"
-    # under the vcvars64-stripped PATH. Skip it. Same fix as json/cpr/httplib.
+    # under the vcvars64-stripped PATH. Skip it. Same fix as cpr/httplib.
     FetchContent_Declare(glfw GIT_REPOSITORY https://github.com/glfw/glfw.git GIT_TAG 7482de6071d21db77a7236155da44c172a7f6c9e  # glfw 3.3.8
         GIT_SUBMODULES "")
     FetchContent_MakeAvailable(glfw)
@@ -1016,7 +1006,7 @@ if(SMATCHET_WITH_LUA_AUTOMATION)
     #   git ls-remote https://github.com/ThePhD/sol2.git 'refs/tags/v2.20.6^{}'
     # GIT_SUBMODULES "" — sol2 vendors Catch as a `.gitmodules` submodule
     # (test-only; never linked here). Skips the Catch clone AND avoids the same
-    # fresh-worktree/CI cold-cache failure as json/cpr/sqlitecpp above:
+    # fresh-worktree/CI cold-cache failure as cpr/sqlitecpp above:
     # FetchContent's unconditional `git submodule update --init` dies on
     # `git-sh-setup: file not found` under the vcvars64-stripped PATH.
     FetchContent_Declare(sol2 GIT_REPOSITORY https://github.com/ThePhD/sol2.git GIT_TAG 902ceaf8a1d53ea1b70cf9f3f0302da87f5a7f8c  # sol2 v2.20.6
@@ -1223,7 +1213,7 @@ FetchContent_Declare(imgui
         # FetchContent runs `git submodule update --recursive --init`
         # unconditionally; on a fresh worktree/CI cold cache that wrapper dies on
         # "git-sh-setup: file not found" under the vcvars64-stripped PATH. Skip
-        # it. Same fix as json/cpr/httplib.
+        # it. Same fix as cpr/httplib.
         GIT_SUBMODULES ""
 )
 
