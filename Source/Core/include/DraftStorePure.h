@@ -134,6 +134,35 @@ class DraftMap {
         return erased;
     }
 
+    void EraseScope(const std::string& scope) {
+        for (auto it = entries_.begin(); it != entries_.end();) {
+            if (it->first.second == scope) {
+                totalBytes_ -= EntryBytes(it->first, it->second.Text, it->second.Base);
+                it = entries_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+
+    /// Exchanges the scopes `a` and `b`: what was kept under one is under the other. Applied twice it changes nothing.
+    /// Drops no entry: the names may put the total a few bytes over its bound, which the next Put restores.
+    void SwapScopes(const std::string& a, const std::string& b) {
+        if (a == b) {
+            return;
+        }
+        std::map<Key, DraftEntry> renamed;
+        std::size_t total = 0;
+        for (auto& kv : entries_) {
+            const std::string& scope = kv.first.second;
+            Key key(kv.first.first, scope == a ? b : (scope == b ? a : scope));
+            total += EntryBytes(key, kv.second.Text, kv.second.Base);
+            renamed.emplace(std::move(key), std::move(kv.second));
+        }
+        entries_ = std::move(renamed);
+        totalBytes_ = total;
+    }
+
     void Clear() {
         entries_.clear();
         totalBytes_ = 0;

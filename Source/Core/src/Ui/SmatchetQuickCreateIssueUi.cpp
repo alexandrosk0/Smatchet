@@ -113,6 +113,9 @@ bool s_quickCreateDraftRestored = false;
 // The open passed its own text (summary= / description=): the kept entry is left alone until the user edits,
 // then the edited text replaces it whole (TakeOverQuickCreateDraft).
 bool s_quickCreateSyncSuspended = false;
+// No text was in the window since it opened, passed, shown or typed. Only then may the draft of another window that has
+// ended come up: not after a Clear or a create.
+bool s_quickCreateUntouched = false;
 
 // The fields show, or showed, the draft a command saved (draft.save), not the user's own.
 bool s_quickCreateShowsCommandDraft = false;
@@ -247,7 +250,11 @@ bool ShowDraftSavedWhileOpen(const AppController& app, UiDrawSession& d) {
     const bool anyText = BufCStr(d.quickCreateSummaryBuf)[0] != '\0' ||
                          (d.quickCreateDescUserEdited && BufCStr(d.quickCreateDescBuf)[0] != '\0');
     if (anyText || d.quickCreateInFlight || s_quickCreateSyncSuspended) {
+        s_quickCreateUntouched = false;
         return false;
+    }
+    if (s_quickCreateUntouched) {
+        smatchet::drafts::TakeLeftBehindNewIssue();
     }
     smatchet::drafts::DraftEntry kept;
     if (!smatchet::drafts::Get(kQuickCreateSummaryDraftSurface, kQuickCreateDraftScope, kept) &&
@@ -389,7 +396,9 @@ void SeedOnOpen(AppController& app, UiDrawSession& d) {
     AssignBuf(d.quickCreateDescBuf, kQcDescBufCap, d.quickCreateArgDescription);
     // A description passed via args is caller content — the context prefill must not replace it.
     d.quickCreateDescUserEdited = !d.quickCreateArgDescription.empty();
-    RestoreQuickCreateDraft(app, d, !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty());
+    const bool openPassedText = !d.quickCreateArgSummary.empty() || !d.quickCreateArgDescription.empty();
+    s_quickCreateUntouched = true; // a passed text ends it at the first look
+    RestoreQuickCreateDraft(app, d, openPassedText);
     ClearOpenArgs(d);
     d.quickCreateError.clear();
     d.quickCreateInFlight = false;
