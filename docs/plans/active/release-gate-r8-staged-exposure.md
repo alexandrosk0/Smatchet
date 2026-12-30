@@ -205,7 +205,7 @@ Local, Linux container, on the head merged with develop (#3487 included):
 
 - `python3 scripts/publish/release-workflow-lint.py`: OK (47 workflows).
 - `tests/bats/release_promote.bats` 53 (63 on the second branch), `release_gate.bats` 84, `release_workflow_shape.bats` 112, `release_fixtures.bats` 43: all pass. Before the review fixes, fifteen checks of `promote` and `exposure` were removed one at a time; each removal failed at least one case.
-- `SmatchetCommandsTests -tc="update *,installer *"`: 26 cases, 268 assertions pass (27 and 358 on the second branch, with the cases of its review). The three cases of the fix fail on the unfixed source with `type_error.302`.
+- `SmatchetCommandsTests -tc="update *,installer *"`: 26 cases, 268 assertions pass (27 and 362 on the second branch, with the cases of its review). The three cases of the fix fail on the unfixed source with `type_error.302`.
 - `scripts/dev/test-updater-seam.sh`: 8 checks pass, six of them deliberate openings of the seam. Shell lint passes.
 - `tests/bats/release_upgrade_matrix.bats` (develop's file) against the stub.
 
