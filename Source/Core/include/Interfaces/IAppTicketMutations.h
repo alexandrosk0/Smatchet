@@ -198,11 +198,15 @@ class IAppTicketMutations {
         (void)target;
         return GetActiveTicketsSnapshot();
     }
-    /// The same for what a command shows its caller or plans with: no rows of a Linear user the settings no longer
-    /// name (ADR-0028). A write already latched to its account reads TicketsSnapshotForTarget.
-    virtual std::shared_ptr<const std::vector<CachedTicket>>
-    TicketsSnapshotForScript(const PendingActionTarget& target) const {
-        return TicketsSnapshotForTarget(target);
+    /// True when that pane still holds the rows of a Linear user the settings no longer name (ADR-0028). A command must
+    /// not show them, nor write a value made from them. Any thread. Default: nothing is hidden.
+    virtual bool RowsHiddenFromScript(const PendingActionTarget& target) const {
+        (void)target;
+        return false;
+    }
+    /// TicketsSnapshotForTarget for what a command shows its caller or plans with: null when those rows are hidden.
+    std::shared_ptr<const std::vector<CachedTicket>> TicketsSnapshotForScript(const PendingActionTarget& target) const {
+        return RowsHiddenFromScript(target) ? nullptr : TicketsSnapshotForTarget(target);
     }
     /// Puts into `ticket`, a copy from that snapshot, the edits already saved or queued whose grid update waits for the
     /// next frame. A write that merges with the current value calls it, or it would undo the edit before it.

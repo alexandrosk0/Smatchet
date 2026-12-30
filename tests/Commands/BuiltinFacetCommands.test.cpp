@@ -446,6 +446,8 @@ struct FakeMutations : IAppTicketMutations {
         return p.get_future();
     }
     std::shared_ptr<const std::vector<CachedTicket>> GetActiveTicketsSnapshot() const override { return Snapshot; }
+    bool RowsHidden = false; ///< as after a change to another Linear user
+    bool RowsHiddenFromScript(const PendingActionTarget&) const override { return RowsHidden; }
 };
 
 struct FakeAutomation : IAppAutomation {
@@ -1718,6 +1720,32 @@ TEST_CASE("ticket.set_field_bulk add merges with the labels the ticket has when 
     CHECK(mut.SentValues[1] == std::vector<std::string>{"b", "new", "urgent"});
 }
 
+TEST_CASE("ticket.set_field_bulk neither merges with nor compares rows that are hidden from its caller") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    mut.RowsHidden = true;
+    mut.Snapshot = std::make_shared<const std::vector<CachedTicket>>(
+        std::vector<CachedTicket>{LabelledTicket("PROJ-1", "secret")});
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading worker;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &worker;
+
+    nlohmann::json args = AddLabelArgs({"PROJ-1"});
+    CommandResult r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["skipped"] == 1);
+    CHECK(mut.SentIds.empty());
+
+    args["mode"] = "replace"; // a right guess must look like any other value
+    args["values"] = nlohmann::json::array({"secret"});
+    r = reg.Dispatch("ticket.set_field_bulk", args, ctx);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["skipped"] == 0);
+    CHECK(mut.SentIds == std::vector<std::string>{"PROJ-1"});
+}
+
 TEST_CASE("ticket.set_fields looks every field up before its first write (#3103)") {
     FakeMutations mut;
     UseLabelsField(mut);
@@ -2501,6 +2529,38 @@ TEST_CASE("ticket.revert_bulk — writes each previous value back against the va
         CHECK(rig.Mut.LastEditValues == std::vector<std::string>{"Done"});
         CHECK(rig.Mut.RevertBases == std::vector<std::string>{"Done", "Open"});
     }
+}
+
+TEST_CASE("ticket.set_field_bulk — a job started before the rows were hidden goes on merging with them") {
+    FakeMutations mut;
+    UseLabelsField(mut);
+    mut.Snapshot = std::make_shared<const std::vector<CachedTicket>>(
+        std::vector<CachedTicket>{LabelledTicket("PROJ-1", "a"), LabelledTicket("PROJ-2", "b")});
+    mut.AfterSend = [](FakeMutations& m) { // the settings name another user, and a last sync result came in
+        m.RowsHidden = true;
+        m.Snapshot = std::make_shared<const std::vector<CachedTicket>>(
+            std::vector<CachedTicket>{LabelledTicket("PROJ-1", "a, urgent"), LabelledTicket("PROJ-2", "b, new")});
+    };
+    CommandRegistry reg;
+    smatchet::cmd::RegisterTicketMutationCommands(reg, mut);
+    OffUiThreading worker;
+    CommandContext ctx = AutomationCtx(/*confirmed*/ true);
+    ctx.Threading = &worker;
+    REQUIRE(reg.Dispatch("ticket.set_field_bulk", AddLabelArgs({"PROJ-1", "PROJ-2"}), ctx).Ok);
+    REQUIRE(mut.SentValues.size() == 2);
+    CHECK(mut.SentValues[1] == std::vector<std::string>{"b", "new", "urgent"});
+}
+
+TEST_CASE("ticket.revert_bulk — skips the rows that are hidden from its caller") {
+    RevertRig rig;
+    REQUIRE(rig.Set("Done").Ok);
+    const std::size_t sent = rig.Mut.SentIds.size();
+    REQUIRE(sent > 0);
+    rig.Mut.RowsHidden = true;
+    const CommandResult r = rig.Revert(1);
+    REQUIRE(r.Ok);
+    CHECK((*r.Data)["skipped"] == sent);
+    CHECK(rig.Mut.SentIds.size() == sent);
 }
 
 TEST_CASE("ticket.revert_bulk — dry run, a changed row, another tracker and a quit") {

@@ -2154,9 +2154,8 @@ class AppController : public IAppThreading,
     TicketsSnapshotForTarget(const PendingActionTarget& target) const override {
         return TicketsSnapshotForTarget_(target);
     }
-    std::shared_ptr<const std::vector<CachedTicket>>
-    TicketsSnapshotForScript(const PendingActionTarget& target) const override {
-        return TicketsSnapshotForScript_(target);
+    bool RowsHiddenFromScript(const PendingActionTarget& target) const override {
+        return !ShowsRowsOf_(target.BackendKey);
     }
     void AddUnappliedFieldEdits(const PendingActionTarget& target, CachedTicket& ticket) const override;
     /// Per-pane ActiveTickets revision (0 when the pane has no live context).

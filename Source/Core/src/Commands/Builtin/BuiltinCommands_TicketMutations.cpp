@@ -715,6 +715,17 @@ bool TicketNow(const IAppTicketMutations& app, const PendingActionTarget& target
 // Plans a row again right before it is written.
 using RefreshRowFn = std::function<BulkCommandRow(const BulkCommandRow&)>;
 
+// `refresh`, or one that keeps the plan when `target`'s rows are hidden from the caller: planning them again would put
+// a value the caller may not see into the write and its result. Asked once, as the command starts: a job started
+// before the settings named another user goes on with its own rows, and at a quit they are queued, not skipped.
+RefreshRowFn RefreshUnlessHidden(const IAppTicketMutations& app, const PendingActionTarget& target,
+                                 RefreshRowFn refresh) {
+    if (!app.RowsHiddenFromScript(target)) {
+        return refresh;
+    }
+    return [](const BulkCommandRow& planned) { return planned; };
+}
+
 // Plans a row again from the ticket as it is now. The job may have waited or run for minutes since it was planned, and
 // an add / remove writes the whole set: a label a sync brought in meanwhile must be part of the merge (#3104). A row
 // skipped as unchanged is written after all when an earlier write changed the ticket. A ticket that left the pane
@@ -1080,9 +1091,10 @@ static void RegisterSetFieldBulkCommand(CommandRegistry& reg, IAppTicketMutation
                         run.Target = target;
                         run.Field = fieldMeta;
                         run.Rows = std::move(rows);
-                        run.Refresh = [appPtr, target, fieldMeta, a](const BulkCommandRow& planned) {
-                            return RefreshBulkRow(*appPtr, target, *fieldMeta, a, planned);
-                        };
+                        run.Refresh = RefreshUnlessHidden(
+                            app, target, [appPtr, target, fieldMeta, a](const BulkCommandRow& planned) {
+                                return RefreshBulkRow(*appPtr, target, *fieldMeta, a, planned);
+                            });
                         run.Jobs = jobs;
                         return StartBulk(app, ctx, lane, std::move(run));
                     });
@@ -1257,9 +1269,10 @@ static void RegisterRevertBulkCommand(CommandRegistry& reg, IAppTicketMutations&
             run.Target = target;
             run.Field = fieldMeta;
             run.Rows = PlanRevertRows(app, target, *fieldMeta, job);
-            run.Refresh = [appPtr, target, fieldMeta, reverted](const BulkCommandRow& planned) {
-                return RefreshRevertRow(*appPtr, target, *fieldMeta, *reverted, planned);
-            };
+            run.Refresh =
+                RefreshUnlessHidden(app, target, [appPtr, target, fieldMeta, reverted](const BulkCommandRow& planned) {
+                    return RefreshRevertRow(*appPtr, target, *fieldMeta, *reverted, planned);
+                });
             run.Jobs = jobs;
             // Rows the revert cannot write (refused, failed or skipped) stay revertible under the same jobId.
             run.OnWritten = [jobs, reverted](const std::vector<BulkJobRow>& written) {
