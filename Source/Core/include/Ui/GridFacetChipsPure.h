@@ -44,6 +44,7 @@ enum class FacetMenuBlock : unsigned char {
     None,
     NoDialect,          ///< a Plane pane: its view query filters by key only
     NoView,             ///< the pane's own view is not loaded
+    FixedIssues,        ///< GitHub or Linear, a view that lists its issues: with a condition it would be refused
     NotChippableSubset, ///< GitHub or Linear, a query the chips cannot read: a wrap would drop its parentheses
 };
 
@@ -65,6 +66,9 @@ inline FacetMenuBlock MenuBlockFor(bool hasDialect, bool hasView, query_facets::
     }
     if (!hasView) {
         return FacetMenuBlock::NoView;
+    }
+    if (p.FixedIssues) {
+        return FacetMenuBlock::FixedIssues;
     }
     if (d != query_facets::FacetDialect::Jql && !p.Chippable && HasFilter(query, p)) {
         return FacetMenuBlock::NotChippableSubset;

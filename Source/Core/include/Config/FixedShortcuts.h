@@ -86,7 +86,7 @@ inline FixedShortcutList FixedShortcuts() {
         {FixedScope::Anywhere, "zen_toggle", "Toggle Zen mode", "Ctrl+M, then Z", "Ctrl+M"},
         {FixedScope::Anywhere, "zen_exit", "Exit Zen mode", "Esc Esc", ""},
         {FixedScope::Anywhere, "toast_undo", "Undo the action of the newest notification", "Ctrl+Z", nullptr},
-        {FixedScope::Anywhere, "jira_links_paste", "Open the Jira links on the clipboard", "Ctrl+V / Shift+Insert",
+        {FixedScope::Anywhere, "jira_links_paste", "Open the issue links on the clipboard", "Ctrl+V / Shift+Insert",
          nullptr},
         {FixedScope::Anywhere, "window_close", "Close a small tool window (Annotate, user profile)", "Esc", nullptr},
         {FixedScope::Anywhere, "app_exit", "Quit (standalone app)", "Alt+F4", nullptr},

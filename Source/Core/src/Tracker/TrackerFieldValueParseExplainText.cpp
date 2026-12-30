@@ -107,6 +107,9 @@ std::string DescribeParseMessage(const ParseMessage& msg) {
     case ParseMessageId::QueryClausesDropped:
         return Format("parse.query.clauses_dropped", "This tracker will ignore part of the query: %s.",
                       WithoutFinalStop(msg.Arg).c_str());
+    case ParseMessageId::QueryFixedListDamaged:
+        return T("parse.query.fixed_list", "This view lists fixed issues, so its query cannot be changed. With this "
+                                           "text the view will show nothing.");
 
     case ParseMessageId::ConflictValueRejectedSprint:
         return T("parse.conflict.sprint",

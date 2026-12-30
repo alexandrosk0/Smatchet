@@ -18,6 +18,8 @@
 // project, as a JiraLink that carries that row's authority and FromBareKey. So a key never names a host and never
 // offers Add site, and the planner below needs no second path for it.
 
+#include "Tracker/HttpsAuthorityPure.h"
+
 #include <cstddef>
 #include <string>
 #include <vector>
@@ -29,7 +31,7 @@ constexpr std::size_t kMaxTextBytes = 64 * 1024; ///< only this much of the text
 constexpr std::size_t kMaxUrls = 200;            ///< URL tokens examined, http and https alike
 constexpr std::size_t kMaxUrlTokenBytes = 8192;  ///< a longer URL is counted NotJira and never parsed
 constexpr std::size_t kMaxJqlBytes = 511;        ///< the complete saved query (the Views editor's buffer)
-constexpr std::size_t kMaxAuthorityBytes = 253;
+constexpr std::size_t kMaxAuthorityBytes = web_address::kMaxAuthorityBytes;
 constexpr std::size_t kMaxKeyPrefixBytes = 64; ///< before the dash
 constexpr std::size_t kMaxKeyDigits = 10;      ///< after the dash
 constexpr std::size_t kMaxReportedHosts = 3;   ///< other-site hosts named in the result
@@ -70,12 +72,7 @@ ParsedLinks ParseLinkText(const char* text, std::size_t len, bool truncatedAtSou
 /// The project part of an issue key: "BLOOP" for "BLOOP-109". Empty when `key` has no '-'.
 std::string ProjectOfKey(const std::string& key);
 
-/// The authority of an https URL, by a strict grammar. `url` must start with "https://" (any case). The
-/// authority ends at the first '/', '?' or '#', or at the end of `url`. Its bytes may only be a-z A-Z 0-9
-/// '.' '-' ':'. False for: an empty or over-long authority; an empty label (a leading dot, "..", a trailing
-/// dot); a label over 63 bytes or with a '-' at either end; more than one ':'; a port outside 1-65535 or
-/// written with a leading zero.
-/// So user-info ('@'), '%', a backslash, brackets and non-ASCII bytes all fail. Fills the lower-cased authority.
+/// web_address::ParseHttpsAuthority, the strict grammar of a link's host.
 bool ParseHttpsAuthority(const std::string& url, std::string& outAuthority);
 
 /// True for exactly "<label>.atlassian.net": one label of a-z 0-9 '-' (1-63 bytes, no '-' at either end, not

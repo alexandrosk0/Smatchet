@@ -129,7 +129,7 @@ closes a popup or the command palette, or leaves a text field, does not count to
 | Anywhere | `Ctrl+M, then Z` | Toggle Zen mode |
 | Anywhere | `Esc Esc` | Exit Zen mode |
 | Anywhere | `Ctrl+Z` | Undo the action of the newest notification |
-| Anywhere | `Ctrl+V` / `Shift+Insert` | Open the Jira links on the clipboard |
+| Anywhere | `Ctrl+V` / `Shift+Insert` | Open the issue links on the clipboard |
 | Anywhere | `Esc` | Close a small tool window (Annotate, user profile) |
 | Anywhere | `Alt+F4` | Quit (standalone app) |
 | Text fields | `Ctrl+A` | Select all |
@@ -571,17 +571,19 @@ The grid scrolls to keep the active cell in view, clear of the header row and th
 
 **`Delete` and `Ctrl+X`** empty cells through the same path: the offline queue, the per-cell Saving / Saved / Error mark, the confirm above 10 cells and `Ctrl+Z` all apply. A field that must have a value (Summary, Status, Type, Project, or a required field) keeps it and a toast names it; read-only and rich-text cells are skipped and counted. When `Ctrl+Z` could not write a value back (a person picked from a list that loads on demand, a cascading choice), the confirm says so before anything is cleared, even for one cell. A cleared date can be undone. With a facet chip focused, `Delete` removes the chip and leaves the cells alone.
 
-### Pasting Jira issue links
+### Pasting issue links
 
 | Keys | Action |
 |---|---|
-| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard, and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text with neither changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
+| `Ctrl+V` / `Shift+Insert` | With no text field in use, no dialog open and, when a grid pane has the keyboard, no active cell, cell range or selected rows in that grid: the Jira issue links on the clipboard (or those of GitHub, Linear or Plane, see below), and bare issue keys such as `BLOOP-109` of a project one of your Jira sites is known to have, open as a saved `Links: …` view in a new grid pane. The keyboard may be in any window. Text without links or keys changes nothing; a clipboard of nothing but keys that no site is known to have shows one warning. |
 
 In a text field, or in a grid with an active cell or a selection, the keys keep their usual meaning (text paste,
 cell paste). A bare key never adds a site: it opens only on a site you already set up that is known to have the project (from its project list, its cached tickets or, for the active site online, its live project list). A link to a Jira site Smatchet is not set up for opens the **Open Jira links** dialog. It is a consent
 prompt, so the keyboard starts on **Cancel**: `Enter` and `Esc` both cancel, and **Add site** or **Open Preferences**
 is a `Tab` or a click away. **Add site** does nothing for the first quarter second after the dialog appears. Design:
 `docs/work/closed/02-jira-link-drop-paste-view.md`.
+
+**GitHub, Linear and Plane links** open the same way, from a paste or a drop: `https://github.com/<owner>/<repo>/issues/<n>` and `…/pull/<n>`, `https://linear.app/<workspace>/issue/<TEAM-n>`, and `https://app.plane.so/<workspace>/browse/<PROJ-n>`, or the same address on your own server. Smatchet opens only links of the repository, team or workspace that is set up in **Preferences > Tracker**; it counts the others in the message and asks no server about them. For Linear, the workspace is the one Linear itself names for your API key. One paste opens one tracker: that of the focused pane when it has a link that can be opened, else that of the first such link. A view holds up to 20 issues, and it takes no filter. Bare keys always mean Jira.
 
 ## Keyboard versions of mouse gestures
 

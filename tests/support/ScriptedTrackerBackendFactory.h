@@ -7,11 +7,12 @@
 //
 // The factory owns the JiraFakeTrackerFixture by value so there is no lifetime hazard
 // when AppController holds the factory via unique_ptr. Non-Jira tracker types get a
-// plain FakeTrackerClient(trackerType).
+// NamedViewFakeClient(trackerType): a FakeTrackerClient without rows that answers only a view of links.
 
 #include "FakeTrackerClient.h"
 #include "ITrackerBackendFactory.h"
 #include "JiraFakeTrackerFixture.h"
+#include "NamedViewFakeClient.h"
 
 #include <memory>
 #include <string>
@@ -27,7 +28,7 @@ class ScriptedTrackerBackendFactory : public ITrackerBackendFactory {
         if (trackerType == "Jira" || trackerType == "jira") {
             return fixture_.CreateClient();
         }
-        return std::make_unique<FakeTrackerClient>(trackerType);
+        return std::make_unique<NamedViewFakeClient>(trackerType);
     }
 
   private:

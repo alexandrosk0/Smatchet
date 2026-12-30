@@ -404,15 +404,15 @@ void SmatchetUI::drawViewsFilterTab(ViewsDashboardDrawCtx& ctx) {
         // What is wrong with the query, under the editor while the user types (#63). Checked again only when
         // the text changes: the scan is cheap but there is no reason to allocate for it every frame.
         static std::string s_checkedText;
-        static bool s_checkedJql = false;
+        static std::string s_checkedTracker;
         static const void* s_checkedCatalog = nullptr;
         static std::size_t s_checkedCatalogSize = 0;
         static TrackerParseExplain::ParseMessage s_checkedProblem;
         const std::shared_ptr<const std::vector<TrackerField>> catalog = isJql ? app.GetAvailableFields() : nullptr;
         const std::size_t catalogSize = catalog ? catalog->size() : 0;
-        if (s_checkedJql != isJql || s_checkedCatalog != catalog.get() || s_checkedCatalogSize != catalogSize ||
-            s_checkedText != d.viewJqlEditor.buf) {
-            s_checkedJql = isJql;
+        if (s_checkedTracker != d.cfg.TrackerType || s_checkedCatalog != catalog.get() ||
+            s_checkedCatalogSize != catalogSize || s_checkedText != d.viewJqlEditor.buf) {
+            s_checkedTracker = d.cfg.TrackerType;
             s_checkedCatalog = catalog.get();
             s_checkedCatalogSize = catalogSize;
             s_checkedText = d.viewJqlEditor.buf;
