@@ -27,6 +27,13 @@ Subcommands:
   assets-match  Check that the draft release's assets are the files that were
                 tested: every line of SHA256SUMS.txt has an asset with that
                 digest, and there is no other asset.
+  exposure      Gate R8: decide whether a publishing run makes a prerelease
+                (always, unless a manual run gives a written reason for a
+                full release).
+  promote       Gate R8: turn a published prerelease into a full release by
+                changing its prerelease flag and nothing else, after proving
+                it is the release that was published, old enough, and free
+                of open regression reports and lane findings.
 
 It fails closed. An API error, a response that is not the expected JSON, a
 workflow or event the manifest does not classify, or a check still pending at
@@ -43,12 +50,17 @@ tests/fixtures/release-gate/).
 """
 
 import argparse
+import calendar
 import hashlib
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
+import tempfile
 import time
+import unicodedata
 import urllib.parse
 
 EXIT_PROVEN = 0
@@ -116,6 +128,7 @@ def load_manifest(path):
     if both:
         raise GateError("%s: events both counted and ignored: %s" % (path, ", ".join(sorted(both))))
     _check_finding_issues(path, manifest.get("finding_issues"))
+    _check_staged_exposure(path, manifest.get("staged_exposure"))
     workflows = manifest.get("workflows")
     if not isinstance(workflows, dict):
         raise GateError("%s: \"workflows\" must be an object" % path)
@@ -160,6 +173,31 @@ def _check_finding_issues(path, findings):
             or not all(isinstance(prefix, str) and prefix.strip() for prefix in prefixes)):
         raise GateError("%s: \"finding_issues.title_prefixes\" must be a non-empty list of title beginnings; "
                         "with none, no open finding would block" % path)
+
+
+VERSION_FIELDS = ("title", "body")
+
+
+def _check_staged_exposure(path, staged):
+    """Gate R8: how long a prerelease must have been public, and which open issues are a
+    regression report against it. Without these the promotion would have nothing to wait for."""
+    if not isinstance(staged, dict):
+        raise GateError("%s: \"staged_exposure\" must be an object (minimum_days, regression_issues)" % path)
+    if not _is_count(staged.get("minimum_days")):
+        raise GateError("%s: \"staged_exposure.minimum_days\" must be a whole number of days above zero; "
+                        "with none, a prerelease could be promoted the moment it is public" % path)
+    issues = staged.get("regression_issues")
+    if not isinstance(issues, dict):
+        raise GateError("%s: \"staged_exposure.regression_issues\" must be an object" % path)
+    fields = issues.get("version_in")
+    if (not isinstance(fields, list) or not fields
+            or not all(isinstance(field, str) and field in VERSION_FIELDS for field in fields)):
+        raise GateError("%s: \"staged_exposure.regression_issues.version_in\" must be a non-empty list of %s; "
+                        "with none, no issue would count against a version" % (path, " and ".join(VERSION_FIELDS)))
+    excluded = issues.get("excluded_labels")
+    if not isinstance(excluded, list) or not all(isinstance(label, str) and label.strip() for label in excluded):
+        raise GateError("%s: \"staged_exposure.regression_issues.excluded_labels\" must be a list of label names "
+                        "(it may be empty)" % path)
 
 
 def _check_soak_entry(path, name, entry):
@@ -785,6 +823,10 @@ def render_report(result, mode, tag, note=None):
 
 
 def emit(text, summary_file):
+    # The runner takes `##[command]...` as a workflow command wherever it stands in a line of the
+    # log, and an issue's title or a run's name can carry one. No report of this script needs the
+    # sequence, so it is broken up in every report: what is printed here and written to the summary.
+    text = text.replace("##[", "## [")
     print(text)
     if summary_file:
         try:
@@ -957,12 +999,13 @@ def _sha256(path):
     return digest.hexdigest()
 
 
-def cmd_assets_match(options):
+def _asset_problems(sums_path, assets):
+    """How a release's assets differ from a SHA256SUMS file: a list of sentences, empty when
+    they are the same files (same names, same sha256, nothing extra, nothing missing). Also
+    returns the expected name -> digest map. The sums file is expected on the release too."""
     try:
-        with open(options.sums, "r", encoding="utf-8") as handle:
+        with open(sums_path, "r", encoding="utf-8") as handle:
             sum_lines = [line.rstrip("\r\n") for line in handle if line.strip()]
-        with open(options.assets, "r", encoding="utf-8") as handle:
-            assets = json.load(handle)
     except (OSError, ValueError) as error:
         raise GateError("cannot read the inputs: %s" % error)
     if not isinstance(assets, list) or not sum_lines:
@@ -973,8 +1016,8 @@ def cmd_assets_match(options):
         if len(parts) != 2 or len(parts[0]) != 64:
             raise GateError("unreadable SHA256SUMS line: %r" % line)
         expected[parts[1].lstrip("*")] = parts[0].lower()
-    sums_name = os.path.basename(options.sums)
-    expected[sums_name] = _sha256(options.sums)
+    sums_name = os.path.basename(sums_path)
+    expected[sums_name] = _sha256(sums_path)
     problems = []
     seen = set()
     for asset in assets:
@@ -982,6 +1025,8 @@ def cmd_assets_match(options):
         digest = asset.get("digest") if isinstance(asset, dict) else None
         if not isinstance(name, str):
             raise GateError("an asset has no name")
+        if name in seen:
+            problems.append("%s is on the release twice" % name)
         seen.add(name)
         if name not in expected:
             problems.append("%s is on the release but was not among the tested files" % name)
@@ -991,6 +1036,16 @@ def cmd_assets_match(options):
             problems.append("%s differs from the tested file (release %s, tested %s)" % (name, digest, expected[name]))
     for name in sorted(set(expected) - seen):
         problems.append("%s was tested but is not on the release" % name)
+    return problems, expected
+
+
+def cmd_assets_match(options):
+    try:
+        with open(options.assets, "r", encoding="utf-8") as handle:
+            assets = json.load(handle)
+    except (OSError, ValueError) as error:
+        raise GateError("cannot read the inputs: %s" % error)
+    problems, expected = _asset_problems(options.sums, assets)
     if problems:
         print("release-gate: the draft release does not hold the files that were tested:")
         for problem in problems:
@@ -1000,6 +1055,502 @@ def cmd_assets_match(options):
         return EXIT_REFUSED
     print("release-gate: all %d release assets match the tested files" % len(expected))
     return EXIT_PROVEN
+
+
+# --------------------------------------------------------------------------- R8: staged exposure
+
+SUMS_ASSET = "SHA256SUMS.txt"
+RELEASE_WORKFLOW = ".github/workflows/release.yml"
+# The job of the release workflow that makes a release public (its `name:`; the lint pins it).
+PUBLISH_JOB_NAME = "Make the release public"
+TAG_PEEL_LIMIT = 8
+# One asset. The installer is about 100 MB; a file past this is not one of ours.
+ASSET_MAX_BYTES = 2 * 1024 * 1024 * 1024
+DOWNLOAD_SECONDS = 1800
+ATTESTATION_SECONDS = 300
+
+
+def _reason_problem(reason, option, purpose):
+    """Why a waiver's reason is not one, or None. `reason` has been through _clean_reason."""
+    if len(reason) < OVERRIDE_REASON_MIN or " " not in reason:
+        return ("%s needs a sentence (at least %d characters, more than one word) saying %s"
+                % (option, OVERRIDE_REASON_MIN, purpose))
+    if len(reason) > OVERRIDE_REASON_MAX:
+        return "%s must be at most %d characters" % (option, OVERRIDE_REASON_MAX)
+    return None
+
+
+def cmd_exposure(options):
+    """A publishing run makes a prerelease. The one way to a full release at once is a manual
+    run that says why in writing; main() has refused every other combination by now."""
+    full = bool(options.allow_full_release)
+    if options.repo:
+        refusals = _publication_refusals(options.repo, options.tag)
+        if refusals:
+            emit("**Refused:** `%s` cannot be published.\n\n%s"
+                 % (options.tag, "\n".join("- " + refusal for refusal in refusals)), options.summary_file)
+            return EXIT_REFUSED
+    if options.decision_file:
+        try:
+            with open(options.decision_file, "w", encoding="utf-8") as handle:
+                handle.write("false\n" if full else "true\n")
+        except OSError as error:
+            raise GateError("cannot write the decision file: %s" % error)
+    if full:
+        emit("**Staged exposure SKIPPED by `allow_full_release`** (requested by %s). Reason given: `%s`\n\n"
+             "`%s` is published as a full release at once: every user of the in-app updater is offered it."
+             % (options.actor or "an unnamed actor", options.allow_full_release, options.tag), options.summary_file)
+    else:
+        emit("Staged exposure: `%s` is published as a prerelease. Only users who turned on prerelease updates "
+             "are offered it. Promote it with the workflow \"Promote a prerelease\" once it has been public "
+             "long enough without a regression report." % options.tag, options.summary_file)
+    return EXIT_PROVEN
+
+
+def _version_of(tag):
+    """(major, minor, patch) of a release tag, or None for a tag that is not a version."""
+    match = TAG_PATTERN.match(tag) if isinstance(tag, str) else None
+    return tuple(int(part) for part in tag[1:].split(".")) if match else None
+
+
+def _not_newest(releases, tag, own_id=None):
+    """Tags of the other public releases whose version is not below `tag`'s. The updater judges
+    only the first release of the list it is offered, so a release that is not the highest
+    version would either never be offered or hide a higher one."""
+    own = _version_of(tag)
+    return sorted(release.get("tag_name") for release in releases
+                  if isinstance(release, dict) and release.get("draft") is False and release.get("id") != own_id
+                  and _version_of(release.get("tag_name")) is not None and _version_of(release["tag_name"]) >= own)
+
+
+def _published_by(repo, tag):
+    """The release workflow's runs for this tag whose publish job succeeded, in any attempt: a list
+    of {run_id, head_sha, completed}. A tag is published once; this is the record that it was. The
+    run that asks is not left out: while it publishes, its own publish job has not succeeded yet,
+    and when an earlier attempt of it did, a re-run of all its jobs must not publish again."""
+    published = []
+    for run in gh_pages("repos/%s/actions/workflows/release.yml/runs" % repo, "workflow_runs"):
+        times = []
+        if not isinstance(run, dict) or not isinstance(run.get("id"), int):
+            raise GateError("the release workflow's run list holds an entry without an id")
+        if run.get("head_branch") != tag:
+            continue
+        for job in gh_pages("repos/%s/actions/runs/%d/jobs?filter=all" % (repo, run["id"]), "jobs"):
+            if not isinstance(job, dict):
+                raise GateError("run %d holds a job that is not an object" % run["id"])
+            if job.get("name") == PUBLISH_JOB_NAME and job.get("conclusion") == "success":
+                times.append(_parse_time(job.get("completed_at"), "the publish job's completed_at"))
+        if times:
+            # One entry per run: a later attempt that re-ran another job lists the publish job again.
+            published.append({"run_id": run["id"], "head_sha": run.get("head_sha"), "completed": min(times)})
+    return published
+
+
+def _publication_refusals(repo, tag):
+    """Why this tag may not be made public by this run. Read before anything is built, and
+    again right before the release is made public."""
+    refusals = []
+    for earlier in _published_by(repo, tag):
+        refusals.append("run %s already made %s public. A version is published once: if that release was "
+                        "withdrawn, ship the fix as a higher version (SIGNING.md, \"Withdrawing a prerelease\")"
+                        % (earlier["run_id"], tag))
+    newer = _not_newest(_list_releases(repo), tag)
+    if newer:
+        refusals.append("%s is not above every public release (%s). The in-app updater judges only the newest "
+                        "release it is offered and never offers a lower version, so this release would not "
+                        "reach users as intended" % (tag, ", ".join(newer)))
+    return refusals
+
+
+def _gh_plain(args, seconds, stdout_path=None):
+    """One `gh` call that is not `gh api` JSON: returns (exit code, stderr text, stdout text).
+    With `stdout_path` the output goes to that file, as bytes, and the text is empty."""
+    command = [os.environ.get("RELEASE_GATE_GH", "gh")] + list(args)
+    try:
+        if stdout_path is None:
+            result = subprocess.run(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
+                                    timeout=seconds)
+            return result.returncode, result.stderr.decode("utf-8", "replace"), result.stdout.decode("utf-8", "replace")
+        with open(stdout_path, "wb") as handle:
+            result = subprocess.run(command, stdout=handle, stderr=subprocess.PIPE, check=False, timeout=seconds)
+        return result.returncode, result.stderr.decode("utf-8", "replace"), ""
+    except OSError as error:
+        raise GateError("cannot run %s: %s" % (command[0], error))
+    except subprocess.TimeoutExpired:
+        raise GateError("`gh %s` gave no answer within %d s" % (args[0], seconds))
+
+
+def _parse_time(text, what):
+    """Seconds since the epoch of a GitHub timestamp (`2026-08-18T16:31:21Z`)."""
+    try:
+        return calendar.timegm(time.strptime(text, "%Y-%m-%dT%H:%M:%SZ"))
+    except (TypeError, ValueError):
+        raise GateError("%s is not a timestamp: %r" % (what, text))
+
+
+def _release_state(release):
+    """What must not change about a release: identity, visibility and the files it serves."""
+    if not isinstance(release, dict) or not isinstance(release.get("id"), int) or isinstance(release.get("id"), bool):
+        raise GateError("the release list holds an entry without an id")
+    assets = release.get("assets")
+    if not isinstance(assets, list) or not all(isinstance(asset, dict) for asset in assets):
+        raise GateError("release %s has no asset list" % release.get("id"))
+    return {"id": release["id"], "tag_name": release.get("tag_name"), "draft": release.get("draft"),
+            "prerelease": release.get("prerelease"),
+            "assets": sorted([asset.get("name"), asset.get("id"), asset.get("digest"), asset.get("size"),
+                              asset.get("created_at"), asset.get("updated_at")] for asset in assets)}
+
+
+def _list_releases(repo):
+    return gh_pages("repos/%s/releases" % repo, None)
+
+
+def _find_prerelease(releases, tag):
+    """The one release for the tag, or a refusal sentence. Chosen once; every later call uses its id."""
+    matches = [release for release in releases if isinstance(release, dict) and release.get("tag_name") == tag]
+    if len(matches) != 1:
+        return None, "expected exactly one release for tag %s, found %d" % (tag, len(matches))
+    release = matches[0]
+    state = _release_state(release)
+    if state["draft"] is not False:
+        return None, "the release for %s is a draft: it was never public, and promotion does not publish" % tag
+    if not isinstance(state["prerelease"], bool):
+        raise GateError("the release for %s does not say whether it is a prerelease" % tag)
+    return release, None
+
+
+def _peel_tag(repo, tag):
+    """The commit a tag points at now. An annotated tag may point at another tag."""
+    ref = gh_json("repos/%s/git/ref/tags/%s" % (repo, tag))
+    target = ref.get("object") if isinstance(ref, dict) else None
+    for _ in range(TAG_PEEL_LIMIT + 1):
+        if not isinstance(target, dict) or not isinstance(target.get("sha"), str):
+            raise GateError("the tag %s does not resolve to an object" % tag)
+        if target.get("type") == "commit":
+            sha = target["sha"]
+            if len(sha) != 40 or any(char not in "0123456789abcdef" for char in sha):
+                raise GateError("the tag %s resolves to %r, which is not a commit id" % (tag, sha))
+            return sha
+        if target.get("type") != "tag":
+            raise GateError("the tag %s points at a %s, not a commit" % (tag, target.get("type")))
+        nested = gh_json("repos/%s/git/tags/%s" % (repo, target["sha"]))
+        target = nested.get("object") if isinstance(nested, dict) else None
+    raise GateError("the tag %s is nested more than %d tag objects deep" % (tag, TAG_PEEL_LIMIT))
+
+
+def _download_asset(repo, asset, dest):
+    size = asset.get("size")
+    if not isinstance(asset.get("id"), int) or not isinstance(size, int) or size <= 0 or size > ASSET_MAX_BYTES:
+        raise GateError("the asset %s has no usable id or size" % asset.get("name"))
+    code, errors, _ = _gh_plain(["api", "-H", "Accept: application/octet-stream",
+                                 "repos/%s/releases/assets/%d" % (repo, asset["id"])], DOWNLOAD_SECONDS, dest)
+    if code != 0:
+        raise GateError("could not download the asset %s: %s" % (asset.get("name"), errors.strip()[:300]))
+    if os.path.getsize(dest) != size:
+        raise GateError("the asset %s downloaded as %d bytes, the release says %d"
+                        % (asset.get("name"), os.path.getsize(dest), size))
+
+
+def _same_binaries(repo, tag, commit, release, work):
+    """Refusal sentences unless the release serves exactly the files that were published.
+
+    Three things together say so. A run of the release workflow for this tag and commit ended
+    with a successful publish job: that job compared the draft with the tested files. No asset
+    was created or changed after that job finished, so the checksum list and every file are the
+    ones it compared. And every file the list names carries build provenance from the release
+    workflow at this tag and commit, which editing a release cannot forge."""
+    assets = release["assets"]
+    published = [run for run in _published_by(repo, tag) if run["head_sha"] == commit]
+    if len(published) != 1:
+        return ["expected exactly one run of the release workflow that made %s public at commit %s, found %d. "
+                "A release published by hand, or a tag that was moved since, cannot be promoted by this workflow"
+                % (tag, commit, len(published))]
+    for asset in assets:
+        for field in ("created_at", "updated_at"):
+            if _parse_time(asset.get(field), "the %s of %s" % (field, asset.get("name"))) > published[0]["completed"]:
+                return ["%s was added or changed after the release was made public (%s %s)"
+                        % (asset.get("name"), field, asset.get(field))]
+    sums = [asset for asset in assets if asset.get("name") == SUMS_ASSET]
+    if len(sums) != 1:
+        return ["the release has no %s (found %d): it was not published by the release workflow as it is now, "
+                "and there is no record to compare its files with" % (SUMS_ASSET, len(sums))]
+    sums_path = os.path.join(work, SUMS_ASSET)
+    _download_asset(repo, sums[0], sums_path)
+    problems, expected = _asset_problems(sums_path, assets)
+    if problems:
+        return problems
+    by_name = {asset["name"]: asset for asset in assets}
+    signer = "%s/%s" % (repo, RELEASE_WORKFLOW)
+    for index, name in enumerate(sorted(expected)):
+        if name == SUMS_ASSET:
+            continue
+        # Never a name from the release as a path: a number, inside the work directory.
+        local = os.path.join(work, "asset-%d" % index)
+        _download_asset(repo, by_name[name], local)
+        if _sha256(local) != expected[name]:
+            return ["%s as downloaded does not have the sha256 in %s" % (name, SUMS_ASSET)]
+        code, errors, _ = _gh_plain(
+            ["attestation", "verify", local, "--repo", repo, "--source-ref", "refs/tags/%s" % tag,
+             "--source-digest", commit, "--signer-workflow", signer, "--deny-self-hosted-runners"],
+            ATTESTATION_SECONDS)
+        os.remove(local)
+        if code != 0:
+            return ["%s has no build provenance from %s at %s (commit %s): %s. Either the file is not the one "
+                    "the release run built, or the tag no longer points at the commit that was released"
+                    % (name, RELEASE_WORKFLOW, tag, commit, " ".join(errors.split())[:300] or "no detail")]
+        print("release-gate: %s is the file the release run built at %s" % (name, commit[:12]), flush=True)
+    return []
+
+
+def _version_pattern(version):
+    """`1.2.3`, `v1.2.3` or the four-part `1.2.3.0` Windows shows, as a whole version: not part
+    of a longer number or of another version."""
+    return re.compile(r"(?<![0-9A-Za-z])(?<![0-9]\.)v?\.?%s(?:\.0)?(?![0-9])(?!\.[0-9])" % re.escape(version),
+                      re.IGNORECASE)
+
+
+def _unnamed(reason, numbers):
+    """The issue numbers a waiver's reason does not name as `#N`. A waiver covers what its
+    author saw: an issue filed after the reason was written is not waived by it."""
+    return [number for number in numbers if not re.search(r"#%d(?![0-9])" % number, reason)]
+
+
+def _regression_issues(manifest, repo, version, published):
+    """Open issues that count against the version (the rule is in the manifest and SIGNING.md), and the
+    open issues created since the release became public that do not count: a report that names no
+    version is not found by the rule, so the person promoting is shown those."""
+    rule = manifest["staged_exposure"]["regression_issues"]
+    excluded = set(rule["excluded_labels"])
+    pattern = _version_pattern(version)
+    counted = []
+    since = []
+    for issue in gh_pages("repos/%s/issues?state=open" % repo, None):
+        if not isinstance(issue, dict) or not isinstance(issue.get("number"), int):
+            raise GateError("the issues list holds an entry without a number")
+        if "pull_request" in issue:
+            continue
+        labels = issue.get("labels")
+        if not isinstance(labels, list):
+            raise GateError("issue #%d has no label list" % issue["number"])
+        names = set(label.get("name") if isinstance(label, dict) else label for label in labels)
+        texts = [issue.get(field) for field in rule["version_in"]]
+        if not names & excluded and any(isinstance(text, str) and pattern.search(text) for text in texts):
+            counted.append(issue)
+        elif isinstance(issue.get("created_at"), str) \
+                and _parse_time(issue["created_at"], "issue #%d's created_at" % issue["number"]) >= published:
+            since.append(issue)
+    return counted, since
+
+
+def _others_changed(before, repo, own_id):
+    """Sentences for every other release that is not as it was before the change."""
+    after = {state["id"]: state for state in (_release_state(release) for release in _list_releases(repo)
+                                               if isinstance(release, dict) and release.get("draft") is False)}
+    changed = []
+    for state in before:
+        if state["id"] == own_id:
+            continue
+        now = after.pop(state["id"], None)
+        if now is None:
+            changed.append("release %s (%s) is gone" % (state["id"], state["tag_name"]))
+        elif now != state:
+            changed.append("release %s (%s) changed" % (state["id"], state["tag_name"]))
+    after.pop(own_id, None)
+    # A release that appeared meanwhile is someone else's act, not a change to an older one.
+    return changed
+
+
+def _waiver_line(name, reason, actor, what):
+    return ("**%s WAIVED by `%s`** (requested by %s). Reason given: `%s`"
+            % (what, name, actor or "an unnamed actor", reason))
+
+
+# Characters that draw nothing and are not of a control or format category: fillers, the blank
+# Braille pattern, the combining grapheme joiner, the Khmer inherent vowels, and the variation
+# selectors (Mongolian, the basic sixteen and the supplement).
+_INVISIBLE = frozenset(
+    "\u034f\u115f\u1160\u17b4\u17b5\u2800\u3164\uffa0"
+    + "".join(chr(code) for span in ((0x180B, 0x1810), (0xFE00, 0xFE10), (0xE0100, 0xE01F0))
+              for code in range(*span)))
+
+
+def _inert_title(title, limit=80):
+    """An issue's title as text that does nothing where it is shown. Anyone can write a title, and
+    it is shown in the summary the promotion is decided from and in the job log. One line, no
+    control or formatting characters, at most `limit` characters, inside a Markdown code span whose
+    fence is longer than any run of backticks in it: no link, tag, mention or emphasis is rendered.
+    The runner reads a workflow command from a line of the log that starts with `::`, and from
+    `##[` anywhere in a line. Callers put a title only after fixed text, so it never starts a line,
+    and hand the line to emit(), which breaks up `##[`; the invisible characters that could hide
+    that sequence from emit() are removed here."""
+    text = " ".join(str(title).split())
+    text = "".join(char for char in text
+                   if not unicodedata.category(char).startswith("C") and char not in _INVISIBLE)
+    text = " ".join(text.split())[:limit].strip()
+    if not text:
+        return "(no title)"
+    longest = max((len(run) for run in re.findall("`+", text)), default=0)
+    if longest == 0:
+        return "`%s`" % text
+    fence = "`" * (longest + 1)
+    return "%s %s %s" % (fence, text, fence)
+
+
+def cmd_promote(options):
+    manifest = load_manifest(options.manifest)
+    repo, tag = options.repo, options.tag
+    version = tag[1:]
+    lines = ["## Promotion of `%s`%s" % (tag, "" if options.apply else " (dry run: nothing is changed)"), ""]
+
+    def finish(code, verdict):
+        lines.extend(["", verdict])
+        emit("\n".join(lines), options.summary_file)
+        return code
+
+    releases = _list_releases(repo)
+    # Drafts are left out: a release run for another tag creates and edits one, and nobody sees it.
+    before = [_release_state(release) for release in releases
+              if isinstance(release, dict) and release.get("draft") is False]
+    release, refusal = _find_prerelease(releases, tag)
+    if refusal:
+        return finish(EXIT_REFUSED, "**Refused:** %s." % refusal)
+    release_id = release["id"]
+    if release["prerelease"] is False:
+        return finish(EXIT_REFUSED, "**Refused:** `%s` is already a full release. There is nothing to promote, "
+                      "and this run checked nothing else about it." % tag)
+    newer = _not_newest(releases, tag, own_id=release_id)
+    if newer:
+        return finish(EXIT_REFUSED, "**Refused:** %s is not above every other public release (%s). Promoting it "
+                      "would offer users of the stable channel a version that a later release replaced."
+                      % (tag, ", ".join(newer)))
+    if not isinstance(release.get("body"), str) or not release["body"].strip():
+        return finish(EXIT_REFUSED, "**Refused:** the release has no notes. Builds up to 0.7.0 fail their update "
+                      "check on a release without notes; write them on the releases page first.")
+    # From here on the release is the one with this id, whatever the tag name selects later.
+    release = gh_json("repos/%s/releases/%d" % (repo, release_id))
+    checked = _release_state(release)
+    if checked["tag_name"] != tag or checked["draft"] is not False or checked["prerelease"] is not True:
+        return finish(EXIT_REFUSED, "**Refused:** release %d is no longer the public prerelease for %s."
+                      % (release_id, tag))
+    published = _parse_time(release.get("published_at"), "the release's published_at")
+    commit = _peel_tag(repo, tag)
+    lines.append("- Release id %d, tag at commit `%s`, public since %s." % (release_id, commit, release["published_at"]))
+
+    work = tempfile.mkdtemp(prefix="release-promote-")
+    try:
+        problems = _same_binaries(repo, tag, commit, release, work)
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if problems:
+        lines.append("- The release does not hold the files that were published:")
+        lines.extend("  - " + problem for problem in problems)
+        return finish(EXIT_REFUSED, "**Refused.** Nothing was changed. Do not promote this release by hand.")
+    lines.append("- Every asset is the file the release run built and attested at that commit (%d files)."
+                 % len(checked["assets"]))
+
+    blockers = []
+    waivers = []
+    minimum_days = manifest["staged_exposure"]["minimum_days"]
+    age_seconds = time.time() - published
+    if age_seconds < 0:
+        raise GateError("the release's published_at is in the future: %s" % release["published_at"])
+    age_text = "public for %.1f days, the minimum is %d" % (age_seconds / 86400.0, minimum_days)
+    if age_seconds >= minimum_days * 86400:
+        lines.append("- Age: %s." % age_text)
+    elif options.allow_early_promotion:
+        waivers.append(_waiver_line("allow_early_promotion", options.allow_early_promotion, options.actor,
+                                    "Minimum age (%s)" % age_text))
+    else:
+        blockers.append("too early: %s. Wait, or start the promotion with the allow_early_promotion input set "
+                        "to the reason" % age_text)
+
+    regressions, since = _regression_issues(manifest, repo, version, published)
+
+    def titles(issues):
+        return ", ".join("#%d %s" % (issue["number"], _inert_title(issue.get("title"))) for issue in issues)
+
+    named = titles(regressions)
+    if since:
+        # Shown, never counted: a user's report often names no version, and only a person can tell.
+        lines.append("- Open issues created since the release became public that the rule does not count "
+                     "(%d; read them before promoting): %s%s"
+                     % (len(since), titles(since[:40]), "" if len(since) <= 40 else ", and more"))
+    if not regressions:
+        lines.append("- No open issue names %s." % version)
+    elif options.allow_open_regressions and _unnamed(options.allow_open_regressions,
+                                                      [issue["number"] for issue in regressions]):
+        blockers.append("allow_open_regressions does not name every open issue that names %s (%s). Name each as "
+                        "#N in the reason, so the waiver covers what its author saw" % (version, named))
+    elif options.allow_open_regressions:
+        waivers.append(_waiver_line("allow_open_regressions", options.allow_open_regressions, options.actor,
+                                    "Open regression reports (%s)" % named))
+    else:
+        blockers.append("open issues name %s: %s. Fix and close them, close the ones that are not about this "
+                        "version, or start the promotion with the allow_open_regressions input set to the reason"
+                        % (version, named))
+
+    finding_issues = _list_open_issues(manifest, repo)
+    findings = _judge_open_issues(manifest, {"open_issues": finding_issues})
+    finding_numbers = [int(item["workflow"].split("#")[1]) for item in findings]
+    if not findings:
+        lines.append("- No open issue filed by a scheduled lane.")
+    elif options.allow_open_findings and _unnamed(options.allow_open_findings, finding_numbers):
+        blockers.append("allow_open_findings does not name every open lane finding (%s). Name each as #N in "
+                        "the reason" % ", ".join("#%d" % number for number in finding_numbers))
+    elif options.allow_open_findings:
+        waivers.append(_waiver_line("allow_open_findings", options.allow_open_findings, options.actor,
+                                    "Open lane findings (%s)" % ", ".join(item["workflow"] for item in findings)))
+    else:
+        blockers.extend("%s: %s. What to do: %s" % (item["workflow"], item["detail"], item["fix"])
+                        for item in findings)
+
+    lines.extend("- " + waiver for waiver in waivers)
+    if blockers:
+        lines.append("- Not met:")
+        lines.extend("  - " + blocker for blocker in blockers)
+        return finish(EXIT_REFUSED, "**Refused.** Nothing was changed.")
+
+    # The checks took minutes. The release and the tag must still be what was checked.
+    if (_release_state(gh_json("repos/%s/releases/%d" % (repo, release_id))) != checked
+            or _peel_tag(repo, tag) != commit):
+        return finish(EXIT_REFUSED, "**Refused:** release %d changed while it was being checked. Nothing was "
+                      "changed by this run; start it again." % release_id)
+    if not options.apply:
+        return finish(EXIT_PROVEN, "**Would promote** `%s` (release %d). Start the workflow again with "
+                      "`dry_run` off to do it." % (tag, release_id))
+
+    # The one write: the flag, by id. Not repeated on a lost answer; the read below decides.
+    try:
+        gh_api(["-X", "PATCH", "-F", "prerelease=false", "-f", "make_latest=legacy",
+                "repos/%s/releases/%d" % (repo, release_id)], attempts=1)
+    except GateError as error:
+        print("release-gate: the PATCH did not answer cleanly (%s); reading the release to see what happened"
+              % error, file=sys.stderr)
+    try:
+        after = _release_state(gh_json("repos/%s/releases/%d" % (repo, release_id)))
+        changed = _others_changed(before, repo, release_id)
+        tag_moved = _peel_tag(repo, tag) != commit
+    except GateError as error:
+        # The write was sent and what it did cannot be read. Nothing more is written blind.
+        lines.append("- The change was sent, and the release could not be read back: %s" % error)
+        return finish(EXIT_ERROR, "**The promotion was sent and its result is unknown. Look at the releases "
+                      "page now:** `%s` (release %d) is either a full release or still a prerelease. Run this "
+                      "workflow again as a dry run to see which." % (tag, release_id))
+    expected_after = dict(checked, prerelease=False)
+    if after != expected_after or changed or tag_moved:
+        lines.append("- After the change things are not as expected: %s"
+                     % ("; ".join(changed) if changed else "the release's own state or its tag differs"))
+        # Back to what users of the stable channel had: the flag only, by id, once.
+        undone = "the release is a prerelease again"
+        try:
+            gh_api(["-X", "PATCH", "-F", "prerelease=true", "repos/%s/releases/%d" % (repo, release_id)], attempts=1)
+        except GateError as error:
+            undone = "putting the prerelease flag back FAILED (%s)" % error
+        return finish(EXIT_ERROR, "**The promotion did not end as intended; %s. Look at the releases page now.**"
+                      % undone)
+    lines.append("- Every other release and its files are as they were.")
+    return finish(EXIT_PROVEN, "**Promoted:** `%s` is a full release (requested by %s). No file was built or "
+                  "uploaded." % (tag, options.actor or "an unnamed actor"))
 
 
 def build_parser():
@@ -1037,7 +1588,75 @@ def build_parser():
     assets_parser.add_argument("--sums", required=True, help="SHA256SUMS.txt from the tested artifact")
     assets_parser.add_argument("--assets", required=True, help="JSON list of the release's assets (name, digest)")
     assets_parser.set_defaults(handler=cmd_assets_match)
+
+    exposure_parser = commands.add_parser("exposure", help="R8: prerelease, or a full release with a written reason")
+    exposure_parser.add_argument("--tag", required=True)
+    exposure_parser.add_argument("--event", required=True, help="the event that started the run (github.event_name)")
+    exposure_parser.add_argument("--allow-full-release", default="", metavar="REASON",
+                                 help="a sentence saying why this release cannot go out as a prerelease first. "
+                                      "Empty publishes a prerelease. Manual runs only")
+    exposure_parser.add_argument("--prerelease-input", default="",
+                                 help="the value of the old `prerelease` input; it may not be true with a reason")
+    exposure_parser.add_argument("--decision-file", default=None, help="receives `true` (prerelease) or `false`")
+    exposure_parser.add_argument("--repo", default=None,
+                                 help="owner/name. Given for a publishing run: the tag must not have been "
+                                      "published before and must be above every public release")
+    exposure_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
+    exposure_parser.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR"))
+    exposure_parser.set_defaults(handler=cmd_exposure)
+
+    promote_parser = commands.add_parser("promote", help="R8: make a published prerelease a full release")
+    promote_parser.add_argument("--repo", required=True, help="owner/name")
+    promote_parser.add_argument("--tag", required=True, help="the release's tag, vMAJOR.MINOR.PATCH")
+    promote_parser.add_argument("--manifest", default=default_manifest)
+    promote_parser.add_argument("--apply", action="store_true",
+                                help="change the release. Without it every check runs and nothing is changed")
+    for name, purpose in PROMOTE_WAIVERS:
+        promote_parser.add_argument("--" + name.replace("_", "-"), default="", metavar="REASON",
+                                    help="waive one check: a sentence saying %s. Empty keeps the check" % purpose)
+    promote_parser.add_argument("--summary-file", default=os.environ.get("GITHUB_STEP_SUMMARY"))
+    promote_parser.add_argument("--actor", default=os.environ.get("GITHUB_ACTOR"))
+    promote_parser.set_defaults(handler=cmd_promote)
     return parser
+
+
+PROMOTE_WAIVERS = (
+    ("allow_early_promotion", "why the release cannot wait for the minimum age"),
+    ("allow_open_regressions", "why the open issues that name the version do not concern it"),
+    ("allow_open_findings", "why the open finding of a scheduled lane does not concern this release"),
+)
+TAG_PATTERN = re.compile(r"^v[0-9]+\.[0-9]+\.[0-9]+\Z")
+
+
+def _check_r8_options(parser, options):
+    """Usage errors of `exposure` and `promote`: exit 2, before anything is read or written."""
+    if options.command == "exposure":
+        if options.repo is not None and (options.repo.count("/") != 1 or not TAG_PATTERN.match(options.tag)):
+            parser.error("with --repo, --repo must be owner/name and --tag must look like v1.2.3")
+        options.allow_full_release = _clean_reason(options.allow_full_release)
+        if not options.allow_full_release:
+            return
+        problem = _reason_problem(options.allow_full_release, "--allow-full-release",
+                                  "why this release cannot go out as a prerelease first")
+        if problem:
+            parser.error(problem)
+        if options.event != "workflow_dispatch":
+            parser.error("--allow-full-release is for a run a person started (workflow_dispatch), not for %r"
+                         % options.event)
+        if options.prerelease_input == "true":
+            parser.error("--allow-full-release asks for a full release and the prerelease input asks for a "
+                         "prerelease: leave one of them out")
+        return
+    if options.repo.count("/") != 1:
+        parser.error("--repo must be owner/name")
+    if not TAG_PATTERN.match(options.tag):
+        parser.error("--tag must look like v1.2.3")
+    for name, purpose in PROMOTE_WAIVERS:
+        reason = _clean_reason(getattr(options, name))
+        setattr(options, name, reason)
+        problem = _reason_problem(reason, "--" + name.replace("_", "-"), purpose) if reason else None
+        if problem:
+            parser.error(problem)
 
 
 def main(argv):
@@ -1070,6 +1689,8 @@ def main(argv):
                              % OVERRIDE_REASON_MIN)
             if len(options.allow_open_findings) > OVERRIDE_REASON_MAX:
                 parser.error("--allow-open-findings must be at most %d characters" % OVERRIDE_REASON_MAX)
+    if options.command in ("exposure", "promote"):
+        _check_r8_options(parser, options)
     try:
         return options.handler(options)
     except GateError as error:

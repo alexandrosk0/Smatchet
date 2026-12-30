@@ -81,7 +81,7 @@ to_native() { if command -v cygpath >/dev/null 2>&1; then cygpath -m "$1"; else 
 
 work="$(mktemp -d)" || { echo "ui-fixture-suite: mktemp -d failed" >&2; exit 1; }
 trap 'rm -rf "$work" 2>/dev/null || true' EXIT
-SANITIZER_REPORT='ERROR: AddressSanitizer|SUMMARY: (Address|UndefinedBehavior)Sanitizer|:[0-9]+:[0-9]+: runtime error: '
+SANITIZER_REPORT="$(sanitizer_report_pattern)"
 # What the CLI (CliDispatch.cpp) says when an app that had come up gives no result.
 NO_RESULT='scenario did not finish within expected time|no answer within [0-9]+ s|command dispatch failed after launch'
 

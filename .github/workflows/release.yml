@@ -64,6 +64,14 @@ name: Release
 #   before it succeeded. store-fixtures runs after it and pushes the captured
 #   set to a branch. A failed check leaves a draft that was never visible.
 #
+#   R8, staged exposure: publish makes the release public as a PRERELEASE, so
+#   only users who turned on prerelease updates are offered it. The one way to
+#   a full release at once is a manual run with a written reason
+#   (allow_full_release). A tag is published once, and only when its version is
+#   above every public release. The separate workflow release-promote.yml turns
+#   the prerelease into a full release later, by changing its flag and nothing
+#   else (scripts/publish/release-gate.py, subcommands exposure and promote).
+#
 # release-github.sh refuses to --publish a tag that doesn't match the
 # CMakeLists.txt SmatchetApp VERSION (smatchet_version_tag) — bump the
 # version with scripts/publish/sync-release-version.sh and commit it BEFORE
@@ -108,10 +116,15 @@ on:
         required: false
         default: false
       prerelease:
-        description: "Mark the GitHub release as a prerelease"
+        description: "No longer needed: a publishing run always makes a prerelease (release gate R8, staged exposure) unless allow_full_release gives a reason. Kept so that a caller who passes it does not fail; true together with allow_full_release is refused."
         type: boolean
         required: false
         default: false
+      allow_full_release:
+        description: "DANGER: publish a FULL release at once, offered to every user of the in-app updater, instead of a prerelease that is promoted later (workflow 'Promote a prerelease'). Leave empty to keep staged exposure. To override, write the reason here: one sentence of 15 to 500 characters saying why this release cannot go out as a prerelease first (a bare true or yes fails the run). Manual runs only; the run summary records who asked and the reason. For a security fix that cannot wait."
+        type: string
+        required: false
+        default: ""
       allow_unsigned_publish:
         description: "DANGER: publish WITHOUT signing. Users get SmartScreen warnings and the in-app updater refuses unsigned installers. Only for a bootstrap release before a certificate exists."
         type: boolean
@@ -167,7 +180,7 @@ jobs:
       publish: ${{ steps.params.outputs.publish }}
       sign: ${{ steps.params.outputs.sign }}
       draft: ${{ steps.params.outputs.draft }}
-      prerelease: ${{ steps.params.outputs.prerelease }}
+      prerelease: ${{ steps.exposure.outputs.prerelease }}
       allow_unsigned: ${{ steps.params.outputs.allow_unsigned }}
       allow_unproven: ${{ steps.params.outputs.allow_unproven }}
       signing_method: ${{ steps.params.outputs.signing_method }}
@@ -181,7 +194,6 @@ jobs:
           INPUT_PUBLISH: ${{ github.event.inputs.publish }}
           INPUT_SIGN: ${{ github.event.inputs.sign }}
           INPUT_DRAFT: ${{ github.event.inputs.draft }}
-          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
           INPUT_ALLOW_UNSIGNED: ${{ github.event.inputs.allow_unsigned_publish }}
           INPUT_ALLOW_UNPROVEN: ${{ github.event.inputs.allow_unproven_commit }}
           INPUT_SIGNING_METHOD: ${{ github.event.inputs.signing_method }}
@@ -195,11 +207,10 @@ jobs:
           }
           # workflow_dispatch inputs arrive as strings; a tag push has no
           # inputs context at all, so default every switch to its tag-push
-          # behavior (publish+sign, not draft/prerelease) when unset.
+          # behavior (publish+sign, not draft) when unset.
           $publish = $env:INPUT_PUBLISH -ne 'false'
           $sign = $env:INPUT_SIGN -ne 'false'
           $draft = $env:INPUT_DRAFT -eq 'true'
-          $prerelease = $env:INPUT_PRERELEASE -eq 'true'
           # Unsigned publish is opt-in and manual-dispatch only: a tag push has
           # no inputs context, so INPUT_ALLOW_UNSIGNED is empty there and the
           # signed-publish requirement below still holds for every tag release.
@@ -215,7 +226,6 @@ jobs:
           "publish=$($publish.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "sign=$($sign.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "draft=$($draft.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
-          "prerelease=$($prerelease.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           "allow_unsigned=$($allowUnsigned.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           # Same rule as allow_unsigned_publish: a tag push carries no inputs, so
           # the override below can only ever come from a manual run.
@@ -249,7 +259,7 @@ jobs:
             exit 1
           }
           "signing_method=$signingMethod" >> $env:GITHUB_OUTPUT
-          Write-Host "tag=$tag publish=$publish sign=$sign signing_method=$signingMethod draft=$draft prerelease=$prerelease"
+          Write-Host "tag=$tag publish=$publish sign=$sign signing_method=$signingMethod draft=$draft"
 
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -308,6 +318,37 @@ jobs:
             echo "::error::Tag '${PARAM_TAG}' does not match the version in CMakeLists.txt (${expected_tag}). Bump the version with scripts/publish/sync-release-version.sh, merge it, and tag that commit."
             exit 1
           fi
+
+      # R8, staged exposure: a publishing run makes a prerelease. A manual run
+      # can ask for a full release at once with a written reason; anything that
+      # is not a sentence fails here, before the hours of waiting. A tag that an
+      # earlier run already made public, or whose version is not above every
+      # public release, is refused too. The publish job asks again and uses its
+      # own answer.
+      - name: Decide the exposure (a prerelease, unless a manual run says why not)
+        id: exposure
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PARAM_TAG: ${{ steps.params.outputs.tag }}
+          PARAM_PUBLISH: ${{ steps.params.outputs.publish }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          # Free text typed by the person starting the run: read only through
+          # the environment. Empty on every tag push (no inputs there).
+          PARAM_FULL_RELEASE_REASON: ${{ github.event.inputs.allow_full_release }}
+        run: |
+          set -euo pipefail
+          exposure_args=(exposure --tag "$PARAM_TAG" --event "$GITHUB_EVENT_NAME" --prerelease-input "${INPUT_PRERELEASE:-}"
+            "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure"
+            --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}")
+          if [ "$PARAM_PUBLISH" = "true" ]; then
+            exposure_args+=(--repo "$GITHUB_REPOSITORY")
+          fi
+          python3 scripts/publish/release-gate.py "${exposure_args[@]}"
+          # Anything but an exact "false" is a prerelease.
+          prerelease=true
+          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
+          echo "prerelease=$prerelease" >> "$GITHUB_OUTPUT"
 
       # R4: each release leaves a fixture set, merged from the branch that its
       # own run pushed (job store-fixtures). A release after one that was not
@@ -1085,6 +1126,8 @@ jobs:
     timeout-minutes: 15
     permissions:
       contents: write
+      # R8: reads the release workflow's earlier runs for this tag.
+      actions: read
     steps:
       - name: Checkout
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -1104,9 +1147,16 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PARAM_TAG: ${{ needs.prove-commit.outputs.tag }}
           PARAM_SHA: ${{ needs.prove-commit.outputs.sha }}
-          PARAM_PRERELEASE: ${{ needs.prove-commit.outputs.prerelease }}
+          INPUT_PRERELEASE: ${{ github.event.inputs.prerelease }}
+          # R8: the written reason for a full release. Empty on every tag push.
+          PARAM_FULL_RELEASE_REASON: ${{ github.event.inputs.allow_full_release }}
         run: |
           set -euo pipefail
+          # 0. R8, staged exposure, decided here again and not taken from an earlier job:
+          #    a prerelease, unless this manual run gave a written reason for a full release.
+          #    Refused when another run made this tag public meanwhile, or when its version
+          #    is not above every public release.
+          python3 scripts/publish/release-gate.py exposure --tag "$PARAM_TAG" --event "$GITHUB_EVENT_NAME" --prerelease-input "${INPUT_PRERELEASE:-}" "--allow-full-release=$PARAM_FULL_RELEASE_REASON" --decision-file "$RUNNER_TEMP/exposure" --summary-file "$GITHUB_STEP_SUMMARY" --actor "${GITHUB_TRIGGERING_ACTOR:-$GITHUB_ACTOR}" --repo "$GITHUB_REPOSITORY"
           # 1. The tag still points at the commit that was proven and tested.
           #    An annotated tag may point at another annotated tag: peel to the commit.
           tag_obj="$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${PARAM_TAG}" --jq '.object.sha + " " + .object.type')"
@@ -1138,6 +1188,9 @@ jobs:
           release = releases[0]
           if release.get("draft") is not True or not isinstance(release.get("id"), int):
               sys.exit("the release for tag %s is not a draft: it is already public, and this run does not change a public release" % sys.argv[2])
+          # Builds up to 0.7.0 fail their update check on a release whose notes are null.
+          if not isinstance(release.get("body"), str) or not release["body"].strip():
+              sys.exit("the draft for tag %s has no notes: write them on the releases page, then re-run this job" % sys.argv[2])
           json.dump(release.get("assets", []), open(sys.argv[3], "w", encoding="utf-8"))
           print(release["id"])
           PY
@@ -1147,11 +1200,12 @@ jobs:
           esac
           python3 scripts/publish/release-gate.py assets-match \
             --sums tested-assets/SHA256SUMS.txt --assets "$RUNNER_TEMP/assets.json"
-          # 3. Public. The pre-release flag is set from this run: a draft left by an earlier,
-          #    failed run may carry another value, and its files were replaced, not the release
-          #    itself. Title and notes of such a draft are kept (SIGNING.md).
-          prerelease=false
-          if [ "${PARAM_PRERELEASE:-}" = "true" ]; then prerelease=true; fi
+          # 3. Public, as a prerelease unless step 0 recorded a written reason. The flag is set
+          #    from this run: a draft left by an earlier, failed run may carry another value, and
+          #    its files were replaced, not the release itself. Title and notes of such a draft
+          #    are kept (SIGNING.md). Anything but an exact "false" from step 0 is a prerelease.
+          prerelease=true
+          if [ "$(cat "$RUNNER_TEMP/exposure")" = "false" ]; then prerelease=false; fi
           gh api -X PATCH "repos/${GITHUB_REPOSITORY}/releases/${release_id}" -f tag_name="$PARAM_TAG" -F draft=false -F prerelease="$prerelease" --silent
 
   # R4, after the release is public: the captured set goes on a branch of its

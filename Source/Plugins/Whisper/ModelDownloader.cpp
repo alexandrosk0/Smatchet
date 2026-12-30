@@ -344,6 +344,11 @@ ModelDownloader::Progress ModelDownloader::GetProgress() const {
     return impl_->progress;
 }
 
+void ModelDownloader::SetProgressForTests(Progress progress) {
+    std::lock_guard<std::mutex> lock(impl_->mu);
+    impl_->progress = std::move(progress);
+}
+
 bool ModelDownloader::IsRunning() const { return impl_->running.load(std::memory_order_acquire); }
 
 void ModelDownloader::Cancel() {
