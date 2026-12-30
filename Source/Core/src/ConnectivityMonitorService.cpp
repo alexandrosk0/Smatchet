@@ -219,9 +219,7 @@ void ConnectivityMonitorService::TickTrackerConnectivityMonitor(const TrackerCon
         }
         probeFuture_ = std::async(std::launch::async, [backend, cfg]() {
             TrackerReachabilityProbeResult r = backend->Connectivity().ProbeReachability(cfg);
-            if (r.Account.IsKnown() && smatchet::sync::NeedsAccountIdentification(cfg)) {
-                (void)smatchet::sync::RememberTrackerAccount(cfg, r.Account);
-            }
+            smatchet::sync::NoteProbedAccount(cfg, r.Account);
             return r;
         });
         probeInFlight_ = true;

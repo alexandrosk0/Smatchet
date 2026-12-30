@@ -88,6 +88,11 @@ struct JqlToGitHubResult {
 /// Query empty (or just `repo:o/r` when owner+repo provided).
 JqlToGitHubResult TranslateJqlToGitHubSearch(const std::string& jql, const std::string& owner, const std::string& repo);
 
+/// Whether the translator reads a condition on the field `lowerField` (its name in lower case) in `jql`. Also true when
+/// the condition was damaged by a slip of the pen: a quote that never ends, a condition inside a quoted text that is no
+/// operator's value, or, in a query with a list of keys, the bare word `lowerField` that is no operator's value.
+bool JqlHasConditionOn(const std::string& jql, const std::string& lowerField);
+
 /// Extract the leading `owner/repo` project anchor from a tracker query string.
 /// Returns the token only when the FIRST whitespace-delimited token is itself
 /// shaped `owner/repo` (a single '/', GitHub owner/repo alphabet on both sides).

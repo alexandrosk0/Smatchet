@@ -210,8 +210,19 @@ if(UNIX AND NOT SMATCHET_BUILD_POSIX_CORE_CHECK AND
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearQueryFromJql.cpp"
         # The clause editor behind the grid's facet chips (input UX Wave 3). It runs both subset
         # translators, so the GitHub one rides along; GitHubClientHelpers.cpp is linked below.
+        Core/KeyListQueriesPure.test.cpp
         Core/QueryFacetClausesPure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
+        # Views that name their issues: the exact query form, the place it belongs to, and its sync. The key parsers
+        # (GitHubClientHelpers.cpp) and the host grammar (JiraLinkGesturePure.cpp) are linked here already.
+        Core/NamedIssueView.test.cpp
+        Core/TrackerWebAddressPure.test.cpp
+        Core/NamedIssueSync.test.cpp
+        Core/PaneRowRule.test.cpp
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/NamedIssueView.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PaneRowRule.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerWebAddressPure.cpp"
+        "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMappingPure.cpp"
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
         Core/JiraErrorMessagePure.test.cpp
         "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/JiraErrorMessagePure.cpp"
@@ -1671,8 +1682,18 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubQueryFromJql.cpp"
     # The clause editor behind the grid's facet chips (input UX Wave 3); both translators and
     # TrackerQuerySuggestCommon.cpp are linked in this rig.
+    Core/KeyListQueriesPure.test.cpp
     Core/QueryFacetClausesPure.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/QueryFacetClausesPure.cpp"
+    # Views that name their issues: the exact query form, the place it belongs to, and its sync. The key parsers
+    # (GitHubClientHelpers.cpp) and the host grammar (JiraLinkGesturePure.cpp) are linked here already.
+    Core/NamedIssueView.test.cpp
+    Core/TrackerWebAddressPure.test.cpp
+    Core/NamedIssueSync.test.cpp
+    Core/PaneRowRule.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/NamedIssueView.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Sync/PaneRowRule.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/TrackerWebAddressPure.cpp"
     # PR4 follow-up — pure helper ComputeGitHubFetchPlan deciding repo-scoped vs
     # cross-repo fetch + the empty-config fallback warning. Pure TU (no cpr).
     Core/GitHubFetchPlan.test.cpp
@@ -2324,6 +2345,7 @@ add_executable(SmatchetTests
     Core/LinearIssueSearchHttp.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueSearch.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneNamedIssues.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneIssueMutation.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneFieldCatalog.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/PlaneActivityFeed.cpp"
@@ -2366,6 +2388,8 @@ add_executable(SmatchetTests
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubClient.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubBrowseUrls.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubPeople.cpp"
+    Core/GitHubNamedIssues.test.cpp
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubNamedIssues.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/GitHubActivityFeed.cpp"
     # Gap-map Tier-2 close-out — GitHubCommitsForUser, the last backend HTTP shell
     # outside the rig. Same loopback fixture; its deps (GitHubCommitsParse,
@@ -2399,6 +2423,7 @@ add_executable(SmatchetTests
     Core/EditableFieldsQueueOffline.test.cpp
     Core/OfflineReplayJiraReread.test.cpp
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearClient.cpp"
+    "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearNamedIssues.cpp"
     # JiraClientSiteBinding.test.cpp builds its client through the factory; the four clients it names are linked above.
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/DefaultTrackerBackendFactory.cpp"
     "${CMAKE_SOURCE_DIR}/Source/Core/src/Tracker/LinearIssueMutation.cpp"

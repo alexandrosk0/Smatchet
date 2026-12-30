@@ -24,6 +24,7 @@
 #include "LocalCacheManager.h"
 #include "PaneSyncKickPolicy.h"
 #include "Sync/PaneQueryPure.h"
+#include "Sync/PaneRowRule.h"
 #include "SalientRosterResolve.h"
 #include "TicketSyncService.h"
 #include "TimeNowPure.h"
@@ -294,6 +295,10 @@ bool PublishKickSeedIfRosterEmpty(GridLiveContext& ctx, std::vector<CachedTicket
     if (!ctx.ActiveTickets.empty()) {
         return false;
     }
+    if (const std::shared_ptr<const smatchet::sync::PaneRowRule> asked = ctx.RowRule()) {
+        asked->Filter(seedTickets,
+                      ctx.CacheBackendKeyCopy()); // they were read for the view asked for when the read began
+    }
     ctx.ActiveTickets = std::move(seedTickets);
     ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
     ctx.ActiveTicketsRevision.fetch_add(1);
@@ -552,7 +557,9 @@ void AppController::EnsurePaneLiveSyncStarted(const std::string& paneId, const T
                     EnsurePaneOwnedIdsRestored_(); // worker: the saved owned id sets first (RP-4 blocking gate)
                     // The pane's recorded owned ids only (a recorded empty set seeds nothing; no set reads what
                     // the other panes of the site hold).
-                    seedTickets = ReadPaneRosterFromCache_(*seedCache, seedKey, paneId, std::string()).Rows;
+                    seedTickets = ReadPaneRosterFromCache_(*seedCache, seedKey, paneId, std::string(),
+                                                           smatchet::sync::PaneRowRule(cfgCopy))
+                                      .Rows;
                     if (paneSeedReadForTest_) {
                         paneSeedReadForTest_(paneId, seedTickets);
                     }
@@ -668,6 +675,55 @@ void AppController::applyPaneSyncKickOnMainThread_(const std::string& paneId, Tr
     // this thread, so the kick's capturedGeneration is already stale here, and an apply checked
     // against it was dropped every time (the pane then rendered every cell read-only).
     kickPaneCatalogFetch_(paneId, cfgCopy, kickOwnView ? kickOwnView->Jql : std::string());
+}
+
+std::shared_ptr<const smatchet::sync::PaneRowRule> AppController::paneRowRule_(const GridLiveContext& ctx) const {
+    const std::shared_ptr<const smatchet::sync::PaneRowRule> asked = ctx.RowRule();
+    if (asked) {
+        return asked;
+    }
+    if (IsOnUiThread()) {
+        return std::make_shared<const smatchet::sync::PaneRowRule>();
+    }
+    /* PILLAR2_WORKER_ONLY */ // est-latency: 5ms - config, panes and views files, off the UI thread
+    TrackerConfig cfg = ConfigManager::Load();
+    std::string viewId;
+    for (const GridPaneDescriptor& pane : ConfigManager::LoadPanesFromDisk().Panes) {
+        if (pane.Id == ctx.PaneId) {
+            viewId = pane.ViewId;
+            cfg.TrackerType = pane.BackendKey.empty() ? cfg.TrackerType : pane.BackendKey;
+            break;
+        }
+    }
+    ViewsStore views = ConfigManager::LoadViewsOrBootstrap(cfg);
+    (void)smatchet::sync::AdoptPaneViewQuery(views, viewId, /*cfgIsPanesOwn=*/false, cfg);
+    return std::make_shared<const smatchet::sync::PaneRowRule>(cfg);
+}
+
+void AppController::applyAskedView_(GridLiveContext& ctx, const TrackerConfig& cfg) {
+    const std::shared_ptr<const smatchet::sync::PaneRowRule> rule =
+        std::make_shared<const smatchet::sync::PaneRowRule>(cfg);
+    const std::shared_ptr<const smatchet::sync::PaneRowRule> before = ctx.RowRule();
+    if (before && before->SameView(*rule)) {
+        return; // the issues it was told are gone stay gone
+    }
+    ctx.SetRowRule(rule);
+    if (!rule->Restricts() && !(before && before->Restricts())) {
+        return;
+    }
+    bool changed = false;
+    {
+        std::lock_guard<std::mutex> lock(ctx.activeTicketsMutex_);
+        changed = rule->Filter(ctx.ActiveTickets, ctx.CacheBackendKeyCopy());
+        if (changed) {
+            ctx.activeTicketsPublished_ = std::make_shared<const std::vector<CachedTicket>>(ctx.ActiveTickets);
+            ctx.ActiveTicketsRevision.fetch_add(1); // in the lock: the apply drain's id map trusts the pair
+        }
+    }
+    if (changed) {
+        NotifyLuaTicketDataChanged();
+    }
+    LaunchPaneReread_(ctx);
 }
 
 void AppController::seedRosterAfterBackendSwap_(GridLiveContext& ctx) {

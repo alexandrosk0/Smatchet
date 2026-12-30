@@ -118,10 +118,12 @@ Result<std::vector<CachedTicket>, TrackerError> FetchWholeView(const GitHubReque
 /// does not exist (404 / 410) are skipped; when no key resolved, the first of
 /// them is the Err. Any other failure stops the loop and is returned as Err, and so does `shouldCancel`.
 /// With `outSkipped`, the first skipped key goes there instead, and the result is Ok even when no key resolved.
+/// With `outMoved`, a key answered with 301, 307 or 308 goes there and the loop goes on. A redirect is never followed.
 Result<std::vector<CachedTicket>, TrackerError>
 FetchIssuesForKeysViaRestApi(const std::string& baseUrl, const std::string& pat,
                              const std::vector<std::string>& issueKeys,
-                             const std::function<bool()>& shouldCancel = nullptr, TrackerError* outSkipped = nullptr);
+                             const std::function<bool()>& shouldCancel = nullptr, TrackerError* outSkipped = nullptr,
+                             std::vector<std::string>* outMoved = nullptr);
 
 } // namespace github
 } // namespace smatchet

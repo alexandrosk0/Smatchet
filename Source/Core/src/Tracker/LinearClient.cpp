@@ -13,6 +13,7 @@
 #include "StringUtil.h"
 #include "Sync/JqlChangedSincePure.h"
 #include "TimeNowPure.h"
+#include "Tracker/NamedIssueView.h"
 #include "Tracker/StreamedFetchCollect.h"
 #include "TrackerFieldSchema.h"
 #include "TrackerHttpClient.h"
@@ -36,6 +37,7 @@
 // thin-adapter/pure-TU split, role self-returns). All GraphQL POSTs route through
 // PostLinearQuery (LinearGraphQl.h), except the probe, which must not wait for retries.
 
+namespace named_view = smatchet::named_view;
 using smatchet::linear::BuildLinearHeaders;
 using smatchet::linear::kApiKeyMissingError;
 
@@ -102,15 +104,20 @@ ViewerAnswer AskViewer(const smatchet::linear::LinearRequestAuth& auth, const ch
     return answer;
 }
 
+bool NamesItsIssues(const std::string& query) {
+    return named_view::ReadNamedView("Linear", query).Kind != named_view::NamedViewKind::NotNamed;
+}
+
 // Resolve the active view's query text, mirroring the Plane/Jira convention:
 // the active view's Jql wins; an empty/absent active view falls back to the
 // settled cfg.JqlQuery (the global query box). This is the text fed to the
-// JQL-subset → IssueFilter translator.
+// JQL-subset → IssueFilter translator. The stored text of a view that names its issues is not one: there the query of
+// the settings is the edited one, which this read is for.
 std::string ActiveViewQueryFromStore(const ViewsStore* views, const TrackerConfig& cfg) {
     if (views != nullptr) {
         for (const ViewDefinition& view : views->Views) {
             if (view.Id == views->ActiveViewId) {
-                if (!view.Jql.empty()) {
+                if (!view.Jql.empty() && !NamesItsIssues(view.Jql)) {
                     return view.Jql;
                 }
                 break;
@@ -309,6 +316,10 @@ std::vector<CachedTicket> LinearClient::FetchIssues(bool* outFullSyncCompleted, 
     // standalone GraphQL fetcher (mirrors GitHubClient::FetchIssues). Called on a
     // worker thread by TicketSyncService (never the UI thread, Pillar 2).
     const TrackerConfig cfg = configOverride ? *configOverride : ConfigManager::Load();
+    if (NamesItsIssues(cfg.JqlQuery)) {
+        return smatchet::tracker::FetchThroughStream(*this, outFullSyncCompleted, &cfg, nullptr, outFetchError,
+                                                     outWarning, outFetchErrorStructured);
+    }
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> site = SiteAuth(cfg); // issue #979 — live cfg
     if (!site) {
         if (outFetchError) {
@@ -341,6 +352,11 @@ TrackerIssueFetchSummary LinearClient::FetchIssuesStreamed(const BatchCallback& 
         return summary;
     }
     const smatchet::linear::LinearRequestAuth& auth = site.value();
+    const named_view::NamedView named = named_view::ReadNamedView("Linear", cfg.JqlQuery);
+    if (named.Kind != named_view::NamedViewKind::NotNamed) {
+        named_view::PublishNamedIssues(named.Keys, ReadNamedIssues(auth, cfg, named, shouldCancel), onBatch, summary);
+        return summary;
+    }
 
     const std::string viewQuery = ActiveViewQueryFromStore(viewsOverride, cfg);
     smatchet::tracker::StreamedPageEmitter emitter("LinearClient", onBatch, shouldCancel);
@@ -388,6 +404,10 @@ LinearClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
     if (!auth) {
         return Result<std::vector<CachedTicket>, TrackerError>::Err(auth.error());
     }
+    const named_view::NamedView named = named_view::ReadNamedView("Linear", cfg.JqlQuery);
+    if (named.Kind != named_view::NamedViewKind::NotNamed) {
+        return named_view::RowsForMonitor(ReadNamedIssues(auth.value(), cfg, named, nullptr));
+    }
     const std::string since =
         smatchet::IsoSinceFromWindow(TimeNowPure::NowUnixSeconds(), static_cast<std::int64_t>(window.count()));
     return smatchet::linear::FetchWholeViewViaGraphQl(auth.value(), cfg.LinearTeamId, cfg.LinearTeamKey,
@@ -396,6 +416,9 @@ LinearClient::FetchIssuesChangedSince(const TrackerConfig& cfg, const ViewsStore
 
 Result<std::vector<std::string>, TrackerError> LinearClient::FetchIssueKeysForView(const TrackerConfig& cfg,
                                                                                    const ViewsStore& views) {
+    if (NamesItsIssues(cfg.JqlQuery)) {
+        return Result<std::vector<std::string>, TrackerError>::Err(named_view::FixedListError());
+    }
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
     if (!auth) {
         return Result<std::vector<std::string>, TrackerError>::Err(auth.error());
