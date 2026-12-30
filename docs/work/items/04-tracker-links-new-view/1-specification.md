@@ -56,9 +56,10 @@ saved `Links: …` view, and one message that says what was opened and what was 
    other server is an ordinary web address.
 3. A tracker that is not configured is ignored, as other web addresses are today: in a Jira-only setup nothing
    changes.
-4. Linear's workspace address is an optional setting. While it is empty Smatchet cannot tell whose issue a link names, so
-   it does not open Linear links and the message points to that setting. The same holds when the settings know the team
-   only by its id: the message points to the team key.
+4. Linear's workspace is the one Linear itself names for the API key, not the address typed in Preferences. While Smatchet
+   does not know it yet it cannot tell whose issue a link names, so it does not open Linear links, and the message says to
+   refresh a Linear view while online. When the settings know the team only by its id, the message points to the team key.
+   (Changed after sign-off: #3441 made the workspace known, and a typed address may not match the token.)
 5. Smatchet never offers to add a repository, workspace or team from a link.
 
 ### B3. One gesture opens one tracker
@@ -94,8 +95,7 @@ saved `Links: …` view, and one message that says what was opened and what was 
    holds at most 20 issues; the message counts the rest.
 3. Opening links sends only read requests, to the configured server, for the named issues, the titles of
    their parents, and the lists of states and fields that every view reads.
-4. Linear rows that belong to another workspace than the one in Preferences are refused, because that address is typed by
-   hand and may not match the token.
+4. A Linear view of links is read only with an API key of the workspace it was made for.
 5. Paste and drop are accepted under the same conditions as today: no text field in use, no dialog open, no gesture still
    running.
 
@@ -128,7 +128,7 @@ the new addresses.
 - **A9** A settings change between paste and opening opens nothing on the new place.
 - **A13** A view reopened after its place changed sends nothing. No sync of a links view deletes a cached row, whatever
   the tracker answers.
-- **A10** Linear links with no workspace address in Preferences open nothing, and the message names the setting.
+- **A10** Linear links open nothing while the workspace of the API key is not known, and the message says how to change that.
 - **A11** The link reader is fuzzed for all four trackers. No token and no text of a rejected link reaches a log.
 - **A12** Manual, with test accounts: one real link per tracker opens its issue.
 

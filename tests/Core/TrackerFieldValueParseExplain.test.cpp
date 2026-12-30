@@ -571,6 +571,8 @@ TEST_CASE("DescribeParseMessage: the text pins what to fix") {
           "The tracker did not run this query: Sign-in failed (100%).");
     CHECK(say(ParseMessageId::QueryClausesDropped, "OR is not supported") ==
           "This tracker will ignore part of the query: OR is not supported.");
+    CHECK(say(ParseMessageId::QueryFixedListDamaged, "") ==
+          "This view lists fixed issues, so its query cannot be changed. With this text the view will show nothing.");
 }
 
 TEST_CASE("DescribeParseMessage follows the language, and falls back to English for a missing key") {

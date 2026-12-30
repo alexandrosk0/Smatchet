@@ -190,7 +190,7 @@ Buckets: **A** doctest, **E** ImGui Test Engine, **F** fuzz, **Q** manual.
 | A7 order | A: query equality. E: second paste reuses the view |
 | A8 offline | A: transient failure gives no count, nothing pruned. E: seeded rows and cue |
 | A9 settings change | A: client refuses before sending, for each part of each place, through all three read paths. E: settings edited between paste and Commit |
-| A10 no workspace address | A: `PlaceGap`. E: message names the setting. Also the team-key case |
+| A10 workspace not known | A: `PlaceGap`, message. E: the team-key case |
 | A11 fuzz and log | F: new target. E: sentinel scan of the driver |
 | A12 live | Q |
 | A13 reopened view, cache kept | A: S1 sync cases and the place cases of S2 to S4. E: settings changed, view reopened, request log empty |
@@ -241,6 +241,12 @@ PR 1, branch `claude/parity-s12-named-views`:
 - **S2** `0995b9170`: Linear.
 - The last commit follows a renamed Linear workspace, gives a sync without a config the query of such a view, and refuses a Linear key with an underscore.
 
+PR 2, branch `claude/parity-s12-open-links`:
+
+- **S0b** `049c2d269`: tests only, on the Jira link reader.
+- **S5** `40a613b26`: the reader of a web address moves to `HttpsAuthorityPure`. No behaviour changes.
+- **S6 to S8**, the next commit: the reader of GitHub, Linear and Plane links with its places and a fuzz target; the gesture that opens them; no filter on a view of fixed issues; UI tests and docs.
+
 ## Deviations from plan
 
 - **S1 is one commit, not two:** the review of the first half changed files of both.
@@ -262,6 +268,15 @@ PR 1, branch `claude/parity-s12-named-views`:
 - **After S2, a renamed Linear workspace:** the connection check now saves the new address, since a view's place is made of it. Before, the first answer for an API key was kept for good. Only the address follows: an answer that names another workspace or user for a known key is ignored. A view of links made before the rename is then refused, also offline, and its links must be opened again. Rows and field edits of an app version from before #3441 that were not taken over yet stay where they are, since only their old address proves whose they are.
 - **After S2, a sync without a config** (`sync.incremental`, `sync.full`): the settings file can still hold the query of the view shown before. When the active view names its issues, its own query counts. An ordinary view behaves as before.
 
+- **S6, `BuildPlaces` is in `Sync/`:** it needs `ConfiguredPlace` and the sign-in check there, and `Tracker/` may not include `Sync/`.
+- **S6, spans instead of a `Claimed` text:** each link carries where it is, and `WithoutTrackerLinks` writes an ordinary address of the same length over it. The Jira reader then sees every other byte at its old place.
+- **S6, links that are counted but not opened:** besides a number followed by a non-ASCII byte, also one followed by `...`, a Linear title with an escape or a dot segment, and a Plane link with more after the key. Each is one of the tracker's own links, so dropping it without a word would break B1.
+- **S6, addresses still left to the Jira reader:** forms the strict grammar refuses, and `?selectedIssue=KEY` on a tracker's server. They act as before this item: at most the dialog about an unknown Jira site, which adds and asks nothing by itself.
+- **S7, which view opens** is one value for all trackers, `OpenedView`; Jira fills it from its own plan.
+- **S7, a changed list:** the search box and the views editor say, before Enter, that such a view would show nothing. It is a warning; the clients refuse the query.
+- **S7, the message about the first answer** says which issues were not returned only when each was answered and one came. For no issue at all, an unanswered issue and a refused view the sync already has its own message, and a second one would repeat or contradict it.
+- **S8, no new driver and no fixture per tracker:** the new cases run in `test-ui-jira-link-gesture.sh`, so CI starts no more apps and the credential scan covers them. `NamedViewFakeClient` stands for the three trackers in every run on a Jira fixture. The fixture backends of `src/Tracker/` are not changed: the scripted-server tests of PR 1 cover the real clients.
+
 ## Verification (actual)
 
 PR 1:
@@ -270,3 +285,8 @@ PR 1:
 - **Broken on purpose:** each guard of the three clients was removed once, and a test failed. One exception: the cancel check in `AdoptProjectOfNamedView` covers a race no test reaches.
 - **Reviews:** `code-review` and `security-review` of every slice; no finding above Low is open.
 - **Not checked:** nothing ran against a live tracker (A12). The criteria about pasted links (A1 to A5, A10, A11) belong to PR 2.
+
+PR 2:
+
+- **A1 to A5, A9 to A11:** `TrackerLinkGesturePure`, `TrackerLinkPlaces` and `LinkGestureTrackers` in `tests/Core/`, `fuzz_tracker_links`, and `tests/ui/tracker_link_gesture.test.cpp`. The Jira cases pass unedited. Results are in the PR.
+- **Not checked:** A12, one real link per tracker. Tracked in `docs/self-improvement/categories/test/2026-12-30-tracker-links-live-qa-not-run.md`.

@@ -346,3 +346,25 @@ TEST_CASE("ClearTakesBackQuery: only the query this box applied, while it is sti
     now.Unsaved = false;
     CHECK_FALSE(ClearTakesBackQuery("status = Open", "v1", "v1", now)); // saved since
 }
+
+TEST_CASE("GridSearchQueryProblem: a view of fixed issues is said to be damaged, and is silent when whole") {
+    const struct {
+        GridSearchBackend Backend;
+        const char* Whole;
+        const char* Damaged;
+    } kCases[] = {
+        {GridSearchBackend::GitHub, "key in (\"acme/app#7\") AND place = \"github.com/acme/app\"",
+         "key in (\"acme/app#7\") AND place = \"github.com/acme/app\" AND status = \"Open\""},
+        {GridSearchBackend::Linear, "key in (\"ENG-7\") AND place = \"linear.app/acme/eng\"",
+         "key = \"ENG-7\" AND place = \"linear.app/acme/eng\""},
+        {GridSearchBackend::Plane, "{\"key\":[\"WEB-7\"],\"place\":\"app.plane.so/acme\"}",
+         "{\"key\":[],\"place\":\"app.plane.so/acme\"}"},
+    };
+    for (const auto& c : kCases) {
+        CAPTURE(c.Whole);
+        CHECK_FALSE(GridSearchQueryProblem(c.Whole, c.Backend, nullptr).IsError());
+        const ParseMessage damaged = GridSearchQueryProblem(c.Damaged, c.Backend, nullptr);
+        CHECK(damaged.Id == ParseMessageId::QueryFixedListDamaged);
+        CHECK_FALSE(JqlQueryValidate::IsBlockingQueryError(damaged)); // the client refuses it before it sends anything
+    }
+}

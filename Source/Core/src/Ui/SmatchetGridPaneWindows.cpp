@@ -21,6 +21,7 @@
 #include "SmatchetLocalization.h"
 #include "SmatchetToast.h"
 #include "Ui/LinkGestureSession.h"
+#include "Ui/SmatchetLinkGestureTrackers.h"
 #include "Ui/SmatchetUnsavedQuery.h"
 #include "SmatchetUiSession.h"
 #include "UiPerfMonitor.h"
@@ -131,10 +132,10 @@ void SeedLinkGesturePane(AppController& app, const UiDrawSession& d, const std::
     const smatchet::linkgesture::Session& s = d.linkGesture;
     const GridPane* pane = FindGridPaneById(d.gridPanes, paneId);
     if (s.stage != smatchet::linkgesture::Stage::AwaitPane || pane == nullptr || pane->viewId != s.viewId ||
-        pane->backendKey != "Jira") {
+        pane->backendKey != s.opened.BackendKey) {
         return;
     }
-    app.SeedNewPaneOwnedTicketIds(paneId, d.cfg, pane->backendKey, s.plan.Keys);
+    app.SeedNewPaneOwnedTicketIds(paneId, d.cfg, pane->backendKey, s.opened.Keys);
 }
 
 } // namespace
@@ -304,7 +305,7 @@ bool QueuedEditMayReachJira(const UiDrawSession& d, const PendingFieldEdit& edit
     return pane == nullptr || pane->backendKey == "Jira";
 }
 
-const char* LinkToastTitle() { return SmatchetLocalization::T("link_gesture.toast.title", "Jira links"); }
+const char* LinkToastTitle() { return smatchet::linkgesture::GestureToastTitle("Jira"); }
 
 /// How many of the watch's keys are rows of the pane now.
 std::size_t CountKeysInPane(const GridPane& pane, const smatchet::linkgesture::FirstFetchWatch& w) {
@@ -367,7 +368,16 @@ bool ServiceLinkWatch(AppController& app, UiDrawSession& d, smatchet::linkgestur
     if (w.CountRecheck) {
         return ReportAnswer(*pane, w);
     }
-    switch (smatchet::linkgesture::ResolveFirstFetch(w, stats)) {
+    const FirstFetch answer = smatchet::linkgesture::ResolveFirstFetch(w, stats);
+    if (w.BackendKey != "Jira" && answer != FirstFetch::Pending) {
+        const std::string text = smatchet::linkgesture::FirstAnswerText(w, answer, stats);
+        if (!text.empty()) {
+            SmatchetToastManager::Instance().Push(smatchet::linkgesture::GestureToastTitle(w.BackendKey), text,
+                                                  ToastType::Warning, 8000);
+        }
+        return true;
+    }
+    switch (answer) {
     case FirstFetch::Pending:
         return false;
     case FirstFetch::AuthRejected:

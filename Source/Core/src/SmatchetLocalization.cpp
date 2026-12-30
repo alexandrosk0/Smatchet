@@ -1775,6 +1775,7 @@ const TranslationEntry kEntries[] = {
      u8"Ajouter une condition à la requête de cette vue"},
     {"gridfacet.remove", "Remove this condition (Delete)", u8"Retirer cette condition (Suppr)"},
     {"gridfacet.custom_query", "Custom query", u8"Requête personnalisée"},
+    {"gridfacet.fixed_issues", "Fixed list of issues", u8"Liste fixe de tickets"},
     {"gridfacet.one_more", "1 more condition", u8"1 autre condition"},
     {"gridfacet.n_more", "%d more conditions", u8"%d autres conditions"},
     {"gridfacet.ignored_short", "Partly ignored", u8"En partie ignorée"},
@@ -1794,6 +1795,8 @@ const TranslationEntry kEntries[] = {
      u8"Une requête de vue Plane ne filtre que par clé de ticket : elle n'accepte pas de condition de filtre."},
     {"gridfacet.block.no_view", "This pane's view is not loaded yet.",
      u8"La vue de ce volet n'est pas encore chargée."},
+    {"gridfacet.block.fixed_issues", "This view lists fixed issues, so it takes no filter conditions.",
+     u8"Cette vue liste des tickets fixes et n'accepte donc aucune condition de filtre."},
     {"gridfacet.block.custom",
      "This tracker would drop the parentheses a new condition needs around this query. Edit it in the search box.",
      u8"Ce tracker supprimerait les parenthèses qu'une nouvelle condition exige autour de cette requête. "
@@ -2600,6 +2603,10 @@ const TranslationEntry kEntries[] = {
      u8"« %s » n'est pas un champ de ce tracker. Vérifiez l'orthographe, ou choisissez-en un dans les suggestions."},
     {"parse.query.rejected_by_tracker", "The tracker did not run this query: %s.",
      u8"Le tracker n'a pas exécuté cette requête : %s."},
+    {"parse.query.fixed_list",
+     "This view lists fixed issues, so its query cannot be changed. With this text the view will show nothing.",
+     u8"Cette vue liste des tickets fixes, sa requête ne peut donc pas être modifiée. Avec ce texte, la vue "
+     u8"n'affichera rien."},
     {"parse.query.clauses_dropped", "This tracker will ignore part of the query: %s.",
      u8"Ce tracker ignorera une partie de la requête : %s."},
     {"parse.conflict.sprint", "That sprint was not found, or several have that name. Enter a sprint's name or its id.",
@@ -2757,6 +2764,40 @@ const TranslationEntry kEntries[] = {
      u8"Impossible de vérifier quel site Jira a le projet %s (la recherche n'a pas abouti). Réessayez quand le "
      u8"suivi est en ligne."},
     {"link_gesture.toast.keys_looking_up", "Looking up the project of %s\xE2\x80\xA6", u8"Recherche du projet de %s…"},
+    {"link_gesture.toast.title_any", "Issue links", u8"Liens de tickets"},
+    {"link_gesture.toast.place_changed",
+     "The tracker settings changed in the meantime, so the links were not opened. Try again.",
+     u8"Les réglages du suivi ont changé entre-temps, les liens n'ont donc pas été ouverts. Réessayez."},
+    {"link_gesture.toast.gap_repository",
+     "%d GitHub link(s) were not opened: set the owner and the repository in Preferences > Tracker.",
+     u8"%d lien(s) GitHub non ouvert(s) : renseignez le propriétaire et le dépôt dans Préférences > Suivi."},
+    {"link_gesture.toast.gap_workspace",
+     "%d Linear link(s) were not opened: Smatchet does not know yet which workspace the API key belongs to. Refresh "
+     "a Linear view while online, then try again.",
+     u8"%d lien(s) Linear non ouvert(s) : Smatchet ne sait pas encore à quel espace de travail appartient la clé "
+     u8"d'API. Actualisez une vue Linear en ligne, puis réessayez."},
+    {"link_gesture.toast.gap_team", "%d Linear link(s) were not opened: set the team key in Preferences > Tracker.",
+     u8"%d lien(s) Linear non ouvert(s) : renseignez la clé de l'équipe dans Préférences > Suivi."},
+    {"link_gesture.toast.other_trackers",
+     "%d link(s) of another tracker were not opened. To open them, click a pane of that tracker and paste again.",
+     u8"%d lien(s) d'un autre outil de suivi non ouvert(s). Pour les ouvrir, cliquez sur un volet de cet outil et "
+     u8"collez à nouveau."},
+    {"link_gesture.toast.outside",
+     "%d link(s) were not opened: they are for another server, repository, workspace or team than the one in "
+     "Preferences > Tracker.",
+     u8"%d lien(s) non ouvert(s) : ils concernent un autre serveur, dépôt, espace de travail ou équipe que celui de "
+     u8"Préférences > Suivi."},
+    {"link_gesture.toast.unreadable", "%d link(s) could not be read as an issue link.",
+     u8"%d lien(s) n'ont pas pu être lus comme lien de ticket."},
+    {"link_gesture.toast.not_issue", "%d link(s) were not links of an issue.",
+     u8"%d lien(s) n'étaient pas des liens de ticket."},
+    {"link_gesture.toast.account_rejected",
+     "%s did not accept the saved account, so the issues could not be read. Check it in Preferences > Tracker.",
+     u8"%s n'a pas accepté le compte enregistré, les tickets n'ont donc pas pu être lus. Vérifiez-le dans "
+     u8"Préférences > Suivi."},
+    {"link_gesture.toast.found_named",
+     "%s returned %d of the %d issues asked for. The others do not exist there, or this account may not see them.",
+     u8"%s a renvoyé %d des %d tickets demandés. Les autres n'y existent pas, ou ce compte ne peut pas les voir."},
     {"link_gesture.view_name_prefix", "Links: ", u8"Liens : "},
     {"link_gesture.site.title", "Open Jira links", u8"Ouvrir des liens Jira"},
     {"link_gesture.site.host_label", "Site in the link:", u8"Site du lien :"},
