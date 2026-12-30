@@ -27,7 +27,6 @@
 #include "Tracker/JqlProjectScope.h"
 #include "Tracker/TrackerFieldSchema.h"
 
-#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstddef>
@@ -2500,151 +2499,10 @@ TEST_CASE("A query's search page is the focused tracker's; an issue's query is i
     CHECK(AppController::BuildIssueKeyQuery("Plane", "PROJ-1") == R"({"key":"PROJ-1","project_id":"PROJ"})");
 }
 
-// ---- fields.list_available, as a script or MCP client gets it, for the default pane (#3482) ----
-
-namespace {
-
-const char* const kDefaultPane = "main";
-
-/// The five fields the Issue's tracker served, the first named after the load they came with.
-std::vector<TrackerField> FiveFields(const std::string& marker) {
-    return {NamedField(marker, "Marker"), NamedField("summary", "Summary", "string"),
-            NamedField("status", "Status", "status"), NamedField("assignee", "Assignee", "user"),
-            NamedField("priority", "Priority", "priority")};
-}
-
-TrackerFieldCatalogResult FiveFieldCatalog(const std::string& marker) {
-    TrackerFieldCatalogResult result;
-    result.Fields = FiveFields(marker);
-    return result;
-}
-
-/// The default pane on one Jira site, with every built-in command registered.
-struct DefaultPaneCommandRig {
-    AppController App;
-    smatchet::cmd::CommandRegistry Reg;
-    smatchet::cmd::CommandContext Ctx;
-    TrackerConfig Cfg = ConfigManager::Load();
-    ScopedCatalogBackend* Backend = nullptr;
-
-    explicit DefaultPaneCommandRig(std::unique_ptr<ScopedCatalogBackend> backend) : Backend(backend.get()) {
-        smatchet::cmd::RegisterBuiltinCommands(Reg, App);
-        Ctx.ScenarioHost = &App;
-        Ctx.Threading = &App;
-        Ctx.Source = smatchet::cmd::CommandSource::Mcp;
-        Cfg.TrackerType = "Jira";
-        Cfg.Domain = "https://acme.atlassian.net";
-        Cfg.Email = "dev@example.com";
-        GridContextDepsAdapter adapter(App);
-        adapter.SetBackend(std::move(backend));
-        adapter.SetCacheBackendKey(smatchet::cache_keys::TrackerCacheBackendKey(Cfg));
-    }
-
-    /// The command's answer as "id:name:type" per field, in order.
-    std::vector<std::string> Listed() {
-        const smatchet::cmd::CommandResult result = Reg.Dispatch("fields.list_available", {{"limit", 100}}, Ctx);
-        REQUIRE(result.Ok);
-        REQUIRE(result.Data != nullptr);
-        const nlohmann::json& data = *result.Data;
-        std::vector<std::string> out;
-        for (const nlohmann::json& item : data.at("items")) {
-            out.push_back(item.at("id").get<std::string>() + ":" + item.at("name").get<std::string>() + ":" +
-                          item.at("type").get<std::string>());
-        }
-        CHECK(data.at("total").get<std::size_t>() == out.size());
-        return out;
-    }
-
-    /// Pumps the UI thread until the list holds `marker`. Asks after every drain: no answer on the way there may name
-    /// fields and lack the two the app adds.
-    void PumpUntilListed(const std::string& marker) {
-        const std::string wanted = marker + ":Marker:";
-        const bool landed = PumpUntil(App, [&]() {
-            const std::vector<std::string> now = Listed();
-            CHECK((now.empty() || HasBothAddedFields(now)));
-            return std::find(now.begin(), now.end(), wanted) != now.end();
-        });
-        REQUIRE(landed);
-    }
-
-    static bool HasBothAddedFields(const std::vector<std::string>& listed) {
-        return std::count(listed.begin(), listed.end(), "history:History:") == 1 &&
-               std::count(listed.begin(), listed.end(), "comments:Comments:number") == 1;
-    }
-
-    /// Writes the saved catalog of `project`, as an earlier session left it: without the two added fields.
-    void SaveCopy(const std::string& project, const std::string& marker) {
-        const FieldCatalogCache::FieldCatalogIndexIdentity index =
-            FieldCatalogCache::BuildFieldCatalogIndexIdentity(Cfg);
-        std::string error;
-        REQUIRE(FieldCatalogCache::SaveFieldCatalogSnapshot(FieldCatalogCache::BuildFieldCatalogCacheKey(Cfg, project),
-                                                            index.backend, index.endpoint, project, 0,
-                                                            FiveFields(marker), {}, {}, error));
-    }
-
-    void CheckSevenFields() {
-        const std::vector<std::string> listed = Listed();
-        CHECK(listed.size() == 7);
-        CHECK(HasBothAddedFields(listed));
-    }
-};
-
-} // namespace
-
-TEST_CASE("fields.list_available: the default pane lists History and Comments whichever catalog lands last") {
-    // On a restart the saved copy, the pane's own fetch and the grid's fetch each fill the default pane's list, in an
-    // order that depends on timing. Each of them must bring the two fields the app adds itself.
-    smatchet_tests::OfflineQueueTestEnvGuard env;
-    auto backend = std::make_unique<ScopedCatalogBackend>();
-    backend->SetFieldCatalogResult(FiveFieldCatalog("cf_pane"));
-    DefaultPaneCommandRig rig(std::move(backend));
-    CHECK(rig.Listed().empty());
-
-    SUBCASE("the saved copy, then the pane's own fetch") {
-        RestoreAtStartup(rig.App, rig.Cfg, "Jira", FiveFields("customfield_saved"));
-        rig.CheckSevenFields();
-        rig.App.KickPaneCatalogFetchForTest(kDefaultPane, rig.Cfg, "project = KEY");
-        rig.PumpUntilListed("cf_pane");
-        rig.CheckSevenFields();
-    }
-    SUBCASE("the grid's fetch, then the pane's own for another project") {
-        REQUIRE(ApplyGridCatalog(rig.App, rig.Cfg, "OTHER", FiveFields("cf_grid")));
-        rig.CheckSevenFields();
-        rig.App.KickPaneCatalogFetchForTest(kDefaultPane, rig.Cfg, "project = KEY");
-        rig.PumpUntilListed("cf_pane");
-        rig.CheckSevenFields();
-    }
-    SUBCASE("the pane's own fetch, then the grid's") {
-        rig.App.KickPaneCatalogFetchForTest(kDefaultPane, rig.Cfg, "project = KEY");
-        rig.PumpUntilListed("cf_pane");
-        rig.CheckSevenFields();
-        REQUIRE(ApplyGridCatalog(rig.App, rig.Cfg, "KEY", FiveFields("cf_grid")));
-        rig.PumpUntilListed("cf_grid");
-        rig.CheckSevenFields();
-    }
-    SUBCASE("the pane's own fetch fails and the saved copy stands in") {
-        rig.SaveCopy("KEY", "cf_saved");
-        rig.Backend->Fail = true;
-        rig.App.KickPaneCatalogFetchForTest(kDefaultPane, rig.Cfg, "project = KEY");
-        rig.PumpUntilListed("cf_saved");
-        rig.CheckSevenFields();
-    }
-    SUBCASE("the grid's fetch fails and the saved copy stands in") {
-        rig.SaveCopy("KEY", "cf_saved");
-        CHECK_FALSE(ApplyGridCatalog(rig.App, rig.Cfg, "KEY", {}, "the catalog is unavailable"));
-        rig.PumpUntilListed("cf_saved");
-        rig.CheckSevenFields();
-    }
-    SUBCASE("fields.refresh_catalog") {
-        REQUIRE(rig.App.RefreshFieldCatalog(rig.Cfg));
-        rig.PumpUntilListed("cf_pane");
-        rig.CheckSevenFields();
-    }
-    REQUIRE(rig.App.FlushFieldCatalogSnapshotIo());
-}
-
 TEST_CASE("fields.list_available: no answer given while a catalog lands lacks History and Comments") {
-    // A list published first and completed afterwards would show here as an answer with only the tracker's fields.
+    // Clients ask from their own threads while fields.refresh_catalog's fetch lands again and again (#3482). A list
+    // published first and completed afterwards would show here as an answer with only the tracker's fields. The order
+    // of the other catalog writers is in FieldsListAvailableCatalogOrder.posix.test.cpp.
     smatchet_tests::OfflineQueueTestEnvGuard env;
     const std::size_t kServed = 200; // enough that completing a published list takes a while
     const int kLandings = 400;
@@ -2654,7 +2512,19 @@ TEST_CASE("fields.list_available: no answer given while a catalog lands lacks Hi
     }
     auto backend = std::make_unique<ScopedCatalogBackend>();
     backend->SetFieldCatalogResult(served);
-    DefaultPaneCommandRig rig(std::move(backend));
+
+    AppController app;
+    smatchet::cmd::CommandRegistry registry;
+    smatchet::cmd::RegisterBuiltinCommands(registry, app);
+    smatchet::cmd::CommandContext ctx;
+    ctx.ScenarioHost = &app;
+    ctx.Threading = &app;
+    ctx.Source = smatchet::cmd::CommandSource::Mcp;
+    TrackerConfig cfg = ConfigManager::Load();
+    cfg.TrackerType = "Jira";
+    cfg.Domain = "https://acme.atlassian.net";
+    GridContextDepsAdapter adapter(app);
+    adapter.SetBackend(std::move(backend), smatchet::cache_keys::TrackerCacheBackendKey(cfg));
 
     std::atomic<bool> done{false};
     std::atomic<int> answers{0};
@@ -2662,8 +2532,7 @@ TEST_CASE("fields.list_available: no answer given while a catalog lands lacks Hi
     std::atomic<int> failed{0};
     const auto ask = [&]() {
         try {
-            const smatchet::cmd::CommandResult result =
-                rig.Reg.Dispatch("fields.list_available", {{"limit", 1}}, rig.Ctx);
+            const smatchet::cmd::CommandResult result = registry.Dispatch("fields.list_available", {{"limit", 1}}, ctx);
             if (result.Ok && result.Data != nullptr) {
                 const std::size_t total = result.Data->at("total").get<std::size_t>();
                 incomplete.fetch_add(total != 0 && total != kServed + 2 ? 1 : 0);
@@ -2697,7 +2566,7 @@ TEST_CASE("fields.list_available: no answer given while a catalog lands lacks Hi
             });
         }
         for (int i = 0; i < kLandings; ++i) {
-            applied += rig.App.RefreshFieldCatalog(rig.Cfg) ? 1 : 0;
+            applied += app.RefreshFieldCatalog(cfg) ? 1 : 0;
         }
     }
     CHECK(failed.load() == 0);
@@ -2705,5 +2574,17 @@ TEST_CASE("fields.list_available: no answer given while a catalog lands lacks Hi
     CHECK(applied == kLandings);
     CHECK(answers.load() > 0);
     CHECK(ask() == kServed + 2);
-    SettleCatalogRestore(rig.App);
+
+    // The two added fields come last, under the names and types a client is told.
+    const smatchet::cmd::CommandResult listed =
+        registry.Dispatch("fields.list_available", {{"limit", 2}, {"offset", kServed}}, ctx);
+    REQUIRE(listed.Ok);
+    REQUIRE(listed.Data != nullptr);
+    std::vector<std::string> added;
+    for (const nlohmann::json& item : listed.Data->at("items")) {
+        added.push_back(item.at("id").get<std::string>() + ":" + item.at("name").get<std::string>() + ":" +
+                        item.at("type").get<std::string>());
+    }
+    CHECK(added == std::vector<std::string>{"history:History:", "comments:Comments:number"});
+    SettleCatalogRestore(app);
 }
