@@ -103,8 +103,8 @@ The proof is by reading the sources. It does not run the test.
   runs over lines. A file in which a string or here-document is still open where a case starts
   is refused whole. A call of a helper that skips is looked for in the lines as written too.
   A function starts where a line as written says so, whatever the first reading takes the line
-  for. What is left: a second function on the line of another, and an `exit` at the top of a
-  file behind a quote the reading lost.
+  for, and what follows such a line inside another function counts for that function too. What is left: a second function on the line of another, and an `exit` or a call of a
+  skipping helper at the top of a file behind a quote the reading lost.
 - **A skip that is built at run time** (`eval`, a variable that holds the word), and **a skip
   from another file**: a helper that a bats file loads or sources, and a UI test that
   ends early with its own "SKIP:" line (the job "Every UI test runs in a lane" fails for that).

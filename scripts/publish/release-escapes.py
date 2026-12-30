@@ -917,7 +917,7 @@ def _bats_units(text):
         # A function starts where the line as written says so, also inside what is read as text:
         # in a here-document that is a function of a script the test writes, which costs
         # nothing; after a quote the reading lost it is a real one, setup() perhaps.
-        function = BATS_FUNCTION.match(code[index] if plain[index] else line)
+        function = BATS_FUNCTION.match(code[index] if plain[index] else _as_written(line))
         if function:
             starts.append((index, "function", function.group(1) or function.group(2)))
     units = []
@@ -973,12 +973,23 @@ def _code(body):
 def _bats_skipping_functions(units):
     """name -> why, for every function of the file that can skip, directly or through another."""
     bodies = {}
-    for kind, name, body in units:
-        if kind == "function":
-            bodies.setdefault(name, []).extend(body[1:])
-            # A one-line function keeps its body on the line of its name.
-            raw, code = body[0]
-            bodies[name].append((raw.split("{", 1)[1] if "{" in raw else "", code.split("{", 1)[1] if "{" in code else ""))
+    for position, (kind, name, body) in enumerate(units):
+        if kind == "case":
+            continue
+        whole = list(body[1:])
+        # A one-line function keeps its body on the line of its name.
+        raw, code = body[0]
+        whole.append((raw.split("{", 1)[1] if "{" in raw else "", code.split("{", 1)[1] if "{" in code else ""))
+        # The function runs on through every start inside it: a function it defines, a line of a
+        # here-document that looks like one. It ends at its own closing brace at the left margin;
+        # until that was seen, what follows is still its own. Crediting it too much only refuses.
+        closed = code.rstrip().rstrip(";").rstrip().endswith("}") or any(line.startswith("}") for _, line in body[1:])
+        for later_kind, _, later_body in units[position + 1:]:
+            if later_kind == "case" or (later_kind == "function" and closed):
+                break
+            whole.extend(later_body)
+            closed = closed or any(line.startswith("}") for _, line in later_body[1:])
+        bodies.setdefault(name, []).extend(whole)
     skipping = {}
     for name, body in bodies.items():
         direct = _bats_skips(body, name in BATS_HOOKS)

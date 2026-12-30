@@ -431,6 +431,31 @@ EOF
     _tree
     _sub tests/bats/pkg.bats 'setup() {' $'fmt() {\n    v="${x//\'"\'/}"\n}\n\nsetup() {\n    # don\'t run without the tool\n    skip x'
     _refused 'tests/bats/pkg.bats: setup can skip every case (`skip x`)'
+    # What follows a function-like line inside setup() is still setup's: a line of a script it
+    # writes, a stub it defines (on one line, over lines, at the left margin).
+    local inner
+    for inner in $'    cat >/dev/null <<EOF\nfoo() {\n  echo hi\n}\nEOF' $'    s=\'\nfoo() {\n\''  \
+                 $'    curl() { echo hi; }' $'    curl() {\n        echo hi\n    }' $'curl() {\n    echo hi\n}' \
+                 $'    cat >/dev/null <<EOF\nc.commit()\nEOF'; do
+        _tree
+        _sub tests/bats/pkg.bats 'setup() {' $'setup() {\n'"$inner"$'\n    command -v zz || skip x'
+        _refused 'tests/bats/pkg.bats: setup can skip every case (`command -v zz || skip x`)'
+    done
+    # A helper that follows setup() and skips is not setup's, and a case that does not call it runs.
+    _tree
+    printf '%s\n' '_unused() {' '    command -v tool >/dev/null || skip "no tool"' '}' >> "$T/tests/bats/pkg.bats"
+    _ok
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'_unused() {\n    command -v zz || skip x\n}\n\nsetup() {'
+    _ok
+    local at='@test'
+    _tree
+    _sub tests/bats/pkg.bats "$at \"a package holds the scripts\" {" $'_unused() {\n    command -v zz || skip x\n}\n\n'"$at \"a package holds the scripts\" {"
+    _ok
+    # A function header with a comment, behind a quote the reading lost.
+    _tree
+    _sub tests/bats/pkg.bats 'setup() {' $'fmt() {\n    v="${x//\'"\'/}"\n}\n\nfunction setup # don\'t fail\n{\n    skip x'
+    _refused 'setup can skip every case'
     # The same for a helper the case calls.
     _tree
     _sub tests/bats/pkg.bats 'setup() {' $'fmt() {\n    v="${x//\'"\'/}"\n}\n\n_need() {\n    # don\'t run without the tool\n    false || skip x\n}\n\nsetup() {'
@@ -438,7 +463,6 @@ EOF
     _refused 'can skip itself: it calls _need'
     # A line of a string that looks like the start of a case: bats takes it for one, and here it
     # shows that the reading is not where it must be, so nothing of the file is proven.
-    local at='@test'
     _tree
     _sub tests/bats/pkg.bats '    [ -f Scripts/a.lua ]' $'    x="\n'"$at"$' \\"a package holds the scripts\\" {\n"\n    [ -f Scripts/a.lua ]'
     _sub tests/bats/pkg.bats $'    x="\n'"$at"$' \\"a package' $'    x="\n'"$at"' "a package'
