@@ -49,6 +49,20 @@ LongTextRichKind ClassifyRichValue(const std::string& rich) {
     return LongTextRichKind::None;
 }
 
+namespace {
+
+// The names come from the ticket and are shown to the user: plain characters only, and not too many.
+void CleanNames(std::vector<std::string>& names) {
+    constexpr std::size_t kLongest = 40;
+    for (std::string& name : names) {
+        if (name.size() > kLongest)
+            name.resize(kLongest);
+        std::replace_if(name.begin(), name.end(), [](char ch) { return ch < ' ' || ch > '~'; }, '?');
+    }
+}
+
+} // namespace
+
 std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, const std::string& strippedFallback,
                                 std::vector<std::string>& outDroppedAdfNodeTypes, bool& outRawMode) {
     outRawMode = false;
@@ -62,7 +76,12 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
                 return strippedFallback;
             }
             // Mention tokens on: a save converts them back to mention nodes instead of flattening them to text.
-            return MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true);
+            std::vector<std::string> lostFormatting;
+            std::string seed = MarkdownConvert::AdfToMarkdown(adf, &outDroppedAdfNodeTypes, /*emitMentionTokens=*/true,
+                                                              &lostFormatting);
+            outDroppedAdfNodeTypes.insert(outDroppedAdfNodeTypes.end(), lostFormatting.begin(), lostFormatting.end());
+            CleanNames(outDroppedAdfNodeTypes);
+            return seed;
         } catch (...) {
             return strippedFallback;
         }
@@ -72,8 +91,10 @@ std::string ComputeLongTextSeed(LongTextRichKind kind, const std::string& rich, 
         // met markup it does not support.
         try {
             bool fellBack = false;
-            std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack);
+            std::vector<std::string> lostFormatting;
+            std::string seed = MarkdownConvert::HtmlSubsetToMarkdown(rich, &fellBack, &lostFormatting);
             if (!fellBack) {
+                outDroppedAdfNodeTypes = std::move(lostFormatting);
                 return seed;
             }
         } catch (const std::exception&) {

@@ -939,3 +939,91 @@ TEST_CASE("MarkdownToAdf: a break in a table cell is read in every spelling, and
     // An empty cell stays empty.
     CHECK((*FindFirst(MarkdownConvert::MarkdownToAdf("|  | b |\n| --- | --- |"), "tableHeader"))["content"].empty());
 }
+
+TEST_CASE("AdfToMarkdown: a | in a table cell comes back as it was, save after save") {
+    const json code = {{"type", "code"}};
+    const json strong = {{"type", "strong"}};
+    const json cells = json::array({
+        AdfPara(json::array({AdfMarkedText("a|b", code)})),
+        AdfPara(json::array({AdfMarkedText("a\\|b||", code)})),
+        TextPara("c\\|d"),
+        TextPara("|\\|"),
+        AdfPara(json::array({AdfMarkedText("p|q", code), AdfText(" \\| "), AdfMarkedText("r|", strong)})),
+    });
+    for (const json& cell : cells) {
+        CAPTURE(cell.dump());
+        json content = json::array({cell});
+        for (int save = 0; save < 3; ++save) {
+            content = SavedCell(content);
+            CHECK(content == json::array({cell}));
+        }
+    }
+}
+
+TEST_CASE("AdfToMarkdown: linked inline code keeps its link") {
+    json node = AdfText("f()");
+    node["marks"] = json::array({json{{"type", "link"}, {"attrs", {{"href", "http://h/"}}}}, json{{"type", "code"}}});
+    const json blocks = json::array({AdfPara(json::array({AdfText("see!"), node}))});
+    CHECK(Adf2Md(AdfDoc(blocks)) == "see\\![`f()`](http://h/)");
+    const json saved = SavedAdf(blocks);
+    REQUIRE(saved[0]["content"].size() == 2);
+    CHECK(saved[0]["content"][0]["text"] == "see!");
+    CHECK(saved[0]["content"][1]["text"] == "f()");
+    CHECK(saved[0]["content"][1]["marks"].size() == 2);
+
+    // An address that Markdown would not read as this link: the code stays code, and the lost link is reported.
+    for (const char* href :
+         {"http://h/My Page", "http://h/(a", "http://h/) [x](http://evil/", "mention:abc123", "javascript:x"}) {
+        CAPTURE(href);
+        node["marks"][0]["attrs"]["href"] = href;
+        std::vector<std::string> lost;
+        CHECK(MarkdownConvert::AdfToMarkdown(AdfDoc(json::array({AdfPara(json::array({node}))})), nullptr, true,
+                                             &lost) == "`f()`");
+        CHECK(lost == std::vector<std::string>{"link"});
+    }
+}
+
+TEST_CASE("AdfToMarkdown reports the formatting it leaves out, apart from dropped nodes (#3313)") {
+    using Names = std::vector<std::string>;
+    const auto lost = [](const json& doc) {
+        Names dropped;
+        Names names = {"stale"};
+        (void)MarkdownConvert::AdfToMarkdown(doc, &dropped, false, &names);
+        CHECK(dropped.empty()); // the comment mapper would show the plain text instead
+        return names;
+    };
+    const auto marked = [](const char* type) { return AdfMarkedText("x", json{{"type", type}}); };
+    CHECK(lost(AdfDoc(json::array({AdfPara(
+              json::array({marked("underline"), marked("textColor"), marked("underline"), marked("subsup")}))}))) ==
+          Names{"underline", "textColor", "subsup"});
+    CHECK(lost(AdfDoc(json::array({AdfPara(
+                   json::array({marked("strong"), marked("em"), marked("strike"), marked("code"), marked("link")}))})))
+              .empty());
+
+    json centered = TextPara("x");
+    centered["marks"] = json::array({json{{"type", "alignment"}, {"attrs", {{"align", "center"}}}}});
+    CHECK(lost(AdfDoc(json::array({AdfBlock("bulletList", json::array({Item(json::array({centered}))}))}))) ==
+          Names{"alignment"});
+
+    json wide = AdfCell("tableCell", json::array({TextPara("x")}));
+    wide["attrs"] = {{"colspan", 2}, {"rowspan", 1}, {"background", "#ff0000"}};
+    json plain = AdfCell("tableCell", json::array({TextPara("x")}));
+    plain["attrs"] = {{"colspan", 1}, {"background", nullptr}};
+    CHECK(lost(AdfDoc(json::array({AdfTable(json::array({AdfRow(json::array({plain, wide}))}))}))) ==
+          Names{"mergedCells", "backgroundColor"});
+    CHECK(lost(AdfDoc(json::array({AdfTable(json::array({AdfRow(json::array({plain}))}))}))).empty());
+
+    const json header = AdfCell("tableHeader", json::array({TextPara("x")}));
+    CHECK(lost(AdfDoc(json::array({AdfTable(json::array(
+              {AdfRow(json::array({header})), AdfRow(json::array({header, plain}))}))}))) == Names{"headerCells"});
+
+    // Odd content from a server is skipped, and a long list of names is cut.
+    json odd = AdfText("x");
+    odd["marks"] = json::array({5, nullptr, json{{"type", 7}}, json::object()});
+    CHECK(lost(AdfDoc(json::array({AdfPara(json::array({odd}))}))).empty());
+    json many = AdfText("x");
+    for (int i = 0; i < 1000; ++i) {
+        many["marks"].push_back(json{{"type", "m" + std::to_string(i)}});
+    }
+    CHECK(lost(AdfDoc(json::array({AdfPara(json::array({many}))}))).size() == 32);
+}

@@ -560,6 +560,12 @@ static int PreviewText(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void
             [&s](bool) { PreviewAppendRunBytes(s, "\n", 1); });
         return 0;
     }
+    if (s.tableDepth == 1 && type == MD_TEXT_CODE) {
+        std::string code;
+        MarkdownTableCell::AppendUnescapingPipes(code, text, size);
+        PreviewAppendRunBytes(s, code.data(), code.size());
+        return 0;
+    }
     PreviewAppendRunBytes(s, text, size);
     return 0;
 }

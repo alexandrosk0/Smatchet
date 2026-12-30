@@ -1,6 +1,7 @@
 #pragma once
 
 #include <algorithm>
+#include <array>
 #include <cstddef>
 #include <string>
 
@@ -95,6 +96,74 @@ inline void AppendEscapingBreaks(std::string& out, const std::string& text) {
         start = pos;
     }
     out.append(text, start, std::string::npos);
+}
+
+/// The end of the code span whose opening backticks are `text[pos, open)`: right after the next run of as many
+/// backticks. npos when there is none, or when the run is longer than md4c takes for code. `unclosed` remembers, for
+/// one text read front to back, the lengths known to have no closing run, so that each is searched for once.
+inline std::size_t CodeSpanEnd(const std::string& text, std::size_t pos, std::size_t open,
+                               std::array<bool, 33>& unclosed) {
+    const std::size_t length = open - pos;
+    if (length >= unclosed.size() || unclosed[length]) {
+        return std::string::npos;
+    }
+    for (std::size_t run = text.find('`', open); run != std::string::npos;) {
+        const std::size_t end = std::min(text.find_first_not_of('`', run), text.size());
+        if (end - run == length) {
+            return end;
+        }
+        run = text.find('`', end);
+    }
+    unclosed[length] = true;
+    return std::string::npos;
+}
+
+/// Appends `cell`, which is already Markdown, with every `|` escaped so that none of them ends the cell. A lone
+/// backslash before a `|` is text, and is escaped too. Inside a code span only the `|` is: AppendUnescapingPipes
+/// takes exactly that one backslash away again.
+inline void AppendEscapingPipes(std::string& out, const std::string& cell) {
+    if (cell.find('|') == std::string::npos) {
+        out += cell;
+        return;
+    }
+    std::array<bool, 33> unclosed{};
+    std::size_t i = 0;
+    while (i < cell.size()) {
+        const char ch = cell[i];
+        if (ch == '|') {
+            out += "\\|";
+            ++i;
+        } else if (ch == '\\' && i + 1 < cell.size() && cell[i + 1] == '|') {
+            out += "\\\\\\|";
+            i += 2;
+        } else if (ch == '\\' && i + 1 < cell.size() && (cell[i + 1] == '\\' || cell[i + 1] == '`')) {
+            out.append(cell, i, 2); // an escaped character: this backtick opens no code
+            i += 2;
+        } else if (ch == '`') {
+            const std::size_t open = std::min(cell.find_first_not_of('`', i), cell.size());
+            const std::size_t spanEnd = CodeSpanEnd(cell, i, open, unclosed);
+            const std::size_t end = spanEnd == std::string::npos ? open : spanEnd;
+            for (; i < end; ++i) {
+                if (cell[i] == '|') {
+                    out += '\\';
+                }
+                out += cell[i];
+            }
+        } else {
+            out += ch;
+            ++i;
+        }
+    }
+}
+
+/// Appends the code of a code span in a cell as it was meant: `\|` is a `|`. md4c splits the cells correctly but,
+/// unlike GitHub, reports that backslash as part of the code.
+inline void AppendUnescapingPipes(std::string& out, const char* text, std::size_t size) {
+    for (std::size_t i = 0; i < size; ++i) {
+        if (text[i] != '\\' || i + 1 == size || text[i + 1] != '|') {
+            out += text[i];
+        }
+    }
 }
 
 } // namespace MarkdownTableCell

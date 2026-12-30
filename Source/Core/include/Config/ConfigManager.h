@@ -160,7 +160,7 @@ struct TrackerConfig {
     std::string BugReportRelayKey = SmatchetDefaults::kDefaultBugReportRelayKey;
     std::string BugReportGitHubOwner;   // dev-repo owner; empty disables direct submit
     std::string BugReportGitHubRepo;    // dev-repo name
-    std::string BugReportGitHubBaseUrl; // empty -> falls back to GitHubBaseUrl -> api.github.com
+    std::string BugReportGitHubBaseUrl; // empty -> api.github.com; must be set when GitHubBaseUrl is another server
     std::string BugReportAssetsRepo;    // "owner/repo" for screenshot uploads; empty -> reuse issue repo
     // PAT resolution order: env SMATCHET_BUGREPORT_GITHUB_TOKEN -> BugReportGitHubPat
     // (read/written ONLY when BugReportPersistPat == true). The tracker GitHubPat is

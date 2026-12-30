@@ -483,6 +483,8 @@ int AdfTextCallback(MD_TEXTTYPE type, const MD_CHAR* text, MD_SIZE size, void* u
     std::string txt;
     if (type == MD_TEXT_ENTITY) {
         AppendDecodedMdEntity(txt, text, size);
+    } else if (b.inTableCell && type == MD_TEXT_CODE) {
+        MarkdownTableCell::AppendUnescapingPipes(txt, text, size);
     } else {
         txt.assign(text, size);
     }
