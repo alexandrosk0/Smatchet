@@ -109,7 +109,7 @@ The proof is by reading the sources. It does not run the test.
   runs over lines. A file in which a string or here-document is still open where a case starts
   is refused whole. A call of a helper that skips is looked for in the lines as written too.
   A function starts where a line as written says so, whatever the first reading takes the line
-  for, and what follows such a line inside another function counts for that function too. What is left: a second function on the line of another, and an `exit` or a call of a
+  for, and what follows such a line inside another function counts for that function too. What is left: a stub inside a hook closed by an indented brace, where a `}` that is a word ends the hook early in the count and a spare `{` elsewhere in the file evens the count out (a file that closes more braces than it opens is refused whole); a second function on the line of another, and an `exit` or a call of a
   skipping helper at the top of a file behind a quote the reading lost.
 - **A skip that is built at run time** (`eval`, a variable that holds the word), and **a skip
   from another file**: a helper that a bats file loads or sources, and a UI test that
@@ -119,8 +119,7 @@ The bounds above limit size, not time: a test file made of one very long line ca
 check minutes. Such a file slows its own pull request's lane; in the release job it ends in a
 timeout, which refuses. The release gate reads the closed Issues page by page, once at the start
 and once more after a wait; an Issue that leaves that list between two pages can hide the one
-that moves up into its place until the next of these readings, or the next run. A bats file
-whose cases and functions close more braces than they open is refused whole.
+that moves up into its place until the next of these readings, or the next run.
 
 ## A security escape
 
