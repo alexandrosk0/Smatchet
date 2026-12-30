@@ -39,7 +39,8 @@ setup() {
     SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/doctest-shards.XXXXXX")"
     RIG="$SANDBOX/FakeTests"
     # STUB_TOTAL cases. STUB_MODE picks what case STUB_AT does: fail, hang, die (exit
-    # without a summary), asan (a report, then exit), mute (no end line), rmroot (delete STUB_DOOMED,
+    # without a summary), asan (a report, then exit), mute (no end line), empty (stop
+    # there with a summary and exit 0), quiet (no summary), extra (one end line too many), rmroot (delete STUB_DOOMED,
     # the folder the temp folders are made in), or nothing.
     cat > "$RIG" <<'EOF'
 #!/usr/bin/env bash
@@ -60,12 +61,15 @@ if [ "$count" -eq 1 ]; then
     exit 0
 fi
 [ -n "${STUB_TEMP_LOG:-}" ] && echo "$TMPDIR" >> "$STUB_TEMP_LOG"
-failed=0
+failed=0; nosummary=0
 for i in $(seq "$first" "$last"); do
     if [ "$i" -eq "$at" ]; then
         case "$mode" in
             hang) sleep 60 ;;
             die) exit 3 ;;
+            empty) break ;;
+            quiet) nosummary=1 ;;
+            extra) printf '0.001000 s: a case outside the range\n' ;;
             rmroot) rm -rf "${STUB_DOOMED:?}" ;;
             asan) echo "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1"; exit 1 ;;
             mute) continue ;;
@@ -100,6 +104,7 @@ for i in $(seq "$first" "$last"); do
     echo
     printf '0.%03d000 s: case %d\n' "$i" "$i"
 done
+[ "$nosummary" -eq 1 ] && exit 0
 echo "==============================================================================="
 echo "[doctest] test cases: $total | $((total - failed)) passed | $failed failed | 0 skipped"
 exit "$failed"
@@ -209,6 +214,30 @@ _verdict() { printf '%s\n' "$output" | tail -n 1; }
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
     [[ "$output" == *"::error::cases 31-40: 9 of 10 cases reported an end"* ]]
+}
+
+@test "a range that ran none of its cases, lost its summary, or ran a case too many is not a pass" {
+    needs_posix_stub
+    STUB_MODE=empty STUB_AT=11 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
+    [ "$status" -eq 1 ]
+    [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
+    [[ "$output" == *"::error::cases 11-20: 0 of 10 cases reported an end"* ]]
+    STUB_MODE=quiet STUB_AT=15 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
+    [ "$status" -eq 1 ]
+    [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
+    [[ "$output" == *"::error::cases 11-20: exit code 0 without doctest's summary"* ]]
+    STUB_MODE=extra STUB_AT=15 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
+    [ "$status" -eq 1 ]
+    [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
+    [[ "$output" == *"::error::cases 11-20: 11 of 10 cases reported an end"* ]]
+}
+
+@test "the ranges come from the rig's own count, so a rig that grew is covered whole" {
+    needs_posix_stub
+    STUB_TOTAL=43 run "$PY" "$SUT" "$RIG" --jobs 2 --shards 4
+    [ "$status" -eq 0 ]
+    [[ "$output" == *"43 of 43 test cases ran in 4 shards"* ]]
+    [[ "$output" == *"::group::cases 33-43: passed"* ]]
 }
 
 @test "no-verdict outranks time-limit, which outranks test-failure" {

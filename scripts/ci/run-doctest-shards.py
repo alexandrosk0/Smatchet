@@ -25,12 +25,16 @@ per range that did not pass, and last the line the caller reads:
 
     doctest-shards: verdict=<passed|test-failure|time-limit|no-verdict>
 
-    passed        every range exited 0 and reported an end for each case it was given, and the
-                  ranges add up to what `--count` says
+    passed        every range exited 0, printed doctest's summary and reported an end for
+                  each case it was given, and the ranges add up to what `--count` says
     test-failure  every range that did not pass reached doctest's own summary
     time-limit    a range was still running, or had not started, when the time ran out
     no-verdict    a range ended without a summary (a crash, a sanitizer report, a rig that did
-                  not start), reported fewer ends than cases, or the cases could not be counted
+                  not start), reported fewer or more ends than cases, or the cases could not be
+                  counted
+
+The ranges are worked out at each run from what the executable's own `--count` says, so a test
+case added to the rig is in a range the next time it runs; no range is written down anywhere.
 
 When ranges differ, the verdict is the last of these that applies. A sanitizer report is not
 looked for here: the range's output is printed whole, and the caller knows its sanitizer.
@@ -195,6 +199,8 @@ def _run_range(exe, first, last, deadline):
         state, error = (TEST_FAILURE if SUMMARY.search(text) else NO_VERDICT), f"exit code {code}"
     elif len(cases) != last - first + 1:
         state, error = NO_VERDICT, f"{len(cases)} of {last - first + 1} cases reported an end"
+    elif not SUMMARY.search(text):
+        state, error = NO_VERDICT, "exit code 0 without doctest's summary"
     return Result(state, error, seconds, cases, text if error else CASE.sub("", QUIET_CASE.sub("", text)))
 
 
