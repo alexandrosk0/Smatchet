@@ -59,6 +59,12 @@ File name: `<issue number>.json`. Unknown keys are refused.
 `no-test-possible` and `not-an-escape` are a person's decisions. An agent does not set them: it
 leaves the record `open` and says in `reason` what it found.
 
+Bounds: a file of the ledger, and every file the proof reads, is at most 4 MiB (4,194,304
+bytes); a record nests lists and objects at most four deep (the record, `tests`, one test, one
+more); the ledger holds at most 5,000 files and a closed record names at most 8 tests. A file
+over the size bound stops the check as undecided (exit 3); a record that is too deep is refused
+before any of its fields is read.
+
 ## What proves a test
 
 | `kind` | `name` is | Proven when | Lane named |

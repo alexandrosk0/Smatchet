@@ -62,6 +62,9 @@ README = "README.md"
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_RECORDS = 5000
 MAX_TESTS = 8
+# A record is an object of texts, numbers and short lists: `tests` is a list of objects, three
+# levels. Anything deeper is refused before a field is looked at.
+MAX_RECORD_DEPTH = 4
 GIT_SECONDS = 60
 
 STATES = ("open", "closed", "no-test-possible", "not-an-escape")
@@ -216,12 +219,13 @@ def read_text(root, relative):
     if not os.path.isfile(full):
         return None
     try:
-        if os.path.getsize(full) > MAX_FILE_BYTES:
-            raise LedgerError("%s is larger than %d bytes" % (relative, MAX_FILE_BYTES))
         with open(full, "rb") as handle:
             data = handle.read(MAX_FILE_BYTES + 1)
     except OSError as error:
         raise LedgerError("cannot read %s: %s" % (relative, error))
+    if len(data) > MAX_FILE_BYTES:
+        # Judged on what was read, so a file that grows meanwhile is not read past the bound.
+        raise LedgerError("%s is larger than %d bytes" % (relative, MAX_FILE_BYTES))
     try:
         return data.decode("utf-8")
     except UnicodeDecodeError:
@@ -388,6 +392,19 @@ def _public_problems(record, stem):
     return problems
 
 
+def _deeper_than(value, limit):
+    """Whether lists and objects are nested more than `limit` deep. No recursion: it stops at the
+    first value that is too deep, however deep the nesting goes on."""
+    pending = [(value, 1)]
+    while pending:
+        item, depth = pending.pop()
+        if isinstance(item, (dict, list)):
+            if depth > limit:
+                return True
+            pending.extend((inner, depth + 1) for inner in (item.values() if isinstance(item, dict) else item))
+    return False
+
+
 def parse_record(text, file_name):
     """(record, problems) for the text of one record file. The record carries `id` and `file`."""
     stem = file_name[:-len(".json")]
@@ -399,6 +416,9 @@ def parse_record(text, file_name):
         return None, ["not readable as JSON: %s" % _shown(error)]
     if not isinstance(record, dict):
         return None, ["a record is a JSON object"]
+    if _deeper_than(record, MAX_RECORD_DEPTH):
+        # An interpreter that reads any depth hands such a value on; nothing below may walk it.
+        return None, ["not readable as JSON: nested too deeply"]
     problems = []
     if record.get("schema") != SCHEMA or isinstance(record.get("schema"), bool):
         problems.append("\"schema\" must be %d" % SCHEMA)

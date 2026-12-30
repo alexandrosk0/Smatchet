@@ -925,6 +925,33 @@ EOF
     [ "$status" -eq 1 ] || { echo "status $status"; echo "$output"; false; }
     [[ "$output" == *'7.json: not readable as JSON: nested too deeply'* || "$output" == *'7.json: a record is a JSON object'* ]] \
         || { echo "$output"; false; }
+    # The same depth inside a field of an object, as a list and as an object: refused before
+    # any field is looked at, whether the interpreter gives up on it or reads it.
+    local shape
+    for shape in '"reason": %s1%s' '"tests": %s1%s' '"extra": %s1%s'; do
+        python3 - "$shape" > "$T/tests/release-escapes/7.json" <<'EOF'
+import sys
+print('{"schema": 1, "issue": 7, ' + sys.argv[1] % ("[" * 100000, "]" * 100000) + "}")
+EOF
+        _refused '7.json: not readable as JSON: nested too deeply'
+        if grep -F 'Traceback' <<<"$output"; then false; fi
+    done
+    python3 -c 'print("{\"schema\": 1, \"issue\": 7, \"reason\": " + "{\"a\": " * 100000 + "1" + "}" * 100000 + "}")' > "$T/tests/release-escapes/7.json"
+    _refused '7.json: not readable as JSON: nested too deeply'
+    # A depth every interpreter reads: five levels where a record has at most four.
+    _record 7 '.tests[0].name = [["x"]]'
+    _refused '7.json: not readable as JSON: nested too deeply'
+    _record 7 '.tests[0].name = ["x"]'
+    _refused 'tests[0]'
+    if grep -F 'nested too deeply' <<<"$output"; then false; fi
+}
+
+@test "a file of the ledger over the size bound cannot be decided" {
+    _tree
+    head -c $((4 * 1024 * 1024 + 1)) /dev/zero | tr '\0' ' ' > "$T/tests/release-escapes/7.json"
+    _check
+    [ "$status" -eq 3 ] || { echo "status $status"; echo "$output" | cut -c1-400; false; }
+    [[ "$output" == *'tests/release-escapes/7.json is larger than 4194304 bytes'* ]] || { echo "$output" | cut -c1-400; false; }
 }
 
 # ---------------------------------------------------------------- what a change may not take away
