@@ -1,4 +1,5 @@
-// app_update_check.test.cpp — bucket-E coverage for the update check and its dialog.
+// app_update_check.test.cpp — bucket-E coverage for the update check and its dialog, and for the restart button of
+// Preferences > General > Storage, which draws on the same page.
 // CheckNow_OneCheckAtATime: Preferences > General > "Check for Updates Now" starts one check at a
 // time. The session has one future slot, and a second start would assign over a running std::async future, which blocks
 // the UI thread until the first check ends.
@@ -12,6 +13,7 @@
 #include "Commands/Scenarios/UiTestScenario.h"
 #include "Interfaces/IAppMeta.h"
 #include "SmatchetUiSession.h"
+#include "ToastHistoryTestHelpers.h"
 #include "../../Source/Core/src/Ui/SmatchetAppUpdateCheck.h"
 #include "../../Source/Core/src/Ui/SmatchetPreferencesUi_detail.h"
 
@@ -27,6 +29,11 @@
 #include <memory>
 #include <string>
 
+// AppController_HostIntegration.cpp: while on, a quit request is counted instead of carried out.
+extern "C" int SmatchetUiTestHoldQuitRequests(bool on);
+// SmatchetPreferencesUi_General.cpp: answers instead of a second instance being started; null gives the real one back.
+extern "C" void SmatchetUiTestSetRelaunch(bool (*relaunch)());
+
 namespace {
 
 const char* const kWindow = "SmatchetTest::GeneralPreferences";
@@ -37,7 +44,7 @@ class HeldUpdateMeta final : public IAppMeta {
     HeldUpdateMeta() : released_(release_.get_future().share()) {}
     std::string GetAppVersion() const override { return "0.0.0"; }
     std::string GetGitHubReleaseRepo() const override { return std::string(); }
-    void RequestAppQuit() const override {}
+    void RequestAppQuit() const override { ++quits_; }
     AppUpdateInfo CheckForAppUpdate(bool) const override {
         ++checks_;
         released_.wait();
@@ -47,9 +54,11 @@ class HeldUpdateMeta final : public IAppMeta {
 
     void Release() { release_.set_value(); }
     int Checks() const { return checks_.load(); }
+    int Quits() const { return quits_; }
 
   private:
     mutable std::atomic<int> checks_{0};
+    mutable int quits_ = 0; // UI thread
     std::promise<void> release_;
     std::shared_future<void> released_;
 };
@@ -73,6 +82,74 @@ void DrawPage(ImGuiTestContext*) {
         DrawGeneralPreferencesTab(g_page->meta, *app, g_page->session);
     }
     ImGui::End();
+}
+
+using toast_ui_test::CountToasts;
+
+const char* const kRestartButton = "**/Restart Smatchet now";
+int g_relaunches = 0;
+bool g_relaunchWorks = true;
+
+bool CountRelaunch() {
+    ++g_relaunches;
+    return g_relaunchWorks;
+}
+
+// The page after a change of the storage mode, with a stand-in for the start of a second instance. The mode itself is
+// not changed: that would rewrite the marker file beside the exe under test.
+class RestartPage {
+  public:
+    explicit RestartPage(bool relaunchWorks) {
+        g_relaunches = 0;
+        g_relaunchWorks = relaunchWorks;
+        SmatchetUiTestSetRelaunch(CountRelaunch);
+        g_page = std::make_unique<PageState>();
+        g_page->session.prefsCollapsedLoaded = true;
+        g_page->session.storageModeChanged = true;
+    }
+    ~RestartPage() {
+        SmatchetUiTestHoldQuitRequests(false);
+        SmatchetUiTestSetRelaunch(nullptr);
+        g_page.reset();
+    }
+    RestartPage(const RestartPage&) = delete;
+    RestartPage& operator=(const RestartPage&) = delete;
+
+    static void Click(ImGuiTestContext* ctx) {
+        ctx->Yield(3);
+        ctx->SetRef(kWindow);
+        ctx->ItemClick(kRestartButton);
+        ctx->Yield(2);
+    }
+};
+
+// The UI monkey holds quit requests: a second instance would share the profile of the one it goes on with.
+void CheckRestartUnderHold(ImGuiTestContext* ctx) {
+    const RestartPage page(true);
+    SmatchetUiTestHoldQuitRequests(true);
+    RestartPage::Click(ctx);
+    IM_CHECK_EQ_NO_RET(g_relaunches, 0);
+    IM_CHECK_EQ_NO_RET(g_page->meta.Quits(), 1); // AppController counts and drops it
+    IM_CHECK_NO_RET(ctx->ItemExists(kRestartButton));
+}
+
+void CheckRestart(ImGuiTestContext* ctx) {
+    const RestartPage page(true);
+    RestartPage::Click(ctx);
+    IM_CHECK_EQ_NO_RET(g_relaunches, 1);
+    IM_CHECK_EQ_NO_RET(g_page->meta.Quits(), 1);
+    IM_CHECK_NO_RET(!ctx->ItemExists(kRestartButton)); // one click, one new instance
+}
+
+void CheckRestartFails(ImGuiTestContext* ctx) {
+    const std::string notice = "Could not relaunch Smatchet";
+    const std::size_t before = CountToasts(notice);
+    const RestartPage page(false);
+    RestartPage::Click(ctx);
+    IM_CHECK_EQ_NO_RET(g_relaunches, 1);
+    IM_CHECK_EQ_NO_RET(g_page->meta.Quits(), 0); // the app that runs is the only one
+    IM_CHECK_EQ_NO_RET(CountToasts(notice), before + 1);
+    IM_CHECK_NO_RET(ctx->ItemExists(kRestartButton));
 }
 
 const char* const kUpdateTitle = "Update Available###AppUpdateAvailable";
@@ -226,6 +303,16 @@ extern "C" void SmatchetRegisterAppUpdateCheckTests(ImGuiTestEngine* engine) {
     IM_REGISTER_TEST(engine, "AppUpdate", "ClosingThePrompt_CancelsTheDownload")->TestFunc =
         RunWithApp<CheckCloseCancelsDownload>;
     IM_REGISTER_TEST(engine, "AppUpdate", "MobileLayout_EndsTheCheck")->TestFunc = RunWithApp<CheckMobileDrains>;
+
+    ImGuiTest* held = IM_REGISTER_TEST(engine, "StorageRestart", "StartsNothingWhileATestHoldsTheApp");
+    held->GuiFunc = DrawPage;
+    held->TestFunc = RunWithApp<CheckRestartUnderHold>;
+    ImGuiTest* restarts = IM_REGISTER_TEST(engine, "StorageRestart", "StartsOneInstanceThenQuits");
+    restarts->GuiFunc = DrawPage;
+    restarts->TestFunc = RunWithApp<CheckRestart>;
+    ImGuiTest* fails = IM_REGISTER_TEST(engine, "StorageRestart", "AFailedStartKeepsTheAppOpen");
+    fails->GuiFunc = DrawPage;
+    fails->TestFunc = RunWithApp<CheckRestartFails>;
 
     ImGuiTest* t = IM_REGISTER_TEST(engine, "AppUpdate", "CheckNow_OneCheckAtATime");
     t->GuiFunc = DrawPage;
