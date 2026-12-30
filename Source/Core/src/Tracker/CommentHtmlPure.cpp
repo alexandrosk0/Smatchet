@@ -186,6 +186,7 @@ bool AlertLine(const std::string& line, std::string& out) {
 struct LineLead {
     std::size_t indent = 0; // blanks before the first marker or the text
     std::size_t text = 0;   // where the text starts
+    std::size_t marker = 0; // where the first list marker is, when there is one
     bool quoted = false;
     bool listItem = false;
 };
@@ -208,6 +209,7 @@ LineLead ReadLineLead(const std::string& line) {
         if (marker == 0) {
             break;
         }
+        lead.marker = lead.listItem ? lead.marker : pos;
         lead.listItem = true;
         pos += marker;
     }
@@ -316,7 +318,7 @@ class Converter {
         const bool blank = lead.text == line.size() && !lead.quoted && !lead.listItem;
         std::string alert;
         if (!TakeFenceLine(line, lead, blank)) {
-            const bool isCode = !blank && !inList_ && afterBlank_ && lead.indent >= 4;
+            const bool isCode = !blank && !inList_ && afterBlank_ && ColumnOf(line, 0, lead.indent) >= 4;
             NoteLine(line, lead, blank, end);
             if (isCode) {
                 afterBlank_ = true; // the block goes on
@@ -324,6 +326,7 @@ class Converter {
                 return false;
             }
         }
+        openText_ = false; // code or a title: the next line goes on with neither
         out_ += alert.empty() ? line : alert;
         if (end < in_.size()) {
             out_.push_back('\n');
@@ -363,6 +366,12 @@ class Converter {
         return true;
     }
 
+    // Whether the number of the list marker at `at` is 1, also written as "01".
+    static bool StartsAtOne(const std::string& line, std::size_t at) {
+        at = line.find_first_not_of('0', at);
+        return line[at] == '1' && std::isdigit(static_cast<unsigned char>(line[at + 1])) == 0;
+    }
+
     // Keeps track of the list and the table the text is in.
     void NoteLine(const std::string& line, const LineLead& lead, bool blank, std::size_t end) {
         lineEnd_ = end;
@@ -376,7 +385,11 @@ class Converter {
             inHtmlBlock_ = false;
             definitions_.clear();
         } else {
-            if (lead.listItem) {
+            // Right after text, only a list that starts at 1 is one.
+            startsNoItem_ = lead.listItem && openText_ && quotedText_ == lead.quoted &&
+                            std::isdigit(static_cast<unsigned char>(line[lead.marker])) != 0 &&
+                            !StartsAtOne(line, lead.marker);
+            if (lead.listItem && !startsNoItem_) {
                 inList_ = true;
             } else if (afterBlank_ && lead.indent == 0) {
                 inList_ = false;
@@ -386,6 +399,10 @@ class Converter {
                                     IsTableDelimiterRow(in_, end + 1, nextEnd));
         }
         afterBlank_ = blank;
+        openText_ =
+            !blank && !inList_ && !inTable_ && !inHtmlBlock_ && (startsNoItem_ || IsPlainLineAt(line, lead.text));
+        startsNoItem_ = !blank && startsNoItem_;
+        quotedText_ = lead.quoted;
     }
 
     // The end of the paragraph `from` is in: the next line without text. Searches each byte once.
@@ -435,9 +452,11 @@ class Converter {
         // A run that starts a code block does not get here. One that would start one in the output is text, or a span
         // whose end is on a later line.
         const auto spanEnd = in_.begin() + static_cast<std::ptrdiff_t>(copyEnd);
+        const auto lineEnd = std::find(in_.begin() + static_cast<std::ptrdiff_t>(runEnd), spanEnd, '\n');
         const bool opensFence = runLen >= 3 && OnlyMarkers() &&
-                                (copyEnd == runEnd || std::find(in_.begin() + static_cast<std::ptrdiff_t>(runEnd),
-                                                                spanEnd, '\n') != spanEnd);
+                                (copyEnd == runEnd || (lineEnd != spanEnd && // a '`' later in its first line: no fence
+                                                       std::find(in_.begin() + static_cast<std::ptrdiff_t>(runEnd),
+                                                                 lineEnd, '`') == lineEnd));
         if (opensFence || (joined_ && !out_.empty() && out_.back() == '`')) {
             out_.push_back('\\');
         }
@@ -516,7 +535,12 @@ class Converter {
                 if (lineQuoted != quoted || !IsPlainLineAt(in_, text)) {
                     break;
                 }
-                newline = in_.find('\n', text);
+                const std::size_t next = in_.find('\n', text);
+                if (next != std::string::npos &&
+                    IsTableDelimiterRow(in_, next + 1, (std::min)(in_.find('\n', next + 1), in_.size()))) {
+                    break; // the line is the header of a table
+                }
+                newline = next;
             }
             blockEnd = (std::min)(newline, in_.size()) + 1;
         }
@@ -821,7 +845,20 @@ class Converter {
         }
         const std::string before(in_, start, pos_ - start);
         const LineLead lead = ReadLineLead(before);
-        return lead.text == before.size() && lead.indent <= 3;
+        if (lead.text != before.size() || ColumnOf(before, 0, lead.indent) > 3 || (startsNoItem_ && pos_ <= lineEnd_)) {
+            return false;
+        }
+        // Five blanks after a marker: what follows is indented code.
+        std::size_t markerEnd = ColumnOf(before, 0, lead.indent);
+        for (std::size_t i = lead.indent; i < before.size(); ++i) {
+            const std::size_t column = ColumnOf(before, 0, i + 1);
+            if (!IsBlank(before[i])) {
+                markerEnd = column;
+            } else if (column - markerEnd > 4) {
+                return false;
+            }
+        }
+        return true;
     }
     bool InTableRow() {
         ScanLine();
@@ -834,8 +871,8 @@ class Converter {
             return true;
         }
         const std::size_t length = lineLast_ + 1 - lineText_;
-        return length <= 10 && out_.back() != out_[lineLast_] &&
-               ListMarkerLength(out_.substr(lineText_, length), 0) == length;
+        return length <= kMaxLineLead && lineLast_ + 1 < out_.size() &&
+               ReadLineLead(out_.substr(lineText_, length)).text == length;
     }
     // The quote markers of the current line, which its next line needs too. Longer ones than anyone writes are left
     // out, so that the output stays within a small multiple of the input.
@@ -943,8 +980,11 @@ class Converter {
     bool removedInParagraph_ = false;            // a tag or comment
     std::size_t htmlBlockColumn_ = 0;            // a line further left has left the list item the HTML block is in
     bool htmlBlockQuoted_ = false;
-    bool inHeading_ = false;                       // the input line is a heading
-    std::size_t lineEnd_ = 0;                      // where the input line NoteLine saw last ends
+    bool openText_ = false;     // the line before is text outside a list, which the next line may go on with
+    bool quotedText_ = false;   // and it is in a quote
+    bool startsNoItem_ = false; // the input line starts like a list item, but goes on with the text before it
+    bool inHeading_ = false;    // the input line is a heading
+    std::size_t lineEnd_ = 0;   // where the input line NoteLine saw last ends
     std::array<std::size_t, 2> blockEnds_{{0, 0}}; // see BlockEnd
     bool inHtmlBlock_ = false;                     // see ReadTagHere
     std::size_t removedEnd_ = 0;                   // where the last one ended in the input
