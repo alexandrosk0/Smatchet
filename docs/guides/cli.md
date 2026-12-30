@@ -171,7 +171,7 @@ Smatchet.exe cmd commands.search --query=sync
 |---|---|---|
 | `app.version` | — | `{version, releaseRepo}` |
 | `app.quit` | — | Destructive (`--yes`). Requests graceful shutdown. |
-| `app.check_updates` | — | Queries GitHub for a newer release |
+| `app.check_updates` | — | Queries GitHub for a newer release. Prereleases count when "Include prerelease builds" is on; `includesPrereleases` in the answer says so |
 | `app.set_readonly` | `on` *(bool, required)* | Destructive (`--yes`). Persists to config. Dry-run supported. Turning it off is [local-user-only](#local-user-only-commands-and-settings). |
 
 ---
