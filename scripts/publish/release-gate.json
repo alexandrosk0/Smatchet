@@ -18,6 +18,14 @@
       "perf-run-failure: "
     ]
   },
+  "staged_exposure": {
+    "_doc": "Release gate R8. A publishing run makes a prerelease; release-gate.py promote turns it into a full release. minimum_days: how long it must have been public first (override: the allow_early_promotion input of the promote workflow). regression_issues: an open issue that is not a pull request counts against version X.Y.Z when one of the version_in fields names X.Y.Z or vX.Y.Z as a whole version, unless it carries one of excluded_labels (override: allow_open_regressions, whose reason must name each issue as #N). No label is required, because an issue a user files arrives without one. duplicate and wontfix are not excluded: such an issue is closed when it is settled. Comments are not read.",
+    "minimum_days": 7,
+    "regression_issues": {
+      "version_in": ["title", "body"],
+      "excluded_labels": ["enhancement", "question", "documentation", "invalid"]
+    }
+  },
   "workflows": {
     "required": {
       "build-and-test.yml": {
@@ -144,6 +152,7 @@
     },
     "ignored": {
       "release.yml": {"reason": "The release run itself, and earlier attempts for the same tag."},
+      "release-promote.yml": {"reason": "Changes the prerelease flag of a published release; does not test the commit."},
       "actions-storage-cleanup.yml": {"reason": "Deletes old caches and artifacts; does not test the commit."},
       "all-checks-green.yml": {"reason": "Aggregates the checks of open pull requests; its runs on develop are about other commits."},
       "all-checks-green-sweep.yml": {"reason": "Same as all-checks-green.yml, for every open pull request at once."},
