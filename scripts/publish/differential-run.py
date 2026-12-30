@@ -822,6 +822,7 @@ class Driver:
         return {"schema": differential.RECORD_SCHEMA,
                 "meta": {"tag": self.build.tag, "version": self.reported_version or self.build.version, "role": self.build.role,
                          "installer_sha256": self.build.sha256, "window": window, "tracker": "Jira, GitHub",
+                         "ports": dict(self.ports),
                          "failures": self.failures, "notes": self.notes},
                 "surface": self.surface, "steps": self.steps, "candidate_only_steps": list(self.candidate_only),
                 "candidate_only_requests": list(self.candidate_only_requests),
@@ -1187,6 +1188,16 @@ def verdict(old, new, approved_path, candidate_is_published, report_dir, draft, 
 # --------------------------------------------------------------------------- the commands
 
 
+def distinct_ports(free_port, tries=20):
+    """One port per role, all different (a freed port can be handed out again at once), or None. Rule run-port
+    names each by its role, so two roles on one port would fail the comparison after both builds were driven."""
+    for _ in range(tries):
+        ports = {role: free_port() for role in differential.PORT_ROLES}
+        if len(set(ports.values())) == len(ports):
+            return ports
+    return None
+
+
 def run(options):
     if not options.disposable_machine:
         print("differential-run: this installs and removes Smatchet for the current user and DELETES its user data. "
@@ -1237,7 +1248,10 @@ def run(options):
 
     machine = matrix.Machine()
     old_installer = matrix.fetch_installer(options.repo, old_tag, os.path.join(work, "installers", old_tag))
-    ports = {"tracker": recording_jira.free_port(), "endpoint": recording_jira.free_port(), "cli": recording_jira.free_port()}
+    ports = distinct_ports(recording_jira.free_port)
+    if ports is None:
+        print("differential-run: could not get three different free ports", file=sys.stderr)
+        return 1
     old_build = Build("old", old_tag, old_installer, old_tag.lstrip("v"), True)
     if options.candidate_commit and not re.match(r"^[0-9a-f]{40}$", options.candidate_commit):
         print("differential-run: --candidate-commit must be a full commit id", file=sys.stderr)

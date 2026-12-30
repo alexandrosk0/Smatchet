@@ -11,7 +11,7 @@ an image difference carries "region" and "count" in place of the two values. `wh
 the stream. A segment that is a row key or a list position is "keyed": those, and only
 those, may be written as "*" in an approved-changes entry.
 
-Nothing here hides a difference unless a NORMALISATION RULE below says so. There are eleven,
+Nothing here hides a difference unless a NORMALISATION RULE below says so. There are twelve,
 each a function with its own tests, including a case it must not hide:
 
   run-clock          a date-time or epoch number inside the record's own run window -> <now ...>
@@ -38,6 +38,12 @@ each a function with its own tests, including a case it must not hide:
                      build wrote, a key of the Lua surface): Smatchet-<pid>.log,
                      perf-snapshot-<time>.json, sol.gc@<address>; how many there were stays
                      in the name (`x15`)
+  run-port           the three ports a run picked (the record's `meta.ports`: the tracker stand-in,
+                     the build's endpoint, the command-line client's) after the loopback address ->
+                     `127.0.0.1:<tracker port>`, `<endpoint port>`, `<cli port>`, in a value, in a key
+                     and in a row's identity, also in libcurl's `127.0.0.1 port <n>` form: the numbers
+                     say which run it was; any other port stays (a build that uses a wrong one differs),
+                     and so does a port after another host
   audit-writers      the lines of smatchet_backend_audit.jsonl are compared one `source` after the
                      other: two threads write it, and which was first is timing; the order of one
                      source's lines, and every line, stay; a change in order between two sources is
@@ -206,6 +212,7 @@ class Context:
                          if re.match(r"^\d+(\.\d+)+$", self.version) else None)
         self.identity = build_identity(record)
         self.branch = build_branch(record)
+        self.ports = run_ports(meta.get("ports"))
 
     def in_window(self, epoch_seconds):
         return self.start <= epoch_seconds <= self.end
@@ -396,9 +403,42 @@ def build_version_text(text, context):
     return context._version.sub("<version>", text) if context._version is not None else text
 
 
+LOOPBACK = "127.0.0.1"
+PORT_ROLES = ("tracker", "endpoint", "cli")
+
+
+def run_ports(recorded):
+    """The (pattern, replacement) pairs of a record's own ports; none for a record that names no ports."""
+    if recorded is None:
+        return ()
+    if not isinstance(recorded, dict) or set(recorded) - set(PORT_ROLES):
+        raise RecordError("meta.ports must name only %s" % ", ".join(PORT_ROLES))
+    pairs = []
+    for role in PORT_ROLES:
+        port = recorded.get(role)
+        if port is None:
+            continue
+        if isinstance(port, bool) or not isinstance(port, int) or not 0 < port < 65536:
+            raise RecordError("meta.ports.%s must be a port number" % role)
+        # Both spellings: `host:port`, and libcurl's "Failed to connect to 127.0.0.1 port 56394".
+        pairs.append((re.compile(r"(?<![0-9.])(%s(?::| port ))%d(?!\d)" % (re.escape(LOOPBACK), port)),
+                      r"\1<%s port>" % role))
+    if len({pattern.pattern for pattern, _ in pairs}) != len(pairs):
+        raise RecordError("meta.ports names one port for two roles")
+    return tuple(pairs)
+
+
+def run_port_text(text, context):
+    """run-port: the loopback address keeps its place and one of the run's own ports becomes its role."""
+    if context.ports and LOOPBACK in text:
+        for pattern, replacement in context.ports:
+            text = pattern.sub(replacement, text)
+    return text
+
+
 def normalise(value, context, parent=None):
-    """Applies build-identity, run-clock and build-version to every string and number of a JSON value. Keys
-    are left alone."""
+    """Applies build-identity, run-clock, build-version and run-port to every string and number of a JSON
+    value. Of these only run-port is applied to keys (a cache keyed by site carries the port in the key)."""
     if isinstance(value, dict):
         out = {}
         for key, item in value.items():
@@ -408,11 +448,16 @@ def normalise(value, context, parent=None):
                 out[key] = _TOOLCHAIN.sub(r"\1.<patch>", item)
             else:
                 out[key] = normalise(item, context, key)
+        # A port names one role, so two keys cannot become one; the check is for a key that already reads so.
+        for key in [key for key in out if isinstance(key, str) and LOOPBACK in key]:
+            renamed = run_port_text(key, context)
+            if renamed != key and renamed not in out:
+                out[renamed] = out.pop(key)
         return out
     if isinstance(value, list):
         return [normalise(item, context) for item in value]
     if isinstance(value, str):
-        return build_version_text(run_clock_text(build_identity_text(value, context), context), context)
+        return run_port_text(build_version_text(run_clock_text(build_identity_text(value, context), context), context), context)
     return run_clock_number(value, context)
 
 
@@ -910,6 +955,9 @@ def _rows(table, description, context):
         keys = keys_by(full_key) if full_key else []
     if not full_key or len(set(keys)) != len(keys):
         keys = [canonical(row) for row in kept]
+    # The run's ports leave the identity only now, with the kind of key decided on the stored values; two rows
+    # that become one identity by it are numbered like any other pair, so neither is lost.
+    keys = [run_port_text(key, context) for key in keys]
     rows, seen = {}, {}
     for key, row in zip(keys, kept):
         seen[key] = seen.get(key, 0) + 1
