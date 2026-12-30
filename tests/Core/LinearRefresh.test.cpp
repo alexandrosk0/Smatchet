@@ -593,14 +593,14 @@ TEST_CASE("Linear archived issues: a read by key") {
     MonitoredLinear linear;
     linear.Answer = ListWithArchived;
     CHECK(IdsOf(linear.Client.FetchIssuesForKeys(linear.Config, {"ENG-1", "ENG-7", "ENG-9"}, ViewsStore())) ==
-          std::vector<std::string>{"ENG-1"});
+          std::vector<std::string>{"ENG-1", "ENG-7"}); // archived; ENG-9 is in the trash
 }
 
 TEST_CASE("Linear archived issues: a view that names its issues (#3518)") {
     NamedLinear linear;
     linear.Answer = ListWithArchived;
     TrackerIssueFetchSummary summary;
-    CHECK(linear.Sync(summary) == std::vector<std::string>{"ENG-1"});
+    CHECK(linear.Sync(summary) == std::vector<std::string>{"ENG-7", "ENG-1"});
     CHECK(summary.UnansweredKeys.empty());
-    CHECK(IdsOf(linear.Changed()) == std::vector<std::string>{"ENG-1"});
+    CHECK(IdsOf(linear.Changed()) == std::vector<std::string>{"ENG-1", "ENG-7"}); // the pane keeps it
 }
