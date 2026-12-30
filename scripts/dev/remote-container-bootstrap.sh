@@ -55,8 +55,8 @@ clone_pinned() {
     git clone --depth 1 --branch "$tag" "$repo" "$src" || {
         echo "remote-container-bootstrap: $name-manual clone failed" >&2; exit 1; }
 }
-clone_pinned curl SMATCHET_CURL_VERSION https://github.com/curl/curl.git curl- _
-clone_pinned json SMATCHET_JSON_VERSION https://github.com/nlohmann/json.git v .
+clone_pinned "curl" SMATCHET_CURL_VERSION https://github.com/curl/curl.git curl- _
+clone_pinned "json" SMATCHET_JSON_VERSION https://github.com/nlohmann/json.git v .
 
 if dpkg -s xorg-dev libgl1-mesa-dev >/dev/null 2>&1; then
     echo "remote-container-bootstrap: xorg-dev + libgl1-mesa-dev present — skipping apt"
