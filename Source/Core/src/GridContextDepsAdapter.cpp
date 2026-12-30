@@ -7,6 +7,7 @@
 #include "ConnectivityMonitorService.h"
 #include "GridLiveContext.h"
 #include "Sync/OfflineQueueService.h"
+#include "Sync/PaneRowRule.h"
 #include "Sync/PendingActionQueueService.h"
 #include "Sync/RemoteChangeInvalidationPure.h"
 #include "ITrackerBackendFactory.h"
@@ -478,6 +479,18 @@ void GridContextDepsAdapter::NotifySyncStatus(const std::string& title, const st
 }
 
 void GridContextDepsAdapter::OnRosterClearedByBackendSwap() { app_.seedRosterAfterBackendSwap_(ctx()); }
+
+void GridContextDepsAdapter::OnViewAsked(const TrackerConfig& cfg) { app_.applyAskedView_(ctx(), cfg); }
+
+void GridContextDepsAdapter::OnNamedIssuesAnswered(const TrackerConfig& cfg, const std::vector<std::string>& absent) {
+    const std::shared_ptr<const smatchet::sync::PaneRowRule> asked = ctx().RowRule();
+    if (!asked || !asked->SameView(smatchet::sync::PaneRowRule(cfg))) {
+        return; // another view was asked for meanwhile
+    }
+    const std::shared_ptr<smatchet::sync::PaneRowRule> rule = std::make_shared<smatchet::sync::PaneRowRule>(*asked);
+    rule->SetAbsent(absent);
+    ctx().SetRowRule(rule);
+}
 
 void GridContextDepsAdapter::OnStreamingSyncSessionFinished(TrackerErrorKind errorKind) {
     // UI thread: same single-thread discipline as the latches below.

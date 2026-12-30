@@ -343,15 +343,15 @@ void SmatchetUserInfoUi::launchActivityFetch(AppController& app) {
             p.Gen = gen;
             // WS-A (Pillar-3): if cancel was signalled before the worker started, return
             // WITHOUT dereferencing appPtr — the multi-second p4-annotate scan is the
-            // #1150 shutdown-stall case. A cancel that lands mid-scan is delivered through
-            // the backend's ClearUserActivity (signalled alongside this token by the
-            // destructor / closeCleanup), which unblocks FetchPaneUserActivity from inside.
+            // #1150 shutdown-stall case. The scan polls the same token, so a later cancel ends
+            // it from inside, whenever it comes (#3418).
             if (cancel.IsCancelled()) {
                 p.Cancelled = true;
                 return p;
             }
             Result<std::vector<TrackerActivityEntry>> r =
-                appPtr->FetchPaneUserActivity(paneId, accountId, dayFrom, dayTo, std::string(), *progress, siteKey);
+                appPtr->FetchPaneUserActivity(paneId, accountId, dayFrom, dayTo, std::string(), *progress, siteKey,
+                                              [cancel]() { return cancel.IsCancelled(); });
             if (r.has_value()) {
                 p.Entries = std::move(r.value());
             } else {
@@ -386,7 +386,8 @@ void SmatchetUserInfoUi::launchGroupsFetch(AppController& app) {
         if (cancel.IsCancelled()) {
             return p;
         }
-        Result<std::vector<std::string>> r = appPtr->FetchPaneUserGroupNames(paneId, accountId, siteKey);
+        Result<std::vector<std::string>> r =
+            appPtr->FetchPaneUserGroupNames(paneId, accountId, siteKey, [cancel]() { return cancel.IsCancelled(); });
         if (r.has_value()) {
             p.Names = std::move(r.value());
         } else {
@@ -423,7 +424,8 @@ void SmatchetUserInfoUi::launchMembersFetch(AppController& app, const std::strin
         if (cancel.IsCancelled()) {
             return p;
         }
-        Result<std::vector<TrackerUser>> r = appPtr->FetchPaneGroupMembers(paneId, groupName, forceReload, siteKey);
+        Result<std::vector<TrackerUser>> r = appPtr->FetchPaneGroupMembers(paneId, groupName, forceReload, siteKey,
+                                                                           [cancel]() { return cancel.IsCancelled(); });
         if (r.has_value()) {
             p.Members = std::move(r.value());
         } else {
@@ -564,9 +566,9 @@ void SmatchetUserInfoUi::closeCleanup(AppController& app) {
     appForShutdownCancel_ = &app;
     LatchShutdownCancelHook();
     cancelGate_.SignalAndReset();
-    // A cancelled worker still returns what it had, without an error. The new generation drops that cut-short
-    // answer, so it never reads as "none", and the sections it was for load again on the next open (#3278). The
-    // same goes for the members of a group, which may be on screen from an earlier answer.
+    // A cancelled worker still delivers its end, a `Cancelled` error or an answer that was already complete. The new
+    // generation drops it, so it never reads as "none", and the sections it was for load again on the next open
+    // (#3278). The same goes for the members of a group, which may be on screen from an earlier answer.
     ++generation_;
     membersReload_.CutShort();
     vcsInterrupted_ = vcsInterrupted_ || vcsLoading_;

@@ -47,10 +47,7 @@ static void NoteAccountInUse(const TrackerConfig& cfg) {
     }
 }
 
-bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account) {
-    if (!account.IsKnown()) {
-        return false;
-    }
+static linear_account::LinearAccount AccountEntryOf(const TrackerConfig& cfg, const TrackerAccountIdentity& account) {
     linear_account::LinearAccount entry;
     entry.KeyHash = linear_account::KeyHashOf(cfg.LinearApiKey);
     entry.Host = cache_keys::LinearApiHost(cfg);
@@ -58,10 +55,42 @@ bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdenti
     entry.UserHash = linear_account::IdHashOf("user", account.UserId);
     entry.WorkspaceName = account.WorkspaceName;
     entry.WorkspaceUrlName = account.WorkspaceUrlName;
-    if (!ConfigManager::RememberLinearAccount(entry)) {
+    return entry;
+}
+
+bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account) {
+    if (!account.IsKnown()) {
+        return false;
+    }
+    if (!ConfigManager::RememberLinearAccount(AccountEntryOf(cfg, account))) {
         LOG_WARN("TrackerAccountService: the Linear account is known for this run only; it could not be saved.");
     }
     return true;
+}
+
+void NoteProbedAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account) {
+    if (!account.IsKnown() || !EqualsIgnoreCaseAscii(cfg.TrackerType, "Linear")) {
+        return;
+    }
+    if (NeedsAccountIdentification(cfg)) {
+        (void)RememberTrackerAccount(cfg, account);
+        return;
+    }
+    const linear_account::LinearAccount entry = AccountEntryOf(cfg, account);
+    const TrackerConfig saved = ConfigManager::Load(); // the caller's list may be older
+    const linear_account::LinearAccount* const known =
+        linear_account::Find(saved.LinearAccounts, entry.KeyHash, entry.Host);
+    if (known == nullptr || linear_account::IssueUrlPrefix(entry).empty() ||
+        known->WorkspaceUrlName == entry.WorkspaceUrlName) {
+        return;
+    }
+    // Only the address may change. A key keeps its workspace and user, so another one is an answer of another server.
+    if (known->WorkspaceHash != entry.WorkspaceHash || known->UserHash != entry.UserHash) {
+        LOG_WARN("TrackerAccountService: a connection check named another account for the API key; ignored.");
+        return;
+    }
+    LOG_INFO("TrackerAccountService: the Linear workspace of the current API key has a new address.");
+    (void)RememberTrackerAccount(cfg, account);
 }
 
 std::size_t AdoptProvenLinearWrites(LocalCacheManager& cache, const TrackerConfig& cfg) {

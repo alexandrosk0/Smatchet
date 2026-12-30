@@ -180,8 +180,9 @@ struct TransitionsLookup;
 struct TransitionsQuery;
 namespace smatchet {
 namespace sync {
+class PaneRowRule;
 class PendingCreateHold;
-}
+} // namespace sync
 } // namespace smatchet
 
 namespace smatchet {
@@ -1039,6 +1040,10 @@ class AppController : public IAppThreading,
                            TrackerFieldCatalogResult& outCatalog, std::string& outError) const;
 
     std::string BuildIssueBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const;
+    /// The address of an issue on the site `paneId` shows (the focused pane's, when it is closed); empty when `cfg`
+    /// names another site. UI thread; makes no request.
+    std::string BuildPaneIssueBrowseUrl(const std::string& paneId, const TrackerConfig& cfg,
+                                        const std::string& issueKey) const;
     /// The focused tracker's own search page for a view query; empty when it has none. Makes no request.
     std::string BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const;
     /// A view query, in the syntax of the tracker `backendKey` names, that lists only `issueKey`; empty when that
@@ -1632,7 +1637,8 @@ class AppController : public IAppThreading,
     // pattern, per-pane. The fetches block on HTTP — worker thread only (Pillar 2).
     // A fetch is refused when the settings name another site than the pane shows, and, with a `siteKey`
     // (PaneCacheBackendKey), when the pane or its fallback does not show that site: account ids and group names of
-    // one site mean nothing, or someone else, on another (#2990).
+    // one site mean nothing, or someone else, on another (#2990). `cancelled` ends a fetch at any time, also before its
+    // first request (see ITrackerActivity); a cancelled fetch is an error, but no failure to log.
 
     /// Whether `paneId`'s backend exposes the activity role (UI gates the window on this).
     bool PaneSupportsActivity(const std::string& paneId) const;
@@ -1642,13 +1648,15 @@ class AppController : public IAppThreading,
     Result<std::vector<TrackerActivityEntry>>
     FetchPaneUserActivity(const std::string& paneId, const std::string& accountId, const std::string& dayFrom,
                           const std::string& dayTo, const std::string& projectScope, TrackerActivityProgress& progress,
-                          const std::string& siteKey = std::string()) const;
+                          const std::string& siteKey = std::string(),
+                          const std::function<bool()>& cancelled = nullptr) const;
 
     /// Group names for `accountId` via the pane's ITrackerActivity: the account belongs to that pane's tracker,
     /// whatever pane has the focus by now (#3280),
     /// unless the pane has been closed: then the fallback above applies.
     Result<std::vector<std::string>> FetchPaneUserGroupNames(const std::string& paneId, const std::string& accountId,
-                                                             const std::string& siteKey = std::string()) const;
+                                                             const std::string& siteKey = std::string(),
+                                                             const std::function<bool()>& cancelled = nullptr) const;
 
     /// Cancel the pane's in-flight FetchPaneUserActivity (safe from any thread; no-op
     /// when the pane has no activity role).
@@ -1660,7 +1668,8 @@ class AppController : public IAppThreading,
     /// tracker again and replaces the cached answer.
     Result<std::vector<TrackerUser>> FetchPaneGroupMembers(const std::string& paneId, const std::string& groupName,
                                                            bool forceReload = false,
-                                                           const std::string& siteKey = std::string());
+                                                           const std::string& siteKey = std::string(),
+                                                           const std::function<bool()>& cancelled = nullptr);
 
   private:
     // DR6: shared_ptr (not unique_ptr) so off-UI-thread workers (Lua automation / MCP pool,
@@ -1959,13 +1968,13 @@ class AppController : public IAppThreading,
     /// capture + check + apply on the SAME context. Worker-safe: a reference latched before
     /// retirement stays valid via the retiredContexts_ husk graveyard (until ~AppController).
     /// The full-table cache read runs OUTSIDE the mutex; only the re-check + swap-in lock it.
-    /// `admitId` (empty = none) is a ticket id that must survive the pane-scoping filter even
+    /// `savedId` (empty = none) is a ticket id that must survive the pane-scoping filter even
     /// though this pane's last recorded sync set predates it — the row UpdateTicket just saved.
     /// `rostersBeforeRead` (null = not asked) is the pane's `syncRostersRecorded_` from before the call: the rows of a
     /// sync that runs meanwhile then win over the saved copies, every other row on screen stays too, and when a sync
     /// ended since, nothing is changed and false is returned, for the caller to read again. True in every other case.
     bool RefreshLocalDataCheckedImpl_(GridLiveContext& ctx, const std::uint64_t* capturedBackendGeneration,
-                                      const std::string& admitId = std::string(),
+                                      const std::string& savedId = std::string(),
                                       const std::uint64_t* rostersBeforeRead = nullptr);
     /// CreateIssueAsync / CreateOrQueueIssueAsync body; `queueOnNetworkFailure` selects the latter.
     std::future<IssueCreateResult> LaunchIssueCreate_(const IssueDraft& draft, smatchet::ui::CancelToken cancel,
@@ -1997,10 +2006,18 @@ class AppController : public IAppThreading,
     /// include the ids it held then (#2980); an EMPTY set with no `admitId` reads nothing (issue #2063); no recorded
     /// set reads what the other panes of the site hold plus `shownWithoutSet`, and the whole namespace only when no
     /// pane has a set (a cold start). Throws what the cache throws.
+    /// For a view that names its issues (`rule`) it reads those and nothing else, whatever is recorded.
     PaneRosterReadResult
     ReadPaneRosterFromCache_(LocalCacheManager& cache, const std::string& cacheKey, const std::string& paneId,
-                             const std::string& admitId,
+                             const std::string& admitId, const smatchet::sync::PaneRowRule& rule,
                              const std::vector<std::string>& shownWithoutSet = std::vector<std::string>()) const;
+    /// UI thread: from here on `ctx` shows only rows that pass the rule of the view in `cfg`. When that view or the one
+    /// before names its issues, the rows that do not belong leave at once and the saved ones are read on a worker.
+    void applyAskedView_(GridLiveContext& ctx, const TrackerConfig& cfg);
+    /// The rule for reading cached rows into `ctx`, never null. Before the first sync request it is that of the pane's
+    /// saved view, read from the config files; the UI thread does not read them and gets the rule that passes every
+    /// row.
+    std::shared_ptr<const smatchet::sync::PaneRowRule> paneRowRule_(const GridLiveContext& ctx) const;
     /// Worker (`ticketSaves_`), after `ticket` was written under `capturedKey`: puts the saved row into ctx's roster
     /// in memory (replacing it, or appending it when the pane did not show it) and records it in the refresh gate's
     /// overlay, so a wholesale read that started before the save cannot bring the older row back. Dropped when the

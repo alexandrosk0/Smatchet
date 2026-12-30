@@ -32,6 +32,10 @@ bool NeedsAccountIdentification(const TrackerConfig& cfg);
 /// Saves the account a reachability check with the key in `cfg` named. False when it named none. Blocking file write.
 bool RememberTrackerAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account);
 
+/// Takes over what a connection check said about the key in `cfg`: an account not known yet, or the new address of a
+/// renamed workspace, which the place of a view and the address of an issue are made of. Writes only then. Worker.
+void NoteProbedAccount(const TrackerConfig& cfg, const TrackerAccountIdentity& account);
+
 /// Gives the queued writes of the Linear team `cfg` names the cache key of its account, where that is proven: all of
 /// them under an API key that is known to be this user's by now, and this user's field edits of an older version whose
 /// issue's saved address names the workspace. The rest stay and wait. Nothing while the account is not known. Also

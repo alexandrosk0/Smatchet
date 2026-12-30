@@ -81,7 +81,12 @@ capture = matrix.capture
 recording_jira = matrix.recording_jira  # its free_port is the one the tests pin to a range
 
 TRACKERS = "Jira and GitHub"
-FIXTURE_TOKEN = "differential-run-fixture-token"
+# New for every run: both builds of the run send it, and no other program can, a second run on this machine included.
+FIXTURE_TOKEN = "differential-run-fixture-token-" + secrets.token_hex(16)
+# What a screenshot is drawn with instead. A picture depends on the token's length: Preferences draws the token field
+# first, and the characters drawn first decide where later ones lie in the font texture, which moves the rounding of
+# their edges. The approved entries were measured with this value. A screenshot has no tracker address, so it sends nothing.
+SCREENSHOT_TOKEN = "differential-run-fixture-token"
 DB_NAME = capture.DB_NAME
 ON_WINDOWS = os.name == "nt"
 # Waits that let a build finish something it does on a timer; the bats cases, whose stub has no timers, shorten them.
@@ -223,6 +228,11 @@ class Driver:
         env.update({"SMATCHET_TRACKER_TOKEN": FIXTURE_TOKEN, "SMATCHET_UPDATE_CHECK": "0"})
         if self.options.renderer:
             env["SMATCHET_RENDERER"] = self.options.renderer
+        return env
+
+    def screenshot_environment(self, profile):
+        env = self.environment()
+        env.update({"SMATCHET_USER_DATA": profile, "SMATCHET_TRACKER_TOKEN": SCREENSHOT_TOKEN})
         return env
 
     def start(self, name):
@@ -607,11 +617,9 @@ class Driver:
                 capture.write_json(os.path.join(profile, CONFIG_NAME), SEED_CONFIG)
                 name = "%s-%d.png" % (scenario, number)
                 target = os.path.join(self.work, "images", name)
-                env = self.environment()
-                env["SMATCHET_USER_DATA"] = profile
                 answer = self.run_process(["cmd", "scenario.run", "--name=%s" % scenario, "--frames=20", "--warmupFrames=16",
                                            "--screenshotPath=%s" % target, "--mcp-port=%d" % self.ports["cli"], "--spawn",
-                                           "--yes"], SCREENSHOT_TIMEOUT_S, env)
+                                           "--yes"], SCREENSHOT_TIMEOUT_S, self.screenshot_environment(profile))
                 if answer.get("exit_code") != 0 or not os.path.isfile(target) or os.path.getsize(target) == 0:
                     self.fail("screenshot %s, capture %d: %s" % (scenario, number, differential.short(answer, 300)))
                     return None
@@ -663,10 +671,19 @@ class Driver:
 
     def keep_requests(self, mark):
         time.sleep(0.5 * SETTLE)  # the stand-in records a request on its own thread
+        received = self.tracker.requests_since(mark)
+        # The stand-in answers 401 to a request without this run's credential, and to nothing else. Such a request is
+        # no difference between the builds: it fails the run, and stays out of the record.
+        refused = [request for request in received if request["status"] == 401]
+        if refused:
+            self.fail("session %s: the tracker stand-in received %d request(s) without this run's credential, the first: "
+                      "%s %s. Another program on this machine sent them, the build lost its token, or it fetched a "
+                      "priority icon, which it does without one; the record is not complete"
+                      % (self.session, len(refused), refused[0]["method"], refused[0]["path"]))
         self.requests[self.session] = [
             {"method": request["method"], "path": request["path"], "query": split_query(request["query"]),
              "headers": request.get("headers"), "body": request["body"], "status": request["status"]}
-            for request in self.tracker.requests_since(mark)]
+            for request in received if request["status"] != 401]
 
     # ----------------------------------------------------------------- the script
 

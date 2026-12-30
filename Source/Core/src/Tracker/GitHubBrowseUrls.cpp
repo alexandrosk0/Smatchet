@@ -6,26 +6,13 @@
 #include "ConfigManager.h"
 #include "GitHubClientHelpers.h"
 #include "GitHubQueryFromJql.h"
+#include "Tracker/NamedIssueView.h"
 #include "TrackerHttpUtils.h"
+#include "TrackerWebAddressPure.h"
 
 #include <string>
 
-namespace {
-
-// The web host for an API base URL: api.github.com → github.com, or an Enterprise base without its `/api/v3`.
-std::string GitHubWebHost(const std::string& apiBaseUrl) {
-    static const std::string kApiSuffix = "/api/v3";
-    if (apiBaseUrl == "https://api.github.com") {
-        return "https://github.com";
-    }
-    if (apiBaseUrl.size() > kApiSuffix.size() &&
-        apiBaseUrl.compare(apiBaseUrl.size() - kApiSuffix.size(), kApiSuffix.size(), kApiSuffix) == 0) {
-        return apiBaseUrl.substr(0, apiBaseUrl.size() - kApiSuffix.size());
-    }
-    return apiBaseUrl;
-}
-
-} // namespace
+using smatchet::web_address::GitHubWebHost;
 
 std::string GitHubClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::string& issueKey) const {
     // Issue #979 — base URL resolves from the live cfg like every other request.
@@ -48,6 +35,14 @@ std::string GitHubClient::BuildBrowseUrl(const TrackerConfig& cfg, const std::st
 }
 
 std::string GitHubClient::BuildQueryBrowseUrl(const TrackerConfig& cfg, const std::string& query) const {
+    const smatchet::named_view::NamedView named = smatchet::named_view::ReadNamedView("GitHub", query);
+    if (named.Kind != smatchet::named_view::NamedViewKind::NotNamed) {
+        // A search page cannot show a list of issues, and a key of another place would open another issue.
+        const std::string place =
+            smatchet::web_address::GitHubPlaceId(ResolveAuth(&cfg).BaseUrl, cfg.GitHubOwner, cfg.GitHubRepo);
+        const bool readable = smatchet::named_view::CheckNamedView(named, place).IsOk();
+        return readable && named.Keys.size() == 1 ? BuildBrowseUrl(cfg, named.Keys.front()) : std::string();
+    }
     const smatchet::github::JqlToGitHubResult translated =
         smatchet::github::TranslateJqlToGitHubSearch(query, cfg.GitHubOwner, cfg.GitHubRepo);
     if (!translated.Ok) {

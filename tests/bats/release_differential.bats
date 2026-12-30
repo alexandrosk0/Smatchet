@@ -1816,6 +1816,43 @@ PY
     _fault request-extra-read "requests / reads / reads / " "/rest/api/3/myself" "1 not approved"
 }
 
+@test "run fault: a request without the run's credential fails the run and is no difference between the builds" {
+    _fault stray-request "session reads: the tracker stand-in received " "without this run's credential, the first: DELETE /rest/api/3/myself"
+    [[ "$output" != *"requests / "* ]] || { echo "$output"; false; }
+    "$PY" - "$W/work/new/$("$PY" -c "import sys; sys.path.insert(0, '$REPO_ROOT/scripts/publish/lib'); import differential; print(differential.RECORD_FILE)")" <<'PY'
+import json, sys
+record = json.load(open(sys.argv[1], encoding="utf-8"))
+assert record["requests"]["reads"], "the requests of the build itself are kept"
+assert not [r for rows in record["requests"].values() for r in rows if r["status"] == 401 or r["method"] == "DELETE" and "myself" in r["path"]]
+PY
+}
+
+@test "the stand-in's credential is a new one in every run" {
+    local first second
+    first="$("$PY" -c "import importlib.util as u; s = u.spec_from_file_location('r', '$RUN'); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.FIXTURE_TOKEN)")"
+    second="$("$PY" -c "import importlib.util as u; s = u.spec_from_file_location('r', '$RUN'); m = u.module_from_spec(s); s.loader.exec_module(m); print(m.FIXTURE_TOKEN)")"
+    [ "${#first}" -ge 62 ] && [ "$first" != "$second" ]
+}
+
+@test "a screenshot is drawn with the same token in every run, whatever the run's credential is" {
+    cat > "$W/tokens.py" <<'PY'
+import importlib.util, sys, types
+spec = importlib.util.spec_from_file_location("r", sys.argv[1])
+run = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(run)
+driver = run.Driver.__new__(run.Driver)
+driver.options = types.SimpleNamespace(renderer="dx12")
+session, picture = driver.environment(), driver.screenshot_environment("profile")
+assert session["SMATCHET_TRACKER_TOKEN"] == run.FIXTURE_TOKEN
+assert picture["SMATCHET_USER_DATA"] == "profile" and picture["SMATCHET_RENDERER"] == "dx12"
+print(picture["SMATCHET_TRACKER_TOKEN"])
+PY
+    local first second
+    first="$("$PY" "$W/tokens.py" "$RUN")"
+    second="$("$PY" "$W/tokens.py" "$RUN")"
+    [ -n "$first" ] && [ "$first" = "$second" ]
+}
+
 @test "run fault: a read request sent twelve times more often" {
     _fault request-read-storm "requests / reads / read-counts / "
 }

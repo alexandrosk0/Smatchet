@@ -2,7 +2,7 @@
 
 > **Slug**: `bulk-edit-one-request` (matches this file's basename without `.md`).
 >
-> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; S1 to S3 built (first PR); S4 and S5 open.
+> **Status**: `active` — replaces phase 3 of `docs/plans/bulk-edit-rows.md`; S1 to S3 merged (#3416); S4 built (second PR), never run against a live Jira Cloud site; S5 measured, not shipped.
 >
 > **Mandatory rules cross-link**: see `AGENTS.md` § Project rules § Plan location, § Plan-doc safety, § Plan revision after implementation, § Plan stress-test, § Plan template, § Plan-doc perf-gate section.
 
@@ -90,7 +90,7 @@ Rejected: choosing the path in the grid pump and again in `RunBulkRows` (two imp
 
 **Assignee is included.** The re-read protects trackers where a write replaces several people. Only GitHub and Plane return true from `ReplacesAllAssignees()`, and neither has a bulk path. The service still refuses a batch when it is true, so a later tracker cannot skip the check. Rejected: leaving assignee out, since it is the case the user first asked for.
 
-**Ids.** Jira's bulk request needs integer option, component and version ids, but the payload builder can fall back to a name or to unchecked text when the catalog lacks the entry. If any value has no numeric id, `BulkFieldEditLimits` returns `MaxRows = 0`.
+**Ids.** Jira's bulk request needs integer option and component ids, and version and priority ids as text, but the payload builder can fall back to a name or to unchecked text when the catalog lacks the entry. If any value has no numeric id, `BulkFieldEditLimits` returns `MaxRows = 0`.
 
 **Row counts**
 - Linear 2 to 50. 50 rows need 2 requests instead of 100.
@@ -146,7 +146,7 @@ Rows that leave the batch run after it, through `CommitOrQueueBound`. After the 
 - Otherwise: Unknown, shown as **Unconfirmed**. The row is not saved, not queued and not resent. It gets a Warning toast ("N rows not confirmed. Jira may still apply them; check them after the next sync."), a cell badge, and the Notification Center action. The next sync shows the truth. Its undo entry is dropped.
 
 **A Jira task that is still running can overwrite a later edit.** Without a guard, this happens: 200 rows are set to Alice, the poll stops at its limit, the user sets row 150 to Bob and sees "saved", and then Jira reaches row 150 and writes Alice.
-- `JiraClient` therefore remembers each unfinished task in memory: site, account, task id, field id and issue ids or keys.
+- `JiraClient` therefore remembers each unfinished task in memory: site, task id, field id and issue ids or keys.
 - `JiraClient::UpdateIssueFields` is the one entry that every later write to the cell passes: grid, command, undo, revert and queue replay. For a remembered cell it asks for the task's status first. If the task has ended, it forgets the task and sends the edit. If the task still runs, or its status cannot be read, it returns a retryable "not sent" error, so the edit goes to the offline queue and is sent later, in order.
 - The queued edit can raise a conflict question when it is replayed, since the cell then shows the batch's value. That question is true.
 - A new batch over a remembered cell is refused the same way: `NotApplied`, queued.
@@ -193,7 +193,7 @@ Read on 2026-12-26 from Atlassian's OpenAPI document (`swagger-v3.v3.json`), not
   - `multipleSelectClearableUserPickerFields[]`: `{fieldId, users: [{accountId}]}`
   - `singleSelectFields[]`: `{fieldId, option: {optionId}}`; `multipleSelectFields[]`: `{fieldId, options: [{optionId}]}`. `optionId` is an integer.
   - `multiselectComponents`: `{fieldId, bulkEditMultiSelectFieldOption: "REPLACE", components: [{componentId}]}` (one object; `componentId` is an integer)
-  - `multipleVersionPickerFields[]`: `{fieldId, bulkEditMultiSelectFieldOption: "REPLACE", versions: [{versionId}]}`; `singleVersionPickerFields[]`: `{fieldId, version: {versionId}}`
+  - `multipleVersionPickerFields[]`: `{fieldId, bulkEditMultiSelectFieldOption: "REPLACE", versions: [{versionId}]}`; `singleVersionPickerFields[]`: `{fieldId, version: {versionId}}`. `versionId` and `priorityId` are text.
   - Not used: `clearableNumberFields`, `singleLineTextFields`, `datePickerFields` (`d/mmm/yy` or `dd-mm-yyyy`, not the ISO order a single save uses).
 - `GET /rest/api/3/bulk/queue/{taskId}`: `status` is `ENQUEUED`, `RUNNING`, `COMPLETE`, `FAILED`, `CANCEL_REQUESTED`, `CANCELLED` or `DEAD`; `progressPercent`, `processedAccessibleIssues[]`, `failedAccessibleIssues{id: reasons[]}`, `invalidOrInaccessibleIssueCount`, `totalIssueCount`. `DEAD` is handled like `FAILED`; an unknown status counts as still running until the poll limit.
 - `POST /rest/api/3/issue/bulkfetch` exists: `issueIdsOrKeys[]`, `fields[]`; 100 issues per call by default. It serves the key-to-id read and the re-read, in calls of 100.
@@ -267,7 +267,7 @@ N/A — the plan extracts nothing. `SmatchetGridFieldEditPipeline.cpp` is over 1
 
 ## Implementation handoff
 
-Sizes are rough line estimates (product + tests). Three PRs: S0 to S3 (the shared path and Linear), then S4 (Jira Cloud), then S5 (connection reuse). S4 is separate because it needs a live Jira Cloud run before it merges, and Linear should not wait for that.
+Sizes are rough line estimates (product + tests). Three PRs: S0 to S3 (the shared path and Linear), then S4 (Jira Cloud), then S5 (connection reuse). S4 is separate because it was to have a live Jira Cloud run before it merges (dropped by the owner on 2026-12-29, § Deviations), and Linear should not wait for that.
 
 **S0 characterization tests** (0 + 150). Pin: one edit in flight, shutdown stash, `RunBulkRows` row order and states, one audit pair per row.
 
@@ -312,10 +312,10 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - **E** (extend `tests/ui/bulk_field_edit.test.cpp`): badges on all rows, gate released once, gate released when a row's completion throws, an all-unconfirmed job shows a Warning, the select action, a later single edit lands after the batch.
 - **Perf:** p99 at most 10.0 ms while 200 rows land, and for the frame that starts a 200-row batch on a field with thousands of options.
 - **Build:** `SmatchetStandalone` and `SmatchetCore_DX12`.
-- **E, live only** (follow-up: a credential-gated smoke test, before or with S4/S5): the unconfirmed API points above, timing for the row minimum, who gets notified, connection gain. **Do not merge S4 before one real Jira Cloud run**; fakes cannot prove the request shape.
+- **E, live only** (follow-up: a credential-gated smoke test, before or with S4/S5): the unconfirmed API points above, timing for the row minimum, who gets notified, connection gain. The condition "one real Jira Cloud run before S4 merges" was dropped by the owner on 2026-12-29 (§ Deviations); fakes cannot prove the request shape.
 - **Doc validation (blocks plan-doc PRs — keep this bullet)**: the canonical `scripts/dev/test-docs.sh` suite green.
 - **Plan stress-test — `grill-with-docs` (keep this bullet)**: done 2026-12-26 as an independent review against the code; the outcome is in § Deviations.
-- **Manual residue**: one live Jira Cloud run before S4 merges. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test ([backlog entry](../../self-improvement/categories/tooling/2026-12-26-jira-cloud-bulk-edit-live-smoke-test.md)).
+- **Manual residue**: one live Jira Cloud run, no longer a condition for the merge. It needs the user's own site and sign-in. The follow-up is a credential-gated smoke test ([backlog entry](../../self-improvement/categories/tooling/2026-12-26-jira-cloud-bulk-edit-live-smoke-test.md)).
 
 ## Open questions
 
@@ -335,7 +335,10 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - `e3962033a` · merge of #3403: the Linear batch moved onto its request code, and a ticket without access no longer stops the other rows.
 - `fb7768f0d` · merge of develop up to #3409.
 - `1dc52a570` · every queued write stays with the account it was made on; a waiting row reads its estimates again; a refused row drops its cached edit rules.
-- Open: S4 (Jira Cloud, second PR; it must set `FieldEditBatchRequest::Refresh` in the grid batch or keep the estimate fields out of it) and S5 (connection reuse, third PR).
+- `4c69db240` · #3416 merged: S1 to S3 with the four commits above.
+- S4 (second PR): Jira Cloud. One id read, one bulk edit, its background task and the read-back; the memory for unfinished tasks and its check in `UpdateIssueFields`.
+- S5 (connection reuse): built and measured, not shipped. It saved about 20 to 35 ms per request on Jira and Linear, under the 50 ms limit set above.
+- Open: a live Jira Cloud run. It no longer blocks the merge (§ Deviations).
 
 ## Deviations from plan
 *(populated post-ship — what changed, removed, or deferred relative to the original plan, with one-line rationale per item)*
@@ -372,6 +375,23 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - Since #3401 a Jira estimate edit reads the other estimate first, unless the row holds it. A waiting row of a command's bulk edit takes that fact again together with its estimates (`FieldEditPipelineService::RefreshSnapshots`); otherwise a view that stopped loading the other estimate would let a blank replace it.
 - Since #3403 Linear's `FORBIDDEN` counts as a sign-in error. It can be about one ticket, so only HTTP 401 or a missing key stops the other rows (`IsSignInRefusal`); after any other such error each row is tried by itself.
 
+**S4 (Jira Cloud):**
+
+- Version ids are text in Jira's request, not integers as the first draft of this plan said. Priority ids are text too.
+- The memory for unfinished tasks is one per process, not one per client, because every pane has its own `JiraClient`. An entry is dropped after 30 minutes, so a status that can no longer be read does not hold a cell back until the restart. It is found by site, not by account: a task also overwrites what another account saved since.
+- A bulk edit is in that memory from the moment it is sent, not only after we stop waiting for it: another writer (grid, replay, MCP, Lua) could otherwise save a newer value that Jira then replaces.
+- An edit that waits for such a task uses `TrackerError::WaitsForSetup`, so the queue keeps it and spends no attempt. It does not count as an unreachable tracker, so the other rows of the job are still sent.
+- Custom people fields stay row by row; only `assignee` is sent in bulk. Estimates stay out, so the grid batch needs no `Refresh`.
+- An answer to the write that is lost before it names its task leaves no task to ask about. Its rows are read back, and a later edit of any of its cells is held back for three minutes, because Jira may still write them. That includes a cell that already shows the new value: it may have held that value before.
+- The limit of 3 minutes is split: 2 min 15 s for following the task and 45 s for reading back. Both also end a request or a retry that is under way, so a server that asks for long waits cannot stretch them.
+- Of two bulk edits that start at the same moment on the same cells, the later one waits: each is remembered before it looks for earlier ones.
+- "Still running" is used again for 2 seconds, since every waiting row of the offline queue asks on every pass. When Jira cannot be reached, an edit that would have to ask says so instead of waiting, so the job stops trying its other rows.
+- 2026-12-29: the owner decided to merge S4 without the live Jira Cloud run that § Verification asks for. The request shape, the permission and the task states are therefore still unproven against a real site. If Jira refuses the bulk request, each row is saved by itself as before.
+- A live run is done by hand in the app, because the live check tool (`tests/live/tracker_live_writes.cpp`) builds on Linux only. The log line `JiraClient::BulkUpdateField: field=… issues=… confirmed=… task=…` proves that one request was used. Adding the bulk edit to that tool stays an open entry.
+- The files are named `JiraIssueBulkMutation.{h,cpp}` and `JiraBulkTaskMemory.{h,cpp}`, and the HTTP tests `tests/Core/JiraIssueBulkHttp.test.cpp`.
+- An import row that updates an existing issue goes through the create queue. When its update is held back for a running bulk edit, the row waits there too and spends no attempt (`IssueCreateResult::ErrorWaits`); otherwise five passes would move it to the failed list, from where a restore creates a new issue.
+- An edit that is held back for a running bulk edit leaves no audit entry, because nothing was sent and the queue asks again on every pass. This is the rule that #3409 brought for every client.
+
 ## Verification (actual)
 *(populated post-ship — what was actually tested + result, passed / failed / not-run)*
 
@@ -390,6 +410,15 @@ Add new test files to `tests/CMakeLists.txt`. The implementer fills in § Implem
 - The account check and the send load the settings separately. A key saved in the few milliseconds between them would send that one batch with the new key. A single save on develop has the same gap. S4 must not copy it for Jira Cloud.
 - On Linear the bulk popup hashes the key again on every frame it draws. That is work in memory, not measured.
 - Lua's edit functions return only `"queued"`; they do not say that the edit waits for its API key.
+
+**S4, 2026-12-27, on Windows, on develop with #3416 merged in (`4c69db240`):**
+
+- Unit tests: 6,470 of 6,470 passed and 1 was skipped. Lua tests: 93 of 93.
+- UI tests: `BulkFieldEdit` 50 of 50, `GridSpreadsheet` 46 of 46.
+- The test for a stop right before the write fails when that check is taken out of the code.
+- Lint, docs suite, duplication and function size against develop: clean. `ninja-iter-unreal-msvc` builds.
+- Not run: a live Jira Cloud site (skipped by the owner on 2026-12-29), the frame-time checks, and the POSIX and sanitizer lanes, which only CI has.
+- Not tested: a write that never left the computer, for example because the site's name could not be resolved.
 
 ## Archive (post-ship — DO IN THIS PR, never a follow-up)
 *The `git mv` is the step that reliably gets dropped (empirically ~62% of post-ship plans drifted stale-in-place). Bind it to the impl-log write: in the SAME PR that populates the three sections above —*
