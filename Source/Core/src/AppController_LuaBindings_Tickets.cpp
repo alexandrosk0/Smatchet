@@ -141,39 +141,9 @@ static std::string LuaObjectToIssueFieldString(const sol::object& v, std::size_t
     return std::string();
 }
 
-static void LuaApplyIssueCreateKv(IssueDraft& draft, const std::string& rawKey, const std::string& val,
-                                  const std::vector<TrackerField>& catalog) {
-    const std::string low = AsciiLowerCopy(rawKey);
-    if (low == "issuetypeid" || low == "issue_type_id") {
-        draft.IssueTypeId = val;
-        return;
-    }
-    if (low == "issuetypename" || low == "issue_type_name") {
-        draft.IssueTypeName = val;
-        return;
-    }
-    if (low == "projectkey" || low == "project_key") {
-        IssueTableSerializer::ApplyKeyValueToDraft(draft, "project", val);
-        return;
-    }
-    if (low == "parentkey" || low == "parent_key") {
-        IssueTableSerializer::ApplyKeyValueToDraft(draft, "parent", val);
-        return;
-    }
-    if (low == "existingissuekey" || low == "existing_issue_key") {
-        draft.ExistingIssueKey = val;
-        return;
-    }
-    const std::string resolved = IssueTableSerializer::ResolveColumnKey(rawKey, catalog);
-    if (resolved.empty()) {
-        return;
-    }
-    IssueTableSerializer::ApplyKeyValueToDraft(draft, resolved, val);
-}
-
 /// `depth`: a table may hold itself under `fields`.
-static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const std::vector<TrackerField>& catalog,
-                                    int depth = 0) {
+static void LuaMergeIssueCreateSpec(IssueDraft& draft, IssueTableSerializer::ScriptIssueType& type, sol::table spec,
+                                    const std::vector<TrackerField>& catalog, int depth = 0) {
     constexpr int kMaxFieldsDepth = 8;
     spec.for_each([&](sol::object kObj, sol::object vObj) {
         if (!kObj.is<std::string>()) {
@@ -186,11 +156,11 @@ static void LuaMergeIssueCreateSpec(IssueDraft& draft, sol::table spec, const st
         }
         if (low == "fields" && smatchet::lua::IsLuaTable(vObj)) {
             if (depth < kMaxFieldsDepth) {
-                LuaMergeIssueCreateSpec(draft, vObj.as<sol::table>(), catalog, depth + 1);
+                LuaMergeIssueCreateSpec(draft, type, vObj.as<sol::table>(), catalog, depth + 1);
             }
             return;
         }
-        LuaApplyIssueCreateKv(draft, rawKey, LuaObjectToIssueFieldString(vObj), catalog);
+        IssueTableSerializer::ApplyScriptCreateKey(draft, type, rawKey, LuaObjectToIssueFieldString(vObj), catalog);
     });
 }
 
@@ -389,7 +359,9 @@ std::tuple<sol::object, std::string> AppController::Impl::LuaCreateIssueBind(sol
     }
     const bool offline = LuaTruthy(offlineObj);
 
-    LuaMergeIssueCreateSpec(draft, std::move(spec), *app_.GetAvailableFields());
+    IssueTableSerializer::ScriptIssueType type;
+    LuaMergeIssueCreateSpec(draft, type, std::move(spec), *app_.GetAvailableFields());
+    IssueTableSerializer::ApplyIssueTypeToDraft(draft, type);
 
     sol::table result = sv.create_table();
 

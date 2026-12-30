@@ -1,7 +1,10 @@
 #pragma once
 
 #include "ITrackerActivity.h"
+#include "StringUtil.h"
 
+#include <algorithm>
+#include <cstddef>
 #include <string>
 #include <utility>
 #include <vector>
@@ -30,6 +33,33 @@ inline bool AdoptUserActivity(UserActivityPayload& shown, UserActivityPayload ne
     }
     shown = std::move(next);
     return true;
+}
+
+/// The entries from the day `cutoff` (YYYY-MM-DD) on, as indices in `shown`. A time too short to hold a day is kept.
+inline void ActivityEntriesSince(const std::vector<TrackerActivityEntry>& entries, const std::string& cutoff,
+                                 std::vector<int>& shown) {
+    shown.clear();
+    for (std::size_t i = 0; i < entries.size(); ++i) {
+        const std::string& timestamp = entries[i].Timestamp;
+        if (timestamp.size() < 10 || timestamp.compare(0, 10, cutoff) >= 0) {
+            shown.push_back(static_cast<int>(i));
+        }
+    }
+}
+
+constexpr std::size_t kMaxActivityRowTextBytes = 512; ///< more than a row has room for; an entry can hold far more
+
+/// True when a row shows `detail` cut short or without its line breaks.
+inline bool ActivityRowCutsText(const std::string& detail) {
+    return detail.size() > kMaxActivityRowTextBytes || detail.find_first_of("\r\n") != std::string::npos;
+}
+
+/// `lead` and `detail` as the one line of an activity row. The rows are drawn through a list clipper, which needs them
+/// to have one height.
+inline std::string ActivityRowText(const std::string& lead, const std::string& detail) {
+    std::string text = lead + TruncateUtf8WithEllipsis(detail, kMaxActivityRowTextBytes);
+    std::replace_if(text.begin(), text.end(), [](char c) { return c == '\r' || c == '\n'; }, ' ');
+    return text;
 }
 
 } // namespace ui

@@ -186,7 +186,7 @@ std::string BulkImportFormatFailure(AppController& app, const IssueCreateResult&
                                                   "fields and retry"))
             : r.Error;
     // N12 item 13b: the pipeline classified the backend error into ErrorTransient.
-    if (r.ErrorTransient) {
+    if (r.ErrorTransient && !r.ErrorWaits) { // a row held back by the client says itself what it waits for
         msg = "Network/unreachable: " + msg + " — retry when Jira is reachable.";
     }
     if (!r.MissingFieldIds.empty()) {

@@ -20,6 +20,10 @@ rc="${line%% *}"; counts="${line#* }"
 [ -n "${UI_TEST_STDERR_FILE+set}" ] && echo "inherited stderr file" > "$dir/leaked"
 [ -f "$dir/started" ] && [ "$n" -eq 1 ] && echo "[0000] Test: 'Views' 'ColumnsReorder'.."
 if [ -f "$dir/childlog" ]; then printf '[spawn] child stdout/stderr \xe2\x86\x92 %s\n' "$dir/childlog" >&2; fi
+if [ -f "$dir/lingers" ]; then
+    echo "[spawn] WARN: ephemeral instance is still shutting down after 10 s" >&2
+    echo 99 > "$dir/running"
+fi
 if [ "$counts" != none ]; then
     printf '{"command":"ui_test.run","data":{"failed":%s,"passed":%s},"ok":true}\n' "${counts#* }" "${counts%% *}"
 fi
@@ -136,6 +140,93 @@ _calls() { cat "$W/calls"; }
     [ "$status" -eq 1 ] || { echo "$output"; false; }
     [[ "$output" == *"began running tests and ended without a result"* ]] || { echo "$output"; false; }
     [ "$(_calls)" -eq 1 ] || { echo "$output"; false; }
+}
+
+# The app outlives the CLI: process 99 runs from the exe until it was listed <n> times.
+_app_lingers() {
+    mkdir -p "$W/bin"
+    echo "$1" > "$W/lingers"
+    printf '%s\n' '#!/usr/bin/env bash' 'printf "%s\n" "${@: -1}"' > "$W/bin/cygpath"
+    cat > "$W/bin/powershell.exe" <<'SH'
+#!/usr/bin/env bash
+dir="$(dirname "$0")/.."
+case "${@: -1}" in *Stop-Process*) echo killed >> "$dir/kills"; exit 0 ;; esac
+if [ -f "$dir/list-broken" ] && [ -f "$dir/running" ]; then
+    # `once` breaks one listing only; anything else breaks them all.
+    if [ "$(cat "$dir/list-broken")" = once ]; then rm "$dir/list-broken"; fi
+    exit 1
+fi
+printf '4242 %s\r\n' "$(cat "$dir/running" 2>/dev/null)"
+[ -f "$dir/running" ] || exit 0
+left=$(($(cat "$dir/lingers") - 1)); echo "$left" > "$dir/lingers"
+if [ "$left" -le 0 ]; then
+    rm "$dir/running"
+    if [ -f "$dir/late-report" ]; then cat "$dir/late-report" >> "$dir/childlog"; fi
+fi
+SH
+    chmod +x "$W/bin/cygpath" "$W/bin/powershell.exe"
+    export PATH="$W/bin:$PATH"
+}
+
+@test "an app that exits a little after the CLI is waited for, and is a pass" {
+    echo "0 12 0" > "$W/script"
+    _app_lingers 2
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -e "$W/running" ]
+}
+
+@test "a sanitizer report written while the app shuts down is a failure" {
+    echo "0 12 0" > "$W/script"
+    echo "clean so far" > "$W/childlog"
+    echo "==1==ERROR: AddressSanitizer: heap-use-after-free" > "$W/late-report"
+    _app_lingers 2
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"status=sanitizer"* ]] || { echo "$output"; false; }
+}
+
+@test "an app that never exits is a failure after one attempt, and is ended" {
+    echo "0 12 0" > "$W/script"
+    _app_lingers 1000
+    RELEASE_UI_EXIT_SECS=1 run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"the app (process 99) had not exited"* ]] || { echo "$output"; false; }
+    [ "$(_calls)" -eq 1 ]
+    [ -s "$W/kills" ]
+}
+
+@test "one listing that fails does not end the wait" {
+    echo "0 12 0" > "$W/script"
+    _app_lingers 2
+    echo once > "$W/list-broken"
+    run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 0 ] || { echo "$output"; false; }
+    [ ! -e "$W/list-broken" ]
+    [ ! -e "$W/running" ]
+}
+
+@test "an exit limit that is not a number of seconds is refused" {
+    echo "0 12 0" > "$W/script"
+    RELEASE_UI_EXIT_SECS=2m run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 2 ] || { echo "$output"; false; }
+}
+
+@test "an app whose processes cannot be listed counts as not exited" {
+    echo "0 12 0" > "$W/script"
+    _app_lingers 1000
+    touch "$W/list-broken"
+    RELEASE_UI_EXIT_SECS=1 run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ] || { echo "$output"; false; }
+    [[ "$output" == *"process unknown"* ]] || { echo "$output"; false; }
+}
+
+@test "a failed test keeps its own verdict when the app also stays" {
+    echo "1 11 1" > "$W/script"
+    _app_lingers 1000
+    RELEASE_UI_EXIT_SECS=1 run bash "$SUITE" --exe "$EXE"
+    [ "$status" -eq 1 ]
+    [[ "$output" == *"status=fail passed=11 failed=1"* ]] || { echo "$output"; false; }
 }
 
 @test "cleanup spares a process that was already running from the same exe" {

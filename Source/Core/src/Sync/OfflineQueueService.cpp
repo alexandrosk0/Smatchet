@@ -2276,15 +2276,20 @@ bool OfflineQueueService::HoldCreate(const PendingCreate& pc, const IssueDraft& 
     if (hold.empty()) {
         return false;
     }
-    tally.Held = true;
-    LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), hold.c_str());
-    if (claimed) {
-        ReleaseUnsentClaim(pc, cache, hold, tally);
-    } else if (pc.LastError != hold) {
-        (void)RunCreateCacheMutation(
-            "hold_pending_create", pc.Id, [&]() { cache.UpdatePendingCreate(pc.Id, pc.Attempts, hold); }, tally);
-    }
+    LeaveCreateQueued(pc, cache, hold, claimed, tally);
     return true;
+}
+
+void OfflineQueueService::LeaveCreateQueued(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
+                                            bool claimed, CreateReplayTally& tally) {
+    tally.Held = true;
+    LOG_INFO("OfflineQueueService: create id=%lld left queued: %s", static_cast<long long>(pc.Id), why.c_str());
+    if (claimed) {
+        ReleaseUnsentClaim(pc, cache, why, tally);
+    } else if (pc.LastError != why) {
+        (void)RunCreateCacheMutation(
+            "hold_pending_create", pc.Id, [&]() { cache.UpdatePendingCreate(pc.Id, pc.Attempts, why); }, tally);
+    }
 }
 
 void OfflineQueueService::ReleaseUnsentClaim(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
@@ -2416,6 +2421,10 @@ void OfflineQueueService::ReplayOneCreate(const PendingCreate& pc, ISyncCache* c
         return;
     }
     RemoveStagedCopies(depsRef, files.NewStagedIds); // the next attempt copies them again
+    if (result.ErrorWaits) {
+        LeaveCreateQueued(pc, *cache, result.Error, /*claimed=*/true, tally);
+        return;
+    }
     RecordFailedCreate(pc, *cache, result, tally);
 }
 

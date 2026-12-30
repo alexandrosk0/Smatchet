@@ -11,9 +11,11 @@
 #include <SQLiteCpp/SQLiteCpp.h>
 #include <sqlite3.h>
 
+#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <cstring>
+#include <functional>
 #include <stdexcept>
 #include <string>
 #include <thread> // sleep_for: bounded backoff between transaction attempts
@@ -48,13 +50,23 @@ struct OpenBusyState {
     bool AbortRequested() const { return Abort != nullptr && Abort->load(std::memory_order_acquire); }
 };
 
-/// Before `dbPath` is opened: when an earlier process stopped between moving a damaged database aside and moving its
-/// WAL, moves the WAL too. Throws when that cannot be done, because opening the path would then destroy it.
+/// When `dbPath` is still empty and a WAL is beside it: the WAL belongs to a database that was (or is just being) moved
+/// aside, so it is moved too. Throws when that cannot be done, because SQLite would delete it. The caller holds a lock
+/// on `dbPath`; without one the WAL could be one that another process has just made.
 void FinishInterruptedQuarantine(const std::string& dbPath);
 
 /// Before every open of the cache file for writing: refuses one with a journal this app cannot have written, and
 /// creates a missing file readable for its user only.
 void PrepareDatabaseFile(const std::string& dbPath);
+
+/// Opens the cache file and makes sure that `dbPath` still names the file that was opened: another process can move a
+/// damaged one aside at any moment until this one holds a lock, and SQLite would then pair the old file with the WAL of
+/// the new one. A connection in WAL mode keeps the shared lock, so nobody moves the file from here on; a file that is
+/// not in WAL mode yet is without it between the first statements of the open. `ownFile`: see
+/// OpenOptions::RebuildCorruptFile. `beforeLock` is a test seam. Waits up to 25 s for a file in exclusive use, then
+/// throws SQLITE_BUSY.
+SQLite::Database OpenDatabaseFile(const std::string& dbPath, bool ownFile, const std::atomic<bool>* abort,
+                                  const std::function<void()>& beforeLock);
 
 /// Milliseconds since `start` on the steady clock, for the `cache.db:` / `cache.retention:` trace lines.
 inline long long MsSince(std::chrono::steady_clock::time_point start) {

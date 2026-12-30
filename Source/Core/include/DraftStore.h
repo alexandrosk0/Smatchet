@@ -69,9 +69,9 @@ enum class PutIfNoneResult : unsigned char {
 using DraftTexts = std::vector<std::pair<std::string, std::string>>;
 
 /// For a writer other than the user: stores `texts` under `scope`, all or none, and only when no surface among them
-/// holds a draft. Never replaces or drops a draft this process keeps; another process's draft for the same surface is
-/// met only when the files are merged, and there the later one stays. `notes` are entries that describe the texts: each
-/// is replaced, an empty one is removed.
+/// holds a draft. Never replaces or drops a draft this process keeps; another process's draft for the same key is met
+/// only when the files are merged, and there the later one stays (not under kQuickCreateScope: that one is per window).
+/// `notes` are entries that describe the texts: each is replaced, an empty one is removed.
 PutIfNoneResult PutIfNone(const std::string& scope, const DraftTexts& texts, const DraftTexts& notes);
 
 /// A kept draft without its text.
@@ -84,6 +84,12 @@ struct DraftInfo {
 /// Fills `out` with every kept draft, ordered by surface and scope. False, with `out` empty, in the states in which
 /// PutIfNone answers NotReady: an empty list would then say that nothing is kept.
 bool List(std::vector<DraftInfo>& out);
+
+/// The unsent new issue (kQuickCreateScope) belongs to one running window: another window's is never this one's. Asks
+/// for one whose window has ended, and makes it this window's own once the worker found it: true in that call. Call it
+/// in each frame in which the Create issue window waits, empty; the worker stops looking soon after the last call.
+/// Always false while this window keeps a new issue itself.
+bool TakeLeftBehindNewIssue();
 
 /// Test hook: forget every draft (the next write empties the file). Any thread.
 void ResetForTests();

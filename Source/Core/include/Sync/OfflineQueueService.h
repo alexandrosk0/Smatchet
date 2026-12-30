@@ -416,7 +416,7 @@ class OfflineQueueService {
         bool RanCreate = false;
         bool LeftToOtherRun = false;          ///< a row waits for another run's claim to end: look again soon
         std::vector<std::string> CreatedKeys; ///< issues this pass created, to show in the pane it ran for
-        bool Held = false;                    ///< a row waits for another setting (site, account)
+        bool Held = false; ///< a row waits: for another setting (site, account), or for a running bulk edit
     };
 
     /// Run a cache mutation under a uniform try/catch, counting failures into `tally`. Returns
@@ -427,6 +427,9 @@ class OfflineQueueService {
     /// spent, and its error says why. `claimed`: this pass holds the row's claim, which is given back.
     bool HoldCreate(const PendingCreate& pc, const IssueDraft& draft, ISyncCache& cache, const std::string& backendKey,
                     bool claimed, CreateReplayTally& tally);
+    /// Keep a create queued without spending an attempt; `why` is its error. `claimed` as in HoldCreate.
+    void LeaveCreateQueued(const PendingCreate& pc, ISyncCache& cache, const std::string& why, bool claimed,
+                           CreateReplayTally& tally);
     /// Give back the claim of a create that was not sent: no attempt spent, `why` is its error.
     void ReleaseUnsentClaim(const PendingCreate& pc, ISyncCache& cache, const std::string& why,
                             CreateReplayTally& tally);

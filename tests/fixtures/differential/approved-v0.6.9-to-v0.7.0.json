@@ -240,7 +240,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "0",
+        "view.sidebar.primary {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -271,7 +271,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "1",
+        "view.sidebar.secondary {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -302,7 +302,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "2",
+        "view.panel.bottom {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -333,7 +333,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "3",
+        "view.assistant {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -364,7 +364,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "4",
+        "view.toggle.performance {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -395,7 +395,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "5",
+        "view.toggle.plan_doc_viewer {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -426,7 +426,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "6",
+        "view.toggle.bulk_import {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -457,7 +457,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "7",
+        "view.toggle.bulk_export {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -488,7 +488,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "8",
+        "view.toggle.mcp_server {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -519,7 +519,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "9",
+        "view.toggle.scripts {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -550,7 +550,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "10",
+        "view.toggle.preferences {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -581,7 +581,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "11",
+        "app.dock_debug.toggle",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -612,7 +612,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "12",
+        "app.fullscreen.toggle",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -643,7 +643,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "13",
+        "ui.command_palette",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -674,7 +674,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "14",
+        "app.bug_report.open",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -707,7 +707,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "15",
+        "ui.zoom.in",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -739,7 +739,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "16",
+        "ui.zoom.out",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -771,7 +771,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "17",
+        "ui.zoom.reset",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -802,7 +802,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "18",
+        "ui.open_view",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -833,7 +833,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "19",
+        "grid.clear_selection",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -864,7 +864,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "20",
+        "view.toggle.views_dashboard {\"action\":\"show\",\"via\":\"open_project_view\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -895,7 +895,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "21",
+        "view.toggle.views_dashboard {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -926,7 +926,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "22",
+        "view.toggle.log {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -957,7 +957,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "23",
+        "view.toggle.backend_audit {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -988,7 +988,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "24",
+        "view.toggle.source_annotate {\"action\":\"toggle\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -1019,7 +1019,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "25",
+        "view.toggle.notifications {\"action\":\"show\"}",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -1050,7 +1050,7 @@
         "smatchet_config.json",
         "keybindings",
         "bindings",
-        "26",
+        "issue.quick_create.open",
         "hotkeys"
       ],
       "why": "An action can have several key combinations: each binding is saved with its hotkeys list, and the one-time zoom migration records that it ran. The GitHub sessions start from a profile of their own, and the first start writes the same bindings there: they do not depend on the tracker."
@@ -1276,9 +1276,9 @@
       ]
     },
     {
-      "kind": "regression",
+      "kind": "intended",
       "pixels": 75057,
-      "ref": "#3350",
+      "ref": "#1952",
       "region": [
         16,
         126,
@@ -1290,7 +1290,7 @@
         "code-syntax-coloring",
         "pixels"
       ],
-      "why": "Two causes; a third is not found. (1) Up to v0.6.9 a --spawn run ticks the scenario twice in one drawn frame (#1952 removed the second tick), so each code sample is drawn twice, one copy below the other, or once when the last frame got a single tick. Seen on Linux: v0.6.9 draws the second copies, v0.7.0 does not. The two measurements fit a frame with the copies (they start at 16, 126) and, in `other_draws`, one without; the lane's pictures were not opened. (2) v0.6.9 leaves the notification toast in the picture, bottom right (its own tests/golden picture shows it), and #1952 dismisses it. (3) Most of the 69935 pixels are not explained: one toast is at most about 29000. Linux screen grabs of both builds differ only by the second copies. The published v0.7.0 packages contain no Lua scripts, which opens the Scripting window, so the entry stays a regression until someone opens the difference picture of a run; nobody has.",
+      "why": "v0.6.9 runs a screenshot scenario twice in every frame of a spawned capture (its capture loop ticked the scenario runner a second time), so this scenario, which draws from its frame hook, puts every code block's snippet into the window twice, the second copy cut off by the block's height; and the three toasts of a start without a tracker (\"Syncing\", \"Sync Warning\", \"Tracker\": missing tracker domain or API token) lie over the bottom right corner. #1952 removed the second tick and dismisses toasts in every capture frame before v0.7.0, which shows each snippet once and no toast. Neither picture shows a Scripting window, a Lua error or another tab. The audit session opened the pictures of run 52545900299, attempt 1 (artifact release-differential-52545900299: old/images/code-syntax-coloring-1.png, the same file as -2, and new/images/code-syntax-coloring-1.png). v0.6.9 also draws this scenario in another way in some runs; the toasts are timed, so a toast missing or half faded in a capture is the likely reason, which is a guess: that other draw was measured once, in job 162717611732 (run 52586781520), and nobody has opened its pictures.",
       "other_draws": [
         {
           "region": [
@@ -1299,7 +1299,8 @@
             1007,
             704
           ],
-          "pixels": 69935
+          "pixels": 69935,
+          "not_seen": true
         }
       ]
     },
@@ -1318,7 +1319,7 @@
         "command-palette-fuzzy",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the Scripting window is part of what is drawn behind the palette. The palette capture itself was reworked (#1952) and the Preferences redesign (#1941) changes the same area; the causes cannot be told apart in one picture, so the whole difference is held as a regression until someone looks. v0.6.9 draws this scenario in more than one way from run to run, so both measurements are listed. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which differ from the v0.6.9 ones by a similar amount; the difference picture of the run itself was not opened.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window. Two causes, and the reference names the regression. First, #3350: behind the palette v0.6.9 shows the Preferences tab (Tracker page) and v0.7.0 shows the Scripting tab with the red \"Lua Errors\" list (\"[LUA setup] script could not be read for consent verification\"). Second, #1952, on purpose: v0.6.9 also shows the three toasts at the bottom right (Syncing, Sync Warning, Tracker) and a banner line \"Unsaved layout changes to ...\" under the dictation banner, and v0.7.0 shows neither, because captures dismiss toasts since #1952. The palette and its result list look the same in both. The audit session opened old/images/command-palette-fuzzy-1.png and new/images/command-palette-fuzzy-1.png of run 52545900299, attempt 1 (artifact release-differential-52545900299). v0.6.9 draws this scenario in more than one way from run to run; the other draw (183719 pixels from y=170 down) is consistent with a capture whose top band matched, and nobody has opened its pictures.",
       "other_draws": [
         {
           "region": [
@@ -1327,7 +1328,8 @@
             1026,
             723
           ],
-          "pixels": 183719
+          "pixels": 183719,
+          "not_seen": true
         }
       ]
     },
@@ -1346,7 +1348,7 @@
         "dock-gap-sentinel",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the bottom panel shows the Scripting window with a red Lua Errors list where v0.6.9 shows Preferences. The Preferences redesign (#1941) changes the same panel and cannot be told apart in one picture. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened."
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window. Two causes, and the reference names the regression. First, #3350: the bottom panel shows the Scripting tab with the red Lua Errors list where v0.6.9 shows Preferences (Tracker page). Second, #1952, on purpose: v0.6.9 shows the three toasts at the bottom right (Syncing, Sync Warning, Tracker), and captures dismiss toasts since #1952. The audit session opened old/images/dock-gap-sentinel-1.png of run 52545900299, attempt 1 (artifact release-differential-52545900299); new/images/dock-gap-sentinel-1.png of that run was not opened, and the v0.7.0 side is checked against the repository's own golden picture (tests/golden), which shows the Scripting tab with the Lua errors."
     },
     {
       "kind": "regression",
@@ -1363,7 +1365,7 @@
         "user-info-desktop-separate",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario in another way in some runs, as it does the three other user-info scenarios; that larger measurement is listed as the other draw.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). v0.6.9 draws this scenario in more than one way from run to run: now and then it draws the frame before the scenario's settings are applied (one of the causes #1962 fixed before v0.7.0), and the larger measurement is against that first-start frame: the \"Enable voice dictation?\" banner shown, no view toolbar row, the tabs Preferences and User Info with User Info selected, and the User Info pane empty. The pictures of run 52545900299, attempt 1 (artifact release-differential-52545900299) were opened by the audit session: both captures of v0.6.9 there are that frame, byte for byte the same file as its first capture of user-info-desktop-unified. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same.",
       "other_draws": [
         {
           "region": [
@@ -1391,7 +1393,7 @@
         "user-info-desktop-unified",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (the 3697-pixel measurement). v0.6.9 draws this scenario in more than one way from run to run (a wrong docked tab selected, fixed by #1962), and the larger measurement is against that other draw. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (the 3697-pixel measurement). v0.6.9 draws this scenario in more than one way from run to run: now and then it draws the frame before the scenario's settings are applied (one of the causes #1962 fixed before v0.7.0), and the larger measurement is against that first-start frame: the \"Enable voice dictation?\" banner shown, no view toolbar row, the tabs Preferences and User Info with User Info selected, and the User Info pane empty. The same frame as the other draw of user-info-desktop-separate, whose pictures (run 52545900299, attempt 1, artifact release-differential-52545900299) were opened by the audit session; the difference picture of the run that measured this entry was not opened. Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same.",
       "other_draws": [
         {
           "region": [
@@ -1419,7 +1421,7 @@
         "user-info-narrow-separate",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario with another docked tab selected in some runs (fixed by #1962); that larger measurement is listed as the other draw.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Nobody has opened this scenario's pictures; it has the same measurement as user-info-narrow-unified, whose pictures the audit session opened, and it is checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same. v0.6.9 also draws this scenario in another way in some runs (#1962 fixed two causes of that before v0.7.0); that larger measurement is listed as the other draw, and nobody has opened its pictures.",
       "other_draws": [
         {
           "region": [
@@ -1428,7 +1430,8 @@
             479,
             673
           ],
-          "pixels": 102685
+          "pixels": 102685,
+          "not_seen": true
         }
       ]
     },
@@ -1447,7 +1450,7 @@
         "user-info-narrow-unified",
         "pixels"
       ],
-      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting (3697 pixels in the tab-bar strip). Checked against the repository's own golden pictures of v0.7.0 (tests/golden), which show the same; the difference picture of the run itself was not opened. v0.6.9 also draws this scenario with another docked tab selected in some runs (fixed by #1962); that larger measurement is listed as the other draw.",
+      "why": "The published v0.7.0 packages contain no Lua scripts (its release script copied Scripts/*.lua with a find that does not follow the link a Ninja build tree has there; fixed on develop). On first start the hooks script cannot be read for consent verification, which is a Lua error, and a Lua error opens the Scripting window: the tab bar has one more tab, Scripting, and a maximise box at its right end (3697 pixels in the tab-bar strip). The audit session opened old/images/user-info-narrow-unified-1.png and new/images/user-info-narrow-unified-1.png of run 52545900299, attempt 1 (artifact release-differential-52545900299): v0.6.9 shows the tabs Preferences and User Info and the complete pane with Unified selected, v0.7.0 the same pane, and nothing else differs to the eye. v0.6.9 also draws this scenario in another way in some runs (#1962 fixed two causes of that before v0.7.0); that larger measurement is listed as the other draw, and nobody has opened its pictures.",
       "other_draws": [
         {
           "region": [
@@ -1456,7 +1459,8 @@
             479,
             584
           ],
-          "pixels": 78940
+          "pixels": 78940,
+          "not_seen": true
         }
       ]
     },

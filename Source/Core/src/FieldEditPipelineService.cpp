@@ -158,7 +158,8 @@ bool ValueMeansTheSameOnSite(const FieldEditCommitRequest& req, const std::strin
         const std::vector<std::string> parents = TrackerFieldPayloadPure::NonEmptyValues(req.Values);
         const std::string link = parents.empty() ? std::string() : TrimCopy(parents.front());
         if (TrackerParseExplain::LooksLikeUrl(link) && smatchet::cache_keys::LinkIsOnAnotherSite(link, backendKey)) {
-            outError = "This link is on another site, so it cannot be the parent here. Paste an issue of this site.";
+            outError = "This link is on another site or workspace, so it cannot be the parent here. Paste an issue of "
+                       "this one.";
             return false;
         }
     }

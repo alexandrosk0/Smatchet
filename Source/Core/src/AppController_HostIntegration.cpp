@@ -68,9 +68,11 @@ extern "C" bool SmatchetUiTestQuitRequestsHeld() { return s_heldQuitRequests.loa
 
 void AppController::RequestAppQuit() const {
 #if defined(SMATCHET_BUILD_UI_TESTS)
-    if (s_heldQuitRequests.load() >= 0) {
-        ++s_heldQuitRequests;
-        return;
+    int held = s_heldQuitRequests.load();
+    while (held >= 0) { // counted in one step: a release in between must not be undone
+        if (s_heldQuitRequests.compare_exchange_weak(held, held + 1)) {
+            return;
+        }
     }
 #endif
 

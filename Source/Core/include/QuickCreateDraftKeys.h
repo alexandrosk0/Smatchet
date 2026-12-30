@@ -18,7 +18,8 @@ constexpr const char* kQuickCreateMaybeCreatedSurface = "quickcreate.maybe_creat
 constexpr const char* kQuickCreateMentionSiteSurface = "quickcreate.mention_site";
 /// Set when draft.save wrote the kept text, not the user: the window says so.
 constexpr const char* kQuickCreateSavedByCommandSurface = "quickcreate.saved_by_command";
-/// One popup, so one scope.
+/// One popup per running window, so one scope: in this process it always means this window's own draft. In the drafts
+/// file each window has its own (DraftStore.cpp, WindowScopeInFile).
 constexpr const char* kQuickCreateScope = "popup";
 
 /// All of the above. The window reads and erases them in one step (GetAll, EraseAll): draft.save can write at any

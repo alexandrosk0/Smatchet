@@ -8,6 +8,7 @@
 #include "ITrackerFieldCatalog.h"
 #include "ITrackerIssueMutations.h"
 #include "ITrackerIssueReader.h"
+#include "Tracker/ActivityCancelCounter.h"
 #include "LinearClientHelpers.h"
 
 #include <atomic>
@@ -126,13 +127,15 @@ class LinearClient : public ITrackerBackend,
     /// name alone is refused, since it could match nobody or somebody else.
     Result<std::vector<TrackerActivityEntry>, TrackerError>
     FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
-                      const std::string& dayTo, const std::string& projectScope,
-                      TrackerActivityProgress& progress) override;
+                      const std::string& dayTo, const std::string& projectScope, TrackerActivityProgress& progress,
+                      const ActivityCancelled& cancelled = nullptr) override;
     /// The person's teams, as "Name (KEY)".
-    Result<std::vector<std::string>, TrackerError> FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                       const std::string& accountId) override;
-    Result<std::vector<TrackerUser>, TrackerError> FetchGroupMembers(const TrackerConfig& cfg,
-                                                                     const std::string& groupName) override;
+    Result<std::vector<std::string>, TrackerError>
+    FetchUserGroupNames(const TrackerConfig& cfg, const std::string& accountId,
+                        const ActivityCancelled& cancelled = nullptr) override;
+    Result<std::vector<TrackerUser>, TrackerError>
+    FetchGroupMembers(const TrackerConfig& cfg, const std::string& groupName,
+                      const ActivityCancelled& cancelled = nullptr) override;
     void ClearUserActivity() override;
 
     // === ITrackerCollaboration overrides (slice 3: commentCreate) ===
@@ -190,7 +193,7 @@ class LinearClient : public ITrackerBackend,
     // Only for showing a text just sent. Workers write it, the UI thread reads it.
     mutable std::mutex profileAddressesMutex_;
     ProfileAddresses profileAddresses_;
-    std::atomic<bool> activityCancel_{false}; // ends the running FetchUserActivity; set from any thread
+    smatchet::tracker::ActivityCancelCounter activityCancels_; // ends the running FetchUserActivity
 };
 
 #endif // SMATCHET_LINEAR_CLIENT_H

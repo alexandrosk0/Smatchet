@@ -160,9 +160,9 @@ std::string CacheBackendKeyKind(const std::string& key);
 /// account hash is never shown. A bare kind returns the kind.
 std::string DescribeCacheBackendKey(const std::string& key);
 
-/// True when `link` (a pasted URL) points at another host than the site `key` names, so an issue key read from it is
-/// not an issue of that site; so is a link without a plain host. A key without a site (a bare kind, or empty) names
-/// none to disagree with.
+/// True when `link` (a pasted URL) points at another host than the site `key` names, or at another Plane workspace, so
+/// an issue key read from it is not an issue of that site; so is a link without a plain host. A key without a site (a
+/// bare kind, or empty) names none to disagree with.
 bool LinkIsOnAnotherSite(const std::string& link, const std::string& key);
 
 /// True when a queued row keyed `rowKey` matches none of the live contexts' keys: replay holds it, so it is

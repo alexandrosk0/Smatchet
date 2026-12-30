@@ -552,6 +552,19 @@ std::string WebHost(const std::string& host) {
     return label == "api." || label == "app." || label == "www." ? host.substr(4) : host;
 }
 
+// The workspace a Plane issue link names, in lower case: the path segment before "/browse/KEY". Empty when none is.
+std::string PlaneWorkspaceOfLink(const std::string& link) {
+    const std::string url = ToLowerAsciiCopy(link.substr(0, link.find_first_of("?#")));
+    const std::string::size_type scheme = url.find("://");
+    const std::string::size_type path = url.find('/', scheme == std::string::npos ? 0 : scheme + 3);
+    const std::string::size_type route = path == std::string::npos ? path : url.find("/browse/", path);
+    if (route == std::string::npos || route == path) {
+        return std::string();
+    }
+    const std::string::size_type begin = url.rfind('/', route - 1) + 1; // not before `path`
+    return url.substr(begin, route - begin);
+}
+
 } // namespace
 
 bool LinkIsOnAnotherSite(const std::string& link, const std::string& key) {
@@ -562,6 +575,14 @@ bool LinkIsOnAnotherSite(const std::string& link, const std::string& key) {
     const std::string site = key.substr(at + 1, key.find_first_of("/#", at + 1) - at - 1);
     if (site.empty()) {
         return false;
+    }
+    if (CacheBackendKeyKind(key) == "Plane") {
+        // Every workspace of the server has the same host. Its key ends on the workspace.
+        const std::string workspace = PlaneWorkspaceOfLink(link);
+        const std::string::size_type slash = key.find('/', at);
+        if (!workspace.empty() && slash != std::string::npos && workspace != key.substr(slash + 1)) {
+            return true;
+        }
     }
     const std::string linkHost = jira_backends::NormalizeJiraHost(PlainAuthority(link));
     if (linkHost == site) {

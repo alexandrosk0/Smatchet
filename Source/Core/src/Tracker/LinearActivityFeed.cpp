@@ -61,9 +61,9 @@ TrackerError UnknownPerson() {
 Result<std::vector<TrackerActivityEntry>, TrackerError>
 LinearClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& accountId, const std::string& dayFrom,
                                 const std::string& dayTo, const std::string& /*projectScope*/,
-                                TrackerActivityProgress& progress) {
+                                TrackerActivityProgress& progress, const ActivityCancelled& cancelled) {
     using FeedResult = Result<std::vector<TrackerActivityEntry>, TrackerError>;
-    activityCancel_.store(false);
+    const std::function<bool()> stopped = activityCancels_.Probe(cancelled);
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
     if (!auth) {
         return FeedResult::Err(auth.error());
@@ -77,12 +77,12 @@ LinearClient::FetchUserActivity(const TrackerConfig& cfg, const std::string& acc
     wanted.AccountId = accountId;
     wanted.DayFrom = dayFrom;
     wanted.DayTo = dayTo;
-    return smatchet::linear::FetchActivityViaGraphQl(auth.value(), wanted, progress,
-                                                     [this]() { return activityCancel_.load(); });
+    return smatchet::linear::FetchActivityViaGraphQl(auth.value(), wanted, progress, stopped);
 }
 
 Result<std::vector<std::string>, TrackerError> LinearClient::FetchUserGroupNames(const TrackerConfig& cfg,
-                                                                                 const std::string& accountId) {
+                                                                                 const std::string& accountId,
+                                                                                 const ActivityCancelled& cancelled) {
     using NamesResult = Result<std::vector<std::string>, TrackerError>;
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
     if (!auth) {
@@ -94,7 +94,8 @@ Result<std::vector<std::string>, TrackerError> LinearClient::FetchUserGroupNames
     nlohmann::json variables = nlohmann::json::object();
     variables["id"] = accountId;
     variables["first"] = kMaxTeams;
-    const RowsResult user = smatchet::linear::PostLinearObjectQuery(auth.value(), kUserTeamsQuery, variables, "user");
+    const RowsResult user =
+        smatchet::linear::PostLinearObjectQuery(auth.value(), kUserTeamsQuery, variables, "user", cancelled);
     if (!user) {
         return NamesResult::Err(user.error());
     }
@@ -113,7 +114,8 @@ Result<std::vector<std::string>, TrackerError> LinearClient::FetchUserGroupNames
 }
 
 Result<std::vector<TrackerUser>, TrackerError> LinearClient::FetchGroupMembers(const TrackerConfig& cfg,
-                                                                               const std::string& groupName) {
+                                                                               const std::string& groupName,
+                                                                               const ActivityCancelled& cancelled) {
     using MembersResult = Result<std::vector<TrackerUser>, TrackerError>;
     const Result<smatchet::linear::LinearRequestAuth, TrackerError> auth = SiteAuth(cfg);
     if (!auth) {
@@ -127,7 +129,7 @@ Result<std::vector<TrackerUser>, TrackerError> LinearClient::FetchGroupMembers(c
     variables["filter"]["key"]["eq"] = key;
     variables["first"] = kMaxMembers;
     const Result<nlohmann::json, TrackerError> data =
-        smatchet::linear::PostLinearQuery(auth.value(), kTeamMembersQuery, variables);
+        smatchet::linear::PostLinearQuery(auth.value(), kTeamMembersQuery, variables, cancelled);
     if (!data) {
         return MembersResult::Err(data.error());
     }
@@ -159,4 +161,4 @@ Result<std::vector<TrackerUser>, TrackerError> LinearClient::FetchGroupMembers(c
     return MembersResult::Ok(std::move(members));
 }
 
-void LinearClient::ClearUserActivity() { activityCancel_.store(true); }
+void LinearClient::ClearUserActivity() { activityCancels_.CancelRunning(); }
