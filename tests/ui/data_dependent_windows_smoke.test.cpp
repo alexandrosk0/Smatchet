@@ -114,6 +114,7 @@
 #include "SmatchetToast.h"
 #include "SmatchetUiSession.h"
 #include "TicketGridModel.h"             // TicketGridColumn — the draft-row keys host table (case 7b)
+#include "ToastHistoryTestHelpers.h"
 #include "Tracker/IssueCreatePipeline.h" // IssueCreateResult — a finished create handed to the draft row
 #include "Ui/SmatchetGridUiSupport.h"    // RenderNewIssueDraftRow
 #include "Ui/SmatchetSubmitKeys.h"       // KeyHintDrawnForTest
@@ -1974,7 +1975,7 @@ void RegisterNewIssueDraftRowOverTwoTrackers(ImGuiTestEngine* engine) {
             ctx->Yield(2);
             toasts.ClearHistory();
             ctx->ItemClick("**/+ New Issue");
-            IM_CHECK_NO_RET(!toasts.History().empty());
+            IM_CHECK_NO_RET(toast_ui_test::CountToasts("This issue is for ") == 1u); // the row names its tracker
             IM_CHECK_NO_RET(opened && gitHub.Client()->CreateIssueCallCount() == 0);
             IM_CHECK_NO_RET(gitHub.Close(ctx, *app));
         }
