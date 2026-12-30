@@ -39,7 +39,7 @@ setup() {
     SANDBOX="$(mktemp -d "${BATS_TMPDIR:-/tmp}/doctest-shards.XXXXXX")"
     RIG="$SANDBOX/FakeTests"
     # STUB_TOTAL cases. STUB_MODE picks what case STUB_AT does: fail, hang, die (exit
-    # without a summary), asan (a report, then exit), mute (no end line), rmroot (delete
+    # without a summary), asan (a report, then exit), mute (no end line), rmroot (delete STUB_DOOMED,
     # the folder the temp folders are made in), or nothing.
     cat > "$RIG" <<'EOF'
 #!/usr/bin/env bash
@@ -66,7 +66,7 @@ for i in $(seq "$first" "$last"); do
         case "$mode" in
             hang) sleep 60 ;;
             die) exit 3 ;;
-            rmroot) rm -rf "$(dirname "$TMPDIR")" ;;
+            rmroot) rm -rf "${STUB_DOOMED:?}" ;;
             asan) echo "==1==ERROR: AddressSanitizer: heap-use-after-free on address 0x1"; exit 1 ;;
             mute) continue ;;
             fail)
@@ -234,7 +234,7 @@ EOF
 @test "a range that cannot be run still ends in a verdict, and the other ranges are printed" {
     needs_posix_stub
     mkdir "$SANDBOX/temproot"
-    TMPDIR="$SANDBOX/temproot" STUB_MODE=rmroot STUB_AT=1 run "$PY" "$SUT" "$RIG" --jobs 1 --shards 4
+    TMPDIR="$SANDBOX/temproot" STUB_DOOMED="$SANDBOX/temproot" STUB_MODE=rmroot STUB_AT=1 run "$PY" "$SUT" "$RIG" --jobs 1 --shards 4
     [ "$status" -eq 1 ]
     [ "$(_verdict)" = "doctest-shards: verdict=no-verdict" ]
     [[ "$output" == *"::group::cases 1-10: passed"* ]]
@@ -297,8 +297,8 @@ import re, sys, yaml
 
 jobs = yaml.safe_load(open(sys.argv[1], encoding="utf-8"))["jobs"]
 RUNNER = re.compile(r"python \S*scripts/ci/run-doctest-shards\.py tests/SmatchetTests\.exe\b[^\n]*")
-# The whole line: options, both streams into tee, and nothing after the log's name.
-WHOLE = re.compile(r"python \S+ tests/SmatchetTests\.exe(?: --[a-z-]+ \d+)+ 2>&1 \| tee \S+")
+# The whole line: options, both streams into tee, and nothing before it or after the log's name.
+WHOLE = re.compile(r"python [\w./-]+ tests/SmatchetTests\.exe(?: --[a-z-]+ \d+)+ 2>&1 \| tee [\w./-]+")
 ALONE = re.compile(r"^\s*(?:\S+=\S*\s+)*\./tests/SmatchetTests\.exe\b", re.MULTILINE)
 # The MSVC jobs that run SmatchetTests, and whether the job files its Issue by verdict.
 for name, by_verdict in (("sanitizer-nightly-rig", True), ("sanitizer-nightly-all-features", False)):
@@ -314,11 +314,12 @@ for name, by_verdict in (("sanitizer-nightly-rig", True), ("sanitizer-nightly-al
         continue
     step = runs[0]
     call = RUNNER.search(step["run"])
-    if not WHOLE.fullmatch(call.group(0).strip()):
-        print(f"{name}: the runner's line is not `python <runner> tests/SmatchetTests.exe <options> 2>&1 | tee <log>` "
-              "and nothing else; what follows it can hide its exit code")
-    if "set -o pipefail" not in step["run"]:
-        print(f"{name}: the rig step pipes into tee without pipefail, so a failed run would pass")
+    # The step's script is two lines and no more: anything around the runner's line (a comment
+    # sign, `!`, `set +e`, `|| true`, a later command) can hide its exit code or leave it out.
+    lines = [line.strip() for line in step["run"].splitlines() if line.strip()]
+    if len(lines) != 2 or lines[0] != "set -o pipefail" or not WHOLE.fullmatch(lines[1]):
+        print(f"{name}: the rig step's script is not `set -o pipefail` and then "
+              "`python <runner> tests/SmatchetTests.exe <options> 2>&1 | tee <log>`, and nothing else")
     limit = re.search(r"--timeout-minutes (\d+)\b", call.group(0))
     step_limit, job_limit = step.get("timeout-minutes"), job.get("timeout-minutes")
     if not limit:
@@ -373,8 +374,19 @@ EOF
     # The runner's exit code thrown away.
     sed -E 's/(tee \.\.\/\.\.\/rig-msvc-asan\.log)$/\1 || true/' "$NIGHTLY" > "$SANDBOX/masked.yml"
     run _lint_nightly "$SANDBOX/masked.yml"
-    [[ "$output" == *"sanitizer-nightly-rig: the runner's line is not"* ]]
+    [[ "$output" == *"sanitizer-nightly-rig: the rig step's script is not"* ]]
     [[ "$output" != *"sanitizer-nightly-all-features"* ]]
+    # The same without a space, the line commented out, negated, or run with errors ignored.
+    local edit
+    for edit in 's/(tee \.\.\/\.\.\/rig-msvc-asan\.log)$/\1||true/' \
+                's/^( +)(python \S*run-doctest-shards\.py .*rig-msvc-asan\.log)$/\1# \2/' \
+                's/^( +)(python \S*run-doctest-shards\.py .*rig-msvc-asan\.log)$/\1! \2/' \
+                's/^( +)(python \S*run-doctest-shards\.py .*rig-msvc-asan\.log)$/\1set +e\n\1\2\n\1echo done/'; do
+        sed -E "$edit" "$NIGHTLY" > "$SANDBOX/edited.yml"
+        ! cmp -s "$NIGHTLY" "$SANDBOX/edited.yml"
+        run _lint_nightly "$SANDBOX/edited.yml"
+        [[ "$output" == *"sanitizer-nightly-rig: the rig"* ]]
+    done
     # The time-limit branch gone from the Issue step.
     grep -vF 'verdict=time-limit' "$NIGHTLY" > "$SANDBOX/nobranch.yml"
     run _lint_nightly "$SANDBOX/nobranch.yml"
