@@ -919,7 +919,12 @@ EOF
     _record 7 '.state = "no-test-possible" | del(.tests) | .reason = "Needs a GPU no runner has." | .owner = "some-owner" | .decided = "2026-99-99"'
     _refused '"decided" must be the date of the decision'
     python3 -c 'print("[" * 100000 + "]" * 100000)' > "$T/tests/release-escapes/7.json"
-    _refused '7.json: not readable as JSON'
+    # Refused either way: where the interpreter gives up on the nesting, and where it reads it
+    # (a newer one does) and finds a list.
+    _check
+    [ "$status" -eq 1 ] || { echo "status $status"; echo "$output"; false; }
+    [[ "$output" == *'7.json: not readable as JSON: nested too deeply'* || "$output" == *'7.json: a record is a JSON object'* ]] \
+        || { echo "$output"; false; }
 }
 
 # ---------------------------------------------------------------- what a change may not take away
